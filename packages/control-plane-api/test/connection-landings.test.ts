@@ -525,6 +525,21 @@ describe('declared connection landings (#2316)', () => {
     }
   });
 
+  it('says on the ok row, and files no failure, that the current financial year is not open', async () => {
+    sweepers.fortnox = (h, id, o) =>
+      sweepFortnoxLedger(firstPartyConnectionDoor(h, id, 'fortnox', { fetch: o.fetch }), {
+        apiBase: fortnox.apiBase, oauthBase: fortnox.oauthBase, now: () => Date.parse('2027-01-02T12:00:00.000Z'),
+      });
+    const id = await connect('fortnox');
+    await host.admin.bindScopeVersion(staff, t, s, await publish(manifestDeclaring(DECLARED)));
+
+    const report = await pass();
+
+    expect(report.errors).toEqual([]);
+    expect(lastRun(id)).toMatchObject({ outcome: 'ok', error: 'the current financial year is not open in Fortnox; 2026-01-01 to 2026-12-31 is read meanwhile' });
+    expect(ledgerPages.map((p) => p.financialYear.from)).toEqual(['2026-01-01']);
+  });
+
   it('does not record another unsupported sweep inside the cadence window', async () => {
     vi.useFakeTimers();
     try {

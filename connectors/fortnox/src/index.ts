@@ -213,8 +213,9 @@ export interface FortnoxBinding {
    */
   form?: FortnoxLedgerForm;
   /**
-   * How many financial years before the current one a `form: 'sie'` binding keeps, or `'all'`.
-   * Absent is none: the current year alone, as a summary binding has.
+   * How many financial years before the current one a ledger binding keeps, or `'all'`. Absent is
+   * none: the current year alone. With it, landings of several years arrive in turn, each naming its
+   * own `financialYear`, so the landing operation replaces that year and no other.
    */
   years?: FortnoxLedgerYears;
   /**
@@ -258,12 +259,12 @@ export interface FortnoxBinding {
     balances: number;
   };
   /**
-   * What a `form: 'sie'` binding has landed, per financial year id. `syncedAt` moves when the year
-   * was last read, changed or not, which is how an older year knows it is due.
+   * What a binding that keeps years, or lands whole files, has landed, per financial year id. `syncedAt`
+   * moves when the year was last read, changed or not, which is how an older year knows it is due.
    */
   yearSync?: Record<string, { syncedAt: string; contentHash: string }>;
   /**
-   * When a `form: 'sie'` binding last failed to land a year, per financial year id, cleared once it
+   * When such a binding last failed to land a year, per financial year id, cleared once it
    * lands. An older year waits as long after a failure as after a read, so one the landing keeps
    * refusing does not hold back the years behind it.
    */
@@ -310,6 +311,9 @@ export interface FortnoxYearNotOpen {
   reading: { from: string; to: string } | null;
 }
 
+const yearNotOpenSaid = ({ reading }: FortnoxYearNotOpen): string =>
+  `the current financial year is not open in Fortnox; ${reading ? `${reading.from} to ${reading.to} is read meanwhile` : 'there is no year to read'}`;
+
 /** One supplier invoice whose answer this connector cannot read (#3103). */
 export interface FortnoxUnreadableInvoice {
   givenNumber: string;
@@ -324,7 +328,7 @@ export interface FortnoxUnreadableInvoice {
 
 /** What a ledger binding lands. See {@link FortnoxBinding.form}. */
 export type FortnoxLedgerForm = 'summary' | 'sie';
-/** How many older years a `form: 'sie'` binding keeps. See {@link FortnoxBinding.years}. */
+/** How many older years a ledger binding keeps. See {@link FortnoxBinding.years}. */
 export type FortnoxLedgerYears = 'all' | number;
 
 /** How far back an invoice binding's first pass reads. See {@link FortnoxBinding.firstPass}. */
@@ -440,7 +444,7 @@ export const fortnoxSieFile = z.object({
 });
 export type FortnoxSieFile = z.infer<typeof fortnoxSieFile>;
 
-/** How long a `form: 'sie'` binding leaves an older year before reading it again. */
+/** How long a binding leaves an older year before reading it again. */
 const OLDER_YEAR_REFRESH_MS = 24 * 3_600_000;
 
 /**
@@ -775,8 +779,8 @@ export async function bindFortnoxScope(
   if (input.form !== undefined && (input.kind ?? 'ledger') !== 'ledger') {
     throw new Error(`form applies to a ledger binding, not to '${String(input.kind)}'`);
   }
-  if (input.years !== undefined && input.form !== 'sie') {
-    throw new Error("years applies to a binding with form 'sie': the summary form lands the current year");
+  if (input.years !== undefined && (input.kind ?? 'ledger') !== 'ledger') {
+    throw new Error(`years applies to a ledger binding, not to '${String(input.kind)}'`);
   }
   if (input.years !== undefined && input.years !== 'all' && !(Number.isInteger(input.years) && input.years >= 0)) {
     throw new Error(`years is 'all' or a whole number of years, not ${String(input.years)}`);
@@ -819,7 +823,7 @@ export async function bindFortnoxScope(
     // A re-bind that changes nothing keeps the years already landed: an operator re-PUT or a scope
     // asking again must not re-download a whole history. Any change starts over, a newly recorded
     // company included, since the years held may be another company's.
-    ...(current?.yearSync && input.form === 'sie' && current.form === 'sie' && current.years === input.years &&
+    ...(current?.yearSync && (input.form ?? 'summary') === (current.form ?? 'summary') && current.years === input.years &&
       current.operation === input.operation && (current.externalAccountRef ?? null) === (input.externalAccountRef ?? null)
       ? { yearSync: current.yearSync }
       : {}),
@@ -961,7 +965,14 @@ async function yearToRead(
 export async function syncFortnoxScope(
   conn: FortnoxOpened,
   binding: FortnoxBinding,
-  options: FortnoxPassOptions & { period?: { from: string; to: string } },
+  options: FortnoxPassOptions & {
+    /**
+     * On a summary binding this window lands in place of its whole year. A later pass without a period
+     * lands that year whole again only if the binding reads it: the current year, or one within `years`.
+     * For any other year, name the whole year.
+     */
+    period?: { from: string; to: string };
+  },
 ): Promise<FortnoxSyncResult> {
   if (binding.kind !== undefined && binding.kind !== 'ledger') {
     throw new Error(`ledger sync cannot use Fortnox binding kind '${String(binding.kind)}'`);
@@ -992,10 +1003,55 @@ export async function syncFortnoxScope(
     };
   }
 
+  const landing = await landSummaryYear(conn, binding, api, financialYear, binding.lastSync?.contentHash, options.period);
+  const { contentHash, changed, balances } = landing;
+  // Written only AFTER every page landed, so a failure mid-way leaves the cursor at the
+  // previous hash and the next sweep retries the whole year rather than resuming into a
+  // half-written ledger.
+  if (changed) {
+    const lastSync = { financialYearId: financialYear.Id, syncedAt: new Date(nowMs).toISOString(), contentHash, balances };
+    await saveToBinding(conn.state, binding, (now) => {
+      if (!options.period || yearsKept(binding) === 0) return { lastSync };
+      // A named period may be part of its year, and a receiver puts it in that year's place. Forgetting
+      // what the year was landed as has the next standing pass land the whole year again.
+      const { [String(financialYear.Id)]: _replaced, ...yearSync } = now.yearSync ?? {};
+      return { lastSync, yearSync };
+    });
+  }
+  return {
+    scopeId: binding.scopeId,
+    changed,
+    syncId: contentHash,
+    financialYearId: financialYear.Id,
+    balances,
+    pages: landing.pages,
+    outOfRange: landing.outOfRange,
+    ...note,
+  };
+}
+
+/** What reading one year, and landing it unless it was as `landed` says, came to. */
+interface YearLanding {
+  contentHash: string;
+  changed: boolean;
+  balances: number;
+  pages: number;
+  outOfRange: number;
+}
+
+/** Read one year and land its monthly sums, unless what lands is what `landed` names. */
+async function landSummaryYear(
+  conn: FortnoxOpened,
+  binding: FortnoxBinding,
+  api: FortnoxApi,
+  financialYear: FortnoxFinancialYear,
+  landed: string | undefined,
+  named?: { from: string; to: string },
+): Promise<YearLanding> {
   // Every calendar year the financial year touches, so a broken year lands whole. Whole calendar years,
   // not the financial year's own dates, because the window is in the sync's identity below: a calendar
   // year, and a first year begun mid-year, keep the id they have always landed under.
-  const period = options.period ?? {
+  const period = named ?? {
     from: `${financialYear.FromDate.slice(0, 4)}-01-01`,
     to: `${financialYear.ToDate.slice(0, 4)}-12-31`,
   };
@@ -1021,21 +1077,10 @@ export async function syncFortnoxScope(
     reader.push(text);
   }
   const contentHash = await hash.hex();
-  if (binding.lastSync?.contentHash === contentHash) {
-    return {
-      scopeId: binding.scopeId,
-      changed: false,
-      syncId: contentHash,
-      financialYearId: financialYear.Id,
-      balances: binding.lastSync.balances,
-      pages: 0,
-      outOfRange: 0,
-      ...note,
-    };
-  }
-
   const ledger = reader.end();
   const summary = sum.summary(ledger);
+  const balances = summary.balances.length;
+  if (landed === contentHash) return { contentHash, changed: false, balances, pages: 0, outOfRange: 0 };
 
   // The connection acting as itself (#97). Refuses a scope in another tenant or running
   // another vertical by construction, and the invoke below is gated on the connection's
@@ -1047,7 +1092,7 @@ export async function syncFortnoxScope(
     const slice = summary.balances.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
     const payload = fortnoxLedgerPage.parse({
       syncId: contentHash,
-      connectionId,
+      connectionId: conn.connection.id,
       company: { name: ledger.company, organizationNumber: ledger.organizationNumber },
       financialYear: {
         id: financialYear.Id,
@@ -1066,28 +1111,7 @@ export async function syncFortnoxScope(
     });
     await scope.invoke(binding.operation, payload);
   }
-
-  const lastSync = {
-    financialYearId: financialYear.Id,
-    syncedAt: new Date(nowMs).toISOString(),
-    contentHash,
-    balances: summary.balances.length,
-  };
-  // Written only AFTER every page landed, so a failure mid-way leaves the cursor at the
-  // previous hash and the next sweep retries the whole year rather than resuming into a
-  // half-written ledger.
-  await saveToBinding(conn.state, binding, () => ({ lastSync }));
-
-  return {
-    scopeId: binding.scopeId,
-    changed: true,
-    syncId: contentHash,
-    financialYearId: financialYear.Id,
-    balances: summary.balances.length,
-    pages: pageCount,
-    outOfRange: summary.outOfRange,
-    ...note,
-  };
+  return { contentHash, changed: true, balances, pages: pageCount, outOfRange: summary.outOfRange };
 }
 
 /** Read one year's file as it arrives: its identity, and the text itself only if `keep`. */
@@ -1101,9 +1125,61 @@ async function readSieYear(api: FortnoxApi, financialYearId: number, keep: boole
   return { contentHash: await hash.hex(), sie: blocks.join('') };
 }
 
+/** Read one year and land its whole file, unless it is as `landed` names. */
+async function landSieYear(
+  conn: FortnoxOpened,
+  binding: FortnoxBinding,
+  api: FortnoxApi,
+  financialYear: FortnoxFinancialYear,
+  landed: string | undefined,
+): Promise<YearLanding> {
+  let read = landed === undefined ? null : await readSieYear(api, financialYear.Id, false);
+  const changed = read === null || read.contentHash !== landed;
+  // The landing takes the file as one text. So a year that moved is read again, and held once; its
+  // hash is taken again too, since this read is the one that lands.
+  if (read === null || changed) read = await readSieYear(api, financialYear.Id, true);
+  const { contentHash, sie } = read;
+  if (changed) {
+    // The file names its company (#FNAMN, #ORGNR), as the summary form reads it.
+    const ledger = readSie4(sie);
+    // The connection acting as itself (#97), gated on the grant the binding was seated with.
+    const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
+    await scope.invoke(
+      binding.operation,
+      fortnoxSieFile.parse({
+        syncId: contentHash,
+        connectionId: conn.connection.id,
+        company: { name: ledger.company, organizationNumber: ledger.organizationNumber },
+        financialYear: { id: financialYear.Id, from: financialYear.FromDate, to: financialYear.ToDate },
+        sie,
+      }),
+    );
+  }
+  return { contentHash, changed, balances: 0, pages: changed ? 1 : 0, outOfRange: 0 };
+}
+
+/** Sync ONE `form: 'sie'` binding: each year as its whole SIE4 file. See {@link syncYears}. */
+export async function syncFortnoxSieFiles(
+  conn: FortnoxOpened,
+  binding: FortnoxBinding,
+  options: FortnoxPassOptions & { period?: { from: string; to: string } },
+): Promise<FortnoxYearsSynced> {
+  return syncYears(conn, binding, options, landSieYear);
+}
+
+/** What one pass over the years a ledger binding keeps did. */
+export interface FortnoxYearsSynced {
+  synced: FortnoxSyncResult[];
+  failed: { financialYearId: number; error: unknown }[];
+  yearNotOpen?: FortnoxYearNotOpen;
+}
+
+/** How many years before the current one a ledger binding keeps. */
+const yearsKept = (binding: FortnoxBinding): number => (binding.years === 'all' ? Infinity : (binding.years ?? 0));
+
 /**
- * Sync ONE `form: 'sie'` binding: land the current year's SIE4 file if it changed, and bring one
- * older year up to date.
+ * Sync ONE ledger binding that keeps years: land the current year if it changed, and bring one older
+ * year up to date, each through `land`.
  *
  * One older year per pass, because a year is one large download and a pass runs on a timer. A
  * company's history therefore lands newest year first, a year a quarter of an hour, and after that
@@ -1113,17 +1189,13 @@ async function readSieYear(api: FortnoxApi, financialYearId: number, keep: boole
  * Each year is written to the binding right after it lands, so a failure on one costs only that one,
  * and the years that did land are answered beside the ones that failed.
  */
-export async function syncFortnoxSieFiles(
+async function syncYears(
   conn: FortnoxOpened,
   binding: FortnoxBinding,
   options: FortnoxPassOptions & { period?: { from: string; to: string } },
-): Promise<{
-  synced: FortnoxSyncResult[];
-  failed: { financialYearId: number; error: unknown }[];
-  yearNotOpen?: FortnoxYearNotOpen;
-}> {
-  const connectionId = conn.connection.id;
-  ownerOf(connectionId, binding);
+  land: (conn: FortnoxOpened, binding: FortnoxBinding, api: FortnoxApi, year: FortnoxFinancialYear, landed: string | undefined) => Promise<YearLanding>,
+): Promise<FortnoxYearsSynced> {
+  ownerOf(conn.connection.id, binding);
   const api = new FortnoxApi(apiConnection(conn), apiOptions(options));
   await noteConsent(conn.state, api, options);
   await requireFortnoxScopes(api, FORTNOX_LEDGER_SCOPES, 'a ledger binding');
@@ -1142,13 +1214,12 @@ export async function syncFortnoxSieFiles(
     const failed = binding.yearFailedAt?.[String(y.Id)];
     return read === undefined || (failed !== undefined && failed > read) ? failed : read;
   };
-  const kept = binding.years === 'all' ? Infinity : (binding.years ?? 0);
   // Never tried comes first, newest first (the sort is stable), because the recent years are the
   // ones a reader wants. After that, the one tried longest ago.
   const due = years
     .filter((y) => y.FromDate < current.FromDate)
     .sort((a, b) => (a.FromDate < b.FromDate ? 1 : -1))
-    .slice(0, kept)
+    .slice(0, yearsKept(binding))
     .filter((y) => {
       const last = tried(y);
       return last === undefined || nowMs - Date.parse(last) >= OLDER_YEAR_REFRESH_MS;
@@ -1159,36 +1230,15 @@ export async function syncFortnoxSieFiles(
   const failed: { financialYearId: number; error: unknown }[] = [];
   for (const financialYear of [current, ...due.slice(0, 1)]) {
     try {
-      const landed = held(financialYear)?.contentHash;
-      let read = landed === undefined ? null : await readSieYear(api, financialYear.Id, false);
-      const changed = read === null || read.contentHash !== landed;
-      // The landing takes the file as one text. So a year that moved is read again, and held once; its
-      // hash is taken again too, since this read is the one that lands.
-      if (read === null || changed) read = await readSieYear(api, financialYear.Id, true);
-      const { contentHash, sie } = read;
-      if (changed) {
-        // The file names its company (#FNAMN, #ORGNR), as the summary form reads it.
-        const ledger = readSie4(sie);
-        // The connection acting as itself (#97), gated on the grant the binding was seated with.
-        const scope = await conn.scope(scopeIdSchema.parse(binding.scopeId));
-        await scope.invoke(
-          binding.operation,
-          fortnoxSieFile.parse({
-            syncId: contentHash,
-            connectionId,
-            company: { name: ledger.company, organizationNumber: ledger.organizationNumber },
-            financialYear: { id: financialYear.Id, from: financialYear.FromDate, to: financialYear.ToDate },
-            sie,
-          }),
-        );
-      }
+      const landing = await land(conn, binding, api, financialYear, held(financialYear)?.contentHash);
+      const { contentHash, changed, balances } = landing;
       const syncedAt = new Date(nowMs).toISOString();
       const saved = await saveToBinding(conn.state, binding, (now) => {
         const { [String(financialYear.Id)]: _landed, ...stillFailed } = now.yearFailedAt ?? {};
         return {
           yearSync: { ...now.yearSync, [String(financialYear.Id)]: { syncedAt, contentHash } },
           yearFailedAt: Object.keys(stillFailed).length > 0 ? stillFailed : undefined,
-          ...(financialYear === current ? { lastSync: { financialYearId: current.Id, syncedAt, contentHash, balances: 0 } } : {}),
+          ...(financialYear === current ? { lastSync: { financialYearId: current.Id, syncedAt, contentHash, balances } } : {}),
         };
       });
       if (!saved) break;
@@ -1197,9 +1247,9 @@ export async function syncFortnoxSieFiles(
         changed,
         syncId: contentHash,
         financialYearId: financialYear.Id,
-        balances: 0,
-        pages: changed ? 1 : 0,
-        outOfRange: 0,
+        balances,
+        pages: landing.pages,
+        outOfRange: landing.outOfRange,
       });
     } catch (error) {
       failed.push({ financialYearId: financialYear.Id, error });
@@ -2166,6 +2216,11 @@ export interface FortnoxSweepResult {
   invoices: FortnoxInvoiceSyncResult[];
   unchanged: number;
   /**
+   * What the connection's sweep row says beside `ok`, in this connector's own words: that a company has
+   * no financial year open for today.
+   */
+  notes?: { scopeId: string; said: string }[];
+  /**
    * The ledger bindings whose company has no financial year open for today, beside where each is counted
    * above: an `unchanged` one named here is reading the year that ended, or none. Absent when there is none.
    */
@@ -2249,6 +2304,11 @@ async function releasePollLease(state: FortnoxConnectionState, scopeId: string, 
 export async function sweepFortnoxLedger(
   door: FortnoxConnectionDoor,
   options: FortnoxPassOptions & {
+    /**
+     * On a summary binding this window lands in place of its whole year. A later pass without a period
+     * lands that year whole again only if the binding reads it: the current year, or one within `years`.
+     * For any other year, name the whole year.
+     */
     period?: { from: string; to: string };
     /** Poll only this scope's bindings (#2672): the same pass, budget and deadline, for one scope. */
     scopeId?: string;
@@ -2269,7 +2329,9 @@ export async function sweepFortnoxLedger(
   const pass = { ...options, rateWindow: options.rateWindow ?? [] };
   const clock = () => options.now?.() ?? Date.now();
   const noteYear = (scopeId: string, note: FortnoxYearNotOpen | undefined) => {
-    if (note) (result.yearNotOpen ??= []).push({ scopeId, ...note });
+    if (!note) return;
+    (result.yearNotOpen ??= []).push({ scopeId, ...note });
+    (result.notes ??= []).push({ scopeId, said: yearNotOpenSaid(note) });
   };
 
   for (const { value } of rows) {
@@ -2315,8 +2377,9 @@ export async function sweepFortnoxLedger(
         else if (!setAside) result.unchanged += 1;
         continue;
       }
-      if (binding.form === 'sie') {
-        const { synced, failed, yearNotOpen } = await syncFortnoxSieFiles(leased, binding, pass);
+      // A pass that names its period back-fills that one year, as a summary always has.
+      if (binding.form === 'sie' || (yearsKept(binding) > 0 && !options.period)) {
+        const { synced, failed, yearNotOpen } = await syncYears(leased, binding, pass, binding.form === 'sie' ? landSieYear : landSummaryYear);
         noteYear(binding.scopeId, yearNotOpen);
         const landed = synced.filter((r) => r.changed);
         result.synced.push(...landed);
@@ -2385,6 +2448,7 @@ export function fortnoxSweepResultOf(
     out.synced.push(...part.synced);
     out.invoices.push(...part.invoices);
     out.unchanged += part.unchanged;
+    if (part.notes) (out.notes ??= []).push(...part.notes);
     if (part.yearNotOpen) (out.yearNotOpen ??= []).push(...part.yearNotOpen);
     out.failed.push(...part.failed);
     out.busy.push(...part.busy);
