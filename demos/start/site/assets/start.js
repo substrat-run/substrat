@@ -287,7 +287,8 @@
         const now = await api('GET', '/api/start/dialog');
         const sent = unsure;
         unsure = null;
-        if (now.turer.filter((t) => t.sida === 'besokare').length > known) {
+        // By its text: another tab may have added a turn while this answer was not stored.
+        if (now.turer.filter((t) => t.sida === 'besokare').slice(known).some((t) => t.text === sent)) {
           carry = text.startsWith(sent) ? text.slice(sent.length).trim() : text;
           return now;
         }
