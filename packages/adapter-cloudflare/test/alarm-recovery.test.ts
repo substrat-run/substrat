@@ -128,6 +128,27 @@ describe('a step of the alarm that throws arms its own recovery', () => {
   });
 });
 
+type Methods = Record<string, (...a: unknown[]) => unknown>;
+/** Notes every write made through `storage`, its synchronous half included, in `writes`; answers how to stop. */
+const countWrites = (storage: DurableObjectStorage, writes: string[]): (() => void) => {
+  const counted = [
+    [storage as unknown as Methods, ['put', 'delete', 'setAlarm', 'deleteAlarm']],
+    [storage.kv as unknown as Methods, ['put', 'delete']],
+  ] as const;
+  for (const [on, names] of counted) {
+    for (const name of names) {
+      const real = on[name]!.bind(on);
+      on[name] = (...a: unknown[]) => {
+        writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
+        return real(...a);
+      };
+    }
+  }
+  return () => {
+    for (const [on, names] of counted) for (const name of names) delete on[name];
+  };
+};
+
 const RECOVERY_MS = 15 * 60_000;
 /**
  * Run the alarm once with its armed time spent, as the runtime leaves it, and with the first read of one step's
@@ -136,23 +157,24 @@ const RECOVERY_MS = 15 * 60_000;
 const alarmWithReadThrowing = (stub: DurableObjectStub, key: string | null) =>
   runInDurableObject(stub, async (instance, state) => {
     await state.storage.deleteAlarm();
-    const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const storage = state.storage as unknown as Methods;
+    const kv = state.storage.kv as unknown as Methods;
     const writes: string[] = [];
     const realGet = storage['get']!.bind(storage);
     storage['get'] = (k: unknown, ...rest: unknown[]) =>
       k === key ? Promise.reject(new Error(`${key} could not be read`)) : realGet(k, ...rest);
-    const names = ['put', 'delete', 'setAlarm', 'deleteAlarm'];
-    for (const name of names) {
-      const real = storage[name]!.bind(storage);
-      storage[name] = (...a: unknown[]) => {
-        writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
-        return real(...a);
-      };
-    }
+    const realKvGet = kv['get']!.bind(kv);
+    kv['get'] = (k: unknown) => {
+      if (k === key) throw new Error(`${key} could not be read`);
+      return realKvGet(k);
+    };
+    const undo = countWrites(state.storage, writes);
     try {
       await (instance as unknown as { alarm(): Promise<void> }).alarm();
     } finally {
-      for (const name of ['get', ...names]) delete storage[name];
+      undo();
+      delete storage['get'];
+      delete kv['get'];
     }
     return { writes, alarm: await state.storage.getAlarm() };
   });
@@ -191,19 +213,11 @@ describe('a healthy alarm', () => {
       await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, due: Date.now() + DAY } satisfies HandoffState);
       await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() + 2 * DAY, ranAt: Date.now() });
       await state.storage.setAlarm(Date.now() + 30 * DAY);
-      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
-      const names = ['put', 'delete', 'setAlarm', 'deleteAlarm'];
-      for (const name of names) {
-        const real = storage[name]!.bind(storage);
-        storage[name] = (...a: unknown[]) => {
-          writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
-          return real(...a);
-        };
-      }
+      const undo = countWrites(state.storage, writes);
       try {
         await (instance as unknown as { alarm(): Promise<void> }).alarm();
       } finally {
-        for (const name of names) delete storage[name];
+        undo();
       }
     });
     // MEASURED on origin/main before these changes, and the same after: the handoff's own time re-armed.

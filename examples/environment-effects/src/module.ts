@@ -6,9 +6,13 @@
  * intent in this transaction, and the platform's drain delivers it afterwards. In the scope of a
  * named environment given connections of its own, a `from` is sent only through a mail connection
  * that scope owns, and no `from` at all is refused; in an install, as always.
+ *
+ * `fixture/request-connect` writes a `connect-credential` intent (K-58 step 6, #3374 decision (b)): the
+ * platform's own form takes the sender addresses from the browser and stores the connection, so the
+ * fixture makes no up-call and holds no platform credential.
  */
 import { isPlatformRequest, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, permissionKey, SEND_EMAIL_KIND } from '@substrat-run/contracts';
-import { assertAllowed, operationsFor, requestEmail, ulid, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
+import { assertAllowed, operationsFor, requestConnectCredential, requestEmail, ulid, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
 import { fixtureEntities, fixtureOperations } from '../spec/model.js';
 
 export const FIXTURE_PERM = {
@@ -37,7 +41,7 @@ const manifest = moduleManifest.parse({
   ...manifestOperations(fixtureOperations, {
     permissions: {
       'fixture:send': 'Queue mail and read what became of it',
-      'fixture:connect': "Store this scope's loopback mail connection and relay a mail synchronously",
+      'fixture:connect': "Ask the platform's form to store a loopback mail connection",
     },
   }),
   ...manifestEntities(fixtureEntities, {}),
@@ -46,6 +50,9 @@ const manifest = moduleManifest.parse({
   // these operations.
   entitlementKey: 'environment-effects',
 });
+
+/** The control-plane connector that delivers to the control plane's log (`LOOPBACK_MAIL=on`, TEST only). */
+const LOOPBACK_MAIL = 'loopback-mail';
 
 /** A value of an intent payload or result, read as a string when it is one. */
 const field = (value: unknown, key: string): string | null => {
@@ -97,9 +104,17 @@ const bound = operationsFor(fixtureOperations)({
     return { requests };
   },
 
-  'fixture/authorize-relay': async (ctx) => {
+  'fixture/request-connect': async (ctx, input) => {
     assertAllowed(await ctx.check(FIXTURE_PERM.connect));
-    return { principal: ctx.principal };
+    const owner = input.owner ?? 'scope';
+    const requestId = requestConnectCredential(ctx, {
+      provider: LOOPBACK_MAIL,
+      fields: [{ key: 'addresses', label: 'Sender addresses, comma-separated', secret: false, placeholder: 'fixture@example.test' }],
+      label: `environment-effects fixture (${owner})`,
+      owner,
+      ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
+    });
+    return { requestId };
   },
 });
 

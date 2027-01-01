@@ -62,18 +62,19 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
     http: { method: 'GET', path: '/requests' },
   },
 
-  'fixture/remember-connection': {
-    summary: 'Keep the id of the connection this scope stored, for the requests it makes',
+  'fixture/request-connect': {
+    summary: "Ask the platform's form to store this scope's own WooCommerce connection",
     permission: 'fixture:connect',
-    input: z.object({ connectionId: z.string().min(1) }),
-    output: z.object({ principal: z.string() }),
+    input: z.object({ returnUrl: z.string().url().optional() }),
+    output: z.object({ requestId: z.string() }),
   },
 
-  'fixture/authorize-relay': {
-    summary: 'The check the fixture routes make before they store a connection',
+  'fixture/bind-stored': {
+    summary: "Bind the connection the platform's form stored to this scope, and keep its id for the requests it makes",
     permission: 'fixture:connect',
     input: z.object({}),
-    output: z.object({ principal: z.string() }),
+    output: z.object({ requestId: z.string(), connectionId: z.string() }),
+    http: { method: 'POST', path: '/connection/bind' },
   },
 
   'fixture/record-commerce': {

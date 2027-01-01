@@ -3836,8 +3836,8 @@ export interface CloudflareScopeHostOptions {
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
   /**
-   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
-   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`, and for each
+   * active scope of a tenant `setTenantStatus` makes active again. Bounded (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
    * with it, so what waited while the scope was held runs at once; absent, nothing runs.
    */
   afterScopeReturns?: AfterScopeReturns;
@@ -13160,10 +13160,17 @@ export class CloudflareScopeHost implements ScopeHost {
         // for a delete the directory will admit.
         if (status === 'deleting' && (await this.deletingAdmitted(tenantId))) await this.beforeConnectionsEnd({ tenantId });
         // The DO fills the row's `before` with the status it read in the write's unit.
-        await this.directory('setTenantStatus', tenantId, status,
+        const before = await this.directory('setTenantStatus', tenantId, status,
           this.adminEntry(actor, 'setTenantStatus', { tenantId }, null, { status }));
         // #1713: every hosted scope under the tenant holds or resumes its work by this.
         await this.deliverLifecycles(actor, { tenantId });
+        if (status === 'active' && before !== 'active') {
+          await afterScopeReturns(
+            this.onScopeReturned,
+            async () => (await this.cp.listScopes({ tenantId, status: ['active'] })).map((s) => ({ tenantId, scopeId: s.scope_id as ScopeId })),
+            this,
+          );
+        }
       },
       setTenantName: async (actor, tenantId, name: string) => {
         // A rename to the current name writes nothing and is not audited; the DO fills `before`.

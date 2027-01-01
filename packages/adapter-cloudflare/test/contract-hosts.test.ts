@@ -38,6 +38,7 @@ import {
   dependentErasureContractSuite,
   owedErasureContractSuite,
   inertScopeContractSuite,
+  restoredIntentsContractSuite,
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
   storeDriverReleaseContractSuite,
@@ -745,6 +746,11 @@ scopeHostContractSuite(
   },
   { supportsRuntimeRegistration: false },
 );
+
+restoredIntentsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, checker: UNSAFE_allowAllChecker });
+  return { host, cleanup: async () => host.close() };
+});
 
 // #2005: a fork or a preview causes no outbound effects — on the coordinator, which is where
 // a co-located host runs its executors and reads the directory that says what a scope is.
