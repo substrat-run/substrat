@@ -106,6 +106,14 @@ export const PEER_CALL_QUEUED = 'queued';
  * reads the header, which a current entry sets only from a platform call whose envelope admitted it.
  */
 export const PEER_CALL_QUEUED_QUERY = 'substrat-peer-queued';
+/**
+ * The one target the control plane signs a queued peer call for: the peer door with the mark in its query.
+ * The sender (`verticalInvoke` in control-plane-api) and a scope's supervisor, which admits that call at
+ * this target alone (`admitSignedPeer` in adapter-cloudflare), both read it here. Deployed supervisors
+ * carry it compiled in, so a change of it is refused by every one uploaded before the change.
+ */
+// Written out, not built from the two above: the entry's bundler drops an unused literal and keeps a template.
+export const QUEUED_PEER_CALL_TARGET = '/internal/vertical-invoke?substrat-peer-queued=queued';
 
 /**
  * Set as `queue` on a call the platform places from a scope's queue (D-90): by the control plane on

@@ -315,6 +315,9 @@ export async function runWake(
  * meantime (`fresh`). Writing `next` as it stands would drop it, and the wake it asked for with it.
  * So a phase whose due time in `fresh` differs from the one the alarm read was set meanwhile, and is
  * kept: the earlier of it and `next`'s. A newer intent mark is kept too.
+ *
+ * A commit that found the look the alarm was running for stored nothing, so nothing of it shows here:
+ * the object judges what it holds once more where a commit was noted meanwhile (`wakeAfterCommit` over this result).
  */
 export function keepRegisteredMeanwhile(
   read: ScopeWakeState,

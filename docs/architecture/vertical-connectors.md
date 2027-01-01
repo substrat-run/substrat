@@ -269,7 +269,25 @@ keyed by whatever the connector keys its items by — the same contract as `file
 State is capped: `CONNECTOR_CALL_STATE_MAX_BYTES` (512 KiB serialised) and
 `CONNECTOR_CALL_STATE_MAX_KEYS` (2 000) — on each call's writes, and on the **total** a connection or
 scope holds once they are applied. A call whose writes would take the total over either cap applies
-nothing and fails, so state never grows past what the next call can carry. A provider whose index
+nothing and fails, so state never grows past what the next call can carry. The failure is recorded on the
+connection as its last error, in the team's words: which cap (a key over `CONNECTOR_STATE_KEY_MAX_BYTES`,
+1,024 UTF-8 bytes, what an object key may have; the count; the size), whose state (the connection's or one app's), and the
+numbers against the cap, and nothing taken from a key, which can be a file path, a person's name or
+an account (`connectorStateFullLine` in contracts). One answer's own writes that break a cap are
+told as sent, not kept, so an answer of only deletes is not told it would keep too much. A sweep per app lands during its
+own call (`def.sweep(ctx)`), before the platform sees any state, so a refused state leaves those
+landings behind a cursor that did not move, and the next sweep lands them again: at least once, as
+the connector is told. A whole-connection sweep's landings are the platform's, so it judges all its
+writes as if every scope landed before it lands anything, and again after the landings against the
+state as stored then: a scope whose landing failed leaves its writes (and their deletes) out, and a
+call outside the sweep's lease (a probe) may have written the connection's state meanwhile. Before a
+cap is reached, the platform keeps one row per connection, `vc:usage` (outside `vc:state:`, so no
+connector is sent it), with an entry for each state at or over 80 percent of the key count or the size:
+written only when an entry is new, moved or gone, so a healthy connection's state write costs one read
+and no write. The tenant's connection list reads it by key, one read per app connector connection, and
+carries the fullest entry as `stateUsage`. One read for the whole list would need a new host read across
+connections, in both adapters and in the tenant objects K-68 moves connections to; not worth it for a
+list that is one tenant's connections. A provider whose index
 outgrows that (a Microsoft 365 drive) is a platform connector's job; a document box of a few
 hundred items fits.
 

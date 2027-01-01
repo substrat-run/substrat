@@ -8,6 +8,7 @@ import type {
   ConnectLink,
   ConnectLinkConsume,
   Connection,
+  ConnectorStateNotice,
   ConnectionActivity,
   ConnectionActivitySource,
   ConnectionCertificate,
@@ -511,13 +512,14 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * the `Connection` row cannot carry a secret. Distinct from the dashboard's own
    * directory, where its GitHub App connections live.
    */
-  listConnections(filter: { vertical?: string; provider?: string; includeRevoked?: boolean } = {}): Promise<Connection[]> {
+  listConnections(filter: { vertical?: string; provider?: string; includeRevoked?: boolean } = {}): Promise<(Connection & { stateUsage?: ConnectorStateNotice })[]> {
     const q = new URLSearchParams();
     if (filter.vertical) q.set('vertical', filter.vertical);
     if (filter.provider) q.set('provider', filter.provider);
     if (filter.includeRevoked) q.set('includeRevoked', '1');
     const qs = q.toString();
-    return this.call<Connection[]>(`/tenants/${this.tenantId}/connections${qs ? `?${qs}` : ''}`);
+    // An app connector's state close to a limit rides on its row (`stateUsage`), absent otherwise.
+    return this.call<(Connection & { stateUsage?: ConnectorStateNotice })[]>(`/tenants/${this.tenantId}/connections${qs ? `?${qs}` : ''}`);
   }
 
   /**

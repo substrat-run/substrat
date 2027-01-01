@@ -571,7 +571,6 @@ export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js
 export {
   SUPERVISOR_SIGNED_PATH_NAMES,
   SUPERVISOR_SIGNED_PATHS,
-  SUPERVISOR_SIGNED_PEER_HELD,
   supervisorSignedApps,
   supervisorSignedEnvironmentOf,
   supervisorSignedHeld,

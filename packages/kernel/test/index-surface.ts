@@ -1381,8 +1381,11 @@ export const INDEX_VALUE_EXPORTS = [
   'judgeMoveSeal',
   'judgeReadAnswers',
   'judgedBindingsOf',
+  // What became of the requests a restore in place brings back: written after the load (keep), read before it (kept). Both adapters.
+  'keepIntentOutcomes',
   // #5796: what a team keeps, and the admin row of an address its limit released; both adapters.
   'keptAddressesIn',
+  'keptIntentOutcomes',
   'keptLimitRelease',
   'kernelJobFor',
   'keysStillNeeded',
