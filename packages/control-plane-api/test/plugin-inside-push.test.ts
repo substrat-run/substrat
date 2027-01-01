@@ -44,7 +44,8 @@ describe('a push that carries a plugin for inside its host', () => {
     host = new SqliteScopeHost({ dir });
     api = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), humanStaffActor: async () => staff, deployVertical,
-      fetchVerticalModules: async (ref) => scripts.get(ref)!,
+      // Read back without types, as an archive may give them: a name alone says what is text.
+      fetchVerticalModules: async (ref) => scripts.get(ref)!.map((m) => ({ ...m, contentType: '' })),
       resolveVerticalRef: async (ref) => client(ref), resolveVerticalVersion: async (_slug, id) => client(id), platformBaseDomains: ['global.substrat.run'],
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
