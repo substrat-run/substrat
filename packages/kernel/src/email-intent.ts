@@ -131,7 +131,11 @@ export function settlePlatformRequestIn(
   // transaction. An event-less settle (inert, unknown kind, undecodable) clears the same.
   // A mail-in address request loses its allowlist the same way (`clearSettledIntentIn`).
   if (was === 'pending' && outcome.status !== 'pending') clearSettledIntentIn(db, id, stamp.now);
-  if (!event || was !== 'pending') return;
+  if (event && was === 'pending') writeOutcomeEventIn(db, event, stamp);
+}
+
+/** Write an outcome event into the scope's outbox, stamped as the kernel's own. In the caller's transaction. */
+export function writeOutcomeEventIn(db: SwitchSql, event: PlatformOutcomeEvent, stamp: OutcomeEventStamp): void {
   const full = domainEvent.parse({
     id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
     type: event.type,
