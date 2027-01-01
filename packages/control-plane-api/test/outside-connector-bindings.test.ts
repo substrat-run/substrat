@@ -1,4 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -221,10 +222,26 @@ describe('an outside connection bound and swept through its release (#2614)', ()
     // anything lands: the next pass reads the same cursor, and lands nothing twice.
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'kept'), 'y'.repeat(300 * 1024), { tenantId: tenant });
     await binder.bind(host, row, target(a, { folder: '/grow' }));
-    expect(await sweep()).toEqual({ found: 1, failed: [{ scopeId: a, error: expect.stringMatching(/would exceed what one call carries/), whole: true }], landed: 0 });
+    expect(await sweep()).toEqual({ found: 1, failed: [{ scopeId: a, error: expect.stringMatching(/^the app's connector stopped: it would keep \d+ KiB of state for one app it is bound to, over the 512 KiB it may keep\./), whole: true }], landed: 0 });
     expect(landed).toHaveLength(1);
     expect(await cursorOf(a)).toBe(before + 1);
+    const lastError = async () => (await host.admin.listConnections(person, { tenantId: tenant })).find((c) => c.id === row.id)?.lastError;
+    expect(await lastError()).toMatch(/^the app's connector stopped: it would keep \d+ KiB/);
+
+    // State already kept over the cap: the call is not made, and the team's line stays the last error,
+    // with no "could not be called" recorded over it.
+    await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'also'), 'z'.repeat(300 * 1024), { tenantId: tenant });
+    expect((await sweep()).failed).toEqual([{ scopeId: a, error: expect.stringMatching(/^the app's connector stopped: it would keep \d+ KiB of state for one app/), whole: true }]);
+    expect(await lastError()).toMatch(/^the app's connector stopped: it would keep \d+ KiB of state for one app/);
+    expect(landed).toHaveLength(1);
+    await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'also'), null, { tenantId: tenant });
     await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'kept'), null, { tenantId: tenant });
+
+    // An unbind drops that scope's notice of state near full, and leaves another scope's: nothing calls it again to.
+    await host.admin.putConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY, { gone: { limit: 'keys', percent: 95 }, [a]: { limit: 'bytes', percent: 81 } }, { tenantId: tenant });
+    await outsideConnectorBinder(deps()).unbind(host, row, 'gone');
+    expect(await host.admin.getConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY, { tenantId: tenant })).toEqual({ [a]: { limit: 'bytes', percent: 81 } });
+    await host.admin.putConnectorState(row.id, CONNECTOR_STATE_USAGE_KEY, null, { tenantId: tenant });
 
     // A revoked release is not called at all: the connection's pass fails.
     await revokeOutsideConnectorRelease({ admin: host.admin, actor: person, provider: PROVIDER, digest, reason: 'withdrawn', emergency: true, sleep: async () => {} });

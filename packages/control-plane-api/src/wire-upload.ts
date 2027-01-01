@@ -51,7 +51,7 @@ export interface WireUploadSettings {
    * week (`wireCutoverWindowOf`). Unset reads as the week; anything else holds the flip and reads as it.
    */
   readonly cutoverWindowHours?: string;
-  /** Whether an upload gives its script the drain door (`SCOPE_PROMPTS_SERVICE`, #3374), which its drain asks then take. */
+  /** Whether an upload gives its script the drain door (the control plane's `SCOPE_PROMPTS_WORKER`, #3374), which its drain asks then take. */
   readonly scopePrompts?: boolean;
 }
 

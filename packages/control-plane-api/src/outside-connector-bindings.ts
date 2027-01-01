@@ -38,7 +38,7 @@ import {
 import { ControlPlaneError, type ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionBinder, ConnectorSweeper, ScopeHost } from '@substrat-run/kernel';
 import { admitOutsideConnectorRelease, callOutsideConnector, type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
-import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateCapAfter, stateOf, storedBindings } from './vertical-connectors.js';
+import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateAfter, stateOf, StateFull, recordStateFull, noteStateUsage, storedBindings } from './vertical-connectors.js';
 
 export interface OutsideConnectorRunDeps {
   host: ScopeHost;
@@ -99,6 +99,16 @@ async function callUnderLease(
   if (!lease) return { busy: true };
   try {
     const digest = digestOf(connection);
+    // Read before the call's own failure is recorded: state over a limit has recorded its own line, which
+    // the team reads, and "could not be called" on top of it would be the last error instead.
+    let state: Awaited<ReturnType<typeof stateOf>>;
+    try {
+      state = await stateOf(deps.host, connection, scopeId);
+    } catch (e) {
+      const error = message(e);
+      if (!(e instanceof StateFull)) await admin.recordConnectionUse(connection.id, { ok: false, error }, of);
+      return { ok: false, refused: false, error };
+    }
     let answer: ConnectorCallResponse;
     try {
       answer = await callOutsideConnector({
@@ -107,7 +117,7 @@ async function callUnderLease(
         bytes: deps.bytes,
         provider: connection.provider,
         digest,
-        call: request(await stateOf(deps.host, connection, scopeId)),
+        call: request(state),
         transport: deps.transport({ tenantId: connection.tenantId, vertical: connection.vertical, connectionId: connection.id }),
         ...(deps.leaseMs !== undefined ? { leaseMs: deps.leaseMs } : {}),
       });
@@ -133,9 +143,14 @@ async function callUnderLease(
     // The whole answer is judged before anything lands: the cap depends only on the stored state and
     // the answer, so one refused for its writes has landed nothing, and the next pass does not land
     // the same entries again before the same refusal.
-    if (answer.state.length > 0) {
-      const over = await stateCapAfter(deps.host, connection, scopeId, answer.state);
-      if (over) return failed(over);
+    const after = answer.state.length > 0 ? await stateAfter(deps.host, connection, scopeId, answer.state) : null;
+    if (after) {
+      const over = after.over;
+      if (over) {
+        const outcome = await failed(over);
+        await recordStateFull(deps.host, connection, over);
+        return outcome;
+      }
     }
     try {
       await land(answer);
@@ -149,6 +164,7 @@ async function callUnderLease(
         return failed("the scope's state lease was lost before the answer's state was written; nothing was written");
       }
     }
+    if (after) await noteStateUsage(deps.host, connection, scopeId, after.usage);
     await recordUses();
     return { ok: true, result: answer.result };
   } finally {
@@ -235,6 +251,8 @@ export async function bindOutsideConnectorScope(deps: OutsideConnectorRunDeps, h
 /** Drop a binding: a null under the key reads as unbound to every reader of it. What the scope landed stays. */
 export async function unbindOutside(host: ScopeHost, connection: Pick<Connection, 'id' | 'tenantId'>, scopeId: string): Promise<void> {
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+  // Nothing calls an unbound scope again, so no call would take its notice away.
+  await noteStateUsage(host, connection, scopeId, { limit: 'keys', percent: 0 });
 }
 
 /**

@@ -62,6 +62,9 @@ interface Awake<S> {
   keepAwake?: ReturnType<typeof setInterval>;
 }
 
+/** The replay marker's key; its value is the time (epoch ms) it must be kept until. */
+const USED = 'used';
+
 export class WebSocketHost<S> {
   private awake = new Map<WebSocket, Awake<S>>();
 
@@ -72,8 +75,11 @@ export class WebSocketHost<S> {
   /** Accepts the bridge's WebSocket for a connection whose upgrade was already verified. */
   async accept(info: InboundInfo, features: readonly string[] = []): Promise<Response> {
     // The connection id names this object, so a replayed upgrade lands here and is refused.
-    if (await this.o.ctx.storage.get('used')) return new Response('replayed', { status: 409 });
-    await this.o.ctx.storage.put('used', true);
+    if (await this.o.ctx.storage.get(USED)) return new Response('replayed', { status: 409 });
+    // The marker holds the time it must be kept until. The upgrade's signed time is within
+    // ±MAX_SKEW_MS of now, so a replay of it is accepted for at most 2 × MAX_SKEW_MS from here;
+    // the third is margin. Nothing clears the marker before then, whatever else ends.
+    await this.o.ctx.storage.put(USED, Date.now() + 3 * MAX_SKEW_MS);
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.o.ctx.acceptWebSocket(server);
@@ -158,7 +164,13 @@ export class WebSocketHost<S> {
 
   async alarm(): Promise<void> {
     const ws = this.o.ctx.getWebSockets()[0];
-    if (!ws) return this.o.ctx.storage.deleteAll();
+    if (!ws) {
+      // No socket: the connection ended, or is ending (a deadline alarm can fire while `closed`
+      // runs). Forget it only once the marker's time has passed, or a replay would be accepted.
+      const until = await this.o.ctx.storage.get<number | boolean>(USED);
+      if (typeof until === 'number' && until > Date.now()) return this.o.ctx.storage.setAlarm(until);
+      return this.o.ctx.storage.deleteAll();
+    }
     const a = ws.deserializeAttachment() as Attachment<S>;
     if (a.deadline === undefined) return;
     if (a.deadline > Date.now()) {
