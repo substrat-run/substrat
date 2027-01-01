@@ -201,8 +201,15 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
   const kicks: { secret: string | null; body: WakeKick }[] = [];
   let answer: WakeAnswer = { platformRequests: 'scope', events: 'scope' };
   let refuseBrokerAsk = false;
-  /** Something to do while a scope's kick is out, as a commit that arrives meanwhile does. */
-  let duringKick: (() => Promise<void>) | null = null;
+  let duringKick: ((from: ScopeId) => Promise<void>) | null = null;
+  /** Do `act` once while a kick of `s` itself is out, as a commit that arrives meanwhile does. Another scope's kick leaves it waiting, as in `kicksOf`. */
+  const whileKicking = (s: ScopeId, act: () => Promise<unknown>) => {
+    duringKick = async (from) => {
+      if (from !== s) return;
+      duringKick = null;
+      await act();
+    };
+  };
   /** One scope's own kicks: on a slow machine an earlier test's scope may wake by its real alarm meanwhile. */
   const kicksOf = (s: ScopeId) => kicks.map((k) => k.body).filter((b) => b.scopeId === s);
   const realFetch = globalThis.fetch;
@@ -239,7 +246,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body)) as WakeKick;
       kicks.push({ secret: headers.get(PLATFORM_SECRET_HEADER), body });
-      if (duringKick) await duringKick();
+      if (duringKick) await duringKick(scopeId.parse(body.scopeId));
       if (refuseBrokerAsk && body.broker) throw new Error('connection refused');
       return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: answer });
     });
@@ -421,11 +428,9 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     await provision(s);
     const stub = await host.getScope(owner, t, s);
     await stub.invoke('test/emit-event', { subject: ulid() });
-    duringKick = async () => {
-      duringKick = null;
-      await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
-    };
+    whileKicking(s, async () => (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() }));
     await fireWake(s, ['events']);
+    expect(duringKick).toBeNull();
     // The answer gave the events to the pass, which holds them off the wake for an hour: no look at +5 min,
     // and so no second kick on every busy cycle.
     const after = await wakeOf(s);
@@ -449,11 +454,10 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
       else state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
     });
     let committed = false;
-    duringKick = async () => {
-      duringKick = null;
+    whileKicking(s, async () => {
       await leave(made);
       committed = true;
-    };
+    });
     const before = Date.now();
     await fireWake(s);
     expect(committed).toBe(true);
@@ -565,11 +569,10 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     const { s, dump } = await askedAndIdle('intents');
     await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
     let restored = false;
-    duringKick = async () => {
-      duringKick = null;
+    whileKicking(s, async () => {
       await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
       restored = true;
-    };
+    });
     answer = { platformRequests: 'pass', events: 'pass' };
     await fireWake(s, ['intents']);
     expect(restored).toBe(true);
