@@ -556,6 +556,13 @@ export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
  */
 export const PLATFORM_FEATURE_SCOPE_FACET = 'scope-facet';
 /**
+ * The platform's build reads `substrat.handWrittenEntry.scopes`, the same opt-in for an app whose worker
+ * entry is written by hand. Listed behind the switch of {@link PLATFORM_FEATURE_SCOPE_FACET}, and a name of
+ * its own: a platform from before the declaration would build that app without its second scope class and
+ * say nothing, so `substrat push` asks for this one before it uploads.
+ */
+export const PLATFORM_FEATURE_HAND_WRITTEN_SCOPES = 'hand-written-scopes';
+/**
  * Track B (#3466, scope-facets.md §8): the names a supervised delivery broker's facet takes in an
  * upload. A release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged
  * broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the app pins) as a Text module
