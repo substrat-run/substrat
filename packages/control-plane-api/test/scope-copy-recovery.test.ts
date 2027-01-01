@@ -1502,6 +1502,22 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await statusOf(sid)).toBe('reaped');
     });
 
+    it('an install whose app was never seated is deleted with its copy: it holds nothing, and its record says so', async () => {
+      await servingOnce();
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      const down = { ...deployment(SERVING), provisionInstance: async () => { throw new ControlPlaneError(501, 'not now'); } } as never;
+      const seat = await backed({ resolveVertical: async () => down }).request(`/verticals/${slug}/instances`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ tenantId: t, scopeId: sid, owner: ulid(), slug: 'main', name: 'Main' }),
+      });
+      expect(seat.ok).toBe(false);
+      storesOf(SERVING).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
+      const archived = await backed().request(`/tenants/${t}/scopes/${sid}/archive`, { method: 'POST', headers: asStaff, body: JSON.stringify({ backup: true }) });
+      expect(archived.status, await archived.clone().text()).toBe(200);
+      const reaped = await reapScope(sid, true);
+      expect(reaped.status, await reaped.clone().text()).toBe(200);
+    });
+
     /** An archived app that left v1's script, whose store there took a write since and is kept. */
     const keptElsewhere = async (archive = true) => {
       await servingOnce();

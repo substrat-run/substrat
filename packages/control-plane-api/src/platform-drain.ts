@@ -103,7 +103,8 @@ import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-mas
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
-import { bindServedVersion } from './bind-served-version.js';
+import { activateBound, followRelease } from './bind-served-version.js';
+import { servingIfAny } from './scope-deployment.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -1241,8 +1242,7 @@ function issuerMailOwned(intent: PlatformRequest, after: string | undefined): bo
  * so its DO holds only re-derivable provisioning state (role/entitlement projections) and
  * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data.
  *
- * A scope that inherited the script has no version of its own, and is bound to the one that script serves:
- * the activation waits for it, since nothing afterwards gives an install that came up without one its version.
+ * The script only: the version it serves is bound with the activation (`activateBound`), once the app is seated.
  *
  * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
  * request stays pending, and the next pass asks again.
@@ -1252,7 +1252,11 @@ async function adoptServingForProvisioning(
   actor: PlatformActorId,
   scope: Scope | undefined,
 ): Promise<Scope | undefined> {
-  return scope && bindServedVersion(host.admin, actor, scope);
+  if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
+  const serving = await servingIfAny(host.admin, actor, scope.vertical);
+  if (!serving) return scope;
+  await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);
+  return { ...scope, servingRef: serving.ref };
 }
 
 /**
@@ -1273,9 +1277,7 @@ async function placeBesideParent(
   if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
   const version = parent.verticalVersionId;
   if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
-  const placed = { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
-  // A parent with no version on record has none to hand on: the child is bound to what their script serves.
-  return ref ? bindServedVersion(host.admin, actor, placed) : placed;
+  return { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
 }
 
 export interface ProvisionSiblingDeps {
@@ -1464,7 +1466,11 @@ async function provisionScopeBeside(
     { admin, actor },
   );
   if (!established.go) {
-    if ('note' in established) return { ok: true, scopeId: input.scopeId, note: established.note };
+    if ('note' in established) {
+      // An earlier pass may have activated it and stopped before it looked for a release.
+      await followRelease(admin, actor, input.tenantId, input.scopeId);
+      return { ok: true, scopeId: input.scopeId, note: established.note };
+    }
     return { ok: false, status: 409, error: established.refused };
   }
   // #1674: a re-drain reuses the sibling's id, so this can re-seat a wiped, switched-off scope.
@@ -1483,7 +1489,7 @@ async function provisionScopeBeside(
       ...carry,
     }, opts),
   );
-  await admin.activateScope(actor, input.tenantId, input.scopeId);
+  await activateBound(admin, actor, input.tenantId, input.scopeId);
   return { ok: true, scopeId: input.scopeId };
 }
 
@@ -2499,7 +2505,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         note = established.note;
       }
       step = 'activating its scope';
-      await admin.activateScope(actor, tenantId, scopeId);
+      await activateBound(admin, actor, tenantId, scopeId);
       step = 'binding its hostname';
       hostname = await bindManagedTenantHostname(deps, {
         tenantId,

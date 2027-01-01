@@ -1435,6 +1435,14 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     const outcome = await handlers()['provision-child']({ ...drainCtx(), scopeId: unbound, vertical }, intent('provision-child', { payload: { scopeType: 'record', slug: 'p-unbound', name: 'Patient', owner } }));
     expect(await host.admin.getScopeRecord(staff, t, scopeId.parse((outcome.result as { scopeId: string }).scopeId)))
       .toMatchObject({ status: 'active', servingRef: `${vertical}-serving`, verticalVersionId: version });
+
+    // A parent that has one hands it on, and the child keeps it: the two are one deployment, whatever the script serves.
+    const next = ulid();
+    await host.admin.publishVersion(staff, { id: next, verticalSlug: vertical, version: '1.1.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${vertical}-v2` });
+    await host.admin.admitVersion(staff, next);
+    await host.admin.bindScopeVersion(staff, t, unbound, next);
+    const beside = await handlers()['provision-child']({ ...drainCtx(), scopeId: unbound, vertical }, intent('provision-child', { payload: { scopeType: 'record', slug: 'p-beside', name: 'Patient', owner } }));
+    expect((await host.admin.getScopeRecord(staff, t, scopeId.parse((beside.result as { scopeId: string }).scopeId)))?.verticalVersionId).toBe(next);
   });
 
   it('provisions and activates the child under the drained scope, and tells the vertical its parent and type', async () => {

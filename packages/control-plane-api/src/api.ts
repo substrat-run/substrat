@@ -497,7 +497,7 @@ import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
-import { bindServedVersion, notBoundBecause } from './bind-served-version.js';
+import { bindServedVersion, followRelease, notBoundBecause } from './bind-served-version.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -13259,6 +13259,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     unarchive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy, unverified?: HeldScopeUnverified) => admin.unarchiveScope(a, t, s, { copy, unverified }),
   } as const;
 
+  /**
+   * An install comes up bound to what its script serves. A release that landed while it came up is followed afterwards,
+   * asked twice: the install is up by then, so a failure is staff's to read (`substrat scope bind`), not a failed
+   * activation, which its caller would answer by starting over. One that was active already is not rebound.
+   */
+  const activateInstall = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<void> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+    if (scope) await bindServedVersion(admin, actor, scope);
+    await admin.activateScope(actor, tenantId, scopeId);
+    if (scope?.status !== 'provisioning') return;
+    const follow = () => followRelease(admin, actor, tenantId, scopeId);
+    await follow().catch(follow).catch((e: unknown) => recordFailure({
+      actor, operation: 'scope.activate', stage: 'follow-release', tenantId, scopeId, vertical: scope.vertical, version: scope.verticalVersionId, status: 500,
+      message: `scope ${scopeId} is active, and may be on record with the version before the one it runs: ${messageOfThrow(e)}`,
+    }, e));
+  };
+
   /** #2005: the transitions that bring a scope (back) to life — each marks a copy first. */
   const REACTIVATIONS: ReadonlySet<string> = new Set(['activate', 'unsuspend', 'unarchive']);
   /** App-contracts §6: the live installs a contract binding points at `scope`. A copy, or a scope already taken down, has none. */
@@ -13501,6 +13520,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
       if (!finishing) {
         if (action === 'archive') await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings });
+        else if (action === 'activate') await activateInstall(c, tenantId, scopeId);
         else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
       }
       if (machine) {
@@ -19151,8 +19171,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    // Before the app is called, so that a bind that fails leaves a scope the same request finishes.
-    const placed = await bindServedVersion(c.var.admin, c.get('actor'), row, (ref) => vertical.scriptRef === ref);
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
@@ -19224,7 +19242,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // retry moments later heals. `provisionInstance` is idempotent at the far end
       // (K-31), so ride the window out on a short backoff.
       let at: ScopeMark | null = null;
-      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), placed, 'provision', (opts, mark) => {
+      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), row, 'provision', (opts, mark) => {
         at = mark;
         return vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
@@ -19239,9 +19257,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...switches,
         }, opts);
       }));
-      // #1172: the hook has just run, so record what it ran against, where a version is on record. An app
-      // served by no script the platform records has none here, and a receipt would name a guess: the
-      // sweep's first pass reconciles such a scope once.
+      // #1172: the hook has just run, so record what it ran against — WHEN the scope was already bound to a
+      // version. A first install is bound below, after this, and gets no receipt: a release may have landed
+      // since the hook ran, and a receipt would name a guess. The sweep's first pass reconciles it once.
       const provisioned = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
       // #1674: this route is idempotent (K-31), so an already-bound scope that was wiped can
       // come back through it, re-seated live by the deployment — and the receipt below means
@@ -19275,8 +19293,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { ...outcome, ...(at ? { routedBy: { ref: (at as ScopeMark).servingRef } } : {}) },
         );
       }
-      const boundVersionId = provisioned?.verticalVersionId ?? null;
-      return c.json({ ...instance, boundVersionId, ...(boundVersionId ? {} : { notBound: notBoundBecause(placed) }) }, 201);
+      // After the app was seated: a version on record says it ran. A failure leaves a scope the same request finishes.
+      const bound = await bindServedVersion(c.var.admin, c.get('actor'), provisioned ?? row, vertical.scriptRef);
+      const boundVersionId = bound.verticalVersionId ?? null;
+      return c.json({ ...instance, boundVersionId, ...(boundVersionId ? {} : { notBound: notBoundBecause(bound) }) }, 201);
     } catch (e) {
       // Propagate the vertical's own status rather than collapsing it to a 500. A
       // 403 means the platform secrets do not match — a deployment error someone

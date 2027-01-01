@@ -8,6 +8,7 @@ import { platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@
 import { provisionOnPlane } from '../src/app-install.js';
 import { bindServedVersion } from '../src/bind-served-version.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, provisionSiblingHandler, provisionTenantHandler, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { deploymentRefFor } from '../src/deploy.js';
 import { TenantPlane } from '../src/tenant-plane.js';
 
@@ -92,27 +93,72 @@ describe('a new install is bound to the version its script serves', () => {
       } finally {
         bind.mockRestore();
       }
-      expect(i.seated).toEqual([]);
       expect(await rowOf(i.s, i.t)).toMatchObject({ status: 'provisioning', verticalVersionId: null });
       expect(await i.pass()).toMatchObject({ status: 'done' });
       expect(await rowOf(i.s, i.t)).toMatchObject({ status: 'active', verticalVersionId: v1 });
     });
 
-    it('binds the version a release put there while it was being bound', async () => {
-      const { slug, v2 } = await app();
+    it('leaves a scope that was moved onto another app while it was being bound', async () => {
+      const [{ slug }, other] = [await app(), await app()];
       const i = tenantInstall(slug);
       const real = host.admin.bindScopeVersion.bind(host.admin);
       const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementationOnce(async (...args) => {
-        await serve(slug, v2);
+        await real(staff, i.t, i.s, other.v1, { servingRef: other.ref });
         return real(...args);
       });
       try {
-        expect(await i.pass()).toMatchObject({ status: 'done' });
+        await i.pass();
       } finally {
         bind.mockRestore();
       }
-      expect(await rowOf(i.s, i.t)).toMatchObject({ status: 'active', verticalVersionId: v2 });
+      expect(await rowOf(i.s, i.t)).toMatchObject({ vertical: other.slug, servingRef: other.ref, verticalVersionId: other.v1 });
     });
+
+    it.each(['while it is seated', 'between a failed pass and the next', 'as it is activated', 'as it is activated, and the first look for it fails'])(
+      'records the version of a release that lands %s', async (when) => {
+        const { slug, v2 } = await app();
+        const parent = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: T, scopeId: parent, vertical: slug });
+        await host.admin.activateScope(staff, T, parent);
+        const { client } = deployment();
+        const seat = client.provisionInstance;
+        let down = when === 'between a failed pass and the next';
+        client.provisionInstance = async (...args) => {
+          if (down) throw new ControlPlaneError(503, 'not now');
+          if (when === 'while it is seated') await serve(slug, v2);
+          return seat(...args);
+        };
+        const req = request('provision-sibling', { slug: `s-${ulid().toLowerCase()}`, name: 'Second', owner });
+        const pass = async () => {
+          const outcome = await provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => client })({ tenantId: T, scopeId: parent, vertical: slug } as never, req);
+          req.result = outcome.result ?? null;
+          return outcome;
+        };
+        const second = async () => rowOf(scopeId.parse((req.result as { scopeId: string }).scopeId));
+        if (down) {
+          expect(await pass()).toMatchObject({ status: 'pending' });
+          // Nothing ran in it, so nothing says it did.
+          expect(await second()).toMatchObject({ status: 'provisioning', verticalVersionId: null });
+          down = false;
+          await serve(slug, v2);
+        }
+        const activate = host.admin.activateScope.bind(host.admin);
+        const spies = [];
+        if (when.startsWith('as it is activated')) {
+          spies.push(vi.spyOn(host.admin, 'activateScope').mockImplementationOnce(async (...args) => {
+            await serve(slug, v2);
+            await activate(...args);
+            if (when.endsWith('fails')) spies.push(vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('the directory is unavailable')));
+          }));
+        }
+        try {
+          if (when.endsWith('fails')) expect(await pass()).toMatchObject({ status: 'pending' });
+          expect(await pass()).toMatchObject({ status: 'done' });
+        } finally {
+          spies.forEach((spy) => spy.mockRestore());
+        }
+        expect(await second()).toMatchObject({ status: 'active', verticalVersionId: v2 });
+      });
 
     it('binds a sibling, and leaves the unbound install beside it as it was', async () => {
       const { slug, v1 } = await app();
@@ -126,6 +172,23 @@ describe('a new install is bound to the version its script serves', () => {
       expect(await rowOf(scopeId.parse((outcome.result as { scopeId: string }).scopeId))).toMatchObject({ status: 'active', verticalVersionId: v1 });
       expect((await rowOf(parent))?.verticalVersionId).toBeNull();
     });
+  });
+
+  it('binds the version a release put there while it was being bound', async () => {
+    const { slug, v2 } = await app();
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: T, scopeId: s, vertical: slug });
+    const real = host.admin.bindScopeVersion.bind(host.admin);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementationOnce(async (...args) => {
+      await serve(slug, v2);
+      return real(...args);
+    });
+    try {
+      expect(await bindServedVersion(host.admin, staff, (await rowOf(s))!)).toMatchObject({ verticalVersionId: v2 });
+    } finally {
+      bind.mockRestore();
+    }
+    expect(await rowOf(s)).toMatchObject({ status: 'provisioning', verticalVersionId: v2 });
   });
 
   it('binds a scope on an earlier major to what that major runs', async () => {
@@ -155,23 +218,53 @@ describe('a new install is bound to the version its script serves', () => {
     const instance = (api: ReturnType<typeof plane>, slug: string, s: ScopeId) =>
       send(api, `/verticals/${slug}/instances`, { tenantId: T, scopeId: s, owner, slug: 'main', name: 'Main' });
 
-    it('binds before the app is called, and names the version in its answer', async () => {
-      const { slug, v1, ref } = await app();
+    it('binds once the app is seated, and names the version in its answer', async () => {
+      const { slug, v1, v2, ref } = await app();
       const { client, seated } = deployment(ref);
       const s = await recorded(slug);
       const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new Error('the directory is unavailable'));
       try {
-        expect((await instance(plane(client), slug, s)).status).toBe(500);
+        expect((await instance(plane(client), slug, s)).status).toBe(503);
       } finally {
         bind.mockRestore();
       }
-      expect(seated).toEqual([]);
       const res = await instance(plane(client), slug, s);
       expect(res.status).toBe(201);
       const answer = await res.json();
       expect(answer).toMatchObject({ scopeId: s, boundVersionId: v1 });
       expect(answer).not.toHaveProperty('notBound');
-      expect(await rowOf(s)).toMatchObject({ status: 'provisioning', verticalVersionId: v1, provisionedVersionId: v1 });
+      expect(seated).toEqual([s, s]);
+      expect(await rowOf(s)).toMatchObject({ status: 'provisioning', verticalVersionId: v1 });
+      // Asked again after a release, it follows it.
+      await serve(slug, v2);
+      expect(await (await instance(plane(client), slug, s)).json()).toMatchObject({ boundVersionId: v2 });
+    });
+
+    it('leaves no version on an install whose app was never seated, so a delete takes it for empty', async () => {
+      const { slug, ref } = await app();
+      const s = await recorded(slug);
+      const { client } = deployment(ref);
+      client.provisionInstance = async () => { throw new ControlPlaneError(501, 'not now'); };
+      expect((await instance(plane(client), slug, s)).status).toBe(501);
+      expect(await rowOf(s)).toMatchObject({ status: 'provisioning', verticalVersionId: null });
+    });
+
+    it('the activation follows a release it crossed, and moves no install that was active already', async () => {
+      const { slug, v1, v2, ref } = await app();
+      const api = plane(deployment(ref).client);
+      const s = await recorded(slug);
+      await instance(api, slug, s);
+      const activate = host.admin.activateScope.bind(host.admin);
+      const spy = vi.spyOn(host.admin, 'activateScope').mockImplementationOnce(async (...args) => {
+        await serve(slug, v2);
+        return activate(...args);
+      });
+      const path = `/tenants/${T}/scopes/${s}/activate`;
+      expect((await send(api, path).finally(() => spy.mockRestore())).status).toBe(200);
+      expect(await rowOf(s)).toMatchObject({ status: 'active', verticalVersionId: v2 });
+      await serve(slug, v1);
+      expect((await send(api, path)).status).toBe(200);
+      expect((await rowOf(s))?.verticalVersionId).toBe(v2);
     });
 
     it('records script and version of an install its app began to serve after it was recorded, only where it runs there', async () => {
