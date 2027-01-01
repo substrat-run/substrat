@@ -16,6 +16,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PLUGIN_FACET_PROTOCOL, substratError, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
 import type { WireNonceMemo } from '@substrat-run/kernel';
+import { assertPluginName } from './plugin-name.js';
 import { pluginEntrySource, encodeSeam, readSeam } from './plugin-seam.js';
 import { noForwardedMethod, SCOPE_RPC_METHODS } from './scope-facets.js';
 import { SCOPE_FACET_COMPATIBILITY_DATE, type ScopeSupervisorEnv } from './scope-supervisor-do.js';
@@ -44,13 +45,6 @@ export interface PluginScopeState {
   readonly tenantId: string | null;
   readonly carried: PluginCarried | null;
   readonly deleted: boolean;
-}
-
-/** A plugin and its major: an app's registry name, its owner's slug before it where it has one. */
-const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?@(?:0|[1-9][0-9]*)$/;
-
-export function assertPluginName(plugin: string): void {
-  if (!PLUGIN_NAME.test(plugin)) throw substratError('validation_failed', `'${plugin}' is not a plugin and its major (<app>@<major>)`);
 }
 
 export interface PluginScopeOptions {
