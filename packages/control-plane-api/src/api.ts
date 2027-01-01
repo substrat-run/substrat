@@ -8319,6 +8319,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<ScopeDeployment | undefined> => scopeDeployment(deploymentLadder(c), c.get('actor'), scope);
 
+  // A tenant that cannot be read leaves the slug as the scope names it: no app is registered under that one, so it picks no script.
   const deploymentLadder = (c: ReqCtx) => ({
     verticals: options.verticals,
     resolveVertical: options.resolveVertical,
@@ -8642,7 +8643,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(
         409,
         `the platform has no record of the script scope ${scope.id} runs on. Nothing was changed. Serve it first: ` +
-          `a promote of app '${scope.vertical}' to prod does that for the installs of the team that owns a private app, and platform staff do it for any ` +
+          // A promote lists its installs by the name the app is registered under.
+          `${(await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical)) === scope.vertical
+            ? `a promote of app '${scope.vertical}' to prod does that for the installs of the team that owns a private app, and platform staff do it for any `
+            : 'platform staff do it for an '}` +
           `install of a promoted app with \`substrat scope adopt-serving ${scope.id}\` (POST /tenants/${scope.tenantId}/scopes/${scope.id}/adopt-serving). Then send this again`,
       );
     }
@@ -8726,11 +8730,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(409, 'scope has no app — nothing to adopt onto');
     }
     await refuseWhileTakenBack(c, tenantId, scopeId);
-    const serving = await c.var.admin.verticalServing(actor, scope.vertical);
+    // An install may name its app without the team's prefix (#417). The bind below puts the registered name on its record.
+    const slug = await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical);
+    const serving = await c.var.admin.verticalServing(actor, slug);
     if (!serving) {
       throw new ControlPlaneError(
         409,
-        `app '${scope.vertical}' has no serving script yet — promote a version to prod first`,
+        `app '${slug}' has no serving script yet — promote a version to prod first`,
       );
     }
     // #1756: onto the serving script, the scope runs the served version from the moment routing
@@ -8740,12 +8746,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       acknowledge: opts.acknowledge,
     });
     // One that runs there already leaves no script, so it leaves nothing behind.
-    if (!(await runsUnrecordedIn(c, scope, serving.ref))) await refuseUncarriedState(c, scope);
+    const thereAlready = await runsUnrecordedIn(c, scope, serving.ref);
+    if (!thereAlready) await refuseUncarriedState(c, scope);
     await refuseSplitFamily(c, scope, serving.ref);
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
       throw new ControlPlaneError(501, 'adopt-serving needs dispatch resolution for both ends');
+    }
+    // The name on its record changes, and the tenant's stores are kept by that name: asked as a rebind asks.
+    if (slug !== scope.vertical) {
+      const runs = thereAlready ? { ...scope, verticalVersionId: serving.versionId } : scope;
+      const stores = storesNotMovedRefusal(scope, slug, await storesNotMoved(c.var.admin, actor, runs, source, { slug, versionId: serving.versionId }));
+      if (stores) throw stores;
     }
     // #1742: the recorded OFF positions ride the restore, applied in the replay's own event.
     // Data landed — only then do the route and the version pointer move, in one write: a failure between
@@ -8757,13 +8770,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       bind: {
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
-        expectedServing: { vertical: scope.vertical, ref: serving.ref, versionId: serving.versionId },
+        expectedServing: { vertical: slug, ref: serving.ref, versionId: serving.versionId },
       },
     }).catch((e: unknown) => {
       // The host words a lost race for a rebind's review; nobody read one here.
       if (rebindReviewRefusalOf(e) !== 'stale') throw e;
       throw new AdoptionOvertaken(
-        `scope ${scopeId}, or the version '${scope.vertical}' serves, changed while it was being moved onto the serving script. ` +
+        `scope ${scopeId}, or the version '${slug}' serves, changed while it was being moved onto the serving script. ` +
           'It is still served as it was, and nothing was moved. Try again');
     });
     return { servingRef: serving.ref, tables: restored.tables, ...moveUnheldOf(restored) };
@@ -18760,11 +18773,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // A version whose archive script the retention deleted routes nowhere: refused after the
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
+    let unrecordedTo: string | undefined;
     {
-      const target = await c.var.admin.getVersion(actor, versionId, scope?.vertical ?? undefined);
+      // By its id alone: an install may name its app without the team's prefix, and the bind takes a version of any app.
+      const target = await c.var.admin.getVersion(actor, versionId);
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
-      if (scope && target?.deploymentRef && options.resolveVerticalVersion) await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
+      if (scope && target?.deploymentRef && options.resolveVerticalVersion) {
+        await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
+        if (scope.status === 'provisioning') unrecordedTo = target.deploymentRef;
+      }
     }
     // Judged before anything moves, and again right before the bind when something was copied in between.
     let approval = scope ? await approveInstallMove(c, scope, versionId) : undefined;
@@ -18795,6 +18813,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (carried) await dropUnboundCopy(c, scope, versionId, carried);
           throw e;
         }
+      }
+      // Judged as it was still provisioning: one that came up since is judged as an install that is up.
+      if (unrecordedTo && !carried) {
+        const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+        if (now && now.status !== 'provisioning') await refuseLeavingUnrecordedStore(c, now, unrecordedTo);
       }
       moved = await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,

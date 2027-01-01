@@ -1007,6 +1007,68 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
     });
 
+    it('a bind to another app\'s version is refused the same way', async () => {
+      const { sid } = await unrouted();
+      const { versionId } = (await host.admin.verticalServing(staff, TARGET))!;
+      await expectServeFirst(await post(sid, 'version', { versionId }), sid);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ vertical: slug, verticalVersionId: null });
+    });
+
+    it('one that comes up while its bind is under way is refused', async () => {
+      const { sid } = await provisioning();
+      storesOf(SERVING).set(sid, onlyWoke());
+      // The store is asked between the two reads of the scope's status.
+      hooks.listed = async () => void (await host.admin.activateScope(staff, t, sid));
+      await expectServeFirst(await bindV1(sid), sid);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ status: 'active', verticalVersionId: null });
+    });
+
+    describe('an install that names its app without the team\'s prefix', () => {
+      const BARE = 'own-app';
+      const FULL = `crash-co/${BARE}`;
+      const REF = 'own-app-serving';
+      let versionId: string;
+      const named = async (path: string, body: object, sid: ScopeId) =>
+        bySlugAt(REF).request(`/tenants/${t}/scopes/${sid}/${path}`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
+      const bare = async () => {
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: BARE });
+        await host.admin.activateScope(staff, t, sid);
+        storesOf(REF).set(sid, { tables: notes('bare'), loadStamp: ulid(), revision: '1' });
+        return sid;
+      };
+      beforeAll(async () => {
+        versionId = ulid();
+        await host.admin.registerVertical(staff, { slug: FULL, name: 'Own', source: 'cli', ownerTenant: t });
+        await host.admin.publishVersion(staff, await heldVersion({
+          id: versionId, verticalSlug: FULL, version: '1.0.0', manifestDigest: 'm-own', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `crash-co-own-app-${versionId.toLowerCase()}`,
+        }));
+        await host.admin.setVerticalServing(staff, FULL, { ref: REF, versionId, doClasses: [], migrationTag: 't1' });
+      });
+
+      it('is refused by a bind, and served by the way on that answer names', async () => {
+        const sid = await bare();
+        const res = await named('version', { versionId }, sid);
+        const text = await res.clone().text();
+        await expectServeFirst(res, sid);
+        expect(text).not.toContain('a promote of app');
+        const adopted = await named('adopt-serving', {}, sid);
+        expect(adopted.status, await adopted.clone().text()).toBe(200);
+        expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ servingRef: REF, vertical: FULL, verticalVersionId: versionId });
+        expect(storeOf(REF, sid).tables).toEqual(notes('bare'));
+        const again = await named('version', { versionId }, sid);
+        expect(again.status, await again.clone().text()).toBe(200);
+      });
+
+      it('stays as it was while the tenant keeps a store under that name', async () => {
+        const sid = await bare();
+        const kept = vi.spyOn(host.admin, 'listTenantStores').mockImplementation(async (_a, f) => (f?.vertical === BARE ? [{ binding: 'DB' }] : []) as never);
+        const res = await named('adopt-serving', {}, sid).finally(() => kept.mockRestore());
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining("the tenant's database DB")]);
+        expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ vertical: BARE, verticalVersionId: null });
+      });
+    });
+
     it('a rebind within its own app puts the script on record', async () => {
       const { sid } = await unrouted();
       await withoutScript(sid);

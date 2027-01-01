@@ -822,8 +822,10 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     });
 
     it('over the real plane, an unbound acknowledgement is refused with its reason, and a bound one passes the gate', async () => {
-      const { bound } = await lineages();
+      const { from, bound } = await lineages();
       const s1 = await bound('hr');
+      await host.admin.setVerticalServing(staff, 'acme/courses', { ref: 'courses-serving', versionId: from, doClasses: [], migrationTag: 't' });
+      await host.admin.setScopeServingRef(staff, A, s1, 'courses-serving');
       const plane = planeFor(A);
       // `planeFor` intercepts the rebind itself, so the real plane's gate is asked directly here.
       const real = api();
