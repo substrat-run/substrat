@@ -131,6 +131,21 @@ behind a login, as `<login>:<secret>`, names the field the login is typed in:
 `encoding: 'basic'` sends HTTP Basic (`Basic ` and the pair in base64), and `'plain'` sends the pair as it
 is. The login is a field that is not secret, and a login with a colon in it is refused.
 
+A sign-in that takes the password in its JSON body names the one member it goes in:
+
+```ts
+{ key: 'password', label: 'Password', secret: true,
+  sentTo: { hosts: ['*.docbox.example'], methods: ['POST'], paths: ['/v1/signin'] },
+  injectAs: { as: 'json', member: ['password'], encodings: ['plain', 'base64'] } },
+```
+
+Your request names the field in the header below, and its body holds `credentialBodyMarker('plain')` (or
+`'base64'`) from `@substrat-run/contracts` at that member. The platform puts the password there and leaves
+every other byte as you wrote it. The body is `application/json`, not compressed, and at most 64 KiB. The
+answer comes back to you, unless it repeats the password or is over 1 MiB: then you get a `403` that says
+the request was sent. The session token the answer carries is yours to keep and to send, so your app still
+holds that.
+
 A field with `injectAs` is missing from `ctx.secret`, and from what `probeCandidate` is handed, in every call. Your code names it in
 the request header `x-substrat-credential` instead, and the value goes only where the field's `sentTo`
 admits. While `probeCandidate` runs, leave `account` out of that reference: the trial is what finds it

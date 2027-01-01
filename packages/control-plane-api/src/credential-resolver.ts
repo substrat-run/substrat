@@ -258,8 +258,9 @@ export async function resolveInjectedCredential(given: CredentialResolverDeps, r
   const value = (open.secret as Record<string, unknown>)[field];
   if (typeof value !== 'string' || value.length === 0) return refuse(404, `the ${provider} ${opening.typed ? 'credential being tried' : 'connection'} holds no value for '${field}'`);
 
-  let sent = { value, scheme };
-  if (scheme.as === 'pair') {
+  let sent: { value: string; scheme: Exclude<typeof scheme, { as: 'pair' }> };
+  if (scheme.as !== 'pair') sent = { value, scheme };
+  else {
     // Joined here, so the fence is answered one header as for any other field and the login is never its to find.
     const login = (open.secret as Record<string, unknown>)[scheme.login];
     if (typeof login !== 'string' || login.length === 0) return refuse(404, `the ${provider} ${opening.typed ? 'credential being tried' : 'connection'} holds no value for '${scheme.login}', the login ${named} is sent behind`);
@@ -270,7 +271,7 @@ export async function resolveInjectedCredential(given: CredentialResolverDeps, r
 
   const answer = credentialResolution.safeParse({ ok: true, binding: declared.sentTo, ...sent });
   // Only the value can fail here: the binding and the scheme were parsed where they were declared.
-  if (!answer.success) return refuse(422, `the stored value of ${named} cannot be sent in a header`);
+  if (!answer.success) return refuse(422, `the stored value of ${named} cannot be sent ${sent.scheme.as === 'json' ? 'in a body' : 'in a header'}`);
   return answer.data;
 }
 

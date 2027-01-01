@@ -134,7 +134,7 @@ import {
 } from '@substrat-run/contracts';
 import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
-import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
+import { CREDENTIAL_ANSWER_WITHHELD, inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
@@ -577,7 +577,10 @@ async function injectAndSend(request: Request, hostname: string, reference: stri
     return credentialRefused(env, hostname, problem);
   }
   meter(env, hostname, 'injected');
-  return passThrough((r) => fetch(r), injected.request, hostname, env);
+  const response = await passThrough((r) => fetch(r), injected.request, hostname, env);
+  const shown = injected.screen ? await injected.screen(response) : response;
+  // `forbidden`, not `unavailable`: the same call again would sign in again, and be withheld again.
+  return shown ?? credentialRefused(env, hostname, byCode('forbidden', CREDENTIAL_ANSWER_WITHHELD));
 }
 
 /**

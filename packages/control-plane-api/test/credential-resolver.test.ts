@@ -294,6 +294,13 @@ describe('resolveInjectedCredential', () => {
     });
   });
 
+  it('answers a secret that goes in a JSON body as it was typed, edge spaces included, with the member it goes in', async () => {
+    const scheme = { as: 'json', member: ['password'], encodings: ['plain', 'base64'] };
+    const declared = verticalConnectorDeclaration.parse({ ...declaration, fields: [{ key: 'apiKey', label: 'Password', secret: true, sentTo: { hosts: ['*.box.example'] }, injectAs: scheme }] });
+    const open = { id: CONNECTION, tenantId: TENANT, vertical: SLUG, provider: PROVIDER, secret: { apiKey: ` ${SECRET_VALUE} ` }, expiresAt: null } as OpenConnection;
+    expect(await resolveInjectedCredential(deps({ connectors: [declared], open }).d, caller(), ref())).toEqual({ ok: true, value: ` ${SECRET_VALUE} `, binding: { hosts: ['*.box.example'] }, scheme });
+  });
+
   // #2614 (RFC §4): a call from an outside connector's release, for the one connection the control plane named.
   describe('for a call from an outside connector release', () => {
     const OUTSIDE = 'acme';
