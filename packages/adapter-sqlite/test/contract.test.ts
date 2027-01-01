@@ -113,6 +113,8 @@ import {
   TRASH_MODULE_ID,
   subjectErasureContractSuite,
   restoreErasureContractSuite,
+  restoredIntentsContractSuite,
+  contractTestBareOps,
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
@@ -1402,6 +1404,19 @@ entityTrashContractSuite(
     },
   },
 );
+
+restoredIntentsContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-restored-intents-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  for (const [name, op] of Object.entries(contractTestBareOps)) host.defineOperation(name, op);
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // A load runs the recorded erasures again before the scope serves, on the pure host.
 let restoreErasureHost: SqliteScopeHost | undefined;

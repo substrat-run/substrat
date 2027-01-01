@@ -9,6 +9,8 @@ import {
   CONNECTION_BIND_KIND,
   CONNECTION_UNBIND_KIND,
   PAYMENT_METHOD_ENTITLEMENT,
+  PEER_INVOKE_KIND,
+  SEND_EMAIL_KIND,
   SET_PAYMENT_STANDING_KIND,
   connectionId,
   moduleManifest,
@@ -35,8 +37,8 @@ import { connectionBindingDoor } from '../src/first-party-connections.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
- * A backup taken while a settings request waited, restored in place after the request ran and the setting was
- * changed again. The request waits once more under its old id, and the next drain must not put its older setting back.
+ * A backup taken while a request waited, restored in place after the request ran. The scope keeps what became of it,
+ * so the next drain runs nothing twice and puts no older setting back over a newer one.
  */
 const APP = 'acme/manager';
 const LAND = permissionKey.parse('plan:record');
@@ -171,4 +173,22 @@ it.each([
   await host.restoreScope(staff, t, app, backup);
   await drain();
   expect(await read()).toEqual(now);
+});
+
+it.each([
+  { kind: SEND_EMAIL_KIND, payload: { to: 'ada@example.com', subject: 'Hej', html: '<p>Hej</p>', text: 'Hej' } },
+  { kind: PEER_INVOKE_KIND, payload: { vertical: 'target', operation: 'target/write', input: {} } },
+  { kind: 'connector:acme', payload: { invoice: 1 } },
+])('a $kind request that ran before the restore is not handed out again', async ({ kind, payload }) => {
+  const ran: string[] = [];
+  handlers[kind] = async (_ctx, request) => {
+    ran.push(request.id);
+    return { status: 'done' };
+  };
+  const id = await (await host.getScope(person, t, app)).invoke('manager/ask', { kind, payload });
+  const backup = await host.admin.exportScope(staff, t, app);
+  await drain();
+  await host.restoreScope(staff, t, app, backup);
+  await drain();
+  expect(ran).toEqual([id]);
 });
