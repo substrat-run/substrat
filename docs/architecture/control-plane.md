@@ -1592,6 +1592,10 @@ grouped by finding. Each row opens the scope, where Archive and Retire are the w
 that takes the day's report writes one `stale-scopes` line to the control plane's log with the
 counts. **The report moves nothing.** It deletes no scope and changes no retention setting.
 
+**Which scopes the platform has not reached** is another staff read, `GET /scope-visits` (#3540): every
+active scope whose storage gauge holds no reading from the last 30 hours, with `not-tried`, `no-answer` or
+`failed`. The gauge reads a scope on the visit it gets each day, so its newest reading is its last visit.
+
 **Not tenant export** — that is the next section, and deliberately a separate act: deleting a
 tenant and handing a tenant its data are different requests, arriving from different people,
 and the second must not be a side effect of the first.

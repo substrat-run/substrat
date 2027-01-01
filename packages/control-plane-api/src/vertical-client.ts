@@ -41,7 +41,7 @@ import {
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
 import { SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest, switchHolds, type SwitchHolds } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -3895,6 +3895,11 @@ export class VerticalClient {
       facetMoveState,
       await this.getInternalWithin<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`, 'facet-move state', AUDITED_CALL_DEADLINE_MS),
     );
+  }
+
+  /** Every rewind hold the deployment keeps (#1819). Throws where it cannot say, so a caller never reads that as none. */
+  async switchHolds(): Promise<SwitchHolds> {
+    return this.facetMoveAnswer('switch holds', switchHolds, await this.getInternalWithin<unknown>('/internal/switch-holds', 'switch holds', AUDITED_CALL_DEADLINE_MS));
   }
 
   /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */

@@ -1,6 +1,7 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, BROKER_MOVE_MOST, brokerMoveAsk, brokerMoveAudit, brokerMoveStep, type BrokerMoveStep, type BrokerMoveView, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
+import { facetUsageQuery } from '@substrat-run/contracts';
 import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
@@ -244,6 +245,7 @@ import {
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
@@ -545,6 +547,7 @@ export const SUBJECT_ACCESS_WALK_PAGES = 150;
 import { openDump, sealDump, type SubjectSealer } from './seal.js';
 import {
   assertSandboxContract,
+  supervisorBoundAsScope,
   verticalUploadBindings,
   migrationsDigestBindings,
   storedPermissionDigest,
@@ -769,6 +772,7 @@ import {
   ownReservedModule,
   reservedModuleName,
 } from './platform-entry.js';
+import { readFacetUsage } from './facet-usage.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -781,6 +785,7 @@ import {
 import { importSpellingWarning } from './import-spellings.js';
 import type { StoredDeployManifest } from '@substrat-run/contracts';
 import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-spellings.js';
+import { readScopeVisits } from './scope-visits.js';
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
@@ -4607,8 +4612,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scope: selectsApp(options.scopeFacetApps, slug), broker: selectsApp(options.brokerFacetApps, slug),
   });
   const openFacetFeatures = (open: Facets): string[] =>
-    // A broker's facet ships only beside a scope's.
-    open.scope ? [PLATFORM_FEATURE_SCOPE_FACET, ...(open.broker ? [PLATFORM_FEATURE_BROKER_FACET] : [])] : [];
+    // A broker's facet ships only beside a scope's. An entry written by hand ships the same scope facet, so it is open to the same apps.
+    open.scope ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_HAND_WRITTEN_SCOPES, ...(open.broker ? [PLATFORM_FEATURE_BROKER_FACET] : [])] : [];
   app.use('*', async (c, next) => {
     await next();
     c.header(PLATFORM_FEATURES_HEADER, [
@@ -12642,7 +12647,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const vertical = await verticalForScope(c, scope).catch(() => null);
       if (!vertical) return { ...at, standing: 'unreachable' };
       const state = await vertical.facetMoveState(scope.id).catch(() => null);
-      if (!state) return { ...at, standing: 'unreachable' };
+      if (!state || state.class === 'none') return { ...at, standing: 'unreachable' };
       if (state.class === 'supervised') {
         const back = state.rollback?.registration;
         return {
@@ -20478,6 +20483,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json(verticalOwnersReading.parse({ slug, owners: await admin.listVerticalOwners(c.get('actor'), slug) }));
   });
 
+  // Per app, which of its versions in use run their scopes or their broker in facets (`facet-usage.ts`).
+  // Staff only, on neither allowlist, and a read of the directory alone.
+  app.get('/facet-usage', async (c) => c.json(await readFacetUsage(c.var.admin, c.get('actor'), facetUsageQuery.parse(c.req.query()))));
+
   // K-69 (rfc/tenant-scale.md §7.5): how far the provision reconcile has reached this vertical's
   // installs, idle ones included, counted per version run and per receipt. Staff-only: absent from
   // BUILDER_ROUTES and the tenant pins, since it counts other tenants' installs. The full slug.
@@ -20544,6 +20553,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(namedObjects ? { objects: namedObjects } : {}),
       ...(directoryObject ? { directory: directoryObject } : {}),
     });
+  });
+
+  // K-69 (#3540): the active scopes the pass has not reached for more than 30 hours, and why, from what the storage
+  // gauge already records. Staff-only, like the evidence above: it names every tenant's scopes. It wakes nothing.
+  app.get('/scope-visits', async (c) => {
+    const reading = await readScopeVisits(c.var.admin, c.get('actor'), Date.now());
+    return reading ? c.json(reading) : refuseStatus(c, 501, 'this control plane keeps no storage gauge');
   });
 
   app.get('/verticals/:slug/channels', async (c) => {
@@ -21132,7 +21148,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * Where each scope stands, asked of its own deployment (`facetMoveState`, the read the move doors and
    * their progress use). In a facet: supervised, or a move registered (moving in), or a rollback still
    * running (the class stays supervised until it ends). A scope whose deployment cannot be resolved or
-   * does not answer is unread.
+   * does not answer, or that answers it holds nothing of the scope, is unread.
    */
   const facetStandingOf = async (admin: HostAdmin, actor: PlatformActorId, scopes: readonly Scope[]): Promise<FacetScopesStanding> => {
     const ladder = { ...deploymentLadder({ get: () => actor, var: { admin } } as unknown as ReqCtx) };
@@ -21142,7 +21158,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const state = await scopeDeployment(ladder, actor, scope)
         .then((d) => (d ? d.client.facetMoveState(scope.id) : null))
         .catch(() => null);
-      if (!state) unread += 1;
+      if (!state || state.class === 'none') unread += 1;
       else if (state.class === 'supervised' || state.registration) inFacets += 1;
     });
     return { inFacets, unread };
@@ -21415,6 +21431,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       );
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    // Track B: every way to this upload, a re-serve of what already runs (`whileServed`) included, and before
+    // anything is created for it. Whatever its scopes answer: reading them is the change this waits for.
+    const asScope = supervisorBoundAsScope(manifest.bindings);
+    if (asScope !== null) throw substratError('conflict', `version ${versionId} was not served: ${asScope}. Nothing was uploaded`);
     // D-81: a version whose connector binds a credential to no host is refused before it is uploaded.
     // Not on a re-wrap (the one caller handing its own values): it re-serves the version that already
     // runs, to replace that script's credentials, and puts nothing into service.
@@ -22761,6 +22781,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // never passed unjudged.
     if (incoming) {
       const json = await c.var.admin.versionManifest(c.get('actor'), slug, versionId);
+      // Track B: nor is one whose `SCOPE` names the supervisor class; the serve refuses it again.
+      const asScope = json && channel === 'prod' ? supervisorBoundAsScope((JSON.parse(json) as { bindings?: { name: string }[] }).bindings ?? []) : null;
+      if (asScope) throw substratError('conflict', `version ${versionId} was not promoted: ${asScope}. Nothing was changed`);
       const stored = json ? storedConnectorsOf.safeParse(JSON.parse(json)) : null;
       if (stored && !stored.success) {
         throw substratError(
@@ -23780,8 +23803,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuseStatus(
         c,
         422,
-        `this release serves its scopes through the supervisor (substrat.entry.scopes), and this platform does not ship a supervised scope's facet for '${slug}': ` +
-          `remove substrat.entry.scopes, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${SCOPE_FACETS_SETTING})`,
+        `this release serves its scopes through the supervisor (substrat.entry.scopes, or substrat.handWrittenEntry), and this platform does not ship a supervised scope's facet for '${slug}': ` +
+          `remove substrat.entry.scopes and run \`substrat entry\`, or remove substrat.handWrittenEntry, and push again, or ask the platform's operator to open it for '${slug}' (${SCOPE_FACETS_SETTING})`,
       );
     }
     const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });

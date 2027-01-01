@@ -42,6 +42,16 @@ const ANSWERED_BY_THE_OBJECT_FORM: Readonly<Record<string, readonly [host: strin
   '/internal/facet-rollback/withdraw': ['withdrawFacetRollbackLocal', 'withdrawFacetRollback'],
 };
 
+/**
+ * The routes that read one object of the whole deployment, which is no scope: with the host method each calls, the
+ * name of that object and the method it is asked. The control plane's signed call names one tenant and one scope, and
+ * a supervisor holds it against the pair it has pinned. This object has neither, so no hold can stand for the read.
+ */
+const ANSWERED_FOR_THE_DEPLOYMENT: Readonly<Record<string, readonly [host: string, stub: string, name: string, method: string]>> = {
+  // The control plane's read of the rewind holds (#1819), before another class is bound as `SCOPE`.
+  '/internal/switch-holds': ['switchHoldsLocal', 'switchHoldsStub', 'SWITCH_HOLDS_NAME', 'switchHoldsRead'],
+};
+
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
 const UNHELD = 59;
 
@@ -67,7 +77,9 @@ function internalRoutes(supplied = false): string[] {
 describe('the control plane routes the supervisor holds', () => {
   const routes = internalRoutes(true);
   const held = new Set(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS));
-  const named = new Set([ANSWERED_BY_THE_APP, ANSWERED_BY_THE_BROKER, ANSWERED_BY_THE_OBJECT_FORM].flatMap((r) => Object.keys(r)));
+  const named = new Set(
+    [ANSWERED_BY_THE_APP, ANSWERED_BY_THE_BROKER, ANSWERED_BY_THE_OBJECT_FORM, ANSWERED_FOR_THE_DEPLOYMENT].flatMap((r) => Object.keys(r)),
+  );
 
   it('holds or names every route, and counts the rest', () => {
     const rest = routes.filter((r) => !held.has(r) && !named.has(r));
@@ -109,6 +121,16 @@ describe('the control plane routes the supervisor holds', () => {
       expect(block, route).toContain(`facetMoveHost(c.env, '${host}')`);
       expect(bodyOf(hostSource as string, '  ', host).trim(), host).toMatch(new RegExp(`^return this\\.objectFormStub\\(scopeId\\)\\.${scope}\\([^;]*;$`));
       expect(bodyOf(scopeSource as string, '    ', scope).trim().split('\n')[0], scope).toBe(`this.assertObjectForm('${scope}');`);
+    }
+  });
+
+  it('reaches only the one object of the deployment from a route it names as answered there, and only to read it', () => {
+    for (const [route, [host, stub, name, method]] of Object.entries(ANSWERED_FOR_THE_DEPLOYMENT)) {
+      const block = (source as string).split(/\n  app\.(?=get|post)/).find((b) => b.startsWith(`get('${route}'`)) ?? '';
+      expect([...block.matchAll(/\bhost\.(\w+)(?:!|\?\.)?\(/g)].map((m) => m[1]), route).toEqual([host]);
+      const body = (at: string) => (hostSource as string).split(`${at}(`).find((_, i, all) => i > 0 && /(?:async|private) $/.test(`${all[i - 1]!.slice(-8)}`))?.split('\n  }')[0] ?? '';
+      expect(body(host), host).toMatch(new RegExp(`\\{\\n    return this\\.${stub}\\(\\)\\.${method}\\(\\);$`));
+      expect(body(stub), stub).toContain(`idFromName(${name})`);
     }
   });
 

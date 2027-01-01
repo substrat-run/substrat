@@ -98,7 +98,7 @@ export const SCOPE_WORK_ORIGINS = {
     'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassSlot', 'jobSlotsRelease', 'jobPassEgress',
     'scheduleLastRun', 'claimScheduleRun', 'releaseScheduleRun', 'recordScheduleRun',
     'systemScheduleState', 'switchSystemSchedules', 'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin',
-    'switchHoldYoungestMs', 'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
+    'switchHoldYoungestMs', 'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldsRead', 'switchHoldClaims', 'switchHoldRelease',
   ],
   permissions: [
     'writeTuple', 'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',

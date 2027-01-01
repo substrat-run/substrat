@@ -10,6 +10,7 @@ import {
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
   PLATFORM_FEATURE_SCOPE_FACET,
   PLATFORM_FEATURES_HEADER,
   PLATFORM_SCOPE_FACET_KEY,
@@ -145,7 +146,10 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
   /** Which facets a plane tells `substrat push` it ships for the tenant's `desk`, asked as the CLI asks. */
   const told = async (on: typeof app, tenant: string, query = '?limit=1') => {
     const res = await on.request(`/verticals/desk/versions${query}`, { headers: { ...auth, 'x-substrat-tenant': tenant } });
-    return (res.headers.get(PLATFORM_FEATURES_HEADER) ?? '').split(',').filter((f) => f === PLATFORM_FEATURE_SCOPE_FACET || f === PLATFORM_FEATURE_BROKER_FACET);
+    const features = (res.headers.get(PLATFORM_FEATURES_HEADER) ?? '').split(',');
+    // A hand-written entry's scope facet is the same facet, so every answer below holds for it too.
+    expect(features.includes(PLATFORM_FEATURE_HAND_WRITTEN_SCOPES)).toBe(features.includes(PLATFORM_FEATURE_SCOPE_FACET));
+    return features.filter((f) => f === PLATFORM_FEATURE_SCOPE_FACET || f === PLATFORM_FEATURE_BROKER_FACET);
   };
   const BOTH = [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET];
   const recorded = async (slug: string, versionId: string) =>
