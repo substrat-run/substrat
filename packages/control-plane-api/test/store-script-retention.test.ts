@@ -126,6 +126,8 @@ describe('the retention over the pure host', () => {
 
   it.each<[string, () => Promise<readonly unknown[]>, string]>([
     ['holds another class', async () => [STORE_OBJECT, { ...STORE_OBJECT, name: 'NOTES', class_name: 'NotesDO' }], '(NotesDO)'],
+    ['answers no binding', async () => [], 'could not be read'],
+    ['answers without the store object', async () => [{ type: 'plain_text', name: 'A' }], 'could not be read'],
     ['cannot be read', async () => { throw new Error('upstream 503'); }, 'could not be read'],
   ])('keeps one past its window that %s, in either mode, and says why', async (_what, readBindings, reason) => {
     const script = scopeStoreScriptName(`gone-${ulid().toLowerCase()}`, 'graph');

@@ -369,7 +369,7 @@ describe("a script that declares a data class of the app's own", () => {
       await host.admin.admitVersion(staff, id);
       olds.push({ id, ref });
     }
-    const scripts = new Map<string, readonly unknown[] | Error>([[slug, [SCOPE_STORE_BINDING]], ...olds.map((o) => [o.ref, [SCOPE_STORE_BINDING]] as const)]);
+    const scripts = new Map<string, readonly unknown[] | Error>([[slug, [SCOPE_STORE_BINDING]], ...olds.map((o) => [o.ref, typeof manifest === 'string' ? [SCOPE_STORE_BINDING] : (manifest as { bindings: unknown[] }).bindings] as const)]);
     const readBindings = vi.fn(async (ref: string) => {
       const answer = scripts.get(ref) ?? new Error('not asked for');
       if (answer instanceof Error) throw answer;
@@ -389,8 +389,8 @@ describe("a script that declares a data class of the app's own", () => {
         };
       },
     });
-    const run = (mode: 'report' | 'delete', rotation = 0) =>
-      pruneArchiveScripts({ admin, actor: staff, deleteScript, readBindings, now: Date.now() + 30 * DAY }, { mode, rotation });
+    const run = (mode: 'report' | 'delete', rotation = 0, now = Date.now() + 30 * DAY) =>
+      pruneArchiveScripts({ admin, actor: staff, deleteScript, readBindings, now }, { mode, rotation, graceDays: 0 });
     return { slug, old: olds[0]!, olds, scripts, readBindings, writes, run };
   };
 
@@ -398,7 +398,7 @@ describe("a script that declares a data class of the app's own", () => {
     const plain = await world();
     expect(await plain.run('report')).toMatchObject({ candidates: 1, held: [], unread: 0 });
     const both = await world(1, { doClasses: ['ScopeDO', 'NotesDO'], bindings: NOTES });
-    both.scripts.set(both.old.ref, NOTES).set(both.slug, NOTES);
+    both.scripts.set(both.slug, NOTES);
     expect(await both.run('report')).toMatchObject({ candidates: 1, held: [] });
     expect((await both.run('delete')).deleted).toEqual([both.old.ref]);
   });
@@ -407,7 +407,9 @@ describe("a script that declares a data class of the app's own", () => {
   type World = Awaited<ReturnType<typeof world>>;
   it.each<[string, unknown, (w: World) => void, RegExp]>([
     ['declared by its version and bound there, and not by the serving script', declared, (w) => w.scripts.set(w.old.ref, NOTES), /\(NotesDO\) that the serving script 'own-\d+' does not bind/],
-    ['declared by its version and bound by nothing now', declared, () => {}, /\(NotesDO\) that the serving script/],
+    ['declared by its version and bound by nothing', { ...declared, bindings: [SCOPE_STORE_BINDING] }, () => {}, /\(NotesDO\) that the serving script/],
+    ['whose script answers no binding', undefined, (w) => w.scripts.set(w.old.ref, []), /could not be read/],
+    ['whose script answers without a class binding its version declares', undefined, (w) => w.scripts.set(w.old.ref, [{ type: 'plain_text', name: 'A' }]), /could not be read/],
     ['bound by the script and not in its version\'s manifest', undefined, (w) => w.scripts.set(w.old.ref, [SCOPE_STORE_BINDING, { ...bound('NOTES', 'NotesDO'), script_name: w.old.ref }]), /\(NotesDO\) that the serving script/],
     ['whose script cannot be read', undefined, (w) => w.scripts.set(w.old.ref, new Error('upstream 503')), /could not be read/],
     ['whose script the namespace does not answer', undefined, (w) => w.scripts.set(w.old.ref, new ScriptMissingError('gone')), /could not be read/],
@@ -458,6 +460,20 @@ describe("a script that declares a data class of the app's own", () => {
     expect(deleteScript).not.toHaveBeenCalledWith(w.old.ref);
   });
 
+  it.each<[string, (w: World) => void, boolean]>([
+    ['is seen there and held', (w) => w.scripts.set(w.old.ref, NOTES), false],
+    ['cannot be read, so may be gone', (w) => w.scripts.set(w.old.ref, new Error('upstream 503')), true],
+  ])('takes back the mark of an earlier pass only in delete mode, and where the script %s', async (_what, arrange, stays) => {
+    const w = await world();
+    const at = await host.admin.markVersionBundlePruned(staff, w.slug, w.old.id);
+    const run = (mode: 'report' | 'delete') => w.run(mode, 0, Date.now() + 1000);
+    arrange(w);
+    const mark = async () => (await host.admin.getVersion(staff, w.old.id))?.bundlePrunedAt ?? null;
+    expect([(await run('report')).held.length, await mark()]).toEqual([1, at]);
+    expect([(await run('delete')).held.length, await mark()]).toEqual([1, stays ? at : null]);
+    expect(deleteScript).not.toHaveBeenCalled();
+  });
+
   it('reads at most its bound of an app a visit, and the rest on the next ones', async () => {
     const w = await world(ARCHIVE_SCRIPTS_READ_PER_APP + 2, declared);
     const asked = () => new Set(w.readBindings.mock.calls.map(([ref]) => ref).filter((ref) => ref !== w.slug));
@@ -473,7 +489,9 @@ describe("a script that declares a data class of the app's own", () => {
 it('reads the bindings of one script of the namespace, and takes no other answer for an empty list', async () => {
   const answers = [
     Response.json({ success: true, result: [SCOPE_STORE_BINDING] }), Response.json({ success: false, result: [] }),
-    Response.json({ success: true, result: null }), new Response('no', { status: 503 }), new Response('no', { status: 404 }),
+    Response.json({ success: true, result: null }),
+    ...[{ total_count: 9 }, { total_pages: 2 }, { cursor: 'next' }].map((result_info) => Response.json({ success: true, result: [SCOPE_STORE_BINDING], result_info })),
+    new Response('no', { status: 503 }), new Response('no', { status: 404 }),
   ];
   const asked = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answers.shift()!);
   try {
@@ -482,6 +500,7 @@ it('reads the bindings of one script of the namespace, and takes no other answer
     expect(asked.mock.calls[0]![0]).toBe('https://api.cloudflare.com/client/v4/accounts/acct/workers/dispatch/namespaces/ns/scripts/a%20b/bindings');
     await expect(read('x')).rejects.toThrow('answered no list');
     await expect(read('x')).rejects.toThrow('answered no list');
+    for (let i = 0; i < 3; i++) await expect(read('x')).rejects.toThrow('part of its list');
     await expect(read('x')).rejects.toThrow('(503)');
     await expect(read('x')).rejects.toBeInstanceOf(ScriptMissingError);
   } finally {
@@ -496,6 +515,30 @@ describe('the rotation', () => {
     const run = (rotation: number) => pruneArchiveScripts({ admin, actor: platformActorId.parse(ulid()), deleteScript: async () => ({ deleted: true }), readBindings: plainBindings, now: 0 }, { mode: 'report', rotation, appsPerPass: 4 });
     const [one, two, three] = await Promise.all([run(0), run(1), run(2)]);
     expect([one.visited, two.visited, three.visited]).toEqual([['a', 'b', 'c', 'd'], ['e', 'f', 'g', 'h'], ['i', 'a', 'b', 'c']]);
+  });
+
+  // The apps of a pass share its budget, and 70 live scopes each leave room for the first alone.
+  it.each([1, 3, 4, 6, 8, 9, 12])('of %i apps too large to be judged together, judges each, and every script of it', async (count) => {
+    const slugs = Array.from({ length: count }, (_, i) => `app-${String(i).padStart(2, '0')}`);
+    const versions = new Map(slugs.map((slug) => [slug, Array.from({ length: 50 }, () => ulid()).map((id) => ({
+      id, deploymentRef: deploymentRefFor(slug, id), admission: 'admitted', createdAt: '2026-12-01T00:00:00.000Z', bundlePrunedAt: null,
+    }))]));
+    const admin = {
+      listVerticals: async () => slugs.map((slug) => ({ slug, servingRef: slug, servingVersionId: null, earlierMajors: [] })),
+      listVersions: async (_a: unknown, slug: string) => versions.get(slug),
+      listScopes: async () => Array.from({ length: 70 }, () => ({ id: ulid(), tenantId: 't', status: 'active', servingRef: 'x', verticalVersionId: null, provisionedVersionId: null })),
+      listScopeScriptCopies: async () => [], listStoredChannelHistory: async () => [], versionManifest: async () => PLAIN,
+      scriptHolds: async () => ({ copies: [], scopes: [], environmentRefs: [] }),
+    } as unknown as HostAdmin;
+    const read = new Set<string>();
+    const readBindings = async (ref: string) => { read.add(ref); return [SCOPE_STORE_BINDING]; };
+    // Five pages, each on a visit where the app is first: at most one in four.
+    const passes = Math.ceil((5 * 4 * count) / Math.min(4, count));
+    for (let rotation = 0; rotation < passes; rotation++) {
+      const pass = await pruneArchiveScripts({ admin, actor: platformActorId.parse(ulid()), deleteScript: async () => ({ deleted: true }), readBindings, now: Date.parse('2027-01-01T00:00:00Z') }, { mode: 'report', rotation });
+      expect(pass.subrequests).toBeLessThanOrEqual(150);
+    }
+    for (const slug of slugs) expect([slug, versions.get(slug)!.filter((v) => read.has(v.deploymentRef)).length]).toEqual([slug, 50]);
   });
 });
 

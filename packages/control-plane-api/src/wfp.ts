@@ -1218,6 +1218,8 @@ export function createWfpModulesFetcher(
 
 /** How long one read of a script's bindings may take. */
 const BINDINGS_READ_TIMEOUT_MS = 10_000;
+/** A list this long may be a full page of a longer one, so it is not taken for the whole (`wholeList`, `tools/pass-applications.mjs`). */
+const BINDINGS_LIST_LIMIT = 1000;
 
 /**
  * A `ReadScriptBindingsFn` over the namespace's script-bindings endpoint. Anything but a whole list throws,
@@ -1233,8 +1235,12 @@ export function createWfpScriptBindingsReader(
     const res = await fetch(url, { headers: { authorization: `Bearer ${opts.apiToken}` }, signal: AbortSignal.timeout(BINDINGS_READ_TIMEOUT_MS) });
     if (res.status === 404) throw new ScriptMissingError(`the namespace answers no script '${scriptName}'`);
     if (!res.ok) throw new Error(`WfP bindings read failed (${res.status}) for '${scriptName}': ${clip(await res.text().catch(() => ''))}`);
-    const body = (await res.json()) as { success?: unknown; result?: unknown } | null;
+    const body = (await res.json()) as { success?: unknown; result?: unknown; result_info?: { total_pages?: number | null; total_count?: number | null; cursor?: unknown } | null } | null;
     if (body?.success === false || !Array.isArray(body?.result)) throw new Error(`WfP bindings read for '${scriptName}' answered no list`);
+    const info = body.result_info;
+    if ((info?.total_pages ?? 1) > 1 || (info?.total_count ?? 0) > body.result.length || info?.cursor || body.result.length >= BINDINGS_LIST_LIMIT) {
+      throw new Error(`WfP bindings read for '${scriptName}' answered part of its list`);
+    }
     return body.result as unknown[];
   };
 }

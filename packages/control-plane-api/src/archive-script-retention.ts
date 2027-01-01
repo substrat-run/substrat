@@ -297,13 +297,21 @@ export async function pruneArchiveScripts(
   // cycle over N apps takes ⌈N / appsPerPass⌉ passes.
   const n = verticals.length;
   const start = (((opts.rotation * appsPerPass) % n) + n) % n;
+  // The apps of a pass share its budget, so the first is the one always judged. Where the app count shares a
+  // divisor with the group, an app would keep its place for good: the order turns, so that over any `group`
+  // visits in a row each app is first at least once.
+  const group = Math.min(appsPerPass, n);
+  let places = group;
+  for (let rest = n; rest;) [places, rest] = [rest, places % rest];
+  const turn = Math.floor(opts.rotation / (n / places)) % places;
   const graceOpt = opts.graceDays !== undefined ? { graceDays: opts.graceDays } : {};
   const graceMs = (opts.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
   const retryMs = ARCHIVE_SCRIPT_RETRY_DAYS * 86_400_000;
   // The guard judged as if unmarked: a marked version is retried here only within its retry window.
   const refusal = (slug: string, version: VerticalVersion, holds: ArchiveScriptHolds) =>
     archiveScriptDeleteRefusal({ slug, version: { ...version, bundlePrunedAt: null }, holds, now: deps.now, ...graceOpt });
-  for (let i = 0; i < Math.min(appsPerPass, n); i++) {
+  for (let k = 0; k < group; k++) {
+    const i = (k + turn) % group;
     if (pass.deleted.length + pass.failed.length >= deletesPerPass) break;
     const vertical = verticals[(start + i) % n]!;
     pass.visited.push(vertical.slug);
@@ -319,11 +327,12 @@ export async function pruneArchiveScripts(
     // One read of the holds is the environments, the promotions and one ledger page per live scope. Then the scopes
     // moved from the scripts read, by name, the serving script's bindings, and two reads a script. A delete pass
     // reads all but the last twice (the holds with the app and its scopes again) and spends up to three
-    // calls a version (mark, delete, and the undo or the ledger read after the delete).
+    // calls a version (mark, delete, and the undo or the ledger read after the delete), and one a script whose
+    // earlier mark is taken back.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     const read = live + 3;
     const named = Math.ceil(reading / MOVED_FROM_NAMES_PER_READ) + 1;
-    const cost = read + named + 2 * reading + (opts.mode === 'delete' ? read + 2 + named + 3 * room : 0);
+    const cost = read + named + 2 * reading + (opts.mode === 'delete' ? read + 2 + named + 3 * room + reading : 0);
     if (pass.subrequests + cost > budget) {
       pass.skipped.push(vertical.slug);
       continue;
@@ -335,8 +344,10 @@ export async function pruneArchiveScripts(
     const unmarkedFirst = (a: VerticalVersion, b: VerticalVersion) => Number(!!a.bundlePrunedAt) - Number(!!b.bundlePrunedAt);
     const ordered = [...chosen].sort(unmarkedFirst);
     // Each visit of the app reads the next ones, so scripts that are held never keep the rest from being read.
-    const visit = n > appsPerPass ? Math.floor((opts.rotation * appsPerPass + i) / n) : opts.rotation;
-    const from = ordered.length > ARCHIVE_SCRIPTS_READ_PER_APP ? (visit * ARCHIVE_SCRIPTS_READ_PER_APP) % ordered.length : 0;
+    // An app may be judged only on the one visit in `group` where it is first, so those alone reach every page too.
+    const visit = Math.floor((opts.rotation * group + i) / n);
+    const pages = Math.ceil(ordered.length / ARCHIVE_SCRIPTS_READ_PER_APP) || 1;
+    const from = ((Math.floor(visit / group) + (visit % group) * Math.ceil(pages / group)) % pages) * ARCHIVE_SCRIPTS_READ_PER_APP;
     const page = [...ordered.slice(from), ...ordered.slice(0, from)].slice(0, ARCHIVE_SCRIPTS_READ_PER_APP).sort(unmarkedFirst);
     pass.unread += ordered.length - page.length;
     if (!page.length) continue;
@@ -346,19 +357,27 @@ export async function pruneArchiveScripts(
     const free: VerticalVersion[] = [];
     for (const version of page) {
       const ref = version.deploymentRef!;
+      const marked = opts.mode === 'delete' ? version.bundlePrunedAt : null;
       let why = moved.get(ref) ?? null;
-      if (why === null) {
+      let there = false;
+      if (why === null || marked) {
         try {
-          own.set(version.id, scriptClassesHeld(ref, await readBindings(ref), await admin.versionManifest(actor, vertical.slug, version.id)));
+          const bindings = await readBindings(ref);
+          there = true;
+          if (why === null) own.set(version.id, scriptClassesHeld(ref, bindings, { manifestJson: await admin.versionManifest(actor, vertical.slug, version.id) }));
         } catch (err) {
           // Marked by an earlier pass and not there: its delete went through, and nothing is left to judge or delete.
           if (version.bundlePrunedAt && err instanceof ScriptMissingError) continue;
-          own.set(version.id, null);
         }
-        why = classesHeldRefusal(own.get(version.id)!, serving);
+        why ??= classesHeldRefusal(own.get(version.id) ?? null, serving);
       }
-      if (why === null) free.push(version);
-      else pass.held.push({ ref, reason: `the archive script '${ref}' of version ${version.id} is kept: ${why}` });
+      if (why === null) {
+        free.push(version);
+        continue;
+      }
+      // A script that was seen there and stays can be served again, so an earlier pass's mark is taken back.
+      if (marked && there) await admin.clearVersionBundlePruned(actor, vertical.slug, version.id, marked);
+      pass.held.push({ ref, reason: `the archive script '${ref}' of version ${version.id} is kept: ${why}` });
     }
     pass.candidates += free.length;
     if (opts.mode !== 'delete') continue;
@@ -386,7 +405,8 @@ export async function pruneArchiveScripts(
       const ref = version.deploymentRef!;
       const kept = refusal(vertical.slug, version, after) ?? movedFrom.get(ref) ?? classesHeldRefusal(own.get(version.id) ?? null, servedNow);
       if (kept !== null) {
-        const at = marked.get(version.id);
+        // An earlier pass's mark too: this pass saw the script there.
+        const at = marked.get(version.id) ?? version.bundlePrunedAt;
         if (at) await admin.clearVersionBundlePruned(actor, vertical.slug, version.id, at);
         pass.held.push({ ref, reason: kept });
         continue;

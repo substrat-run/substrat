@@ -290,7 +290,7 @@ export async function pruneStoreScripts(
         continue;
       }
       // The store object's data is what the holds above answer for. Nothing answers for another class.
-      const classes = await deps.readBindings(script).then((bindings) => scriptClassesHeld(script, bindings), () => null);
+      const classes = await deps.readBindings(script).then((bindings) => scriptClassesHeld(script, bindings, { mustBind: STORE_OBJECT_CLASS }), () => null);
       const other = classesHeldRefusal(classes, { ref: null, classes: [STORE_OBJECT_CLASS] });
       if (other !== null) {
         pass.kept.push({ script, reason: `the store script '${script}' is kept: ${other}` });
