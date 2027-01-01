@@ -122,6 +122,13 @@ describe('the source calls through the door handle (25d A)', () => {
     expect(asked).toBe(0);
   });
 
+  it('a refusal the platform declared no code for answers unavailable, as from a worker, never a code read off its status', async () => {
+    answer = () => new Response('not here', { status: 404 });
+    const res = await ask('/files/D1/open', { method: 'GET' });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ code: 'unavailable' });
+  });
+
   it('a refused upload step keeps its reason and Retry-After as the direct call does', async () => {
     answer = () => new Response(JSON.stringify({ status: 429, code: 'rate_limited', reason: 'source_upload_rate_limited', detail: 'x' }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '30' } });
     const res = await ask('/upload/start', { method: 'POST', body: '{}' });

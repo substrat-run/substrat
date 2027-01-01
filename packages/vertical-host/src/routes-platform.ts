@@ -78,8 +78,10 @@ const SOURCE_CALLS: ReadonlySet<string> = new Set(['presignSourceItem', 'process
  */
 function refusedAs(err: unknown, source: boolean): never {
   if (err instanceof ConnectionRequestError || err instanceof ConnectLinkRequestError || err instanceof MailInAddressError) {
-    const code = codeForRefusalStatus(err.status) ?? 'unavailable';
-    if (!source || !(err instanceof ConnectionRequestError)) throw substratError(code, err.message);
+    if (!source || !(err instanceof ConnectionRequestError)) throw substratError(codeForRefusalStatus(err.status) ?? 'unavailable', err.message);
+    // A source call answers as from a worker: the code the platform declared, never one read off the
+    // status, so a 404 from a control plane without the route is unavailable, not a file that is gone.
+    const code = err.problemCode ?? 'unavailable';
     const message = 'The platform refused the call.';
     const extensions = {
       ...(err.problemReason !== undefined ? { reason: err.problemReason } : {}),
