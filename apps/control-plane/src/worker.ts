@@ -2006,11 +2006,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUPERVISOR_RELAY_SERVICE?: string;
   /**
-   * K-58 step 6 (#3374): this environment's control-plane Worker service name. Set, every upload and
-   * in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a binding to `ScopePrompts` with the app
-   * in its props, and a script whose kernel reads it asks for its drains over it instead of with the
-   * shared credential. Unset binds nothing. Cleared, each script loses it at its next upload and asks
-   * as before.
+   * K-58 step 6 (#3374): this Worker's own service name, stated in each environment's wrangler.jsonc
+   * (a name, not a switch). Every upload and in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a
+   * binding to `ScopePrompts` with the app in its props, and a script whose kernel reads it asks for its
+   * drains over it instead of with the shared credential, which still answers a script that does not.
+   * Missing or malformed binds nothing and warns once (`scopePromptsUploadOptions`).
+   */
+  SCOPE_PROMPTS_WORKER?: string;
+  /**
+   * The secret `SCOPE_PROMPTS_WORKER` replaces, read only where that var is absent. A new name because a
+   * var and a secret sharing a name refuse the deploy.
    */
   SCOPE_PROMPTS_SERVICE?: string;
   /**
@@ -3108,7 +3113,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...egressGateUploadOptions(env),
     // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
     ...lakeWriterUploadOptions(env),
-    // K-58 step 6 (#3374): off unless set; no wrangler config sets it.
+    // K-58 step 6 (#3374): the drain door, named by SCOPE_PROMPTS_WORKER (wrangler.jsonc).
     ...scopePromptsUploadOptions(env),
   };
 }

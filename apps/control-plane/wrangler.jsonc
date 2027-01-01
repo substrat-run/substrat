@@ -574,6 +574,12 @@
 				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
 				// prod states substrat.run.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
+				// K-58 step 6 (#3374): this Worker's own name. Every upload and in-place serve gives its script the drain
+				// door (`SUBSTRAT_SCOPE_PROMPTS`, the `ScopePrompts` entrypoint here, the app in its props). A name, not a
+				// switch; test/scope-prompts.test.ts holds it. A new name, so it never meets a secret of the old one
+				// (a var and a secret sharing a name refuse the deploy). TEST first: production states its line after
+				// the door has answered here, and reads the SCOPE_PROMPTS_SERVICE secret until then.
+				"SCOPE_PROMPTS_WORKER": "substrat-control-plane-test", // differs
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",

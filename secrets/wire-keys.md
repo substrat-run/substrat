@@ -436,20 +436,34 @@ shared value. With signing off, such a call is refused and not sent (`wire-sign-
 
 ## The drain prompts without the credential
 
-A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. With
-`SCOPE_PROMPTS_SERVICE` set on a control plane to that control plane's own Worker service name, every
-upload and in-place serve binds the drain door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the
-binding's props, and a script whose `@substrat-run/adapter-cloudflare` knows the door asks over it and
-sends no credential. No committed config and no env file carries the setting.
+A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. Where the
+control plane names its own Worker service as the door, every upload and in-place serve binds the drain
+door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the binding's props, and a script whose
+`@substrat-run/adapter-cloudflare` knows the door asks over it and sends no credential.
+
+Two names can say it, and the var wins:
+
+- **`SCOPE_PROMPTS_WORKER`**, a var in `apps/control-plane/wrangler.jsonc`: an environment states its own
+  Worker's name there. TEST's line is committed; production states its line once the door has answered
+  in TEST. `test/scope-prompts.test.ts` pins the committed value, so a change to the line changes that
+  test too.
+- **`SCOPE_PROMPTS_SERVICE`**, the secret the var replaces, read only where the var is absent (the control
+  plane warns once that it used it). Keep it where it is set until production states its line: a control
+  plane rolled back to a build from before the var reads only the secret.
+
+A value that is empty or not a Worker service name binds nothing, and the control plane warns once.
 
 - **When.** Only after a control plane that serves `ScopePrompts` is deployed: before that, an ask over
   the binding has nothing to answer it. It reaches a script at its next upload, so nothing changes
   until then.
 - **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
   up-calls, and its `up-call` lines of that family stop while its intents are still drained.
-- **Revert.** Delete the setting and serve the app again: the upload leaves the binding out, and the
-  script asks on the credential. A script that still holds the door keeps working meanwhile, since the
-  control plane answers it whatever the setting says.
+- **Revert.** State `SCOPE_PROMPTS_WORKER` as an empty string (`""`), deploy the control plane, then serve
+  the app again: the upload leaves the binding out, and the script asks on the credential. Taking the
+  var's line out is not a revert while the secret is set, since the control plane falls back to the
+  secret and keeps binding the door; only the line out and the secret deleted together do the same as the
+  empty string. Either way the config test is edited with it. A script that still holds the door keeps
+  working meanwhile, since the control plane answers it whatever the setting says.
 
 ## Version 2 only (W9)
 
