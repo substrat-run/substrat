@@ -5,7 +5,7 @@
  * What it does not show is listed in the runbook: the control plane's half (the promote, its review and its
  * refusal of `c`), a rewind, and how long any of it takes.
  */
-import { principalId, scopeId, SUPERVISED_SCOPE_CLASS, tenantId } from '@substrat-run/contracts';
+import { principalId, PROVISION_CHILD_KIND, scopeId, SUPERVISED_SCOPE_CLASS, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deployment, OWNER, releases, type Release, type Version } from './harness.js';
@@ -63,21 +63,65 @@ describe('examples/facet-move', () => {
       const res = await on.app(`/api/attachments/${file.id}`, { cookie });
       expect([res.status, await res.text()]).toEqual([200, 'the bytes of the file']);
     };
-    const standing = () => ok<{ class: string; registration: unknown; progress?: unknown }>(on.platform(`/internal/facet-move?scopeId=${at.scope}`));
+    const standing = (scope = at.scope) => ok<{ class: string; registration: unknown }>(on.platform(`/internal/facet-move?scopeId=${scope}`));
     /** Register a move and let the scope's own alarm run it, as the platform does. */
-    const move = async () => {
-      await ok(on.platform('/internal/facet-move', { scopeId: at.scope }));
-      await vi.waitFor(async () => expect(await standing()).toMatchObject({ class: 'supervised', registration: null }), { timeout: 20_000, interval: 100 });
+    const move = async (scope = at.scope) => {
+      await ok(on.platform('/internal/facet-move', { scopeId: scope }));
+      await vi.waitFor(async () => expect(await standing(scope)).toMatchObject({ class: 'supervised', registration: null }), { timeout: 20_000, interval: 100 });
     };
+    const rollBack = async (scope = at.scope) => {
+      expect(await ok(on.platform('/internal/facet-rollback', { scopeId: scope, tenantId: at.tenant }))).toMatchObject({ class: 'object' });
+      expect(await standing(scope)).toMatchObject({ class: 'object', registration: null });
+    };
+    /** What a rewind to a point from before the move answers. Any bookmark does: no object can place it. */
+    const rewindRefusal = async () => (await on.platform('/internal/rewind', { scopeId: at.scope, tenantId: at.tenant, bookmark: 'from-before-the-move', force: true })).text();
+    const MOVED = /this scope was moved at .*rewind points from before it belong to the old storage/;
     await sameAsEver();
+
+    // A child scope, made as the platform's drain makes one: from the request, under the scope that asked.
+    await ok(on.app('/api/children', { method: 'POST', cookie, body: JSON.stringify({ slug: 'desk-1' }) }));
+    const asked = (await ok<{ id: string; kind: string; payload: { scopeType: string; slug: string; name: string; owner: string } }[]>(
+      on.platform(`/internal/platform-requests?tenantId=${at.tenant}&scopeId=${at.scope}`),
+    )).find((r) => r.kind === PROVISION_CHILD_KIND);
+    const child = scopeId.parse(ulid());
+    await ok(on.platform('/internal/provision', { ...asked!.payload, tenantId: at.tenant, scopeId: child, parentScopeId: at.scope, childOf: at.scope }), 201);
+    await ok(on.platform('/internal/platform-requests/settle', { tenantId: at.tenant, scopeId: at.scope, id: asked!.id, status: 'done', result: { scopeId: child } }));
+    expect(await ok(on.app('/api/children', { cookie }))).toEqual({ children: [{ slug: 'desk-1', status: 'done', scopeId: child, error: null }] });
+    /** The child, as the person signed in at its parent, through the parent's door. */
+    const childState = () => ok<State>(on.app(`/api/children/${child}/state`, { cookie }));
+    const addChildNote = () => ok(on.app(`/api/children/${child}/notes`, { method: 'POST', cookie, body: JSON.stringify({ text: 'in the child' }) }));
+    await addChildNote();
+    const childFilled = await childState();
+    expect(childFilled).toMatchObject({ release: 'a', notes: 1 });
 
     // Promote b: nothing moves by itself.
     await on.promote(built.of.b);
     expect(await standing()).toMatchObject({ class: 'object', registration: null });
     expect(await state()).toEqual({ ...filled, release: 'b' });
 
-    // Move, read, write.
+    expect(await rewindRefusal()).not.toMatch(MOVED);
+
+    // The child alone, its parent still an object: the parent's door finds it on either side.
+    const sameChild = async (notes: number) => {
+      const now = await childState();
+      expect(now.notes).toBe(notes);
+      return now.fingerprint;
+    };
+    await move(child);
+    expect(await standing()).toMatchObject({ class: 'object', registration: null });
+    expect(await sameChild(1)).toBe(childFilled.fingerprint);
+    await addChildNote();
+    const childKept = await sameChild(2);
+    await rollBack(child);
+    expect(await sameChild(2)).toBe(childKept);
+
+    // The parent: move, read, write. The child stays where it was, and follows by a call of its own.
     await move();
+    expect(await standing(child)).toMatchObject({ class: 'object', registration: null });
+    expect(await sameChild(2)).toBe(childKept);
+    await move(child);
+    expect(await sameChild(2)).toBe(childKept);
+    expect(await rewindRefusal()).toMatch(MOVED);
     expect(await state()).toEqual({ ...filled, release: 'b' });
     await sameAsEver();
     await addNote('written in the facet');
@@ -85,9 +129,12 @@ describe('examples/facet-move', () => {
     expect(inFacet.notes).toBe(3);
 
     // Roll back: what was written in the facet comes along.
-    expect(await ok(on.platform('/internal/facet-rollback', { scopeId: at.scope, tenantId: at.tenant }))).toMatchObject({ class: 'object' });
-    expect(await standing()).toMatchObject({ class: 'object', registration: null });
+    // The points from before the move stay refused, and the child stays in its facet.
+    await rollBack();
     expect(await state()).toEqual(inFacet);
+    expect(await rewindRefusal()).toMatch(MOVED);
+    expect(await standing(child)).toMatchObject({ class: 'supervised' });
+    expect(await sameChild(2)).toBe(childKept);
     await sameAsEver();
     await addNote('written after the rollback');
     const back = await state();
@@ -115,6 +162,7 @@ describe('examples/facet-move', () => {
     // Promote with a migration: it runs in the facet.
     await on.promote(built.of.b2);
     expect(await state()).toEqual({ ...restored, release: 'b2', stamped: true });
+    expect(await childState()).toMatchObject({ release: 'b2', notes: 2, fingerprint: childKept, stamped: true });
     await sameAsEver();
 
     // c, with no control plane to refuse it (facet-scopes-serve-refusal.test.ts holds that it does, before
@@ -126,12 +174,14 @@ describe('examples/facet-move', () => {
     const migrated = await state();
     expect(migrated).toEqual({ ...restored, release: 'b2', stamped: true });
 
-    // The way out: rolled back, no facet holds the scope, and c serves it.
-    await ok(on.platform('/internal/facet-rollback', { scopeId: at.scope, tenantId: at.tenant }));
+    // The way out: rolled back, child and parent, no facet holds a scope, and c serves them.
+    await rollBack(child);
+    await rollBack();
     await on.promote(built.of.c);
     expect(await state()).toEqual({ ...migrated, release: 'c' });
+    expect(await childState()).toMatchObject({ release: 'c', notes: 2, fingerprint: childKept });
     await sameAsEver();
-    // Over the 2 s a workerd test is given: six starts of the script, two moves and two rollbacks, about 5 s here.
+    // Over the 2 s a workerd test is given: six starts of the script, four moves and four rollbacks, about 5 s here.
   }, 120_000);
 });
 

@@ -32,6 +32,9 @@ One of each thing a move could lose:
 - **A sign-in**: OIDC, as every app has.
 - **A Durable Object class besides the scope's**: the sign-in store (`IdentityDO`, bound as `AUTH`). A move
   copies the scope's own data and leaves this class where it is, so the same person must still be signed in.
+- **A child scope** (type `desk`): the same module on data of its own, reached through its parent's door only
+  (`POST /api/children`, then `GET /api/children/:id/state` and `POST /api/children/:id/notes`). A move
+  takes one scope, so the child is moved by its own call, before or after its parent.
 
 `GET /api/state` says what the scope holds: the number of notes, a `fingerprint` (a hash of every note), the
 beats, whether the second migration has run (`stamped`), and the version whose code answered (`release`).

@@ -32,6 +32,9 @@ export const moveState = z.object({
   stamped: z.boolean(),
 });
 
+/** One child asked for. `scopeId` is null until the platform has made it. */
+export const moveChild = z.object({ slug: z.string(), status: z.string(), scopeId: z.string().nullable(), error: z.string().nullable() });
+
 export const moveOperations = defineOperations(moveEntities, MOVE_PERMISSIONS)({
   'moves/add-note': {
     summary: 'Write one note',
@@ -48,6 +51,22 @@ export const moveOperations = defineOperations(moveEntities, MOVE_PERMISSIONS)({
     input: z.object({}),
     output: moveState,
     http: { method: 'GET', path: '/state' },
+  },
+
+  'moves/add-child': {
+    summary: 'Ask the platform for a child scope, which holds the same things and is reached through this one',
+    permission: 'moves:write',
+    input: z.object({ slug: z.string().min(1).max(40) }),
+    output: z.object({ requestId: z.string() }),
+    http: { method: 'POST', path: '/children' },
+  },
+
+  'moves/children': {
+    summary: 'The child scopes asked for, and what became of each request',
+    permission: 'moves:read',
+    input: z.object({}),
+    output: z.object({ children: z.array(moveChild) }),
+    http: { method: 'GET', path: '/children' },
   },
 
   'moves/beat': {

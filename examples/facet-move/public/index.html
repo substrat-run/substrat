@@ -54,6 +54,21 @@
     <pre id="out-file"></pre>
   </div>
 
+  <div class="card">
+    <h2>4. A child scope</h2>
+    <div class="row">
+      <input id="c-slug" value="desk-1" />
+      <button data-call="addChild">Ask for it</button>
+      <button data-call="children">List them</button>
+    </div>
+    <div class="row">
+      <input id="c-id" placeholder="child scope id" />
+      <button data-call="childState">Read it</button>
+      <button data-call="childNote">Write a note in it</button>
+    </div>
+    <pre id="out-child"></pre>
+  </div>
+
 <script>
   const $ = (id) => document.getElementById(id);
   const val = (id) => $(id).value.trim();
@@ -82,6 +97,10 @@
       if (r.ok) $('f-id').value = JSON.parse(text).id;
       return ['out-file', r.status + '\n' + text];
     },
+    addChild: async () => ['out-child', await call('POST', '/api/children', { slug: val('c-slug') })],
+    children: async () => ['out-child', await call('GET', '/api/children')],
+    childState: async () => ['out-child', await call('GET', '/api/children/' + encodeURIComponent(val('c-id')) + '/state')],
+    childNote: async () => ['out-child', await call('POST', '/api/children/' + encodeURIComponent(val('c-id')) + '/notes', { text: 'a note in the child' })],
     open: async () => ['out-file', await call('GET', '/api/attachments/' + encodeURIComponent(val('f-id')))],
   };
   for (const b of document.querySelectorAll('button[data-call]')) {

@@ -24,14 +24,14 @@ npx substrat login --cp https://console-test.substrat.net/api
 npx substrat login --list        # the TEST address must be the one marked *
 ```
 
-After step 2, set these once. `standing` reads where the scope is; it changes nothing.
+After step 2, set these once, and `K` after step 3. `standing` reads where the scope is; it changes nothing.
 
 ```sh
 export CP=https://console-test.substrat.net/api
-export T=<tenant id>  S=<scope id>
+export T=<tenant id>  S=<scope id>  K=<child scope id>
 export TOKEN=$(node -p "JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.substrat/config.json','utf8')).environments[new URL('$CP').origin].bearerToken")
 cp_call() { curl -sS -w '\n%{http_code}\n' -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' "$@"; }
-standing() { cp_call "$CP/tenants/$T/scopes/$S/facet-move"; }
+standing() { cp_call "$CP/tenants/$T/scopes/${1:-$S}/facet-move"; }   # `standing $K` reads the child
 ```
 
 Write down `notes`, `fingerprint`, `beats` and `release` from the app's page at every step called "read".
@@ -60,12 +60,16 @@ npx substrat scope status <scope id>      # `app` is the registry id for step 4
 ## 3. Fill
 
 Open the app's hostname, sign in as the address that installed it, write three notes and put a file on one.
-Wait three minutes, then read.
+On the
+page's fourth card, ask for a child scope, and list the children until it has a `scopeId`: that is `$K`. Write
+one note in it. Wait three minutes, then read both.
 
-- **Good**: `release` is `a`, `notes` is 3, `beats` is 1 or more, `stamped` is false, and the file opens.
+- **Good**: the child's `status` is `done`, and it holds 1 note. In the home scope `release` is `a`,
+  `notes` is 3, `beats` is 1 or more, `stamped` is false, and the file opens.
+- **Bad**: the child stays `pending` for more than 15 minutes, or is `failed`: `error` says why. Solve it first.
 - **Bad**: `beats` stays 0: the schedule does not run on `a`, so this fixture cannot show that a move keeps
   it. Find out why before you move anything.
-- Local: yes.
+- Local: yes, except that the suite makes the child itself, as the platform would.
 
 ## 4. Allow this one app to move
 
@@ -107,7 +111,41 @@ standing
   stays on the script, empty, and harms nothing.
 - Local: partly (the app under `b`, not the review, the copy or the upload).
 
-## 6. Move
+## 6. Try the child alone, with its parent still an object
+
+A move takes one scope. A child does not follow its parent, and it may go first. This trial names each scope itself
+and never uses a wave (`POST /facet-moves`): a wave takes an app's home scopes **and** their children in the tenants
+it names, several at a time, in no fixed order of parent and child.
+
+```sh
+cp_call -X POST "$CP/tenants/$T/scopes/$K/facet-move"
+standing $K                                                  # until it says supervised
+```
+
+Read the child on the page, write one note in it, and read again. Then bring it back:
+
+```sh
+cp_call -X POST "$CP/tenants/$T/scopes/$K/facet-rollback"
+standing $K ; standing
+```
+
+- **Good**: the child ends at `supervised` and then at `object`, and the home scope is `object` all the time. The
+  child's `notes` and `fingerprint` are as before the move, and its new note comes back with it.
+- **Bad**: the answers of step 7 and step 10 apply, with `$K` for `$S`. If the page cannot read the child while it
+  is `supervised`, roll it back, and do not move the parent.
+- Local: yes, apart from the control plane's answers and the time it takes.
+
+## 7. Back up, then move
+
+Take the backup right before the move. No rewind reaches back past a move (step 8), so this copy is the only way
+to the data as it was before.
+
+```sh
+cp_call -X POST "$CP/tenants/$T/scopes/$S/backups"           # note `capturedAt`
+cp_call "$CP/tenants/$T/scopes/$S/backups"                   # it is listed, with more than 0 tables
+```
+
+A `202` means that it is still being taken: ask again until it is listed. Without a listed backup, do not move.
 
 ```sh
 cp_call -X POST "$CP/tenants/$T/scopes/$S/facet-move"
@@ -127,49 +165,78 @@ standing        # again every few seconds
   ```
 
   `"withdrawn":true` means the scope stays where it was. `409` with `sealed` means the move is past the
-  point where it can be stopped. It will finish. Wait, then use step 9.
-- The move can be undone with step 9, as long as the version that serves has the supervisor's class.
+  point where it can be stopped. It will finish. Wait, then use step 10.
+- **Good**, and expected: `standing $K` still says `object`. A parent's move does not take its children along.
+- The move can be undone with step 10, as long as the version that serves has the supervisor's class.
 - Local: yes, apart from the control plane's answers and the time it takes.
 
-## 7. Read
+## 8. Read
 
 Reload the page **without signing in again**, and open the file.
 
 - **Good**: you are still signed in as the same person. `notes` and `fingerprint` are as before the move, and
   the file opens. After three minutes `beats` has gone up.
-- **Bad**: anything missing or different: write nothing, keep `standing`, and go to step 9.
+- **Bad**: anything missing or different: write nothing, keep `standing`, and go to step 10.
+
+Now show that a rewind to a point from before the move is refused. The name in the call is made up on purpose,
+so nothing could be rewound even if the call were let through:
+
+```sh
+cp_call "$CP/tenants/$T/scopes/$S/bookmarks"
+cp_call -X POST "$CP/tenants/$T/scopes/$S/rewind" -d '{"bookmark":"from-before-the-move","force":true}'
+```
+
+- **Good**: the list is empty, and the rewind is refused with "this scope was moved at … rewind points from before
+  it belong to the old storage".
+- **Bad**: any other answer. Nothing was rewound, but the guard is not there: stop, and report it.
+
+Then move the child as well: `POST …/scopes/$K/facet-move` as in step 6, and leave it there. Read it on the page.
+
+- **Good**: both say `supervised`, and the child holds its 2 notes.
 - Local: yes.
 
-## 8. Write
+## 9. Write
 
 Write one note and put a file on it, then read.
 
 - **Good**: `notes` is one more, and the new file opens. Write down the new `fingerprint`.
-- **Bad**: keep the answer and go to step 9.
+- **Bad**: keep the answer and go to step 10.
 - Local: yes for the note. The file is put on before the move there.
 
-## 9. Roll back
+## 10. Roll back
 
 ```sh
 cp_call -X POST "$CP/tenants/$T/scopes/$S/facet-rollback"
 standing
 ```
 
-- **Good**: `200` with `"class":"object"`. Read: the same as in step 8, with the note written in the facet.
-  After three minutes `beats` has gone up.
+- **Good**: `200` with `"class":"object"`. Read: the same as in step 9, with the note written in the facet.
+  After three minutes `beats` has gone up. `standing $K` still says `supervised`, and the page still reads the child.
+- **Good**: the rewind of step 8, asked again, is **still refused** with the same words. Rolling back does not
+  bring the old points back. The backup of step 7 is still there.
 - **Bad**:
   - `409` with `not-moved`: no facet holds the scope. There is nothing to roll back.
-  - `409` with `move-registered`: a move is still waiting. Withdraw it (step 6).
+  - `409` with `move-registered`: a move is still waiting. Withdraw it (step 7).
   - `504`, or no answer: it may still be running. Read `standing` until it settles. Do not send it twice.
   - `standing` shows `routeBack`: neither side serves the scope now. Stop, and keep the whole answer.
-- Local: yes, apart from the control plane's answers.
+- To go back to the data as it was **before the move**, restore the backup of step 7. **CANNOT BE UNDONE**: it
+  replaces everything written since. Do it only if the data is wrong:
 
-## 10. Move again
+  ```sh
+  cp_call -X POST "$CP/tenants/$T/scopes/$S/backups/<capturedAt>/restore"
+  ```
 
-Do step 6 and step 7 again. Good and bad are the same. This shows that a scope that came back can go in again.
+- Local: yes, apart from the control plane's answers and the backup.
+
+## 11. Move again
+
+Do step 7 and step 8 again, for the home scope only: the child is in its facet already. Good
+and bad are the same. This shows that a scope that came back can go in again. Take a new backup: the one from the
+first time is older than what you wrote since.
+
 Local: yes.
 
-## 11. Export and restore
+## 12. Export and restore
 
 ```sh
 npx substrat scope pull $S --full --out .substrat
@@ -192,7 +259,7 @@ Check that the pull printed its `✓` line and its file before you restore.
 - Delete the file when you are done: a full pull holds real addresses, here your own.
 - Local: yes, by the app's own routes. Not the CLI's file.
 
-## 12. Promote with a migration
+## 13. Promote with a migration
 
 ```sh
 pnpm pick b2 && pnpm typecheck
@@ -201,18 +268,19 @@ npx substrat promote facet-move --review-only --version <id>
 npx substrat promote facet-move --version <id> --ack-migrations --review <token>
 ```
 
-**CANNOT BE UNDONE** by promoting `b` again: a migration is not taken back. The ways back are step 13 and the
+**CANNOT BE UNDONE** by promoting `b` again: a migration is not taken back. The ways back are step 14 and the
 copy the promote takes first.
 
 - **Good**: the review shows one migration, `0002-stamp`. Read: `release` is `b2`, `stamped` is **true**,
-  `notes` and `fingerprint` are unchanged, and `standing` says `supervised`.
+  `notes` and `fingerprint` are unchanged, and `standing` says `supervised`. The child
+  reads `stamped` true too, with its notes unchanged.
 - **Bad**: the app answers that a migration failed: the scope takes no writes until it is solved, and its data
-  is as it was before the migration. Keep the message, then step 13.
+  is as it was before the migration. Keep the message, then step 14.
 - Local: yes, apart from the review and the copy.
 
-## 13. Rewind
+## 14. Rewind
 
-Write one note, called `after the migration`. Then, within 24 hours of step 12:
+Write one note, called `after the migration`. Then, within 24 hours of step 13:
 
 ```sh
 cp_call "$CP/tenants/$T/scopes/$S/bookmarks"
@@ -221,21 +289,21 @@ standing
 ```
 
 **CANNOT BE UNDONE**: every write since the bookmark is gone. **This has never been run on a scope in a
-facet**, so do it only here, and pull a copy first (step 11's first command).
+facet**, so do it only here, and pull a copy first (step 12's first command).
 
 - **Good**: the list holds a bookmark whose `pending` names `0002-stamp`. The rewind answers `rewindingTo`.
-  After a short restart the note `after the migration` is gone, `notes` and `fingerprint` are as in step 12,
+  After a short restart the note `after the migration` is gone, `notes` and `fingerprint` are as in step 13,
   and `standing` still says `supervised`. `stamped` is true again, because `b2` still serves and runs its
   migration again. `beats` may stand still for a while: the schedule is held until the platform has checked
   the scope, and then goes on.
 - **Bad**:
-  - The list is empty: a scope that moved starts with no bookmarks of its own, so the migration in step 12
+  - The list is empty: a scope that moved starts with no bookmarks of its own, so the migration in step 13
     recorded none. Note it. That is a finding, and there is nothing to rewind to.
-  - Refused, naming a move: the bookmark is from before the move. Only one taken after step 10 can be used.
+  - Refused, naming a move: the bookmark is from before the move. Only one taken after step 11 can be used.
   - Anything else wrong: restore the copy you pulled.
 - Local: no. Local workerd keeps no points in time.
 
-## 14. Try c
+## 15. Try c
 
 ```sh
 pnpm pick c && pnpm typecheck
@@ -245,7 +313,8 @@ npx substrat promote facet-move --version <id> --ack-migrations --review <token>
 ```
 
 - **Good**: the promote is **refused** and says that a version without `SupervisedScopeDO` cannot serve scopes
-  that live in facets, with the count of installs. Read: `release` is still `b2` and everything is there.
+  that live in facets, with a count: 2, the home scope and its child. Read: `release` is still
+  `b2` and everything is there.
 - **Bad**: the promote goes through. That is a serious fault in the platform. The scope then answers nobody,
   but its data is untouched: **promote `b2` again at once**, read, and report it.
 - Local: partly. `packages/control-plane-api/test/facet-scopes-serve-refusal.test.ts` shows the refusal. This
@@ -254,8 +323,9 @@ npx substrat promote facet-move --version <id> --ack-migrations --review <token>
 
 ## Afterwards
 
-1. Roll the scope back (step 9). `standing` says `object`.
-2. Promote `c` once more. Now it goes through, and the scope answers with `release` `c` and all its notes.
+1. Roll back both, the child and then the home scope (step 10, once with `$K` and once with `$S`). Both say
+   `object`. While either is in a facet, the next promote is refused.
+2. Promote `c` once more. Now it goes through, and both answer with `release` `c` and all their notes.
    This is the way to leave facets for good. Local: yes, apart from the control plane's half.
 3. Take the setting away (step 4, way back).
 4. Remove the install in the dashboard, and delete the pulled files. **CANNOT BE UNDONE**.
@@ -268,8 +338,9 @@ The local suite runs the app's own half in real workerd, on real Durable Object 
 - **The upload**: that TEST gives the script the loader and the move switch, and that a live script takes the
   new class.
 - **The promote**: the review, the copy it takes first, and the refusal of `c`, for this app from end to end.
-- **The staff routes**: registering, withdrawing and rolling back through the control plane, and their rows in
-  the admin log.
+- **The staff routes**: registering, withdrawing and rolling back through the control plane, the backup, and
+  their rows in the admin log.
+- **The child's making**: the platform taking up the request and provisioning the scope.
 - **A rewind**, and the bookmark a migration leaves, in a facet.
 - **Time**: how soon a registered move starts, how long it holds requests, and the schedule on its own clock.
 - **An interruption**: what a deploy or a restart by Cloudflare does to a move that is running.

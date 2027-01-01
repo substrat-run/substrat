@@ -31,7 +31,26 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `moves:read` | `operator` |
 | `moves:write` | `operator` |
 
-## 4. Scheduled work — the system principal's grants
+## 4. Scope types — what a scope of each type runs
+
+A scope's type is fixed when it is provisioned. It runs only its type's modules (their
+tables, operations and keys), and only its type's roles exist on it. A key or role moving
+between types lands here, in the reviewed diff.
+
+| Type | Modules | Roles | Stores | Children | Reached |
+| --- | --- | --- | --- | --- | --- |
+| `home` | `@fixture/facet-move` | `operator` | — | `desk` | directly |
+| `desk` | `@fixture/facet-move` | `operator` | — | — | through its parent |
+
+### 4a. Keys by scope type
+
+| Key | Exists on |
+| --- | --- |
+| `moves:beat` | `home`, `desk` |
+| `moves:read` | `home`, `desk` |
+| `moves:write` | `home`, `desk` |
+
+## 5. Scheduled work — the system principal's grants
 
 Each runs on the platform sweep, under `system:<module>`, on the cadence shown.
 The permissions are what that system principal is granted at provisioning — a
@@ -41,7 +60,7 @@ schedule can do exactly this and no more.
 | --- | --- | --- | --- |
 | `moves/beat` | every 2 min | `system:@fixture/facet-move` | `moves:beat` |
 
-## 5. Operations — which key each checks
+## 6. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -51,11 +70,13 @@ shapes.
 
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
+| `moves/add-child` | `moves:write` | the scope | `@fixture/facet-move` |
 | `moves/add-note` | `moves:write` | the scope | `@fixture/facet-move` |
 | `moves/beat` | `moves:beat` | the scope | `@fixture/facet-move` |
+| `moves/children` | `moves:read` | the scope | `@fixture/facet-move` |
 | `moves/state` | `moves:read` | the scope | `@fixture/facet-move` |
 
-## 6. Not covered by this artifact
+## 7. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.

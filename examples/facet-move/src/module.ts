@@ -2,7 +2,15 @@
  * The fixture's one module. Every module rule holds: `ctx.sql` only, the permission check first, the
  * clock is `ctx.now()`, inputs parsed by the host against `spec/model.ts`, and each mutation emits.
  */
-import { listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, permissionKey } from '@substrat-run/contracts';
+import {
+  listsDeclaredBy,
+  manifestEntities,
+  manifestOperations,
+  moduleManifest,
+  permissionKey,
+  PROVISION_CHILD_KIND,
+  provisionChildPayload,
+} from '@substrat-run/contracts';
 import { assertAllowed, operationsFor, ulid, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
 import { moveEntities, moveOperations } from '../spec/model.js';
 import { RELEASE, type Release } from './release.js';
@@ -12,6 +20,9 @@ export const MOVE_PERM = {
   write: permissionKey.parse('moves:write'),
   beat: permissionKey.parse('moves:beat'),
 };
+
+/** The type of a child scope (`src/provision.ts`): the same module, reached through its parent's door only. */
+export const CHILD_TYPE = 'desk';
 
 const FIRST: SqlMigration = {
   version: '0001-init',
@@ -79,6 +90,31 @@ const bound = operationsFor(moveOperations)({
       beats: beat?.count ?? 0,
       lastBeatAt: beat?.last_at ?? null,
       stamped: ctx.sql.query(`SELECT name FROM pragma_table_info('moves_notes') WHERE name = 'stamp'`).length === 1,
+    };
+  },
+
+  // Only the platform makes a scope, so this asks, and `moves/children` reads the answer.
+  'moves/add-child': async (ctx, input) => {
+    assertAllowed(await ctx.check(MOVE_PERM.write));
+    const payload = provisionChildPayload.parse({ scopeType: CHILD_TYPE, slug: input.slug, name: `Desk ${input.slug}`, owner: ctx.principal });
+    return { requestId: ctx.requestPlatform({ kind: PROVISION_CHILD_KIND, payload }) };
+  },
+
+  'moves/children': async (ctx) => {
+    assertAllowed(await ctx.check(MOVE_PERM.read));
+    return {
+      children: ctx.platformRequests({ kind: PROVISION_CHILD_KIND }).flatMap((r) =>
+        'undecodable' in r
+          ? []
+          : [
+              {
+                slug: provisionChildPayload.parse(r.payload).slug,
+                status: r.status,
+                scopeId: (r.result as { scopeId?: string } | null)?.scopeId ?? null,
+                error: r.lastError ?? null,
+              },
+            ],
+      ),
     };
   },
 
