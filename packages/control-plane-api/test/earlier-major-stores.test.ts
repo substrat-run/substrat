@@ -39,6 +39,11 @@ describe('an install with no script on record, of an app with more scripts than 
   /** What a script answers instead of doing what it is asked. */
   const failing = new Map<string, ControlPlaneError>();
   const unresolved = new Set<string>();
+  /** The time it is stands still from here on, but for what a script takes: no test waits for a limit, or depends on how fast it runs. */
+  const stopClock = () => void vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 });
+  const passes = (ms: number) => void (vi.isFakeTimers() && vi.setSystemTime(Date.now() + ms));
+  /** How long a script takes to redact, in ms of that clock. */
+  const slow = new Map<string, number>();
   /** A script that takes a call and never answers it. */
   const hanging = new Set<string>();
   /** The only table with a row in a script, of the platform's own. */
@@ -60,7 +65,10 @@ describe('an install with no script on record, of an app with more scripts than 
   const deployment = (ref: string): VerticalClient => {
     const asked = (what: string): void | Promise<never> => {
       calls.push(`${ref} ${what}`);
-      if (hanging.has(ref)) return new Promise(() => undefined);
+      if (hanging.has(ref)) {
+        passes(200);
+        return new Promise(() => undefined);
+      }
       const error = failing.get(ref);
       if (error) throw error;
       if (silent.has(`${ref} ${what}`)) throw new ControlPlaneError(503, 'app unreachable');
@@ -106,6 +114,7 @@ describe('an install with no script on record, of an app with more scripts than 
       ],
       redactSubject: async (sid: string, subject: string) => {
         await asked('redact');
+        passes(slow.get(ref) ?? 0);
         const before = rowsOf(ref, sid);
         stores.set(`${ref} ${sid}`, before.filter((who) => who !== subject));
         return { events: before.filter((who) => who === subject).length, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
@@ -265,6 +274,8 @@ describe('an install with no script on record, of an app with more scripts than 
     failing.clear();
     unresolved.clear();
     hanging.clear();
+    slow.clear();
+    vi.useRealTimers();
     onlyIn.clear();
     silent.clear();
     carriedTo.clear();
@@ -449,12 +460,14 @@ describe('an install with no script on record, of an app with more scripts than 
       failing.clear();
       const all = [...people, other] as string[];
       const due = async () => (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 500)).filter((o) => all.includes(o.subjectId));
+      // Due a second apart, whatever millisecond each was recorded in, and the pass comes a minute after the last.
+      const from = Date.now();
+      all.forEach((who, i) => sql('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(from + i * 1000).toISOString(), who));
       expect((await due()).map((o) => o.subjectId)).toEqual(all);
       const isOwed = async () => (await due()).some((o) => o.subjectId === other);
       const tries = new Map((await due()).map((o) => [o.subjectId, o.attempts]));
       // A page of two, as where such rows fill it: those it has no room for go behind the ones not read.
-      // A minute on, so that what it puts behind is not due in the very millisecond another row is.
-      const page = async () => few.retryOwedErasures({ actor: staff, now: new Date(Date.now() + 60_000).toISOString(), due: (await due()).slice(0, 2), limit: 2 });
+      const page = async () => few.retryOwedErasures({ actor: staff, now: new Date(from + 60_000).toISOString(), due: (await due()).slice(0, 2), limit: 2 });
       await page();
       expect((await due()).find((o) => o.subjectId === people[1])!.attempts).toBe(tries.get(people[1]!));
       await page();
@@ -478,7 +491,7 @@ describe('an install with no script on record, of an app with more scripts than 
       const who = personIn(scripts[2]!, sid);
       for (const ref of scripts.slice(0, 2)) stores.set(`${ref} ${sid}`, [who, 'another']);
       hanging.add(scripts[0]!);
-      const { owed } = await expectOwed(await api({ otherScriptDeadlineMs: 200, provisionRetryDelaysMs: [60_000] }).request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers }), 504);
+      const { owed } = await expectOwed(await api({ otherScriptDeadlineMs: 20, provisionRetryDelaysMs: [60_000] }).request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers }), 504);
       expect(owed.reason).toBe(`504: script '${scripts[0]}' gave no answer in time`);
       // Not asked anything more once it has hung.
       expect(calls.filter((call) => call.startsWith(`${scripts[0]} `))).toEqual([`${scripts[0]} sign-in read`]);
@@ -493,13 +506,15 @@ describe('an install with no script on record, of an app with more scripts than 
       const who = personIn(own, sid);
       stores.set(`${refs[8]} ${sid}`, [who, 'another']);
       for (const ref of refs.slice(0, 4)) hanging.add(ref);
-      const timed = api({ otherScriptDeadlineMs: 200, otherScriptsTryMs: 350, otherScriptsRunMs: 350 });
+      const behind = await world(['1.0.0']);
+      const other = personIn(behind.scripts[0]!, behind.sid);
+      calls.length = 0;
+      stopClock();
+      const timed = api({ otherScriptDeadlineMs: 20, otherScriptsTryMs: 350, otherScriptsRunMs: 350 });
       const { owed } = await expectOwed(await timed.request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers }), 504);
       expect(owed.reason).toMatch(new RegExp(`^504: asked to [0-9A-Z]+, again from [0-9A-Z]+; script '${refs[0]}' gave no answer in time \\(and 1 more\\)$`));
       expect(refs.filter((ref) => askedOf().has(ref))).toEqual(refs.slice(0, 2));
       // The time of the pass is spent on the first: the one behind it is not tried, and stays due as it was.
-      const behind = await world(['1.0.0']);
-      const other = personIn(behind.scripts[0]!, behind.sid);
       failing.set(behind.scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
       await expectOwed(await shred(behind.sid, other), 503);
       failing.clear();
@@ -556,7 +571,8 @@ describe('an install with no script on record, of an app with more scripts than 
       for (const ref of refs.slice(0, 3)) signIn.fill(ref, t, sid);
       await expectOwed(await shred(sid, who), 502);
       for (const ref of down) hanging.add(ref);
-      const timed = api({ otherScriptDeadlineMs: 200, otherScriptsTryMs: 350 });
+      stopClock();
+      const timed = api({ otherScriptDeadlineMs: 20, otherScriptsTryMs: 350 });
       const asks = async () => {
         calls.length = 0;
         await timed.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 500)).filter((o) => o.subjectId === who) });
@@ -887,7 +903,7 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       hanging.add(scripts[0]!);
       for (const backup of [true, false]) {
-        const res = await api({ otherScriptDeadlineMs: 200 }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup }) });
+        const res = await api({ otherScriptDeadlineMs: 20 }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup }) });
         expect([res.status, await res.json()]).toEqual([504, expect.objectContaining({ detail: expect.stringContaining(`'${scripts[0]}'`) })]);
       }
       expect(await statusOf(sid)).toBe('archived');
@@ -1064,6 +1080,23 @@ describe('an install with no script on record, of an app with more scripts than 
       await ok(await post(`/tenants/${team}/reap`, {}));
       expect([first, second].map((id) => rowsOf(scripts[1]!, id!).length).concat(rowsOf(scripts[0]!, second!).length)).toEqual([0, 0, 0]);
       expect(sid).toBeTruthy();
+    });
+
+    it.each([[1], [2]])('an erasure asks every script though %i of them, named by the ledger, used up the time of a try', async (entries) => {
+      const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
+      const refs = plant(slug, pushed[0]!, 9);
+      const who = personIn(own, sid);
+      const copies = refs.slice(6, 6 + entries);
+      for (const ref of [refs[1]!, refs[3]!, ...copies]) stores.set(`${ref} ${sid}`, [who, 'another']);
+      for (const ref of copies) await leftByAMove(sid, ref, 'retained');
+      slow.set(refs[6]!, 400);
+      stopClock();
+      const timed = api({ otherScriptsTryMs: 200 });
+      await timed.request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers });
+      const owed = async () => (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 500)).filter((o) => o.subjectId === who);
+      for (let i = 0; i < 9 && (await owed()).length > 0; i++) await timed.retryOwedErasures({ actor: staff, due: await owed() });
+      expect(await owed()).toEqual([]);
+      expect([own, ...refs].filter((ref) => !askedOf().has(ref) || rowsOf(ref, sid).includes(who))).toEqual([]);
     });
 
     it('an erasure judges a script the ledger names as the copy it is, and not as one it has to ask first', async () => {

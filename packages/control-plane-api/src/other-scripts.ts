@@ -107,12 +107,15 @@ export class ScriptsInParts {
     return now.map((o) => o.ref);
   }
 
-  /** Whether `ref` is the script of an earlier version, which this try may leave for the next. */
-  isOwn(ref: string): boolean {
-    return this.moves.has(ref);
+  /**
+   * Those of `named` this try took and may leave for the next, in the order `later` goes by. One of its part that is not
+   * in `named` is asked as something else, in every try.
+   */
+  own(named: { has(ref: string): boolean }): string[] {
+    return [...this.moves].filter(([ref]) => named.has(ref)).sort(([, a], [, b]) => (a < b ? -1 : 1)).map(([ref]) => ref);
   }
 
-  /** The time is up before `ref`: it and all after it are the next try's. Each before it was asked. */
+  /** The time is up before `ref`, one of `own`: it and all after it are the next try's. Each before it was asked. */
   later(ref: string): void {
     const from = this.moves.get(ref);
     if (from === undefined) return;

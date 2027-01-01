@@ -15107,12 +15107,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     }
     // Those a next try can go on with come last, for as long as this one has: one of them is always asked.
-    const own = [...refs].filter((ref) => part?.isOwn(ref));
+    // A script the ledger names is not one of them, though it be a version's own: it is asked in every try.
+    const own = new Set(part?.own(earlier));
     let until: number | undefined;
-    for (const ref of [...refs].filter((r) => !part?.isOwn(r)).concat(own)) {
-      if (part?.isOwn(ref)) {
+    for (const ref of [...[...refs].filter((r) => !own.has(r)), ...own]) {
+      if (own.has(ref)) {
         if (until !== undefined && Date.now() >= until) {
-          part.later(ref);
+          part!.later(ref);
           break;
         }
         until ??= otherScriptsUntil(c);
