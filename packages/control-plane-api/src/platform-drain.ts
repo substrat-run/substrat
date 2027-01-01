@@ -107,6 +107,8 @@ import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { activateSeated, activationOf } from './activate-install.js';
 import { servingIfAny } from './scope-deployment.js';
+import type { AskEarlierMajors } from './earlier-major.js';
+import { DataNotWhereServed } from './scope-move-seal.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -1268,6 +1270,7 @@ const needsItsData = (scopeId: ScopeId): string =>
  *
  * The script only: the version it serves is recorded with the activation (`activateSeated`), once the app is seated.
  *
+ * `ask`: whether an earlier major's script may have its rows, asked before the script is recorded; it throws the refusal.
  * `ranIn`, where the caller names it, is the script its app is about to be seated in: no other is recorded.
  *
  * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
@@ -1277,12 +1280,15 @@ export async function adoptServingForProvisioning<S extends Scope | undefined>(
   host: Pick<ScopeHost, 'admin'>,
   actor: PlatformActorId,
   scope: S,
-  ranIn?: { ref: string | undefined },
+  { ask, ranIn }: { ask?: AskEarlierMajors | undefined; ranIn?: { ref: string | undefined } } = {},
 ): Promise<S | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
   const serving = await servingIfAny(host.admin, actor, scope.vertical);
-  if (!serving || (ranIn && ranIn.ref !== serving.ref)) return scope;
-  if ((await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
+  if (!serving) return scope;
+  const toServing = !ranIn || ranIn.ref === serving.ref;
+  if (toServing && (await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
+  await ask?.(scope, scope.vertical, serving, serving.ref);
+  if (!toServing) return scope;
   await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);
   return { ...scope, servingRef: serving.ref };
 }
@@ -1337,6 +1343,8 @@ export interface ProvisionSiblingDeps {
   patchScriptBindings?: PatchScriptBindingsFn;
   /** The held scope copies, read so that a scope id is used once. */
   scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
+  /** Whether an earlier major's script may have the rows of a scope with no script on record (`earlierMajorsQuestion`). */
+  askEarlierMajors?: AskEarlierMajors;
 }
 
 export interface ProvisionSiblingInput {
@@ -1477,7 +1485,7 @@ async function provisionScopeBeside(
   const born = await admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   const created = child
     ? await placeBesideParent(host, actor, born, parent)
-    : await adoptServingForProvisioning(host, actor, born);
+    : await adoptServingForProvisioning(host, actor, born, { ask: deps.askEarlierMajors });
   if (typeof created === 'string') return { ok: false, status: 409, error: created };
   const seatedIn = child && created ? { ...created, verticalVersionId: parent.verticalVersionId ?? created.verticalVersionId } : created;
   const vertical = seatedIn ? await deps.resolveVerticalForScope(seatedIn) : undefined;
@@ -1590,6 +1598,8 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
       // After the writes have begun, a throw is classified as it always was: a vertical's refusal
       // is transient, and anything else leaves the request pending. A refusal settled terminal here
       // could leave a half-provisioned sibling that no later pass finishes.
+      // Rows in an earlier major's script stay there until staff look: no retry changes that.
+      if (e instanceof DataNotWhereServed && e.status === 409) return { status: 'failed', result: { scopeId }, error: e.message, failure: attributeFailure(e) };
       if (e instanceof ControlPlaneError) return { status: 'pending', result: { scopeId }, error: e.message };
       throw e;
     }
@@ -2183,6 +2193,8 @@ export interface ManagedTenantDeps {
   hostnameDomain?: string;
   /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
   scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
+  /** Whether an earlier major's script may have the rows of a scope with no script on record (`earlierMajorsQuestion`). */
+  askEarlierMajors?: AskEarlierMajors;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -2468,6 +2480,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         host,
         actor,
         await admin.getScopeRecord(actor, tenantId, scopeId),
+        { ask: deps.askEarlierMajors },
       );
       if (typeof created === 'string') return { status: 'failed', result: { tenantId, scopeId }, error: created };
       const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
@@ -2605,7 +2618,9 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         };
       }
     } catch (e) {
-      return withheldThrow(e, `provisioning tenant '${payload.tenant.slug}' did not complete while ${step}`, { tenantId, scopeId });
+      const kept = withheldThrow(e, `provisioning tenant '${payload.tenant.slug}' did not complete while ${step}`, { tenantId, scopeId });
+      // As for a sibling: settled, and staff read why in its row.
+      return e instanceof DataNotWhereServed && e.status === 409 ? { ...kept, status: 'failed' } : kept;
     }
     return { status: 'done', result: { tenantId, scopeId, hostname, ...(note ? { note } : {}), ...deliveryPathOf(ctx) } };
   };

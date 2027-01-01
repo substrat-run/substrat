@@ -505,6 +505,7 @@ import { readUnboundInstalls } from './unbound-installs.js';
 import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
 import { askedOnceFor, asking, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, SPINE_PAYLOAD_TABLES, storeHoldsData, UNVERIFIED } from './scope-held.js';
+import { carriedAwayPhrase, earlierMajorsQuestion, sealedMarkOf as markOf, type AskEarlierMajors, type MoveWaits } from './earlier-major.js';
 import { activateInstall, activationOf, neverStartedRefusal, notBoundBecause } from './activate-install.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -3097,11 +3098,6 @@ class AdoptionOvertaken extends ControlPlaneError {
 const OVERTAKEN_REASON =
   'the app was promoted again, or the install itself was changed, while this promote was moving it, so it was left to that change. ' +
   'If the app was promoted again, do not promote this version to retry: that would take the app back to it';
-
-/** Where a copy's data went, by its `carried_away` mark's stored value: into the scope's facet, or another script. */
-function carriedAwayPhrase(mark: string | null): string {
-  return carriedAwayTo(mark)?.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
-}
 
 const reapScopeBody = z
   .object({
@@ -8227,7 +8223,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       : c.var.host;
     try {
       const result = await provisionSiblingScope(
-        { host: as, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
+        { host: as, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups, askEarlierMajors: earlierMajorsOf(c) },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -8790,7 +8786,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    *
    * One still provisioning, a preview and a fork go on as their app resolves by slug: refused while that store holds
    * data (`holdsData`), and while it cannot be asked, since nothing names it once the scope runs on `to`. Any
-   * install's rows may be in an earlier major's script, which is asked first (`refuseDataInEarlierMajor`).
+   * install's rows may be in an earlier major's script, which is asked first (`earlierMajorsQuestion`).
    */
   const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string, withinApp = false): Promise<void> => {
     if ((await routeOf(c, scope)) !== null) return;
@@ -8798,7 +8794,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (scope.vertical && isPrimaryScope(scope)) {
       const slug = await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical);
       const serving = await servingIfAny(c.var.admin, c.get('actor'), slug);
-      if (serving) await refuseDataInEarlierMajor(c, scope, slug, serving, to);
+      if (serving) await earlierMajorsOf(c)(scope, slug, serving, to);
     }
     if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
       throw new ControlPlaneError(
@@ -8866,72 +8862,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (refusal) throw refusal;
   };
 
-  /**
-   * Asked by an adopt, a bind and a rebind before anything is written. A scope with no script on record resolves to the script
-   * its app is served from now, and its rows may be in an earlier major's: moved to `to`, it would be served without them. So every script
-   * the app is served from is asked for rows, and one with none for the mark of a copy whose data went elsewhere. One
-   * that cannot say, or is gone, is never read as empty. An app with no earlier major has one such script, and nothing is
-   * asked. Sign-in records are not asked for: an install nobody used yet has an open owner seat and no rows.
-   */
-  const scriptsListed = new WeakMap<ReqCtx, { listScripts?: ListNamespaceScriptsFn | undefined }>();
-  const refuseDataInEarlierMajor = async (
-    c: ReqCtx, scope: Scope, slug: string, serving: { ref: string; earlier?: readonly { ref: string }[] }, to: string, waits?: MoveWaits,
-  ): Promise<void> => {
-    if (!serving.earlier?.length || !options.resolveVerticalRef || (await routeOf(c, scope)) !== null) return;
-    const unrecorded = `the platform has no record of the script scope ${scope.id} runs on`;
-    const refused = (status: 409 | 503, says: string, why: string) => new DataNotWhereServed(
-      status, scope.id, `${unrecorded}, and ${says}. Nothing was changed${status === 503 ? '. Send this again' : ''}`,
-      `the platform has no record of the script it runs on, and ${why}, so it is as it was; ${status === 503 ? 'try again' : 'platform staff have to look at it first'}`,
-    );
-    const holding: string[] = [];
-    const left: { ref: string; mark: string }[] = [];
-    // Thrown once every script was asked: rows that another one has say more. One that never can say comes before one that cannot now.
-    let unsaid: DataNotWhereServed | undefined;
-    const silent = (e: DataNotWhereServed): void => { if (!unsaid || unsaid.status === 503) unsaid = e; };
-    for (const ref of [...serving.earlier.map((m) => m.ref), serving.ref]) {
-      try {
-        const holder = await options.resolveVerticalRef(ref, scope);
-        if (!holder) throw new ControlPlaneError(404, 'no deployment resolves for it');
-        if (await storeHoldsOwnRows(holder, scope, (fn) => retryTransient(fn, waits))) holding.push(ref);
-        else {
-          const mark = await sealedMarkOf(holder, scope, waits);
-          if (mark !== null) left.push({ ref, mark });
-        }
-      } catch (e) {
-        const script = `'${ref}', which app '${slug}' is served from,`;
-        // The list is read once for all the installs of a request.
-        const listed = scriptsListed.get(c) ?? listingOnce({ listScripts: options.listNamespaceScripts });
-        scriptsListed.set(c, listed);
-        if (await noLongerThere(listed, ref, e)) {
-          silent(refused(409, `${script} is gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that`,
-            'a script of the app that may have held its data is gone'));
-          continue;
-        }
-        const said = e instanceof Error ? e.message : String(e);
-        // What `retryTransient` tries again is what may pass; any other answer is the same the next time.
-        if (!(e instanceof ControlPlaneError) || e.status === 0 || e.status === 408 || e.status === 429 || (e.status >= 500 && e.status !== 501)) {
-          silent(refused(503, `${script} could not say whether it holds rows of it (${said})`, 'a script of the app could not say whether it holds its data'));
-          continue;
-        }
-        const tooOld = e.status === 501 || isRouteMiss(e);
-        silent(refused(409, `${script} ${tooOld ? 'was built before it could say' : 'does not say'} whether it holds rows of it (${said}), and sending this again does not change that. ` +
-          'A release onto that script, built with a current kernel, can say', 'a script of the app cannot say whether it holds its data'));
-      }
-    }
-    if (holding.some((ref) => ref !== to && ref !== serving.ref)) {
-      throw refused(409, `its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. App '${slug}' is served from '${serving.ref}' now, and moved to '${to}' the ` +
-        "scope would be served without the rows an earlier major's script holds", "an earlier major's script holds its data");
-    }
-    if (unsaid) throw unsaid;
-    // A copy whose data went to the serving script, and is there, is what a move leaves.
-    const astray = left.filter(({ mark }) => !(holding.length > 0 && carriedAwayTo(mark) === serving.ref));
-    if (astray.length === 0) return;
-    const went = ({ ref, mark }: { ref: string; mark: string }): string => {
-      const to = carriedAwayTo(mark);
-      return `the copy in '${ref}' was ${to === null || to.startsWith(CLASS_MOVE_MARK_PREFIX) ? carriedAwayPhrase(mark) : `carried to '${to}'`} and wiped`;
-    };
-    throw refused(409, `${astray.map(went).join(', and ')}. Moved to '${to}', the scope may be served without its data`,
-      'a script of the app holds only the mark of a copy whose data went elsewhere');
+  /** `earlierMajorsQuestion` for this request, which reads the list of scripts once for all its installs. */
+  const earlierMajorsAsked = new WeakMap<ReqCtx, AskEarlierMajors>();
+  const earlierMajorsOf = (c: ReqCtx): AskEarlierMajors => {
+    const asked = earlierMajorsAsked.get(c) ?? earlierMajorsQuestion({
+      admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef, listScripts: options.listNamespaceScripts, retry: retryTransient,
+    });
+    earlierMajorsAsked.set(c, asked);
+    return asked;
   };
 
   const adoptScopeOntoServing = async (
@@ -8968,7 +8906,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `app '${slug}' has no serving script yet — promote a version to prod first`,
       );
     }
-    await refuseDataInEarlierMajor(c, scope, slug, serving, serving.ref, opts.waits);
+    await earlierMajorsOf(c)(scope, slug, serving, serving.ref, opts.waits);
     // #1756: onto the serving script, the scope runs the served version from the moment routing
     // flips — whatever its own version exported. Asked before the export below moves anything.
     await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, serving.versionId, {
@@ -10015,7 +9953,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The scope's sign-in records go with it (`sign-in-move.ts`): written once its data has landed, looked at
    * again beside the source, and the sweep compares both before it removes the old copy.
    */
-  type MoveWaits = { leftMs: number };
   /** One install of several, moved with an end that was read and not held still. */
   type InstallMovedUnheld = { scopeId: ScopeId } & MoveUnheld;
   const unheldInstall = (scopeId: ScopeId, moved: MoveUnheld): InstallMovedUnheld[] => {
@@ -11082,16 +11019,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * from part of one, reads as no mark, as before this check. Any other failure is thrown: the door
    * fails, and never reads it as a copy to skip.
    */
-  const sealedMarkOf = async (holder: VerticalClient, scope: Scope, waits?: MoveWaits): Promise<string | null> => {
-    if (typeof holder.readTombstoneTable !== 'function') return null;
-    try {
-      const page = await retryTransient(() => holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 }), waits);
-      return metaValueIn(page.rows, page.columns, CARRIED_AWAY_KEY);
-    } catch (e) {
-      if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
-      throw e;
-    }
-  };
+  const sealedMarkOf = (holder: VerticalClient, scope: Scope): Promise<string | null> => markOf(holder, scope, retryTransient);
 
   /**
    * A restore into a scope whose script answers from a sealed copy (409): the load would land in
@@ -19799,8 +19727,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw e;
     }
     // An app may have begun to serve in place after the row was written. Only the script the app is seated in below.
-    const seated = await adoptServingForProvisioning(c.var.host, c.get('actor'), row, { ref: vertical.scriptRef });
+    // An earlier major's script may have its rows: asked before its script is recorded and its seat is made.
+    let seated: Scope | string;
+    try {
+      seated = await adoptServingForProvisioning(c.var.host, c.get('actor'), row, { ask: earlierMajorsOf(c), ranIn: { ref: vertical.scriptRef } });
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
     if (typeof seated === 'string') return refuse(c, 'conflict', seated);
+    const install = seated;
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
@@ -19872,7 +19808,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // retry moments later heals. `provisionInstance` is idempotent at the far end
       // (K-31), so ride the window out on a short backoff.
       let at: ScopeMark | null = null;
-      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), seated, 'provision', (opts, mark) => {
+      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), install, 'provision', (opts, mark) => {
         at = mark;
         return vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
@@ -19923,7 +19859,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { ...outcome, ...(at ? { routedBy: { ref: (at as ScopeMark).servingRef } } : {}) },
         );
       }
-      const now = provisioned ?? seated;
+      const now = provisioned ?? install;
       const boundVersionId = now.verticalVersionId ?? null;
       return c.json({
         ...instance, boundVersionId,

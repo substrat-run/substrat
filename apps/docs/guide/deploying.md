@@ -526,7 +526,7 @@ Where the platform has no record of the script a scope runs on, and the app stil
 whose data was moved elsewhere, and while a script never can say: it no longer exists, or was built before it could
 be asked. A script that cannot say just now is a **503**, and the call may be sent again. Nothing is written in any
 of these cases. With `--vertical`, and in a promote, the other installs still move. A bind and a
-`scope rebind` of such an install are refused in the same way.
+`scope rebind` of such an install are refused in the same way, and so is provisioning it again while it has not come up.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
