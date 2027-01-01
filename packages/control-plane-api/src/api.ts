@@ -1,6 +1,7 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
+import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
@@ -1384,6 +1385,14 @@ export interface ControlPlaneApiOptions {
    * refused, and nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   platformHost?: boolean;
+  /**
+   * D-91: this environment's egress fence is on (`GATED_FENCE`, set alike on the egress worker), for the apps
+   * whose scopes reach the network through the gate (`FACET_EGRESS_APPS`). With it, a team is told its own
+   * list of outside hosts is in effect for such an app while every script its installs run on was uploaded
+   * on a host build this plane trusts. `builds` is a test's table. Absent ⇒ off: no list is said to be in
+   * effect, and nothing is read to say so.
+   */
+  gatedFence?: { apps: ReadonlySet<string> | 'all'; builds?: readonly PlatformHostBuild[] };
   /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
    * into a facet: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
@@ -4005,6 +4014,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
+  // D-91: the tenant's own egress policy for one app, which narrows what the app's version declares.
+  { method: 'GET', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/egress-policy$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/egress-policy$/, pin: 'path' },
   // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
   // D-84, D-89: the install binding each contract the app uses, written as the same peer binding.
@@ -20094,7 +20106,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
     const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
-    await admin.deleteVertical(actor, slug);
+    // Staff read which team a refusal waits for; the app's owner reads that one does.
+    await admin.deleteVertical(actor, slug, { nameTenant: confinedTenant(c.get('principal')) === null });
     if (!before || !options.deleteVerticalScript) return c.json({ slug, deleted: true });
     const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript: options.deleteVerticalScript }, before);
     console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));
@@ -27938,6 +27951,75 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     }
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
+  });
+  // D-91's answer 4: which outside hosts one app may call for this tenant, a list that narrows what the
+  // app's version declares. The dashboard asks its own permission; this route confines the tenant. The app is
+  // one the tenant has a scope of, or one it already keeps a policy for, so a removed app's can be read and
+  // cleared and no other name is ever stored.
+  const egressPolicyApp = async (c: Context<{ Variables: Vars }>, tenantId: TenantId) => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    if (!admin.egressPolicyOf || !admin.setEgressPolicy) return refuseStatus(c, 501, 'this control plane keeps no egress policy');
+    const slug = verticalSlug.parse(c.req.param('slug'));
+    const installs = await admin.listScopes(actor, { tenantId, vertical: slug });
+    const answer = await admin.egressPolicyOf(actor, tenantId, slug);
+    if (installs.length === 0 && answer === null) return refuse(c, 'not_found', 'app not found');
+    return { slug, installs, answer };
+  };
+  /** For which of `scripts`, one for each running install (null: one the fence sends nothing for), the fence holds the calls: one directory read for each distinct one, and none while the fence is off. */
+  const egressListsHold = async (c: Context<{ Variables: Vars }>, slug: string, scripts: readonly (string | null)[]): Promise<EgressPolicyView['inEffect']> => {
+    const fence = options.gatedFence;
+    const { admin } = c.var;
+    if (!fence || !(fence.apps === 'all' || fence.apps.has(slug)) || !admin.listWireAuth) return 'none';
+    const refs = [...new Set(scripts)];
+    const held = await Promise.all(refs.map(async (deploymentRef) => {
+      if (deploymentRef === null) return false;
+      const [stored] = await admin.listWireAuth!(c.get('actor'), { reach: { fleet: true }, verticalSlug: slug, deploymentRef, limit: 1 });
+      return platformHostBuildState(stored?.record.platformHost?.digest, fence.builds) === 'trusted';
+    }));
+    return !held.includes(true) ? 'none' : held.includes(false) ? 'some' : 'all';
+  };
+  const egressPolicyAnswer = async (c: Context<{ Variables: Vars }>, slug: string, installs: readonly Scope[], answer: EgressPolicyAnswer): Promise<Response> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const running: { ref: string | null; versionId: string | null }[] = [];
+    for (const scope of installs) {
+      if (scope.status !== 'active' || !isPrimaryScope(scope)) continue;
+      const { versionId } = await runningVersionOf(admin, actor, scope);
+      running.push({ ref: scope.servingRef ?? null, versionId: versionId ?? null });
+    }
+    const versions = new Map(await Promise.all([...new Set(running.flatMap((r) => (r.versionId ? [r.versionId] : [])))].map(async (id) => [id, await admin.getVersion(actor, id)] as const)));
+    const hosts = [...versions.values()].flatMap((v) => (v?.outbound ? [v.outbound] : []));
+    // Each install's script, and whether its version declares its hosts: the fence sends nothing for one that does not.
+    const scripts = running.map((r) => {
+      const version = r.versionId ? versions.get(r.versionId) : undefined;
+      return version?.outbound ? (r.ref ?? version.deploymentRef ?? null) : null;
+    });
+    return c.json({
+      vertical: slug,
+      policy: answer === 'unreadable' || answer === null ? null : egressTenantPolicySchema.parse(answer),
+      unreadable: answer === 'unreadable',
+      declared: hosts.length === 0 ? null : [...new Set(hosts.flat())].sort(),
+      inEffect: await egressListsHold(c, slug, scripts),
+    } satisfies EgressPolicyView);
+  };
+  const egressPolicyBody = z.object({ policy: egressTenantPolicySchema.nullable() }).strict();
+  app.get('/tenants/:tenantId/verticals/:slug/egress-policy', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const pin = confinedTenant(c.get('principal'));
+    if (pin !== null && pin !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const found = await egressPolicyApp(c, tenantId);
+    return found instanceof Response ? found : egressPolicyAnswer(c, found.slug, found.installs, found.answer);
+  });
+  app.put('/tenants/:tenantId/verticals/:slug/egress-policy', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    // The tenant's own choice: staff read it and never make it.
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const { policy } = egressPolicyBody.parse(await c.req.json());
+    const found = await egressPolicyApp(c, tenantId);
+    if (found instanceof Response) return found;
+    await c.var.admin.setEgressPolicy!(c.get('actor'), tenantId, found.slug, policy);
+    return egressPolicyAnswer(c, found.slug, found.installs, await c.var.admin.egressPolicyOf!(c.get('actor'), tenantId, found.slug));
   });
   // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
   // binding for the master's app (`people-binding.ts` says why that is the record). The dashboard's

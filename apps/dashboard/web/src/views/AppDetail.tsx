@@ -50,6 +50,7 @@ import { brokenAppLines, sendWithExportBreakAck, type BrokenApp } from '../lib/b
 import { AppTraffic } from './AppTraffic';
 import { FieldReads } from './FieldReads';
 import { ModelSettingPicker } from './ModelSettingPicker';
+import { EgressPolicyCard } from './EgressPolicyCard';
 import { EnvImport, type EnvEntry } from './EnvImport';
 
 /**
@@ -4001,7 +4002,7 @@ function Settings({ teamId, app, section, onSection, onDeleted, authServers, can
       {section === 'domains' && <AppDomains teamId={teamId} app={app} authServers={authServers} canManageApp={canManageApp} />}
       {section === 'integrations' && <AppIntegrations teamId={teamId} app={app} />}
       {section === 'members' && <AppMembers teamId={teamId} app={app} />}
-      {section === 'permissions' && <><EmailSenderPermission key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><AppPermissions teamId={teamId} app={app} /></>}
+      {section === 'permissions' && <><EmailSenderPermission key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><EgressPolicyCard key={`egress:${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} /><AppPermissions teamId={teamId} app={app} /></>}
       {section === 'tracing' && <AppTracing key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} />}
     </div>
   );

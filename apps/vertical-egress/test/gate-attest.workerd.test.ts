@@ -62,9 +62,9 @@ const REVOKED = [{ digest: DIGEST, version: '0.1.0', state: 'revoked', revoked: 
 const ISOLATED = { app: 'acme', version: '01VERSION', hosts: ['api.declared.example'], isolated: true, hostDigest: DIGEST };
 const PLAIN = { app: 'acme', version: '01VERSION', hosts: ['api.declared.example'] };
 const DIRECTORY = {
-  install: { tenant: 't1', app: 'acme', status: 'active', primary: true },
-  fork: { tenant: 't1', app: 'acme', status: 'active', primary: false },
-  preview: { tenant: 't1', app: 'acme', status: 'active', primary: false },
+  install: { tenant: 't1', app: 'acme', status: 'active', primary: true, policy: null },
+  fork: { tenant: 't1', app: 'acme', status: 'active', primary: false, policy: null },
+  preview: { tenant: 't1', app: 'acme', status: 'active', primary: false, policy: null },
   'other-app': { tenant: 't1', app: 'board', status: 'active', primary: true },
   'other-tenant': { tenant: 't2', app: 'acme', status: 'active', primary: true },
 };
@@ -77,9 +77,10 @@ const FORGED = {
 };
 
 interface Outcome {
-  calls: { status: number; platform: string | null }[];
+  calls: { status: number; platform: string | null; code?: string }[];
   resolved: unknown[];
   verdicts: string[];
+  asks: number;
 }
 
 async function run(body: Record<string, unknown>): Promise<Outcome> {
@@ -172,5 +173,81 @@ describe('a call through the egress gate, attested by the platform', () => {
     expect(after.verdicts).toEqual(['refused']);
     expect(after.resolved).toEqual([]);
     expect(sent).toEqual([]);
+  });
+});
+
+/**
+ * D-91's answer 4: the tenant's own policy for the app, through the same exit, gate and fence. It is read off
+ * the one answer the directory gives about the caller, so what each case counts is that single ask.
+ */
+describe("a call through the egress gate, narrowed by the tenant's own policy", () => {
+  const UP = { ...ISOLATED, hosts: ['api.declared.example', '*.files.example'] };
+  const under = (policy: unknown, scope = 'install') => ({ ...DIRECTORY, [scope]: { ...DIRECTORY[scope as 'install'], policy } });
+  const at = (url: string) => [{ url, headers: { [CREDENTIAL_REF_HEADER]: REF } }];
+  const install = { tenant: 't1', scope: 'install' };
+
+  it.each([
+    ['no policy', null],
+    ['a policy denying another host', { deny: ['eu.files.example'] }],
+    ['a policy allowing this one', { allow: ['api.declared.example'] }],
+  ])('sends under %s, asking the directory once for the caller and the policy together', async (_name, policy) => {
+    const out = await run({ upload: UP, directory: under(policy), pin: install, tries: at('https://api.declared.example/v1') });
+
+    expect(out.calls).toEqual([{ status: 200, platform: null }]);
+    expect(out.asks).toBe(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each([
+    ['a host the tenant denies', { deny: ['api.declared.example'] }, 'https://api.declared.example/v1'],
+    ['a host under a wildcard the tenant denies', { deny: ['*.files.example'] }, 'https://eu.files.example/'],
+    ['a declared host outside the tenant’s allow list', { allow: ['api.declared.example'] }, 'https://eu.files.example/'],
+  ])('refuses %s, resolves no credential and sends nothing', async (_name, policy, url) => {
+    const out = await run({ upload: UP, directory: under(policy), pin: install, tries: at(url) });
+
+    expect(out.calls).toEqual([{ status: 403, platform: null, code: 'tenant-denied' }]);
+    expect(out.asks).toBe(1);
+    expect(out.resolved).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it('never widens: an allow list naming an undeclared host and a platform one opens neither, and asks nobody', async () => {
+    const policy = { allow: ['evil.example.net', 'app.substrat.run'] };
+    const out = await run({ upload: UP, directory: under(policy), pin: install, tries: [...at('https://evil.example.net/'), ...at('https://app.substrat.run/')] });
+
+    expect(out.calls.map((c) => c.code)).toEqual(['undeclared', 'platform-denied']);
+    expect(out.asks).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ['the directory cannot be asked', { directoryDown: true }],
+    ['the answer carries no policy field', { directory: { ...DIRECTORY, install: { tenant: 't1', app: 'acme', status: 'active', primary: true } } }],
+    ['what is stored is no policy', { directory: under('unreadable') }],
+    ['the policy holds a spelling the gate does not read', { directory: under({ deny: ['API.declared.example'] }) }],
+  ])('sends nothing when %s', async (_name, over) => {
+    const out = await run({ upload: UP, pin: install, tries: at('https://api.declared.example/v1'), ...over });
+
+    expect(out.calls).toEqual([{ status: 403, platform: null, code: 'tenant-policy-unavailable' }]);
+    expect(out.resolved).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("judges each tenant by its own policy: one tenant's denial leaves another's call to the same host alone", async () => {
+    const directory = { ...under({ deny: ['api.declared.example'] }), 'other-tenant': { ...DIRECTORY['other-tenant'], policy: null } };
+    const tries = [{ url: 'https://api.declared.example/v1', headers: FORGED }];
+
+    const denied = await run({ upload: UP, directory, pin: install, tries });
+    const other = await run({ upload: UP, directory, pin: { tenant: 't2', scope: 'other-tenant' }, tries });
+
+    expect(denied.calls).toEqual([{ status: 403, platform: null, code: 'tenant-denied' }]);
+    expect(other.calls).toEqual([{ status: 200, platform: null }]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('takes a change at the next call', async () => {
+    const tries = at('https://api.declared.example/v1');
+    expect((await run({ upload: UP, directory: under(null), pin: install, tries })).calls[0]!.status).toBe(200);
+    expect((await run({ upload: UP, directory: under({ deny: ['api.declared.example'] }), pin: install, tries })).calls[0]!.code).toBe('tenant-denied');
   });
 });
