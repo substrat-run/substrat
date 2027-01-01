@@ -251,7 +251,15 @@ describe('a sweep row of a kind this build does not know', () => {
 });
 
 describe('over the change of UTC day', () => {
-  it("a planima walk stopped at the long-pass limit goes on from its stored progress, and lands", async () => {
+  // Planima is read again two hours after its last pass at the soonest, and the new day starts at 00:00 UTC. The clock
+  // is the case's own, so no run of the suite depends on when it is made, and a day ahead: an alarm set in the real past
+  // would fire at once.
+  it.each([
+    ['at midday', '12:00', false],
+    ['less than two hours before midnight', '23:00', true],
+  ] as const)('a planima walk stopped at the long-pass limit %s goes on from its stored progress, and lands', async (_when, at, waits) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(`${new Date(Date.now() + 24 * 60 * MIN).toISOString().slice(0, 10)}T${at}:00Z`) });
+    const began = Date.now();
     const slug = `plan-${ulid().toLowerCase()}`;
     const t = tenantId.parse(ulid());
     const sc = scopeId.parse(ulid());
@@ -303,6 +311,7 @@ describe('over the change of UTC day', () => {
     const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       asked.push(new URL(url).pathname);
+      vi.setSystemTime(Date.now() + 1);
       if (refusing && url.includes('/facilities/3/')) return new Response('no', { status: 404 });
       return (await planima.fetch(url, init as never)) as unknown as Response;
     });
@@ -318,8 +327,9 @@ describe('over the change of UTC day', () => {
       // Just short of planima's 160 minutes, far past the 80 another connector has: it still runs.
       await used({ day: new Date().toISOString().slice(0, 10), runs: 0, activeMs: CONNECTION_SWEEP_DAILY_LIMITS.longPassActiveMs - 1 });
       await alarm();
+      const stopped = Date.now();
       const resumes = (await alarmOf(row))!;
-      expect(resumes).toBeGreaterThan(Date.now());
+      expect(resumes).toBeGreaterThan(stopped);
       expect(JSON.stringify(await progress())).toContain('"read":{"1":');
       expect(landed).toEqual([]);
       const kept = await progress();
@@ -328,10 +338,20 @@ describe('over the change of UTC day', () => {
       expect(asked).toHaveLength(requests);
       expect(await progress()).toEqual(kept);
 
-      vi.useFakeTimers({ toFake: ['Date'], now: resumes + 1 });
+      vi.setSystemTime(resumes + 1);
       refusing = false;
       asked.length = 0;
       await alarm();
+      if (waits) {
+        // Woken by the new day before its two hours are over: nothing is asked or lost, and it is armed for their end.
+        expect(asked).toEqual([]);
+        expect(await progress()).toEqual(kept);
+        const next = (await alarmOf(row))!;
+        expect(next).toBeGreaterThanOrEqual(began + 120 * MIN);
+        expect(next).toBeLessThanOrEqual(stopped + 120 * MIN);
+        vi.setSystemTime(next);
+        await alarm();
+      }
       // The facility it had not read comes first; the two it had are read again only to be landed.
       expect(asked.filter((p) => p.endsWith('/buildings'))[0]).toContain('/facilities/3/');
       expect(landed.length).toBeGreaterThan(0);
