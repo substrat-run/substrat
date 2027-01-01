@@ -1164,7 +1164,7 @@ describe('router kick — /internal/drain-scope', () => {
     // G (#3473): where its broker owns the lake as well, the same verdict retires the lake's backstop.
     const now = Date.now();
     const lake = { ...reads, ...retired, PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DELIVERY_BROKER_LAKE: tenant } as never;
-    expect(await lakeDrainOf(lake, { ...install, verticalVersionId: handsOff }, false, now)).toEqual({ retired: true, hold: lakeHoldOf(true, false, now) });
+    expect(await lakeDrainOf(lake, { ...install, verticalVersionId: handsOff }, false, now)).toEqual({ app: vertical, retired: true, hold: lakeHoldOf(true, false, now) });
     expect(await lakeDrainOf(lake, { ...install, verticalVersionId: supported }, false, now)).toBeUndefined();
     expect(await lakeDrainOf({ ...reads, ...retired } as never, { ...install, verticalVersionId: handsOff }, false, now)).toBeUndefined();
 

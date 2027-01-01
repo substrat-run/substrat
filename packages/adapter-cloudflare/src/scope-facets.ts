@@ -390,7 +390,7 @@ export const SCOPE_RPC_METHODS = [
   'reservedRoleRefusalHere', 'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere',
   'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'scopeMembershipStateFor', 'systemGrantsStatus', 'rewindProbe',
   'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin', 'switchHoldYoungestMs',
-  'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
+  'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldsRead', 'switchHoldClaims', 'switchHoldRelease',
   'principalHoldings', 'peerGrantsStatus', 'exchangeCapability', 'exchangeBecomeLinkById',
   'mintBecomeCapabilityBoundedFor', 'mintBindLinkBoundedFor', 'unbindEntityHolderBoundedFor',
   'becomeLinkStatesFor', 'revokeBecomeCapabilityFor', 'mintBecomeCapability',

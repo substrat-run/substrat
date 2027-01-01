@@ -413,6 +413,17 @@ test('a split package is tested as its parts, the pinned ones on different shard
   assert.deepEqual(parseUnit(cf), { name: cf, script: 'test' });
 });
 
+test('control-plane is tested in its halves and its idle day, the halves on different shards', () => {
+  const cp = '@x/apps-control-plane';
+  for (const selection of [workspace, workspace.filter((p) => p.dir === 'apps/control-plane')]) {
+    const shards = assignShards(selection, SHARDS);
+    assert.ok(!shards.flat().includes(cp), 'the whole package is never also a unit');
+    const at = (script) => shards.findIndex((s) => s.includes(`${cp}#${script}`));
+    assert.ok(at('test:idle-day') >= 0);
+    assert.notEqual(at('test:rest-1'), at('test:rest-2'));
+  }
+});
+
 test('every pinned unit lands on its own shard', () => {
   const shards = assignShards(workspace, SHARDS);
   for (const [dir, index] of Object.entries(PINNED)) {
@@ -492,8 +503,8 @@ test('each split package\'s parts exist and together run its whole `test`', () =
     // in a naming part or an excluding one, and a new file falls into the excluding parts —
     // which vitest's `--shard` splits between them, so together they take shards 1..n of n.
     const named = parts.flatMap((s) => [...s.matchAll(/vitest run ((?:test\/\S+\.test\.ts ?)+)/g)].flatMap((m) => m[1].trim().split(' ')));
-    assert.ok(named.length > 0, `${dir}: no part names a file`);
-    const excluding = parts.filter((s) => s.includes('--exclude'));
+    // A part with no `-c` and no named file runs the package's own config: what the others do not name.
+    const excluding = parts.filter((s) => !s.includes('-c ') && !/vitest run test\//.test(s));
     assert.ok(excluding.length > 0, `${dir}: no part runs the files the others do not name`);
     for (const s of excluding) {
       const excluded = [...s.matchAll(/--exclude (\S+)/g)].map((m) => m[1]);

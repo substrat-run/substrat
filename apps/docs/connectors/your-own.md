@@ -263,9 +263,27 @@ credential to the request outside your code, so a connector can use a credential
 
 State comes in with each call and goes back with the answer. It is written **only when the call
 succeeds**, so a cursor never moves past work that did not land. It is capped at 512 KiB and 2,000
-keys, on each call's writes and on the total kept — a call that would cross either applies nothing
-and fails, so delete keys you no longer need. A document box of a few hundred items fits; a whole
-drive does not.
+keys, on each call's writes and on the total kept, and a key is at most 1,024 bytes in UTF-8, what an
+object key may have, so a provider's path can be the key. A call that would cross a cap writes no
+state and fails, so delete keys you no longer need. A sweep per app lands as it runs, before the
+platform sees its state: what it landed stays, its cursor did not move, and the next sweep lands the
+same inputs again, so land through an operation that takes an input twice without harm. A
+whole-connection sweep lands nothing from an answer whose state would cross a cap. A document box of
+a few hundred items fits; a whole drive does not.
+
+Your app's own version reads the state it is sent with the packages it was built with. Once a key over
+200 characters is kept, a version built with packages from before the 1,024-byte limit refuses every
+call of that connection, so do not go back to such a version while keys that long are kept.
+
+The team sees which cap stopped the connection as its last error on the Integrations page: the
+longest name, the number of entries or the size, against its cap, and whether it is the connection's
+state or one app's. Nothing in it comes from a key. To find which of your keys grew, count them in
+your connector: group the keys a test sweep leaves by what comes before their first `:`, and the
+largest group is the one to trim.
+
+Before that, from 80 percent of either cap, the connection shows **Connector state nearly full** on the
+Integrations page, with how full it is and of which cap, and whether it is the connection's state or one
+app's. It goes away once a call leaves the state under 80 percent.
 
 Two limits to design around. The writes of a successful call are applied one key at a time, so a
 platform fault partway through can leave some applied while the call is reported failed and run

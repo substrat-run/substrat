@@ -389,6 +389,7 @@ describe('every call a client makes, resolved for a scope', () => {
     takeOutboxPruneHandOff: [S, { versionId: X, leaseMs: 5 }, at, 5],
     redrainEvents: [S, at],
     rollbackScopeFromFacet: [T, S],
+    switchHolds: [],
     sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
     sourceReadSettle: [{ scopeId: S, readId: X, outcome: 'issued', linkExpiresAt: at, size: 1 }],
     sourceUploadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsu_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, sessionId: Y, step: 'status' }],

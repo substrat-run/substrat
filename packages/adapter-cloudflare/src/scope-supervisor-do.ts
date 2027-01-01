@@ -857,8 +857,9 @@ export function defineScopeSupervisorDO(
     #inflight = 0;
     /**
      * #3466: signed peer calls the facet answered as moved (`systemDoorMoved`: the scope restarted
-     * after the door's gate read it, and nothing ran), by a digest of their proof, until the proof
-     * expires (epoch ms). Their nonce stays spent, so the door's re-gated send of the same proof is
+     * after the door's gate read it; or `SupervisedReply.moved`: a later move overtook the call on its
+     * way from the object form's record; nothing ran either way), by a digest of their proof, until the
+     * proof expires (epoch ms). Their nonce stays spent, so the second send of the same proof is
      * still refused, but as `unavailable` (make the call again) rather than as a replay. Nothing is
      * admitted on it. In memory: a reset forgets it, and the re-sent call is refused as a replay.
      */
@@ -1350,15 +1351,16 @@ export function defineScopeSupervisorDO(
      * #3466, Track B row 25: `serveCall` with the control plane's proof of the door call it came
      * through (`SignedPlatformProof`), for a method this supervisor holds to it
      * (`PLATFORM_HELD_SCOPE_METHODS`, while `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on). `routedUnder`
-     * is null where the caller holds no route token (an app that runs this class alone). The proof is
-     * never handed to the facet. Any other method ignores it.
+     * is null where the caller holds no route token (an app that runs this class alone), and `upTo` is
+     * the object form's word, as in `serveCall`. A proof is spent before the facet answers, a moved
+     * answer included. The proof is never handed to the facet. Any other method ignores it.
      */
-    async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+    async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown, upTo?: number): Promise<ServedCall> {
       if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
       return this.#door.through(async () => {
-        const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
+        const answer = await this.#forward(method, args, routedUnder ?? undefined, proof, upTo);
         return answer.moved ? { moved: true } : { served: answer.value };
       });
     }
@@ -1450,7 +1452,7 @@ export function defineScopeSupervisorDO(
           }
           throw err;
         }
-        if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
+        if (admitted !== undefined && (reply.moved === true || isSystemDoorMoved(reply.value))) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
         if ((method === 'wipeCarried' || method === 'wipeCarriedPlatform') && reply.value === true) this.#closeMoved();
         this.#arms = reply.arms === true;
@@ -1611,7 +1613,7 @@ export function defineScopeSupervisorDO(
       });
       if (!verdict.ok) {
         if (verdict.reason === 'unverified' && verdict.wire === 'replay' && digest !== null && this.#movedOnce(digest)) {
-          return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted after its door read it, and nothing ran; make the call again');
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted or moved after its door read it, and nothing ran; make the call again');
         }
         if (verdict.reason === 'missing') {
           return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no signature; its sender does not sign for this deployment yet');

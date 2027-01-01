@@ -981,6 +981,22 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect((await appWith(odd).request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).status).toBe(500);
   });
 
+  // Every rewind hold of the deployment (#1819), which the platform reads before it changes the class
+  // behind `SCOPE`: a hold lives in an object of that class. A host that cannot say so never reads as none.
+  it('reads the rewind holds behind the gate, and 501s on a host that cannot', async () => {
+    const holds = [{ scopeId: SCOPE, moduleId: 'todo' }, { scopeId: SCOPE, moduleId: 'vertical:sibling' }];
+    const answer = { class: 'object' as const, holds };
+    const read = (host: VerticalScopeHost, headers: Record<string, string> = authed()) => appWith(host).request('/internal/switch-holds', { headers }, ENV);
+    expect(await (await read(fakeHost({ switchHoldsLocal: async () => answer }))).json()).toEqual(answer);
+    expect(await (await read(fakeHost({ switchHoldsLocal: async () => ({ class: 'supervised', holds: [] }) }))).json()).toEqual({ class: 'supervised', holds: [] });
+    expect((await read(fakeHost({ switchHoldsLocal: async () => answer }), {})).status).toBe(403);
+    expect((await read(fakeHost())).status).toBe(501);
+    // A hold it cannot read, and an answer that does not say which class it read.
+    for (const odd of [{ class: 'object', holds: [{ scope: SCOPE }] }, { holds: [] }]) {
+      expect((await read(fakeHost({ switchHoldsLocal: async () => odd as never }))).status).toBe(500);
+    }
+  });
+
   // #2541: a scope the deployment does not hold is the host's refusal, and the route lets it through
   // as a 409 on both size reads: not a 404, which the platform reads as "this deployment predates
   // the route", and not a 200 with a size of 0.
@@ -1678,6 +1694,22 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     const bare = fakeHost();
     expect((await provision(bare)).status).toBe(501);
     expect(bare.calls).not.toContain('provisionScopeLocal');
+  });
+
+  it("hands on the caller's word that the scope exists, and answers the host's refusal as a 409", async () => {
+    const seen: unknown[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => {
+        seen.push(input.existing);
+        if (input.existing) throw substratError('conflict', scopeNotHeldRefusal(SCOPE));
+      },
+    });
+    const app = appWith(host, { resolveOwner: async () => OWNER as never });
+    const send = async (path: string, body: object) =>
+      (await app.request(path, { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, owner: OWNER, ...body }) }, ENV)).status;
+    expect([await send('/internal/provision', { existing: true }), await send('/internal/reconcile', { existing: true })]).toEqual([409, 409]);
+    expect([await send('/internal/provision', {}), await send('/internal/reconcile', {})]).toEqual([201, 200]);
+    expect(seen).toEqual([true, true, undefined, undefined]);
   });
 
   it('provision and reconcile hand the delivered connection grants to the host (#592)', async () => {
