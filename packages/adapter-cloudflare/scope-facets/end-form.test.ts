@@ -42,8 +42,9 @@ const unbound = (ns: DurableObjectNamespace, s: ScopeId, work: (state: DurableOb
 describe('a script whose SCOPE is the supervisor class', () => {
   it('says which scopes a facet serves, and that it holds nothing of any other', async () => {
     const { s } = await moved();
-    for (const opts of [{}, { wakeRoute: true }]) {
-      expect(facetMoveState.parse(await facetOnly.facetMoveStateLocal(s, opts))).toEqual({ class: 'supervised', registration: null });
+    for (const opts of [{}, { wakeRoute: true }] as { wakeRoute?: boolean }[]) {
+      // The staff read says too that no rollback by wakes is registered: with no object form there can be none.
+      expect(facetMoveState.parse(await facetOnly.facetMoveStateLocal(s, opts))).toEqual({ class: 'supervised', registration: null, ...(opts.wakeRoute ? { rollback: null } : {}) });
     }
     // One its object form still serves, one nothing ever provisioned, and one rolled back out of its facet.
     expect(facetMoveState.parse(await facetOnly.facetMoveStateLocal((await existingScope()).s))).toEqual(noneHere);
@@ -120,7 +121,8 @@ describe('a script whose SCOPE is the supervisor class', () => {
       expect(await state.storage.getAlarm()).toBeNull();
       expect(kept(state)).toBe(before);
     });
-    // One its object form serves runs its alarm as it did, the binding gone or never there, and so does one carried to another script.
+    // One its object form serves runs its alarm as it did, the binding gone or never there. One carried to another script runs it
+    // too, and forgets the retry it was armed for, as it does in every script (#1722).
     const [own, carried] = [(await existingScope()).s, (await existingScope()).s];
     expect(await objectOnly.wipeCarriedLocal(carried, null, { to: 'another-script', at: new Date().toISOString() })).toBe(true);
     for (const at of [own, carried]) {
@@ -129,7 +131,9 @@ describe('a script whose SCOPE is the supervisor class', () => {
         await state.storage.setAlarm(Date.now() + 60_000);
       });
       expect(await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(at)))).toBe(true);
-      await unbound(e.OBJECT_SCOPE, at, async (state) => expect(await state.storage.getAlarm()).not.toBeNull());
+      await unbound(e.OBJECT_SCOPE, at, async (state) => {
+        expect({ alarm: (await state.storage.getAlarm()) !== null, retry: (await state.storage.get<{ due?: number }>(DELIVERY_HANDOFF_KEY))?.due !== undefined }).toEqual({ alarm: at === own, retry: at === own });
+      });
     }
   });
 });
