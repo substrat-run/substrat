@@ -291,7 +291,7 @@ describe('an install with no script on record, of an app with more scripts than 
       for (const ref of scripts.slice(0, 3)) stores.set(`${ref} ${sid}`, [who, 'another']);
       for (const ref of [scripts[0]!, scripts[1]!]) failing.set(ref, new ControlPlaneError(503, 'app unreachable'));
       const { owed } = await expectOwed(await shred(sid, who), 503);
-      expect(owed.reason).toContain(`script '${scripts[0]}'`);
+      expect(owed.reason).toBe(`503: script '${scripts[0]}' could not say what it holds, or did not take the erasure (and 1 more)`);
       expect(scripts.map((ref) => rowsOf(ref, sid).includes(who))).toEqual([true, true, false, false]);
       failing.clear();
       expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
@@ -403,7 +403,7 @@ describe('an install with no script on record, of an app with more scripts than 
       calls.length = 0;
       const directory = [vi.spyOn(host.admin, 'listScopeScriptCopies'), vi.spyOn(host.admin, 'getVersion'), vi.spyOn(host.admin, 'listScopes')];
       await ok(await reap(sid));
-      expect(calls.length).toBeLessThan(8100);
+      expect(calls.length).toBeLessThan(6100);
       expect(calls.filter((call) => call.endsWith(' delete')).sort()).toEqual([own, refs[1], refs[1700]].map((ref) => `${ref} delete`).sort());
       expect(directory.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(50);
       expect([rowsOf(refs[1]!, sid), rowsOf(refs[1700]!, sid)]).toEqual([[], []]);
@@ -428,21 +428,67 @@ describe('an install with no script on record, of an app with more scripts than 
       expect((await host.admin.owedErasures!(staff, t)).erasures.filter((o) => o.subjectId === who)).toEqual([]);
     });
 
-    it('leaves the rest of a pass due once it has asked what one pass may, and the next pass takes them', async () => {
-      const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
-      plant(slug, pushed[0]!, 9);
-      const people = [personIn(own, sid), dataSubjectId.parse(ulid())];
-      failing.set(own, new ControlPlaneError(503, 'app unreachable'));
-      for (const who of people) await expectOwed(await shred(sid, who), 503);
+    it("erases another team's person in the pass an app with many versions takes all it may ask, and the next it read", async () => {
+      const heavy = await world(['1.0.0'], { unserved: 'always' });
+      const refs = plant(heavy.slug, heavy.pushed[0]!, 20);
+      const light = await world(['1.0.0']);
+      const people = [personIn(heavy.own, heavy.sid), dataSubjectId.parse(ulid()), dataSubjectId.parse(ulid())];
+      const other = personIn(light.scripts[0]!, light.sid);
+      const few = api({ otherScriptsPerRun: 4 });
+      const asks = (sid: ScopeId, who: string) => few.request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers });
+      tooOld.set(refs[2]!, 503);
+      for (const who of people) await asks(heavy.sid, who);
+      failing.set(light.scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
+      await expectOwed(await asks(light.sid, other), 503);
       failing.clear();
-      const few = api({ otherScriptsPerRun: 6 });
-      const passes: unknown[] = [];
-      for (let i = 0; i < 4; i++) {
-        passes.push(await few.retryOwedErasures({
-          actor: staff, due: (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 100)).filter((o) => people.some((who) => who === o.subjectId)),
-        }));
+      const all = [...people, other] as string[];
+      const due = async () => (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 500)).filter((o) => all.includes(o.subjectId));
+      expect((await due()).map((o) => o.subjectId)).toEqual(all);
+      const isOwed = async () => (await due()).some((o) => o.subjectId === other);
+      const tries = new Map((await due()).map((o) => [o.subjectId, o.attempts]));
+      // A page of two, as where such rows fill it: those it has no room for go behind the ones not read.
+      const page = async () => few.retryOwedErasures({ actor: staff, due: (await due()).slice(0, 2), limit: 2 });
+      await page();
+      expect((await due()).find((o) => o.subjectId === people[1])!.attempts).toBe(tries.get(people[1]!));
+      await page();
+      expect(await isOwed()).toBe(false);
+      const again = dataSubjectId.parse(ulid());
+      all.push(again);
+      failing.set(light.scripts[0]!, new ControlPlaneError(503, 'app unreachable'));
+      await expectOwed(await asks(light.sid, again), 503);
+      failing.clear();
+      // Read whole: in the same pass, whatever the many take of it.
+      await few.retryOwedErasures({ actor: staff, due: await due() });
+      expect((await due()).map((o) => o.subjectId).sort()).toEqual([...people].sort());
+      // And the many end too, once their silent script answers.
+      tooOld.clear();
+      for (let i = 0; i < 60 && (await due()).length > 0; i++) await few.retryOwedErasures({ actor: staff, due: await due() });
+      expect(await due()).toEqual([]);
+    });
+
+    it('a mark still owed of an app with more scripts than one try asks is taken in parts', async () => {
+      const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
+      const who = personIn(own, sid);
+      signIn.before = (ref) => { if (ref === own) throw new ControlPlaneError(503, 'app unreachable'); };
+      await expectOwed(await shred(sid, who), 502);
+      signIn.before = undefined;
+      plant(slug, pushed[0]!, 9);
+      const few = api({ otherScriptsPerRun: 4 });
+      for (let i = 0; i < 3; i++) {
+        calls.length = 0;
+        await few.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 500)).filter((o) => o.subjectId === who) });
+        expect(calls.filter((c) => c.startsWith('planted') && c.endsWith(' sign-in read')).length).toBeLessThanOrEqual(4);
       }
-      expect(passes).toEqual([{ erased: 0, settled: 0, owed: 1 }, { erased: 0, settled: 0, owed: 1 }, { erased: 1, settled: 0, owed: 1 }, { erased: 1, settled: 0, owed: 0 }]);
+      expect((await host.admin.owedErasures!(staff, t)).erasures.filter((o) => o.subjectId === who)).toEqual([]);
+      expect(await leftIn(own, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it("asks the own script of the version that was prod before the history's first move", async () => {
+      const { sid, owns, pushed, slug } = await world(['1.0.0', '1.1.0'], { unserved: 'always' });
+      sql('DELETE FROM vertical_channel_history WHERE vertical_slug = ? AND version_id = ?', slug, pushed[0]);
+      const who = personIn(owns[0]!, sid);
+      await ok(await shred(sid, who));
+      expect(await leftIn(owns[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
     });
 
     it.each(['_substrat_platform_requests', '_substrat_job_runs', '_substrat_job_steps', '_substrat_idempotency', '_substrat_attachments', '_substrat_source_uploads'])(
@@ -785,6 +831,11 @@ describe('an install with no script on record, of an app with more scripts than 
         await host.admin.setScopeServingRef(staff, t, sid, scripts[0]!);
         return own;
       }],
+      ["a version's own script, where the ledger says the install came from yet another", async ({ sid, scripts, own }) => {
+        await host.admin.setScopeServingRef(staff, t, sid, scripts[0]!);
+        await leftByAMove(sid, 'elsewhere', 'done');
+        return own;
+      }],
       ['a script the ledger says a move landed in', async ({ sid }) => {
         await host.admin.recordScopeScriptCopy(staff, t, sid, 'landed-in', ulid(), { role: 'destination', leaseMs: 60_000 });
         const [entry] = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid, limit: 10 });
@@ -801,6 +852,16 @@ describe('an install with no script on record, of an app with more scripts than 
       await ok(await post(`/tenants/${t}/scopes/${w.sid}/reap`), 409);
       await ok(await reap(w.sid));
       expect(await leftIn(ref, w.sid)).toEqual([[], []]);
+    });
+
+    it('an erasure of a fork asks no script its ledger does not name', async () => {
+      const { sid, scripts } = await world(['1.0.0'], { unserved: true, adopted: true });
+      const other = scopeId.parse(ulid());
+      await ok(await post('/scopes', { tenantId: t, scopeId: other, vertical: (await host.admin.getScopeRecord(staff, t, sid))!.vertical }), 201);
+      sql('UPDATE scopes SET forked_from = ? WHERE scope_id = ?', other, sid);
+      const who = personIn(scripts[0]!, sid);
+      await ok(await shred(sid, who));
+      expect(askedOf()).toEqual(new Set([scripts[0]]));
     });
 
     it('an erasure takes the word of a script whose data went to one the ledger says was wiped since', async () => {

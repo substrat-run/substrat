@@ -7,6 +7,12 @@ import type { HostAdmin } from '@substrat-run/kernel';
  */
 export const OTHER_SCRIPTS_PER_RUN = 500;
 
+/** What a try may ask whatever others of its run asked: nearly every app has fewer, so no other app holds its erasures up. */
+const OTHER_SCRIPTS_AT_LEAST = 10;
+
+/** How many a try may ask in a run of `perRun` that has asked `asked`. */
+export const scriptsForTry = (perRun: number, asked: number): number => Math.max(perRun - asked, Math.min(perRun, OTHER_SCRIPTS_AT_LEAST));
+
 /** Admin log rows read at a time. */
 const LOG_PAGE = 200;
 
@@ -45,8 +51,14 @@ export function askedSoFar(reason: string): AskedSoFar {
   return { to: to && to !== 'none' ? to : null, again: again ?? null };
 }
 
-/** An owed erasure's reason without how far the scripts were asked. */
-export const unplaced = (reason: string): string => reason.replace(ASKED, '$1');
+/** How many more were silent than the one a reason names. All are asked again, from the first of them. */
+export const andMore = (silent: number): string => ` (and ${silent} more)`;
+
+/** An owed erasure's reason without how far the scripts were asked, and how many more were silent. */
+export const unplaced = (reason: string): string => reason.replace(ASKED, '$1').replace(/ \(and \d+ more\)$/, '');
+
+/** Whether an owed erasure waits for scripts that one try, or more, had no room to ask. */
+export const inParts = (reason: string): boolean => ASKED.test(reason) || / more scripts of the app are still to be asked$/.test(reason);
 
 /**
  * One try's part of the scripts of earlier versions, the longest unused first. A version prod moves to again comes after

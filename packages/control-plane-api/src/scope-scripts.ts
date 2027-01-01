@@ -1,0 +1,236 @@
+import type { PlatformActorId, Scope, ScopeId, Vertical } from '@substrat-run/contracts';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { CARRIED_AWAY_KEY, isLiveCopyState, metaValueIn, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { holdsToHandOut } from './left-copy.js';
+import { firstServedAt, sixAtOnce, type OwnScript, type ScriptsInParts } from './other-scripts.js';
+import { landedByLedger, listingOnce, mayPredateServing, noLongerThere, wipedByLedger, type ScopeCopyCleanup } from './scope-copy-cleanup.js';
+import { isRouteMiss, isScopeNotHeld, type VerticalClient } from './vertical-client.js';
+
+type Retry = <T>(fn: () => Promise<T>) => Promise<T>;
+const once: Retry = (fn) => fn();
+
+/** What the scripts of an app are asked with: no request, so the alarm asks as a route does. */
+export interface ScopeScriptDeps {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  /** Absent where no script is reached by name. */
+  resolveRef?: ScopeCopyCleanup['resolveRef'];
+  listScripts?: ScopeCopyCleanup['listScripts'];
+}
+
+/** What is known of where a scope's stores are. */
+export interface KnownCopies {
+  /** The script it runs on, null with none on record. */
+  route: string | null;
+  copies: readonly ScopeScriptCopy[];
+  /** The script its app was resolved to, where one was. */
+  own?: string;
+  /** Takes of the versions' own scripts what one try asks, and says how many are left (`ScriptsInParts.left`). */
+  part?: ScriptsInParts;
+}
+
+/**
+ * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
+ * names a script (a script name holds no colon), so a carry's mark (#1722) is never read as one.
+ */
+export const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
+
+/** The `to` of a `carried_away` mark's stored value, or null where it names none. */
+export function carriedAwayTo(mark: string | null): string | null {
+  try {
+    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
+    return typeof to === 'string' ? to : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A script of the app that may hold a store of the scope, with nothing on record to say so, and what it did instead of
+ * answering. Nothing else names it to staff, so the owed row, its alert and the log do. The words are the platform's own.
+ */
+export class OtherScriptSilent extends ControlPlaneError {
+  constructor(readonly ref: string, status: number, readonly why: string, /** No retry changes it. */ readonly lasting = false) {
+    super(status, `script '${ref}', which may hold some of the app's data, ${why}`);
+  }
+}
+
+/** The script each failure came from, where several are asked at once. */
+const failedAt = new WeakMap<object, string>();
+/** The script `e` came from: one that was asked under {@link asking}. */
+export const scriptOf = (e: unknown): string | undefined =>
+  e instanceof OtherScriptSilent ? e.ref : typeof e === 'object' && e !== null ? failedAt.get(e) : undefined;
+/** `ask`, whose failure then names `ref` (`scriptOf`). */
+export async function asking<T>(ref: string, ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask();
+  } catch (e) {
+    if (typeof e === 'object' && e !== null && !failedAt.has(e)) failedAt.set(e, ref);
+    throw e;
+  }
+}
+
+/**
+ * The scripts besides the one a scope runs on, or its app resolves to, that may keep a store of it with nothing on
+ * record to say so. What has to reach every store of the scope asks these as well: those of the earlier majors the app
+ * still serves (K-65), and the own script of each version its app resolved to since the scope was made (`ownScriptsSince`).
+ * `known` is the script on record, the scope's copy ledger, and the script the app was resolved to where one was. A
+ * script the ledger names is not answered: a live entry is asked as a copy is, and one whose copy was wiped
+ * (`wipedByLedger`) holds nothing.
+ * `part` takes of the versions' own scripts what one try asks.
+ * One read of the registry, and up to three more for the versions' own scripts. Those are not asked about for a scope
+ * of an app with one major that was pinned to its serving script when it was made (`mayPredateServing`).
+ * Ask it after the app's own deployment is resolved: a major served in between is then in the one or the other.
+ * Refuses where it cannot answer for all of them. A record that holds none reads back absent, so an empty list is one
+ * that could not be read (`earlierMajorsOf`), which is not "none".
+ */
+export async function earlierMajorScriptsOf(
+  { admin, actor, resolveRef }: ScopeScriptDeps, scope: Scope, { route, copies, own, part }: KnownCopies = { route: null, copies: [] },
+): Promise<Map<string, VerticalClient>> {
+  const scripts = new Map<string, VerticalClient>();
+  if (!scope.vertical) return scripts;
+  const apps = await admin.listVerticals(actor);
+  const registered = (slug: string) => apps.find((a) => a.slug === slug);
+  // A bare name may be registered under its team's prefix (`registeredSlugOf`). A read of the team that fails is thrown.
+  const app = registered(scope.vertical) ?? (scope.vertical.includes('/') ? undefined
+    : registered(`${(await admin.getTenant(actor, scope.tenantId))?.slug}/${scope.vertical}`));
+  if (!app) return scripts;
+  if (app.earlierMajors?.length === 0) throw new ControlPlaneError(503, `the earlier majors '${app.slug}' serves could not be read`);
+  const refs = new Set((app.earlierMajors ?? []).map((major) => major.ref));
+  let resolved = own ?? app.servingRef;
+  if (route === null || refs.size > 0 || mayPredateServing(scope, copies, app.servingRef)) {
+    const versions = await ownScriptsSince(admin, actor, app, scope.createdAt);
+    resolved ??= versions.prod;
+    for (const ref of part?.take(versions.scripts) ?? versions.scripts.map((own) => own.ref)) refs.add(ref);
+  }
+  // With no script on record the one the app resolves to is asked as its own, and with another on record nothing else
+  // names it. A fork never ran where its app is served unless its ledger says so.
+  if (route !== null && !scope.forkedFrom && app.servingRef) refs.add(app.servingRef);
+  for (const copy of copies) if (landedByLedger(copies, copy.scriptRef)) refs.add(copy.scriptRef);
+  refs.delete(route ?? resolved ?? '');
+  for (const copy of copies) if (isLiveCopyState(copy.state) || wipedByLedger(copies, copy.scriptRef)) refs.delete(copy.scriptRef);
+  for (const ref of refs) {
+    const script = await resolveRef?.(ref, { tenantId: scope.tenantId, id: scope.id });
+    if (!script) throw new OtherScriptSilent(ref, 502, 'cannot be reached');
+    scripts.set(ref, script);
+  }
+  return scripts;
+}
+
+/**
+ * The own script of each version of `app` that was prod at `since` or after, and before the app was first served in
+ * place: until then its name resolved to that script. None where it was served in place by `since`. Where no record shows
+ * when that was (`firstServedAt`), every version since is answered. One whose script the retention removed is not.
+ * `prod` is the script of the one that is prod now, for an app that is not served in place.
+ */
+export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, app: Vertical, since: string): Promise<{ scripts: OwnScript[]; prod: string | null }> {
+  const served = await firstServedAt(admin, actor, app);
+  if (served !== null && served < since) return { scripts: [], prod: null };
+  const moves = (await admin.listStoredChannelHistory(actor, app.slug)).filter((move) => move.channel === 'prod')
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  const first = Math.max(0, moves.findLastIndex((move) => move.at <= since));
+  // By version, its last move. Older than the history itself: what prod was before its first row, and what is served
+  // now, are named elsewhere, and come before every move.
+  const last = new Map<string, string>();
+  if (served === null && app.servingVersionId) last.set(app.servingVersionId, '0');
+  const before = moves[first] && moves[first].at > since ? moves[first].fromVersionId : null;
+  if (before) last.set(before, '00');
+  for (const move of moves.slice(first)) if (served === null || move.at <= served) last.set(move.versionId, move.id);
+  const versions = await admin.listVersions(actor, app.slug);
+  return {
+    scripts: versions.flatMap((v) => (v.deploymentRef && !v.bundlePrunedAt && last.has(v.id) ? [{ ref: v.deploymentRef, move: last.get(v.id)! }] : [])),
+    prod: versions.find((v) => v.id === moves.at(-1)?.versionId)?.deploymentRef ?? null,
+  };
+}
+
+/**
+ * Whether a script of `scripts` that failed is gone from the namespace, and took what it held with it, as the copy
+ * sweep judges a script the ledger names (`noLongerThere`). Nothing takes a script off the app's record for it.
+ * `found` is filled with each one that is.
+ */
+export function goneFrom({ listScripts }: Pick<ScopeScriptDeps, 'listScripts'>, scripts: ReadonlyMap<string, unknown>, found?: Set<string>): (ref: string, e: unknown) => Promise<boolean> {
+  const listing = listingOnce({ listScripts });
+  return async (ref, e) => {
+    if (!scripts.has(ref) || !(await noLongerThere(listing, ref, e))) return false;
+    found?.add(ref);
+    return true;
+  };
+}
+
+type Asked = Pick<VerticalClient, 'listScopeTables' | 'readScopeTable' | 'readTombstoneTable'>;
+
+/** `script`, asked only once for a store it says it does not hold: a reap looks before its copy and again before its wipe. */
+export function askedOnceFor(said: Map<string, unknown>, ref: string | undefined, script: VerticalClient): Asked {
+  return {
+    readScopeTable: (...args) => script.readScopeTable(...args),
+    readTombstoneTable: (...args) => script.readTombstoneTable(...args),
+    listScopeTables: async (scopeId) => {
+      const key = `${scopeId} ${ref}`;
+      if (said.has(key)) throw said.get(key);
+      try {
+        return await script.listScopeTables(scopeId);
+      } catch (e) {
+        if (ref && isScopeNotHeld(e, scopeId)) said.set(key, e);
+        throw e;
+      }
+    },
+  };
+}
+
+/**
+ * Whether a script has a store of the scope, asked before a delete is sent there: a delete leaves a mark of its own, so
+ * one sent where the scope never was makes a store of it. Not whether that holds something a copy is owed of
+ * (`otherScriptHoldingRows`): a store that only woke, or that keeps only the mark of a move, is a store. `movedTo`: the
+ * script its data went to. A script from before the question is sent the delete, whose own answer then tells. Any other
+ * failure to answer is thrown, never read as nothing.
+ */
+export async function storeIn(script: Pick<Asked, 'listScopeTables' | 'readTombstoneTable'>, scopeId: ScopeId, retry: Retry = once): Promise<{ held: boolean; movedTo?: string }> {
+  try {
+    await retry(() => script.listScopeTables(scopeId));
+    return { held: true };
+  } catch (e) {
+    if (e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e))) return { held: true };
+    if (!isScopeNotHeld(e, scopeId)) throw e;
+  }
+  const { marked, movedTo } = await carriedAwayIn(script, scopeId, retry);
+  return { held: marked, ...(movedTo ? { movedTo } : {}) };
+}
+
+/** Whether a script's store says it was wiped once its data had gone elsewhere, and the script that took it. */
+export async function carriedAwayIn(script: Pick<Asked, 'readTombstoneTable'>, scopeId: ScopeId, retry: Retry = once): Promise<{ marked: boolean; movedTo?: string }> {
+  let mark: string | null;
+  try {
+    const page = await retry(() => script.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 }));
+    mark = metaValueIn(page.rows, page.columns, CARRIED_AWAY_KEY);
+  } catch (e) {
+    // A store deleted a moment ago has no such table until its object starts again.
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return { marked: false };
+    throw e;
+  }
+  const to = carriedAwayTo(mark);
+  if (!to || to.startsWith(CLASS_MOVE_MARK_PREFIX)) return { marked: mark !== null };
+  // The mark is read from the app's store, so only what can be a script's name is asked for, or repeated.
+  if (!/^[a-z0-9_-]{1,255}$/i.test(to)) throw new ControlPlaneError(409, `a store of scope ${scopeId} says its data went to something that is no script's name`);
+  return { marked: true, movedTo: to };
+}
+
+/**
+ * The first of `scripts` that holds something of the scope a copy of another script lacks (`holdsToHandOut`). One that is
+ * `gone` holds nothing. A failure to answer is thrown and names its script (`scriptOf`).
+ */
+export async function otherScriptHoldingRows(
+  scripts: Iterable<readonly [string, Pick<Asked, 'listScopeTables' | 'readScopeTable'>]>, scopeId: ScopeId,
+  gone: (ref: string, e: unknown) => Promise<boolean>, retry: Retry = once,
+): Promise<string | undefined> {
+  const holding: string[] = [];
+  const all = [...scripts];
+  await sixAtOnce(all, ([ref, script]) => asking(ref, async () => {
+    if (holding.length > 0) return;
+    try {
+      if (await holdsToHandOut(script, scopeId, retry)) holding.push(ref);
+    } catch (e) {
+      if (!(await gone(ref, e))) throw e;
+    }
+  }));
+  return all.find(([ref]) => holding.includes(ref))?.[0];
+}

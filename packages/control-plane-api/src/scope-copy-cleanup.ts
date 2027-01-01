@@ -891,6 +891,11 @@ export async function reapSignInRecords(
   input: Pick<ScopeCopyCleanup, 'admin' | 'actor'> & {
     /** `admin` for what is read of the team's other scopes, where a reap with many scripts asks each thing once (`askedOnce`). */
     team?: HostAdmin;
+    /**
+     * Nothing on record names the script for the scope. One with no sign-in record of it is then left as it is: what it
+     * keeps of the team's sessions is another scope's, and goes with that one's records.
+     */
+    unnamed?: boolean;
   }, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
   copies: readonly ScopeScriptCopy[],
   /** False where no sweep reaches a script by name. */
@@ -930,7 +935,7 @@ async function oweSignInRecords(
 }
 
 async function clearSignInRecords(
-  { admin, actor, team = admin }: Pick<ScopeCopyCleanup, 'admin' | 'actor'> & { team?: HostAdmin }, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
+  { admin, actor, team = admin, unnamed }: Pick<ScopeCopyCleanup, 'admin' | 'actor'> & { team?: HostAdmin; unnamed?: boolean }, tenantId: TenantId, scopeId: ScopeId, holder: VerticalClient, ref: string | null,
 ): Promise<boolean> {
   for (let again = false; ; again = true) {
     let held: SignInRecords;
@@ -942,6 +947,7 @@ async function clearSignInRecords(
       const scope = ref === null ? null : await admin.getScopeRecord(actor, tenantId, scopeId);
       return !!scope && scriptKeepsNoSignInStore(admin, actor, scope, ref!);
     }
+    if (unnamed && held.empty && held.ended.length === 0) return true;
     const sessions = ref !== null && await lastOfTeamIn(team, actor, tenantId, scopeId, ref);
     try {
       await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: held.digest }, sessions });
