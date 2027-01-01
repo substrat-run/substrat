@@ -292,6 +292,18 @@ export const CONNECTOR_PROBE_PATH = '/internal/connector-probe';
 export const CONNECTOR_CALL_STATE_MAX_BYTES = 512 * 1024;
 /** State keys per call, in and out (§6.2). */
 export const CONNECTOR_CALL_STATE_MAX_KEYS = 2000;
+/**
+ * UTF-8 bytes in one state key, without its storage prefix (§6.2): what an object key may have, so a
+ * connector can key by a provider's object path as it is. It was 200 characters, which no key of at most
+ * 200 characters exceeds in UTF-8 (600 bytes at the most), so nothing kept before is refused now.
+ */
+export const CONNECTOR_STATE_KEY_MAX_BYTES = 1024;
+/** A state key's UTF-8 length, as {@link CONNECTOR_STATE_KEY_MAX_BYTES} counts it. */
+export const connectorStateKeyBytes = (key: string): number => new TextEncoder().encode(key).byteLength;
+const connectorStateKey = z
+  .string()
+  .min(1)
+  .refine((k) => connectorStateKeyBytes(k) <= CONNECTOR_STATE_KEY_MAX_BYTES, { message: `a state key is at most ${CONNECTOR_STATE_KEY_MAX_BYTES} bytes` });
 /** Recorded uses one call may report. */
 export const CONNECTOR_CALL_MAX_USES = 100;
 /** Landing inputs one `sweep-connection` answer may carry, across every scope (#3376). More waits for `more`. */
@@ -338,7 +350,7 @@ export function verticalConnectorStateKey(scopeId: string | null, key: string): 
 
 const stateEntries = (what: string) =>
   z
-    .array(z.object({ key: z.string().min(1).max(200), value: z.unknown() }).strict())
+    .array(z.object({ key: connectorStateKey, value: z.unknown() }).strict())
     .max(CONNECTOR_CALL_STATE_MAX_KEYS, { message: `${what} carries at most ${CONNECTOR_CALL_STATE_MAX_KEYS} keys` })
     .superRefine((entries, ctx) => {
       if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: `${what} names a key twice` });
@@ -367,7 +379,7 @@ export type ConnectorCallStateWrites = z.infer<typeof connectorCallStateWrites>;
  * the rows it carried. Every other caller applies none: it reads them as lost, never as plain writes.
  */
 export const connectorCallStateSwaps = z
-  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown(), value: z.unknown() }).strict())
+  .array(z.object({ key: connectorStateKey, expected: z.unknown(), value: z.unknown() }).strict())
   .max(CONNECTOR_CALL_STATE_MAX_KEYS, { message: `connector state swaps carry at most ${CONNECTOR_CALL_STATE_MAX_KEYS} keys` })
   .superRefine((entries, ctx) => {
     if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state swaps name a key twice' });
@@ -415,7 +427,7 @@ export type ConnectorCallLandings = z.infer<typeof connectorCallLandings>;
  * Over carried rows only, applied with the call's landings.
  */
 export const connectorCallStateHolds = z
-  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown() }).strict())
+  .array(z.object({ key: connectorStateKey, expected: z.unknown() }).strict())
   .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a call holds at most ${CONNECTOR_CALL_MAX_LANDINGS} rows` })
   .superRefine((entries, ctx) => {
     if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state holds name a key twice' });
