@@ -467,7 +467,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, MOVES_ONE_WAY, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, MOVES_ONE_WAY, judgeMoveTarget, refuseMoveBack, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
@@ -9687,6 +9687,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         );
       };
       refuseInUse(scope.status);
+      if (movesOneWay) await refuseMoveBack({ admin: c.var.admin, actor }, scope, serving.ref);
       // Directory-only crossing: no bytes move, so the frontier gate has nothing to
       // protect — the target provisions its own schema from scratch. The source script's
       // copy is the only copy of the scope's data, and its deployment predates the export a

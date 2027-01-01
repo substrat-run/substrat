@@ -148,13 +148,13 @@ export async function endMove(
 
 /**
  * For now an install is moved one way: never onto a script it has been served from. Remove this, its option
- * (`movesOneWay`), `refuseMoveBack`, the line that calls it and the sentence in `apps/docs/guide/deploying.md` when a
+ * (`movesOneWay`), `refuseMoveBack`, the two lines that call it and the sentence in `apps/docs/guide/deploying.md` when a
  * way back by a move is released.
  */
 export const MOVES_ONE_WAY = true;
 
 /** Refuse to move an install onto a script it was served from before. A preview or a fork is a copy, and is not held to it. */
-async function refuseMoveBack({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string): Promise<void> {
+export async function refuseMoveBack({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string): Promise<void> {
   if (!isPrimaryScope(scope)) return;
   const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
   // The script a move that landed left: it names the marker it read there, or its target is `done` and it is not. A move

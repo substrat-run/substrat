@@ -654,6 +654,18 @@ describe('a move whose source changes after its copy was read', () => {
       }
     });
 
+    it('nor is an install still being set up, which is moved without its data', async () => {
+      const [from, to] = [await legacy(), await legacy()];
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: from.slug });
+      const rebind = (vertical: string) => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical, abandonData: true });
+      await ok(rebind(to.slug));
+      const before = [await record(sid), await ledger(sid)];
+      const res = await rebind(from.slug);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(BACK)]);
+      expect([await record(sid), await ledger(sid)]).toEqual(before);
+    });
+
     it.each(Object.keys(COPIES) as (keyof typeof COPIES)[])('%s is moved while another move of it is open, and back again', async (what) => {
       const { sid, v1, v2, one } = await world(what);
       await another(sid, one, 60 * 60_000);
