@@ -18,9 +18,9 @@ export const INTENT_NET_UNWOKEN_NAMED = 10;
 const EVIDENCE_NAMED = 20;
 
 export interface AppUnwoken {
-  /** Scopes of the app whose requests this pass read. Under `on` that is the listed ones and the daily visit's. */
+  /** Scopes of the app whose requests this pass judged, so none that is archived or whose tenant is suspended. Under `on` that is the listed ones and the daily visit's. */
   read: number;
-  /** Scopes, and their requests, past the bound. */
+  /** Scopes, and their requests, past the bound. Of a scope's queue the first page is judged, so a long one counts at least this many. */
   scopes: number;
   requests: number;
   /** Requests no wake had asked about yet, not past the bound. */
@@ -30,6 +30,8 @@ export interface AppUnwoken {
 
 interface UnwokenReport {
   unreachable?: boolean;
+  /** The scope's lifecycle held the drain, which answers before any request is judged. */
+  held?: boolean;
   unwoken?: number;
   unwokenPast?: { count: number; oldestAt: string };
 }
@@ -40,7 +42,7 @@ export function intentNetUnwoken(apps: ReadonlySet<string> | 'all') {
   const byApp = new Map<string, AppUnwoken>(apps === 'all' ? [] : [...apps].map((app) => [app, empty()]));
   return {
     add(app: string, tenantId: string, scopeId: string, r: UnwokenReport): void {
-      if (r.unreachable) return;
+      if (r.unreachable || r.held) return;
       let a = byApp.get(app);
       if (!a) byApp.set(app, (a = empty()));
       a.read += 1;

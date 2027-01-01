@@ -6,6 +6,7 @@ import {
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { scopeScriptKey } from '@substrat-run/control-plane-api';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
+import { intentNetUnwoken } from '../src/intent-net-unwoken.js';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -218,6 +219,14 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
     expect((await pass({ INTENT_DRAIN_NET: `on:${app}` })).unwoken).toEqual([expect.objectContaining({ apps: { [app]: { read: 0, scopes: 0, requests: 0, young: 0, named: [] } } })]);
     expect(await kept()).toEqual({ scopes: (before?.scopes ?? 0) + 1, requests: (before?.requests ?? 0) + 1 });
     expect((await pass({})).unwoken).toEqual([]);
+  });
+
+  it('a scope held by its lifecycle is not counted as read, and a pass that found none keeps no evidence', () => {
+    const r = intentNetUnwoken(new Set([app]));
+    r.add(app, tenant, scopes[0]!.id, { held: true });
+    r.add(app, tenant, scopes[1]!.id, {});
+    expect(r.line().apps[app]).toMatchObject({ read: 1, scopes: 0 });
+    expect(r.evidence(Date.now())).toBeNull();
   });
 
   it('the daily canary: a scope whose version never notes is drained at its gauge time and counted missed; the rest stay left', async () => {

@@ -397,13 +397,16 @@ on it.
 
 **A lost wake, per app (#3540).** While `INTENT_DRAIN_NET` selects an app, in `compare` or `on`, every pass
 logs an `intent-net-unwoken` line (`intent-net-unwoken.ts`): for each such app, how many scopes' requests it
-read, how many requests are more than five minutes old and no wake of their scope ever asked about, and the
-first ten of those scopes. The comparison's `missed` does not show them, since the pass runs such a request long
-before the hour `missed` starts at. `young` counts the ones not yet five minutes old: most are seconds from
-their wake, but one lost that late is run by the same pass, so only zero in both is clean. A pass that found
-some also adds to the evidence above, under `intent-net-unwoken`: the counts, and the tenants. The scope ids are on
-the line alone. Under `on` the pass reads only the listed scopes and the day's visits, so a zero covers an app once
-each of its scopes was visited.
+judged, how many requests are more than five minutes old and no wake of their scope ever asked about, and the
+first ten of those scopes. The comparison's `missed` does not show them, since the pass runs such a request
+long before the hour `missed` starts at. `young` counts the ones not yet five minutes old: most are seconds
+from their wake, but one lost that late is run by the same pass, so only zero in both is clean. A pass that
+found some also adds to the evidence above, under `intent-net-unwoken`: the counts, and the tenants. The scope
+ids are on the line alone. Two things to know when reading it: a wake record that cannot be read counts as
+never asked, so such a pass can name a scope whose wake was fine, and only the first page of a scope's queue
+is judged, so for a long one `requests` is a floor. A scope that is archived, or whose tenant is suspended, is
+not judged and not in `read`. Under `on` the pass reads only the listed scopes and the day's visits, so a zero
+covers an app once each of its live scopes was visited.
 
 **What the intent drain's net costs a day (#3540).** The same table keeps, under the source
 `intent-drain-net-day`, two counts per UTC day for the apps `INTENT_DRAIN_NET` names, read at the same
