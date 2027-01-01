@@ -67,7 +67,7 @@ export function intentDrainNetSelects(net: IntentDrainNet, vertical: string | nu
 
 /**
  * Which script serves a scope, as far as its own record tells: its serving ref and the version it is
- * bound to. A move between scripts changes one or both, and the index's reader then drops the scope's row.
+ * bound to. A move between scripts changes one or both, and the scope's next drain then notes its row again.
  */
 export function scopeScriptKey(scope: { servingRef?: string | null; verticalVersionId?: string | null }): string {
   return `${scope.servingRef ?? ''}|${scope.verticalVersionId ?? ''}`;
@@ -75,17 +75,18 @@ export function scopeScriptKey(scope: { servingRef?: string | null; verticalVers
 
 /**
  * What the pass's reader does with a row whose scope its walk did not reach, from the scope's directory
- * record: `gone` when the directory holds no such scope, holds it as anything but active (archived,
- * suspended, deleted) or on another script than the row says; `deselected` when it is there, on that
- * script, for an app the setting no longer selects; else `keep`. No drain object clears the first two
- * kinds, since none drains such a scope for this setting, so the reader clears them.
+ * record: `gone` when the directory holds no such scope, or holds it as anything but active (archived,
+ * suspended, deleted); `deselected` when it is active for an app the setting no longer selects; else `keep`.
+ * No drain object clears the first two kinds, since none drains such a scope for this setting, so the reader
+ * clears them. An active scope of a selected app is one the pass asked and got no answer from, and its row may be
+ * all that says it has work, so it stays, on whatever script the scope is now: a scope that moves while it is
+ * silent is asked until it answers, and its row then takes the new script.
  */
 export function unreachedRowFate(
-  rec: { status: string; vertical?: string | null; servingRef?: string | null; verticalVersionId?: string | null } | null | undefined,
-  row: { script: string },
+  rec: { status: string; vertical?: string | null } | null | undefined,
   net: IntentDrainNet,
 ): 'keep' | 'gone' | 'deselected' {
-  if (!rec || rec.status !== 'active' || scopeScriptKey(rec) !== row.script) return 'gone';
+  if (!rec || rec.status !== 'active') return 'gone';
   return intentDrainNetSelects(net, rec.vertical) ? 'keep' : 'deselected';
 }
 
@@ -124,11 +125,12 @@ export interface ScopeDueRef {
 
 /**
  * The index's side of a note: `null` removes the scope's row. `stale`: the row carries a later stamp
- * than this note, which wins.
+ * than this note, which wins. `refused`: the day's writes are used (`scope-due-day.ts` in adapter-cloudflare), and the
+ * row is as it was.
  */
 export interface ScopeDueIndex {
   /** `readOldestAt`, a clear's only: the oldest of the row it was decided from, which a row of its stamp must still hold. */
-  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'>;
+  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null, readOldestAt?: number, uncounted?: boolean): Promise<'kept' | 'cleared' | 'stale' | 'refused'>;
 }
 
 /** How long a note waits for the index's answer before it counts as lost, and is sent again on the next drain. */
@@ -186,30 +188,37 @@ const chains = new WeakMap<object, Promise<unknown>>();
  * the row a clear was decided from, sent in place of the clock, so the index keeps a note written after
  * that read; such a clear answered `stale` leaves what this object remembers, which is that newer note.
  * `decidedOldestAt`, beside `decidedAt`: that row's oldest, so a note in the same millisecond that holds
- * another oldest stays too.
+ * another oldest stays too. A note the index refused (`refused`) is not remembered, so the next drain sends it again;
+ * an earlier note it still holds stays remembered. `uncounted`: a clear made
+ * while the setting is off, outside the day's count.
  */
 export function noteScopeDue(
   store: ScopeDueStore,
   index: ScopeDueIndex,
   ref: ScopeDueRef,
   oldestAt: number | null,
-  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number; decidedOldestAt?: number },
-): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> {
+  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number; decidedOldestAt?: number; uncounted?: boolean },
+): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'refused'> {
   const now = opts?.now ?? Date.now;
   const timeoutMs = opts?.timeoutMs ?? SCOPE_DUE_NOTE_TIMEOUT_MS;
-  const run = async (): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> => {
+  const run = async (): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'refused'> => {
     const kept = await store.get<Noted>(SCOPE_DUE_NOTED_KEY);
     const same = oldestAt === null ? kept === undefined : kept?.oldestAt === oldestAt && kept.script === ref.script;
     if (same && opts?.force !== true) return 'unchanged';
     let timer: ReturnType<typeof setTimeout> | undefined;
     const answer = await Promise.race([
       opts?.decidedAt !== undefined && opts.decidedOldestAt !== undefined && oldestAt === null
-        ? index.noteScope(ref, opts.decidedAt, null, opts.decidedOldestAt)
-        : index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt),
+        ? index.noteScope(ref, opts.decidedAt, null, opts.decidedOldestAt, opts.uncounted)
+        : index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt, undefined, opts?.uncounted),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`the index did not answer within ${timeoutMs} ms`)), timeoutMs);
       }),
     ]).finally(() => clearTimeout(timer));
+    if (answer === 'refused') {
+      // A forced note can be what is remembered already. Not remembered either: the next drain sends it again.
+      if (same && oldestAt !== null) await store.delete(SCOPE_DUE_NOTED_KEY);
+      return 'refused';
+    }
     if (answer === 'stale') {
       if (opts?.decidedAt !== undefined) return 'stale';
       await store.delete(SCOPE_DUE_NOTED_KEY);
@@ -301,7 +310,7 @@ export interface IntentDrainNetComparison {
     staleRows: number;
     /** Rows of scopes the walk reached whose note it would change (another oldest time, or another script). */
     outdated: number;
-    /** Rows of scopes the walk did not reach: their records are read, and a scope gone or moved has its row dropped. */
+    /** Rows of scopes the walk did not reach: their records are read, and a scope gone, not active or no longer selected has its row dropped. */
     unreached: number;
   };
   /** Notes to hand to the drain objects of the scopes the walk reached, as the drain an index-driven net asks for would. */

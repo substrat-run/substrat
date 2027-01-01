@@ -22,7 +22,7 @@ export interface TenantDueEvidenceQuery {
 export interface TenantDueEvidenceReading {
   since: string;
   until: string;
-  /** One entry per (day, source) that recorded anything: a handoff site, or `nudge`. */
+  /** One entry per (day, source) that recorded anything: a handoff site, `nudge`, or `intent-drain-net-day`, what the intent drain's net used of its daily limits. */
   days: { day: string; source: string; counts: Record<string, number> }[];
   /** Each source's counts summed over the range. */
   totals: Record<string, Record<string, number>>;

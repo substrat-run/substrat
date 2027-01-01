@@ -88,7 +88,20 @@ export const LAKE_PRUNE_HANDOFF_LEASE_MS = 26 * 60 * 60_000;
 
 /**
  * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or
- * moved to another script, a scope of an app the setting no longer selects, or any row while the setting
+ * suspended, a scope of an app the setting no longer selects, or any row while the setting
  * is off. Such rows are old and sort first, so left alone they would fill the capped read.
  */
 export const INTENT_DRAIN_NET_CLEARS = 20;
+
+/**
+ * #3540: the most scopes whose intents a whole walk could not tell that are noted as due since ever, to make an
+ * incomplete index complete again (`intent-net-day.ts`). More is an outage: the passes go on walking until it is over.
+ * Well under the index's read cap, which such rows take places of.
+ */
+export const INTENT_DRAIN_NET_UNKNOWN = 50;
+
+/**
+ * The most scopes the storage gauge reads in one pass, which is also the most the intent drain net's daily canary drains
+ * in one (#3540). Named here, at the kernel's own default, because the net reserves a whole batch of calls before the walk.
+ */
+export const STORAGE_GAUGE_BATCH = 100;

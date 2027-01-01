@@ -564,3 +564,6 @@ the first version of the renderer emits it. The rest are follow-ups.
   and every new builder studio build runs a generated one (#3591). Still written by hand: the fixture
   `examples/connector-callbacks`, until a release carries `connectors` (above), `demos/auth-server`, which
   is not an app on this shape, and a studio project laid before #3591, which deploys the entry it was laid with.
+  An app that keeps a hand-written entry may still ship both scope forms from it, with
+  `substrat.handWrittenEntry: { "scopes": "new-supervised" }` ([scope-facets.md](scope-facets.md) §7).
+  That declaration and `substrat.entry` exclude each other, and it takes no other key.

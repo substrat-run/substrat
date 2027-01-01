@@ -198,6 +198,29 @@ it('shows staff where a rollback by wakes stands, from its request to its seal, 
   expect(await read()).toEqual({ registration, progress: { phase: 'copying', run: 'running', try: 1, copy: 1, pages: 1 } });
   await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: wake.fence, maxBytes: 512, resume: wake.progress });
   expect(await read()).toEqual({ registration, progress: { phase: 'sealed', try: 1 } });
+  // That rollback lands, and a new move and request are recorded, while the facet answers the read: its seal is not the new one's.
+  const overtaken = await runInDurableObject(stubOf(e.OBJECT_SCOPE, s), async (instance, state) => {
+    const form = instance as unknown as { env: Record<string, unknown>; facetMoveState(o: object): Promise<{ rollback?: unknown }> };
+    const { env: own } = form;
+    const record = state.storage.kv.get<ScopeClassRecord>(SCOPE_CLASS_KEY)!;
+    const request = state.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)!;
+    const since = new Date(Date.parse(record.since) + 1).toISOString();
+    const moveCheck = async () => {
+      const answer = await (stubOf(e.SCOPE, s) as unknown as FacetMoveSide).moveCheck();
+      state.storage.kv.put(SCOPE_CLASS_KEY, { ...record, since });
+      state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, { ...request, move: { ...request.move, since } });
+      return answer;
+    };
+    form.env = { ...own, SCOPE_SUPERVISED: { idFromName: (n: string) => n, get: () => ({ moveCheck }) } };
+    try {
+      return (await form.facetMoveState({ wakeRoute: true })).rollback;
+    } finally {
+      form.env = own;
+      state.storage.kv.put(SCOPE_CLASS_KEY, record);
+      state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, request);
+    }
+  });
+  expect(overtaken).toMatchObject({ progress: { phase: expect.not.stringMatching(/^sealed$/) } });
   await objectForm(s).setScopeClassHere('object', wake.fence);
   expect(await read()).toBeNull();
 

@@ -1,7 +1,7 @@
 import { knowingMoves } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
-  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -2480,6 +2480,7 @@ interface ScopeStubRpc {
   switchHoldArm(scopeId: string, claimId: string, doomed: string | null): Promise<void>;
   switchHoldDrop(scopeId: string, claimId: string): Promise<void>;
   switchHoldsAll(): Promise<{ scopeId: string; moduleId: string }[]>;
+  switchHoldsRead(): Promise<SwitchHolds>;
   switchHoldClaims(scopeId: string): Promise<SwitchHoldClaim[]>;
   switchHoldRelease(scopeId: string, moduleId: string | null, claimIds: string[] | null): Promise<void>;
   /** #1819: which instance is serving this scope, and whether it armed a rewind. */
@@ -2733,7 +2734,7 @@ interface ScopeStubRpc {
   /** #2350: the licence half of a pass — record what a dry run listed, read it, or take ids out of it. */
   orphanSweepLicenceReply(op: 'record' | 'read' | 'consume', ids: string[], now: string, tenantId: TenantId, vouched?: boolean, expectedVersionId?: string): Promise<DoReply<string[]>>;
   /** #2314: the receipt's tenant (or null) and whether any attachment row is held; read without migrating. */
-  sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean }>;
+  sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean }>;
   /** Track B (`scope-facet-move.ts`): what a move checks on each side. */
   moveCheck(opts?: { objects?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
@@ -2753,7 +2754,7 @@ interface ScopeStubRpc {
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -16360,6 +16361,16 @@ export class CloudflareScopeHost implements ScopeHost {
     if (this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
   }
 
+  /**
+   * A caller's word that the scope exists (`existing`): refused, with nothing written, where the object that
+   * would serve it holds nothing, since going on would provision an empty scope under a name in use.
+   */
+  private async refuseIfNotHeld(scopeId: ScopeId, existing: boolean | undefined): Promise<void> {
+    if (existing === true && !(await this.scopeStub(scopeId).sweepFenceFacts()).held) {
+      throw substratError('conflict', scopeNotHeldRefusal(scopeId));
+    }
+  }
+
   /** The scope's object under the object form's class, whatever serves the scope. */
   private objectFormStub(scopeId: ScopeId): ScopeStubRpc {
     // Deterministic DO id in milestone 1. Production mints per-jurisdiction ids
@@ -16595,7 +16606,7 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake, and the rollback by wakes. */
     opts: { wakeRoute?: boolean } = {},
-  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
+  ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
     return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
@@ -16631,6 +16642,11 @@ export class CloudflareScopeHost implements ScopeHost {
 
   private switchHoldsStub(): ScopeStubRpc {
     return this.scopeNs.get(this.scopeNs.idFromName(SWITCH_HOLDS_NAME)) as unknown as ScopeStubRpc;
+  }
+
+  /** Every rewind hold of this deployment, read live: what stands in the class behind `SCOPE` alone, and which class that is. Throws when it cannot be read. */
+  async switchHoldsLocal(): Promise<SwitchHolds> {
+    return this.switchHoldsStub().switchHoldsRead();
   }
 
   /**
@@ -17384,6 +17400,9 @@ export class CloudflareScopeHost implements ScopeHost {
      *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
      *  platform predating step 5b never unbinds anything. */
     contractBindings?: readonly ContractBindingTo[];
+    /** The caller's word that this scope exists already: refused, before anything is written, where this
+     *  deployment holds nothing of it. Absent ⇒ provisioned if missing, as always. */
+    existing?: boolean;
   }): Promise<{
     /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137). */
     scopeType?: string;
@@ -17402,6 +17421,7 @@ export class CloudflareScopeHost implements ScopeHost {
     contractBindings?: ContractBindingsApplied;
   }> {
     const carry = recordedOffFromWire(input);
+    await this.refuseIfNotHeld(input.scopeId, input.existing);
     await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
