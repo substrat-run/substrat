@@ -906,7 +906,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   class as `SCOPE` in the same script. That change is not built, and until it is, no push, no promote and no
   upload, a re-serve of what runs included, may bind `SCOPE` to `SupervisedScopeDO` (`supervisorBoundAsScope`): a scope the object form still serves would
   be looked for in the other class, found nowhere and provisioned again, empty. What is built is what a
-  release carries for it, so an app pushed once needs no second push for the change:
+  release carries for it, so that the change itself asks for no push of the app. None of it has run outside
+  local workerd:
   - its host starts with `SCOPE` alone. `supervisedScopesFrom(env)` adds nothing where the second class is
     not bound, in a generated entry as in one written by hand;
   - the supervisor, asked where a scope's move stands, says `supervised` for a scope its facet holds and
@@ -917,8 +918,10 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   - a provision or a reconcile may say that the scope exists (`existing`), and is refused (409) with nothing
     written where the deployment holds nothing of it. The platform does not send it yet;
   - the platform can read the rewind holds (`GET /internal/switch-holds`), which live in an object of the
-    class behind `SCOPE` and would not follow the change. A deployment that cannot answer says so, and is
-    never read as holding none.
+    class behind `SCOPE` and would not follow the change. The answer names the class it read, so an empty one
+    from the other class is never taken for none, and a deployment that cannot answer says so;
+  - a push that carries `SupervisedScopeDO` with no `SCOPE_SUPERVISED` binding for it is refused, naming the
+    binding. Its host would start, and run every new scope in the object form without a word.
 - **Packaging.** What the upload would carry as `SCOPE_FACET` is built by the CLI's
   `bundleScopeFacet` (`packages/cli/src/scope-facet.ts`): `renderScopeFacet` from the model-emit
   the app pins, bundled with esbuild from the app's own directory, so the adapter, the

@@ -1,7 +1,7 @@
 import { knowingMoves } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
-  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass } from '@substrat-run/contracts';
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -2479,6 +2479,7 @@ interface ScopeStubRpc {
   switchHoldArm(scopeId: string, claimId: string, doomed: string | null): Promise<void>;
   switchHoldDrop(scopeId: string, claimId: string): Promise<void>;
   switchHoldsAll(): Promise<{ scopeId: string; moduleId: string }[]>;
+  switchHoldsRead(): Promise<SwitchHolds>;
   switchHoldClaims(scopeId: string): Promise<SwitchHoldClaim[]>;
   switchHoldRelease(scopeId: string, moduleId: string | null, claimIds: string[] | null): Promise<void>;
   /** #1819: which instance is serving this scope, and whether it armed a rewind. */
@@ -16696,9 +16697,9 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeNs.get(this.scopeNs.idFromName(SWITCH_HOLDS_NAME)) as unknown as ScopeStubRpc;
   }
 
-  /** Every rewind hold of this deployment, read live: what stands in the class behind `SCOPE` alone. Throws when it cannot be read. */
-  async switchHoldsLocal(): Promise<{ scopeId: string; moduleId: string }[]> {
-    return this.switchHoldsStub().switchHoldsAll();
+  /** Every rewind hold of this deployment, read live: what stands in the class behind `SCOPE` alone, and which class that is. Throws when it cannot be read. */
+  async switchHoldsLocal(): Promise<SwitchHolds> {
+    return this.switchHoldsStub().switchHoldsRead();
   }
 
   /**
