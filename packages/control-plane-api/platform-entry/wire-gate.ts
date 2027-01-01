@@ -333,6 +333,23 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
       return serve(downstream, env, ctx);
     };
 
+    // A streamed call's body is never read: what the marker binds is read off the request instead.
+    const streamCall = call ? wireStreamCallOf(method, pathname) : undefined;
+    /** Serve the request as the envelope alone proved it, its caller recorded, and count it as `outcome`. */
+    const serveProven = (proof: WireClaims, outcome: WireOutcome, extra: Partial<WireVerificationLine> = {}) => {
+      let proven: Request;
+      try {
+        // The header a verified stream marker binds is the platform's word too, so it goes on with the rest.
+        const bound = streamCall ? request.headers.get(streamCall.header) : null;
+        proven = provenAs(downstream, proof, env, options, streamCall && bound !== null ? [[streamCall.header, bound]] : []);
+      } catch {
+        return faulted('verifier', legacy.credential);
+      }
+      line(outcome, legacy.credential, { ...extra, ...servedAs(proof) });
+      recordWireVerifiedCaller(proven, proof);
+      return serve(proven, env, ctx);
+    };
+
     let keys: WireVerificationKeys;
     try {
       keys = await keysFor(textOf(e[WIRE_ROUTER_KEYS_VAR]), textOf(e[WIRE_PLATFORM_KEYS_VAR]));
@@ -366,8 +383,6 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // A route the vertical holds to the platform's verified caller, with the signed platform switch on
     // (`SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM`, exactly `on` around whitespace, as `supervisorSignedRelayOn` reads it).
     const heldRoute = call && textOf(e['SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM']).trim() === 'on' && wirePlatformCallOnlyPath(pathname);
-    // A streamed call's body is never read: what the marker binds is read off the request instead.
-    const streamCall = call ? wireStreamCallOf(method, pathname) : undefined;
     const pinned = keepsNonces ? (claimed?.scopeId ?? undefined) : undefined;
     const reach = options.nonceCache;
     // The tenant beside the pinned scope: the envelope names both or neither, and the seam is asked
@@ -411,13 +426,12 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // header the verifier decoded) are the verified ones, and the fault is the static one below.
         claims = claimed;
         noStore = true;
-      } else if (heldRoute && state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
+      } else if (state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
         // A route that asks for the platform's verified caller (`platformCallOnly`) cannot be served
         // unrecorded: it would answer a final 403 the control plane never retries. The envelope passed
         // every check but its nonce, so this is the store's failure, answered as `signed-only` answers it:
         // a 503 the control plane resends. Any other route is served as today, below.
-        return faulted(error.fault, legacy.credential, error.thrown);
-      } else if (state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
+        if (heldRoute) return faulted(error.fault, legacy.credential, error.thrown);
         // A store that exists and failed (a scope object still starting, or at its cap), asked only at
         // the claim, so the envelope passed every other check. `dual` would have served this valid
         // legacy credential with no envelope beside it, so it does here: the fault is counted, which
@@ -444,16 +458,7 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
       // own value, and counted as the fault it still is. No weaker than `dual` already is: a valid
       // shared value beside no envelope is served with no nonce spent either. `signed-only` answers it.
       if (state === 'dual' && legacy.credential !== 'valid') {
-        let proven: Request;
-        try {
-          const bound = streamCall ? request.headers.get(streamCall.header) : null;
-          proven = provenAs(downstream, claims, env, options, streamCall && bound !== null ? [[streamCall.header, bound]] : []);
-        } catch {
-          return faulted('verifier', legacy.credential);
-        }
-        line('fault', legacy.credential, { fault, ...servedAs(claims) });
-        recordWireVerifiedCaller(proven, claims);
-        return serve(proven, env, ctx);
+        return serveProven(claims, 'fault', { fault });
       }
       // The same for a held route: unrecorded, its own check could only refuse it for good.
       if (heldRoute) return faulted(fault, legacy.credential);
@@ -480,17 +485,7 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     }
     // The envelope alone admits it, in `dual` (no valid legacy credential beside it) or in
     // `signed-only`: the vertical is handed the identity the envelope proved, and no other.
-    let proven: Request;
-    try {
-      // The header a verified stream marker binds is the platform's word too, so it goes on with the rest.
-      const bound = streamCall ? request.headers.get(streamCall.header) : null;
-      proven = provenAs(downstream, claims, env, options, streamCall && bound !== null ? [[streamCall.header, bound]] : []);
-    } catch {
-      return faulted('verifier', legacy.credential);
-    }
-    line(mismatched ? 'dual-mismatch' : 'signed-accepted', legacy.credential, servedAs(claims));
-    recordWireVerifiedCaller(proven, claims);
-    return serve(proven, env, ctx);
+    return serveProven(claims, mismatched ? 'dual-mismatch' : 'signed-accepted');
   }
 
   return {
