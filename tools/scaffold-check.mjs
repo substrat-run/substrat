@@ -63,8 +63,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // The gates a scaffolded project ships with — every one runs, even after a failure.
 import { GATES } from './scaffold-gates.mjs';
-import { packageJson } from '../packages/create-substrat/project-files.js';
-import { checkoutMembers, describeUnserved, installClosure, waitUntilServed, WAIT_MS } from './registry-wait.mjs';
+import { checkoutMembers, describeUnserved, installClosure, scaffoldPins, waitUntilServed, WAIT_MS } from './registry-wait.mjs';
 
 const args = process.argv.slice(2);
 const KEEP = args.includes('--keep');
@@ -88,10 +87,7 @@ const VERSION = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8')).
  * serves is a release that did not land, and saying so beats a scaffold error.
  */
 function scaffoldTargets() {
-  const members = checkoutMembers();
-  const pinned = JSON.parse(packageJson('scaffold-check'));
-  const roots = Object.keys({ ...pinned.dependencies, ...pinned.devDependencies }).filter((name) => members.has(name));
-  return installClosure(['create-substrat', ...roots], members);
+  return installClosure(['create-substrat', ...scaffoldPins()], checkoutMembers());
 }
 
 function run(cmd, argv, cwd) {
