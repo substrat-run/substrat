@@ -1,3 +1,4 @@
+import type { EgressPolicyView, EgressTenantPolicy } from '@substrat-run/contracts';
 import type {
   AdminLogEntry,
   AppMachineClientOutcome,
@@ -16,6 +17,8 @@ import type {
   ConnectionSendTest,
   ConnectionSendTestResult,
   ConnectionSenders,
+  ConnectionShares,
+  ConnectUrlRelayResult,
   ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
@@ -88,7 +91,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf, type InstallReview } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type DirectoryHistoryNotRead, type InstallReview } from '@substrat-run/control-plane-api';
 import { TenantPlane, type TenantPlaneOptions, type HostnameBindingRow } from '@substrat-run/control-plane-api/app-install';
 import type { DeclaredSchedule } from './flow-graph.js';
 
@@ -103,8 +106,8 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt, SourceBindingMode, SourceBindingModeView } from '@substrat-run/contracts';
-import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt, SourceBindingFolders, SourceBindingMode, SourceBindingModeView } from '@substrat-run/contracts';
+import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, jsonDump, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
 import {
@@ -172,6 +175,8 @@ const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
   ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+  ['copy_unverified', 'The backup made before the delete could not be checked against what was stored, so the app was not deleted. Try again. If it fails twice, contact Substrat support, or keep the app.'],
+  ['copy_too_large_to_check', 'The backup made before the delete is too large to be checked in one go, so the app was not deleted. Contact Substrat support, or keep the app.'],
   ['backup_too_large', 'The app is too large to copy in one go, so it was not deleted.'],
 ]);
 
@@ -573,6 +578,11 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     );
   }
 
+  /** #4806: the URL of a round that renews one app connector's lapsed sign-in, for the account it already holds. */
+  reconnectConnection(connectionId: string, requestedBy: string, returnPath: string): Promise<ConnectUrlRelayResult> {
+    return this.post(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/reconnect`, { requestedBy, returnPath });
+  }
+
   /**
    * #3221: which of the tenant's connections an install of a payment provider lands through. `chosen`
    * is null when none is bound, or several are (bound before the choice existed): a choice is owed.
@@ -724,6 +734,32 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     );
   }
 
+  /** #4823 (D-99): the scopes one of the tenant's connections is shared with. Reads only. */
+  listConnectionShares(connectionId: string): Promise<ConnectionShares> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares`);
+  }
+
+  /** #4806: the address to point a connection's provider at, or null for one that takes no webhook now. */
+  connectionWebhookAddress(connectionId: string): Promise<{ address: string | null }> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/webhook-address`);
+  }
+
+  /** #4823: let one scope bind the tenant's connection; the plane refuses unless `sharedBy` is the person who connected it. */
+  shareConnectionScope(connectionId: string, scopeId: ScopeId, sharedBy: string): Promise<ConnectionShares> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ sharedBy }),
+    });
+  }
+
+  /** #4823: end one scope's use of the tenant's connection at once: off the list, its landing key and binding taken back. */
+  unshareConnectionScope(connectionId: string, scopeId: ScopeId, unsharedBy: string): Promise<ConnectionShares & { unbound: boolean }> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}?${new URLSearchParams({ unsharedBy })}`,
+      { method: 'DELETE' },
+    );
+  }
+
   /**
    * #4315 (source-item-presign.md §11 Q3, Q4): one bound folder's mode, read or read-write, and whether
    * its storage refuses an overwrite by itself. A control plane with uploads off answers 404.
@@ -732,6 +768,20 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call(
       `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode?${new URLSearchParams({ askedBy })}`,
     );
+  }
+
+  /**
+   * #4315 (rfc §25): every bound folder of one of the tenant's connections, at most 200, each with its mode as it
+   * applies now and no folder name or binding option; `null` from a control plane with uploads off, which does not
+   * serve the read.
+   */
+  async connectionFolders(connectionId: string): Promise<SourceBindingFolders | null> {
+    try {
+      return await this.call<SourceBindingFolders>(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/folders`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404) return null;
+      throw e;
+    }
   }
 
   /** Set one bound folder's mode, attributed to `changedBy`. A switch to read ends its open uploads first. */
@@ -901,14 +951,18 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * (D-71). Where that refusal names the copy the earlier try stored, the same wipe is finished
    * without one. Where it names none, the refusal stands.
    */
-  async reapScope(scopeId: ScopeId): Promise<void> {
-    const reap = (backup: boolean) => this.post<void>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+  async reapScope(scopeId: ScopeId): Promise<{ storageStranded: boolean }> {
+    const reap = (backup: boolean) =>
+      this.post<{ storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+    let answer: { storageStranded?: unknown } | undefined;
     try {
-      await reap(true);
+      answer = await reap(true);
     } catch (e) {
       if (!(e instanceof ControlPlaneError) || !namesEarlierBackup(e)) throw e;
-      await reap(false);
+      answer = await reap(false);
     }
+    // The plane answers it when some of the scope's storage could not be wiped, and records it (#5537).
+    return { storageStranded: answer?.storageStranded === true };
   }
 
   /**
@@ -917,9 +971,9 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * wipes on that copy, or refuses with `names_bound` (copy whole) while a name still resolves to the app.
    * The copy is always the plane's own and always from after the archive, so no earlier copy is named here.
    */
-  async reapScopeAsJob(scopeId: ScopeId): Promise<{ copying: boolean }> {
-    const answer = await this.post<{ status?: string } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { copyAs: 'job' });
-    return { copying: answer?.status === 'copying' };
+  async reapScopeAsJob(scopeId: ScopeId): Promise<{ copying: boolean; storageStranded: boolean }> {
+    const answer = await this.post<{ status?: string; storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { copyAs: 'job' });
+    return { copying: answer?.status === 'copying', storageStranded: answer?.storageStranded === true };
   }
 
   /**
@@ -980,14 +1034,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /** Every hostname across all of this tenant's scopes — the account-level Domains list. */
-  listTenantHostnames(): Promise<HostnameBindingRow[]> {
-    const q = new URLSearchParams({ tenantId: this.tenantId });
+  listTenantHostnames(held?: 'only'): Promise<HostnameBindingRow[]> {
+    const q = new URLSearchParams({ tenantId: this.tenantId, ...(held ? { held } : {}) });
     return this.listAll<HostnameBindingRow>(`/hostnames?${q}`);
   }
 
-  /** One page of the tenant's hostnames (keyset on the hostname) — the paged Domains read. */
-  listTenantHostnamesPage(page: ListPage): Promise<Page<HostnameBindingRow>> {
-    const q = new URLSearchParams({ tenantId: this.tenantId });
+  /**
+   * One page of the tenant's hostnames (keyset on the hostname) — the paged Domains read. The names
+   * an archived app keeps are a list of their own (`held: 'only'`).
+   */
+  listTenantHostnamesPage(page: ListPage, held?: 'only'): Promise<Page<HostnameBindingRow>> {
+    const q = new URLSearchParams({ tenantId: this.tenantId, ...(held ? { held } : {}) });
     return this.page<HostnameBindingRow>(`/hostnames?${q}`, page);
   }
 
@@ -999,10 +1056,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * dashboard's "newest first" framing — `nextCursor` (the last entry's id, ULID order)
    * then walks older entries.
    */
-  auditLogPage(page: ListPage, scope?: ScopeId): Promise<Page<AdminLogEntry>> {
+  auditLogPage(page: ListPage, scope?: ScopeId): Promise<Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead }> {
     const q = new URLSearchParams({ tenantId: this.tenantId, order: 'desc' });
     if (scope) q.set('scopeId', scope);
-    return this.page<AdminLogEntry>(`/admin-log?${q}`, page);
+    return this.page<AdminLogEntry>(`/admin-log?${q}`, page) as Promise<Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead }>;
   }
 
   /** Older planes ignore the projection and return ordinary registry rows. */
@@ -1868,7 +1925,15 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     channel: string,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-  ): Promise<{ safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] } | undefined> {
+  ): Promise<
+    | {
+        safetyCopiesSkipped?: { scopeId: string; reason: string }[];
+        installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[];
+        heldInstalls?: { suspended: number; archived: number; otherTeams: number };
+        warnings?: string[];
+      }
+    | undefined
+  > {
     // K-79: the installs the promote took no safety copy of ride its answer, for the dialog to show.
     return this.post(
       `/verticals/${encodeURIComponent(verticalSlug)}/channels/${encodeURIComponent(channel)}/promote`,
@@ -2138,9 +2203,24 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call<SnapshotRecord[]>(`/tenants/${this.tenantId}/scopes/${scopeId}/snapshots`);
   }
 
-  /** Reap one snapshot. The CP refuses anything that is not a fork (409). */
-  deleteSnapshot(snapshotScopeId: ScopeId): Promise<void> {
-    return this.call(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+  /**
+   * Reap one snapshot. The CP refuses anything that is not a fork (409). `storageStranded` as `reapScope`'s.
+   * `backup` has the plane copy it first and refuse where it cannot; `withoutCopy` is a person's answer to that
+   * refusal (#5537). Both go to a route of their own, so a plane older than this dashboard refuses and deletes
+   * nothing. With neither it is deleted with no copy asked for.
+   */
+  async deleteSnapshot(
+    snapshotScopeId: ScopeId,
+    opts?: { backup: true } | { withoutCopy: { reason: string } },
+  ): Promise<{ storageStranded: boolean }> {
+    type Answer = { storageStranded?: unknown } | undefined;
+    const answer = opts
+      ? await this.call<Answer>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}/delete`, {
+          method: 'POST',
+          body: JSON.stringify('withoutCopy' in opts ? { withoutCopy: opts.withoutCopy } : {}),
+        })
+      : await this.call<Answer>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+    return { storageStranded: answer?.storageStranded === true };
   }
 
   // -- per-PR previews (preview-and-snapshots.md §2/§9) -----------------------
@@ -2168,14 +2248,15 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * Give a named environment its own value for a declared setting, or stop delivering it with `null`
    * (D-83, #3530): the plane's `PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`. The plane
    * judges the key against the version the environment serves and answers the vertical's owner alone. A key
-   * that version declares secret is sealed there, and the answer says `secret`, never the value.
+   * that version declares secret is sealed there, and the answer says `secret`, never the value. A `DELETE`
+   * also removes the value from the running app, and says `removedFromApp` when the app confirmed it.
    */
   setEnvironmentSetting(
     verticalSlug: string,
     name: string,
     key: string,
     value: string | null,
-  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; note?: string }> {
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; removedFromApp?: boolean; fromProduction?: boolean; note?: string }> {
     const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
     return value === null
       ? this.call(path, { method: 'DELETE' })
@@ -2288,12 +2369,14 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     scopeId: ScopeId,
     tables: ScopeDumpTable[],
     stores: ScopeStoreDump[],
-    opts?: { sourceScopeId?: ScopeId },
-  ): Promise<{ restored: string; tables: number }> {
+    opts?: { sourceScopeId?: ScopeId; masked?: unknown },
+  ): Promise<{ restored: string; tables: number; schemaRecord?: { reason?: string; lacking?: string[] } }> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/restore`, {
       tenantId: this.tenantId,
       scopeId,
       ...(opts?.sourceScopeId ? { sourceScopeId: opts.sourceScopeId } : {}),
+      // The uploaded file's own word on whether it is masked. An undefined one is not sent.
+      masked: opts?.masked,
       // boundary-lint-allow R6
       // Host-driving code, not module code: this is the app calling INTO a scope
       // from outside, so there is no operation whose instant to borrow. The value
@@ -2301,8 +2384,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       // wall-clock fact about the export, not a stamp on a row inside a transaction.
       capturedAt: new Date().toISOString(),
       // boundary-lint-end R6
-      tables,
-      stores,
+      ...jsonDump({ tables, stores }),
     });
   }
 
@@ -2313,12 +2395,14 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * bindings before the delete is sent — a foreign hostname reads as not bound,
    * never as deletable.
    */
-  async unbindHostname(scopeId: ScopeId, hostname: string): Promise<void> {
+  async unbindHostname(scopeId: ScopeId, hostname: string): Promise<'removed' | 'kept'> {
     const own = await this.listHostnames(scopeId);
     if (!own.some((h) => h.hostname === hostname.toLowerCase())) {
       throw substratError('not_found', `hostname '${hostname}' is not bound to this app`);
     }
-    return this.call(`/hostnames/${encodeURIComponent(hostname)}`, { method: 'DELETE' });
+    // `kept`: the app was archived since the list, and the name stays with the team.
+    const answer = await this.call<{ kept?: string } | undefined>(`/hostnames/${encodeURIComponent(hostname)}`, { method: 'DELETE' });
+    return answer?.kept ? 'kept' : 'removed';
   }
 
   /**
@@ -2418,6 +2502,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   setPeerBinding(scopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null): Promise<AuditedAnswer & { changed: boolean; previous: ScopeId | null }> {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/peer-bindings`, {
       method: 'PUT', body: JSON.stringify({ vertical, targetScopeId }),
+    });
+  }
+
+  /** D-91: the tenant's own egress policy for one app, by the name its scope runs. */
+  egressPolicy(vertical: string): Promise<EgressPolicyView> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(vertical)}/egress-policy`);
+  }
+
+  setEgressPolicy(vertical: string, policy: EgressTenantPolicy | null): Promise<EgressPolicyView> {
+    return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(vertical)}/egress-policy`, {
+      method: 'PUT', body: JSON.stringify({ policy }),
     });
   }
 

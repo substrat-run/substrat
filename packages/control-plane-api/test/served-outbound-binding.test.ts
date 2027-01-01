@@ -55,6 +55,7 @@ describe('the served version outbound binding (#3476 M2)', () => {
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,

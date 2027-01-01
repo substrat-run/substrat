@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { AccountMenu } from '@substrat-run/ui/wa';
+import { AccountMenu, AppearanceMenu } from '@substrat-run/ui/wa';
 import { Breadcrumbs, IconButton, SideNav, SubIcon, SubIcons, useMediaQuery } from './components';
 import type { BreadcrumbItem } from './components';
 import { NAV_SECTIONS } from './lib/nav';
@@ -45,7 +45,6 @@ const COUNTS: Partial<Record<ViewKey, (c: { tenants?: number; scopes?: number; d
 export interface ConsoleShellProps {
   active: ViewKey;
   onNav: (v: ViewKey) => void;
-  onToggleDark: () => void;
   crumbs: BreadcrumbItem[];
   tenantCount?: number;
   scopeCount?: number;
@@ -62,7 +61,6 @@ export interface ConsoleShellProps {
 export function ConsoleShell({
   active,
   onNav,
-  onToggleDark,
   crumbs,
   tenantCount,
   scopeCount,
@@ -153,7 +151,7 @@ export function ConsoleShell({
         }))}
         footer={
           <div style={{ padding: '6px 8px', borderTop: '1px solid var(--border-subtle)' }}>
-            <AccountMenu name={identityLabel ?? 'dev actor'} email={identityLabel} items={[{ value: 'theme', label: 'Toggle theme' }]} onSelect={onToggleDark} onSignOut={onSignOut} />
+            <AccountMenu name={identityLabel ?? 'dev actor'} email={identityLabel} items={[]} onSelect={() => undefined} onSignOut={onSignOut} />
           </div>
         }
       />
@@ -225,6 +223,7 @@ export function ConsoleShell({
               </span>
             </button>
           )}
+          <AppearanceMenu />
         </header>
         <main style={{ flex: 1, overflow: 'auto', padding: compact ? 12 : 24 }}>
           <div style={{ maxWidth: 'var(--content-max-w)', margin: '0 auto' }}>{children}</div>

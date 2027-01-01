@@ -9,6 +9,7 @@ import {
   canReprovision,
   reprovisionedDetail,
   effectiveAdmission,
+  goOnWords,
   migrationSummary,
   type EffectiveStatus,
 } from '../src/lib/fleet';
@@ -80,6 +81,14 @@ describe('canReprovision', () => {
     for (const status of ALL_STATUSES) {
       expect(availableActions(status)).not.toContain('reprovision');
     }
+  });
+});
+
+describe('goOnWords', () => {
+  it('one dialog says everything the refusal asks a person to accept', () => {
+    expect(goOnWords(['unverified', 'withoutCopy']).says).toBe('We could not check that the data is there, and no copy could be taken.');
+    expect(goOnWords(['unverified']).says).toBe('We could not check that the data is there.');
+    expect(goOnWords(['withoutCopy']).says).toBe('No copy could be taken.');
   });
 });
 

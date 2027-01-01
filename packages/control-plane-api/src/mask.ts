@@ -1,4 +1,13 @@
-import type { ScopeDumpTable } from '@substrat-run/contracts';
+import {
+  CONNECT_LINK_SEND_KIND,
+  dataSubjectId,
+  instant,
+  isJournal,
+  MASKED_DUMP_MARKER,
+  MASKED_DUMP_TABLE,
+  SEND_EMAIL_KIND,
+  type ScopeDumpTable,
+} from '@substrat-run/contracts';
 import { MASKED, kindOf, kindUnder, type PiiKind, type Pseudonymizer } from './pseudonymize.js';
 
 /**
@@ -19,6 +28,8 @@ import { MASKED, kindOf, kindUnder, type PiiKind, type Pseudonymizer } from './p
  *    same heuristic, then re-serialized — fat event payloads keep their shape
  *    (consumers and timelines stay debuggable) while the PII fields inside them
  *    are pseudonymized.
+ *
+ * A few platform tables and cells are not swept but left out or emptied (`LEFT_OUT`, `EMPTIED`).
  *
  * **Which tables the sweep reaches, since it is easy to read the wrong answer off a
  * dump.** Both rules are table-agnostic: they judge a COLUMN NAME, so a vertical's own
@@ -43,6 +54,71 @@ import { MASKED, kindOf, kindUnder, type PiiKind, type Pseudonymizer } from './p
  * is ALSO staff-gated, audited, and jurisdiction-checked. Masking is one layer of §6's
  * defense, not the gate.
  */
+
+/**
+ * The platform's records of what code answered or was part-way through. A masked copy carries
+ * the tables without their rows: nobody needs them to look at a copy. A job goes whole, so no
+ * run is left to repeat a step whose stored result is not there.
+ */
+const LEFT_OUT = new Set([
+  '_substrat_idempotency',
+  '_substrat_job_runs',
+  '_substrat_job_steps',
+  '_substrat_job_passes',
+  '_substrat_job_pass_egress',
+  '_substrat_import_replays',
+]);
+
+/** The request journal's answer columns: the platform's table, or an issuer's own (`isJournal`). */
+const JOURNAL_EMPTIED = new Map<string, string | null>([
+  ['result', null],
+  ['last_error', MASKED],
+]);
+
+/** Other platform cells holding what a module or a provider wrote, under names the rule passes. */
+const EMPTIED = new Map<string, string | null>([
+  ['_substrat_deliveries.error', MASKED],
+  ['_substrat_capabilities.label', MASKED],
+  ['_substrat_attachments.filename', MASKED],
+  ['_substrat_upload_links.filename', MASKED],
+]);
+
+/** What a sweep does with one of the platform's own cells. */
+type PlatformCell = (value: string, visit: Visit) => string;
+
+/**
+ * A `type:id` reference, kept as it is. An id is the module's to choose and stands the same in
+ * `object`, `entity_id` and the module's own column: an app that uses an address as an id shows
+ * it in a masked file.
+ */
+const reference: PlatformCell = (value, visit) => (/^[^:\s]+:./s.test(value) ? value : visit('redact', value));
+const subjectId: PlatformCell = (value, visit) => (dataSubjectId.safeParse(value).success ? value : visit('redact', value));
+const tableName: PlatformCell = (value, visit) => (/^[A-Za-z_]\w*$/.test(value) ? value : visit('redact', value));
+/** `mail_due`: the time a settled mail's next step is due, or the word one with no step left is marked with. */
+const mailDue: PlatformCell = (value, visit) =>
+  value === 'done' || value === 'unreadable' || instant.safeParse(value).success ? value : visit('redact', value);
+
+/**
+ * The platform's own columns whose NAME reads as personal data and whose value the platform
+ * writes: a reference, a subject id, a table name, a due time. A masked copy keeps those, so its seats,
+ * links and ledgers still hold when it is loaded.
+ */
+const PLATFORM_COLUMNS = new Map<string, PlatformCell>([
+  ['_substrat_tuples.subject', reference],
+  ['_substrat_tenant_tuples.subject', reference],
+  ['_substrat_switch_fences.subject', reference],
+  ['_substrat_outbox.subject_id', subjectId],
+  ['_substrat_table_owners.table_name', tableName],
+  ['_substrat_platform_requests.mail_due', mailDue],
+]);
+
+/**
+ * The mail intents, whose addresses the journal page shows (`platform-request-view.ts`). A masked
+ * copy gives each address the fake it has everywhere else in the file. By the row's kind, never by
+ * the field name alone: `to` and `from` mean other things in other payloads.
+ */
+const MAIL_KINDS: readonly unknown[] = [SEND_EMAIL_KIND, CONNECT_LINK_SEND_KIND];
+const MAIL_ADDRESS_FIELDS = ['to', 'from'];
 
 // Columns that carry JSON documents worth sweeping by key rather than blanking.
 const JSON_COLUMN = /(^|_)(payload|detail|details|data|before|after)($|_)/i;
@@ -77,26 +153,61 @@ function sweepJson(
   return value;
 }
 
+/** A mail's `to` or `from`: an address, or `Name <address>`. */
+function sweepAddress(value: string, visit: Visit): string {
+  // No `@` inside either half: with one allowed, a value of many `@` costs the square of its length.
+  const named = /^(.*?)<\s*([^<>\s@]+@[^<>\s@]+)\s*>\s*$/s.exec(value);
+  if (!named) return visit('email', value);
+  const name = named[1]!.trim().replace(/^"(.*)"$/, '$1');
+  const address = `<${visit('email', named[2]!)}>`;
+  return name ? `${visit('person', name)} ${address}` : address;
+}
+
+/** A mail intent's payload with its addresses given their fakes; the sweep by name follows. */
+function sweepMail(payload: unknown, visit: Visit): unknown {
+  if (!payload || typeof payload !== 'object') return payload;
+  const out: Record<string, unknown> = { ...payload };
+  for (const field of MAIL_ADDRESS_FIELDS) {
+    const value = out[field];
+    if (typeof value === 'string' && value) out[field] = sweepAddress(value, visit);
+  }
+  return out;
+}
+
 function sweepTables(tables: ScopeDumpTable[], visit: Visit): ScopeDumpTable[] {
   return tables.map((t) => {
+    if (LEFT_OUT.has(t.name)) return { ...t, rows: [] };
     const kinds = t.columns.map((c) => kindOf(c));
     const jsonCols = t.columns.map((c) => JSON_COLUMN.test(c));
-    if (!kinds.some(Boolean) && !jsonCols.some(Boolean)) return t;
-    const rows = t.rows.map((row) =>
-      row.map((cell, i) => {
+    const journal = isJournal(t.name, t.columns);
+    const emptied = t.columns.map((c) => (journal ? JOURNAL_EMPTIED.get(c) : EMPTIED.get(`${t.name}.${c}`)));
+    const platform = t.columns.map((c) => PLATFORM_COLUMNS.get(`${t.name}.${c}`));
+    const kindAt = journal ? t.columns.indexOf('kind') : -1;
+    const rows = t.rows.map((row) => {
+      const mail = kindAt >= 0 && MAIL_KINDS.includes(row[kindAt]);
+      return row.map((cell, i) => {
+        // Bytes are a photo or a signature as soon as anything else, and no column name says which: none is
+        // handed over. Empty rather than null, so a NOT NULL column still loads (a unique one does not, past its first row).
+        if (typeof cell === 'object' && cell !== null) return new Uint8Array(0);
         if (typeof cell !== 'string' || cell === '') return cell;
+        const empty = emptied[i];
+        if (empty !== undefined) return empty;
+        const own = platform[i];
+        if (own) return own(cell, visit);
         const kind = kinds[i];
         if (kind) return visit(kind, cell);
         if (jsonCols[i]) {
           try {
-            return JSON.stringify(sweepJson(JSON.parse(cell), undefined, visit));
+            const parsed: unknown = JSON.parse(cell);
+            const value = mail && t.columns[i] === 'payload' ? sweepMail(parsed, visit) : parsed;
+            return JSON.stringify(sweepJson(value, undefined, visit));
           } catch {
             return cell; // not JSON — leave it; the column heuristic did not claim it
           }
         }
         return cell;
-      }),
-    );
+      });
+    });
     return { ...t, rows };
   });
 }
@@ -120,9 +231,14 @@ export async function maskDump(
   const values = new Set<string>();
   sweepTables(tables, collector(values));
   await mask.prepare(values);
-  // #2820: a masked dump carries no module indexes or triggers. Masked values collide (a constant
-  // for free text, a short list of names), so a unique index over them would refuse the load.
-  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map(({ objects: _, ...t }) => t);
+  // #2820: a masked file carries none of the module's indexes, triggers and views, and says nothing about
+  // them (no `objects`, no `objectKinds`). Their text is the app's schema, which a masked file has no need
+  // of, and masked values collide (a constant for free text, a short list of names), so a unique index
+  // over them would refuse the load. Such a file loads only through an upload door, as every file that
+  // names none of the app's schema does (`uploadedFileAccept`), and that load names what it did not put back.
+  const masked = sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map(({ objects: _o, objectKinds: _k, ...t }) => t);
+  // The mark a restore reads: a masked copy does not replace a live app's data.
+  return [...masked.filter((t) => t.name !== MASKED_DUMP_TABLE), MASKED_DUMP_MARKER];
 }
 
 /**
@@ -145,6 +261,23 @@ export async function maskRecords<T>(records: readonly T[], mask: Pseudonymizer)
   for (const r of records) sweepJson(r, undefined, collect);
   await mask.prepare(values);
   return records.map((r) => sweepJson(r, undefined, (k, o) => mask.valueFor(k, o)) as T);
+}
+
+/**
+ * A tenant export's connection records, masked. The label, the provider's account reference and
+ * the last error hold what a person or a provider wrote, under names the rule does not claim.
+ */
+export async function maskConnections<T extends { label: string; externalAccountRef: string | null; lastError: string | null }>(
+  records: readonly T[],
+  mask: Pseudonymizer,
+): Promise<T[]> {
+  const emptied = (value: string | null) => (value === null ? null : MASKED);
+  return (await maskRecords(records, mask)).map((r) => ({
+    ...r,
+    label: MASKED,
+    externalAccountRef: emptied(r.externalAccountRef),
+    lastError: emptied(r.lastError),
+  }));
 }
 
 export { MASKED };

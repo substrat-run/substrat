@@ -266,11 +266,15 @@ describe('a masked dump', () => {
     expect((await masked('salt-a', [row]))[9]).toBe('not json at all');
   });
 
-  it("carries no module index or trigger, which masked values would break (#2820)", async () => {
-    const [table] = dumpOf([ROW]);
-    const objects = [{ type: 'index', name: 'one_email', ddl: 'CREATE UNIQUE INDEX one_email ON customers (email)' }];
-    const out = await maskDump([{ ...table!, objects }], await createPseudonymizer('salt-a'));
-    expect(out[0]).not.toHaveProperty('objects');
+  it("carries none of the module's indexes, triggers and views, and says nothing about them (#2820)", async () => {
+    const [table] = dumpOf([ROW, ['c2', ...ROW.slice(1)]]);
+    const guard = { type: 'trigger', name: 'no_delete', ddl: "CREATE TRIGGER no_delete BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT, 'kept'); END" };
+    const [out] = await maskDump(
+      [{ ...table!, objects: [{ type: 'index', name: 'ix', ddl: 'CREATE UNIQUE INDEX ix ON customers (note)' }, guard], objectKinds: ['index', 'trigger', 'view'] }],
+      await createPseudonymizer('salt-a'),
+    );
+    expect(out).not.toHaveProperty('objects');
+    expect(out).not.toHaveProperty('objectKinds');
   });
 
   it('never mutates the input', async () => {
@@ -346,6 +350,22 @@ describe('a masked dump of engine and spine tables', () => {
     expect(partyKind).toBe('principal');
     expect(partyRef).toBe('pr_01');
     expect(signatures!.rows[0]![1]).toBe(partyLabel);
+  });
+
+  it('reads a label as an address only up to an address’s length', async () => {
+    const [out] = await maskDump(
+      [
+        {
+          name: 'parties', ddl: '', columns: ['email', 'party_label'],
+          rows: [['anna@example.com', 'anna@example.com'], [null, `anna@${'a.'.repeat(16_000)}se`]],
+        },
+      ],
+      await createPseudonymizer('salt-a'),
+    );
+    const [[email, ordinary], [, long]] = out!.rows as [string, string][];
+    expect(ordinary).toBe(email);
+    expect(email).not.toBe('anna@example.com');
+    expect(long).toMatch(/^[A-Z]\S+ [A-Z]\S+$/);
   });
 
   it('pseudonymizes the same label where the spine payload quotes it', async () => {

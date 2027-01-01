@@ -202,7 +202,7 @@ export const callsDeclares = (calls: readonly string[] | null, target: string): 
 /** The refusal an undeclared target earns, worded for the builder who has to fix it. */
 export const undeclaredCallMessage = (caller: string, target: string): string =>
   `'${caller}' does not declare '${target}' in its outgoing calls. Add it to package.json ` +
-  `substrat.calls (e.g. ["${target}"]) and push a new version — the declaration is reviewed ` +
+  `substrat.dependencies (e.g. [{ "app": "${target}" }]) and push a new version — the declaration is reviewed ` +
   `at the admit checkpoint, like substrat.outbound (#1706).`;
 
 /**

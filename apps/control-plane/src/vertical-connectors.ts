@@ -38,8 +38,7 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * A typed credential is sealed for its trial (#3476) only where this control plane also answers the
  * fence that opens it (`CREDENTIAL_RESOLVER=on`).
  *
- * A call carries the host its connection's customer typed in (D-98, #4846) only where
- * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
+ * A call carries the host its connection's customer typed in (D-98, #4846, `typed-hosts.ts`).
  *
  * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
  * where `SOURCE_ITEM_PRESIGN=on`; off, nothing it reads is asked. The
@@ -55,7 +54,7 @@ export function verticalConnectorDepsFor(
     SECRET_BOX_KEY_ID?: string;
     SOURCE_ITEM_PRESIGN?: string;
     SOURCE_ITEM_UPLOAD?: string;
-  } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
+  } & Pick<TypedHostEnv, 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
   /**
@@ -65,7 +64,6 @@ export function verticalConnectorDepsFor(
   uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload' | 'sourceModes'> = {},
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
-  const typedHosts = typedHostsSentBy(env);
   const box = env.CREDENTIAL_RESOLVER === 'on' ? secretBoxFor(env) : undefined;
   return {
     host,
@@ -73,7 +71,7 @@ export function verticalConnectorDepsFor(
     ...uploads,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
-    ...(typedHosts ? { typedHosts } : {}),
+    typedHosts: typedHostsSentBy(env),
     ...(env.SOURCE_ITEM_PRESIGN === 'on' ? { sourceHeaderCheck: sourceHeaderCheckFor(env) } : {}),
     // The uploads' own gate is `SOURCE_ITEM_UPLOAD` alone (#4315 §18): the sender is built for either
     // switch, and only `SOURCE_ITEM_PRESIGN` also runs the header check.

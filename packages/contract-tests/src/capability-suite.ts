@@ -589,6 +589,36 @@ export function capabilityContractSuite(
       });
     });
 
+    describe("a person's erasure ends what they made, and any link to their seat", () => {
+      const dana: PrincipalId = principalId.parse(ulid());
+      const erin: PrincipalId = principalId.parse(ulid()); // a seat nobody has taken
+
+      it('revokes those, leaves a spent sign-in link as it reads, and leaves other people’s alone', async () => {
+        await host.admin.assignRole(staff, { principalId: dana, roleKey: 'owner', node: { tenantId: t1, scopeId: null } });
+        const spec = { entity: folder('F'), permissions: [CAP_READ] };
+        const open = await share(dana, spec);
+        // Used up, and the session it gave out still acts until the link is revoked.
+        const usedUp = await share(dana, { ...spec, maxUses: 1 });
+        const session = await holder(usedUp.secret);
+        const become = () => host.admin.mintCapability(staff, t1, s1, { principal: erin, expiresAt: inFuture(60_000), maxUses: 1 });
+        const spent = await become();
+        expect((await exchange(spent.secret))?.kind).toBe('principal');
+        const toSeat = await become();
+        const others = await share(alice, spec);
+
+        await host.admin.shredSubject!(staff, t1, s1, dana);
+        await host.admin.shredSubject!(staff, t1, s1, erin);
+
+        expect(await exchange(open.secret)).toBeNull();
+        await expect(() => session.invoke('cap/read', { entity: folder('F') })).rejects.toThrow();
+        expect(await exchange(toSeat.secret)).toBeNull();
+        expect((await exchange(others.secret))?.kind).toBe('session');
+        const rows = (await host.admin.listCapabilities(staff, t1, s1, { includeRevoked: true, limit: 200 })).entries;
+        const revocation = (id: string) => rows.find((r) => r.id === id)!.revokedAt !== null;
+        expect([open.id, usedUp.id, toSeat.id, spent.id, others.id].map(revocation)).toEqual([true, true, true, false, false]);
+      });
+    });
+
     describe('become — platform-minted, exchanged for a principal', () => {
       it('yields the principal once, is spent, and is audited without its secret', async () => {
         const minted = await host.admin.mintCapability(staff, t1, s1, {

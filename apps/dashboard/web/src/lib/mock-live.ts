@@ -1,5 +1,6 @@
 import type { Deployment, DomainRow } from './api';
 import type { DashboardClient } from './api.generated';
+import { previewFindings } from './mock-findings';
 import { MOCK_APP_METRICS, MOCK_APP_OVERLAYS, MOCK_BUSINESS_VOLUMES, MOCK_FLEET_HEALTH, MOCK_TEAM_TRAFFIC, MOCK_CATALOG, MOCK_DEPLOYMENTS, MOCK_FAILURES, MOCK_FAILURE_GROUPS, MOCK_INSTALLED_APP_SCOPE, MOCK_PREVIEWS, MOCK_RELEASES, MOCK_TRAFFIC } from './mock';
 import { MOCK_PULSE_LIVE_AT_START, MOCK_PULSE_MARKERS } from './mock-pulse';
 import { MOCK_APP_DEPLOYMENTS, MOCK_APP_RELEASES, MOCK_INSTALLED_APP_DEPLOYMENTS, MOCK_PROD_HISTORY } from './mock-deployments';
@@ -31,6 +32,8 @@ let deployments: Deployment[] = MOCK_DEPLOYMENTS;
 const helpdesk = MOCK_DEPLOYMENTS[0]!.slug;
 
 export const mockTeam: Partial<DashboardClient> = {
+  listFindings: (input) => previewFindings.listFindings(input),
+  listFindingRules: (input) => previewFindings.listFindingRules(input),
   listDeployments: async () => deployments.map((d) => ({
     ...d, repository: { state: 'none', kind: 'none' }, versionsTotal: d.versions.length, gitRepo: d.versions.find((v) => v.origin?.gitRepo)?.origin?.gitRepo ?? null,
   })),
@@ -62,6 +65,7 @@ export const mockTeam: Partial<DashboardClient> = {
   businessVolumes: async ({ scopeId }) => (scopeId?.length ? { ...MOCK_BUSINESS_VOLUMES, rows: MOCK_BUSINESS_VOLUMES.rows.filter((r) => scopeId.includes(r.scopeId)) } : MOCK_BUSINESS_VOLUMES),
   listCatalog: async () => MOCK_CATALOG,
   listDomains: async () => ({ entries: MOCK_DOMAINS, nextCursor: null }),
+  listKeptDomains: async () => ({ entries: [], nextCursor: null }),
   fleetHealth: async () => ({ rows: MOCK_FLEET_HEALTH }),
   appMetrics: async () => MOCK_APP_METRICS,
 };

@@ -1,9 +1,10 @@
 import { verticalSlug } from './ids.js';
 
 /**
- * K-58's per-app rollout setting, read one way by every worker that takes one: the uploader's key
- * lists (`WIRE_KEYS_ROLLOUT`), the credential withdrawal (`WIRE_CREDENTIAL_WITHDRAW`) and the signers'
- * withholding of the legacy headers (`WIRE_LEGACY_WITHHOLD`). Here, rather than in the control plane's
+ * K-58's per-app rollout setting, read one way by every worker that takes one: the credential
+ * withdrawal (`WIRE_CREDENTIAL_WITHDRAW`) and the signers' withholding of the legacy headers
+ * (`WIRE_LEGACY_WITHHOLD`). The uploader's key lists had one too (`WIRE_KEYS_ROLLOUT`); every upload
+ * is given them now. Here, rather than in the control plane's
  * package, because the router reads it too.
  */
 export type WireRollout =

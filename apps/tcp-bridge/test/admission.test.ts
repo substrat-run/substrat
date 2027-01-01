@@ -22,6 +22,10 @@ const limits: Limits = {
   upgradeMs: 1,
   pingMs: 1,
   drainMs: 1,
+  appCloseMs: 1,
+  lingerMs: 1,
+  lingerBytes: 1,
+  closeMs: 1,
 };
 
 describe('admission', () => {

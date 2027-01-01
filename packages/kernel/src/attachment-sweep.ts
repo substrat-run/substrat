@@ -345,6 +345,8 @@ export function clearOrphanSweepLicence(sql: ScopedSql): void {
  * - `kept`: such a write was found; staff resolve it.
  * - `retained`: a copy kept on purpose (a bind that did not land, a copy from before the ledger),
  *   whose contents nobody checked against the serving copy.
+ * - `stranded`: deliberately not settled. Its storage could not be wiped, so it may still hold
+ *   rows; its scope was reaped, and a reaped scope is not swept anyway.
  */
 export const SETTLED_COPY_STATES: readonly string[] = ['done'];
 

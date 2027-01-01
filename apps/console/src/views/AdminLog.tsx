@@ -49,6 +49,8 @@ export function AdminLog({ api, tenants }: AdminLogProps) {
   // Null IS exhausted now (pagination.ts): a short page answers `nextCursor: null`,
   // so the old separate short-page detection is gone.
   const [cursor, setCursor] = useState<string | null>(null);
+  // K-70: where the rows before the directory's window were not read from the lake, the list is whole only from then.
+  const [wholeFrom, setWholeFrom] = useState<string>();
   const [expanded, setExpanded] = useState<string>();
   const [action, setAction] = useState('all');
   const [tenantFilter, setTenantFilter] = useState('all');
@@ -69,6 +71,7 @@ export function AdminLog({ api, tenants }: AdminLogProps) {
       if (!live) return;
       setEntries(page.entries);
       setCursor(page.nextCursor);
+      setWholeFrom(page.notRead?.before);
     })();
     return () => {
       live = false;
@@ -86,6 +89,7 @@ export function AdminLog({ api, tenants }: AdminLogProps) {
     });
     setEntries((prev) => [...prev, ...page.entries]);
     setCursor(page.nextCursor);
+    if (page.notRead) setWholeFrom(page.notRead.before);
   }
 
   const visible = entries.filter((e) => {
@@ -125,6 +129,12 @@ export function AdminLog({ api, tenants }: AdminLogProps) {
           style={{ width: 160 }}
         />
       </div>
+
+      {wholeFrom && (
+        <p role="status" style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
+          Older entries could not be read: this list is whole from {new Date(wholeFrom).toLocaleDateString()} on.
+        </p>
+      )}
 
       <Card
         padding={0}

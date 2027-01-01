@@ -190,5 +190,22 @@ export function downloadLinkContractSuite(adapterName: string, makeFixture: () =
       expect(errorCodeOf(await refusal(read(minted, file.id, fork)))).toBe('not_found');
       expect(await read(minted, file.id)).toBe('the recording');
     });
+
+    it('a person’s erasure revokes the download and upload links they minted, and nobody else’s', async () => {
+      const carol: PrincipalId = principalId.parse(ulid());
+      await host.admin.assignRole(staff, { principalId: carol, roleKey: 'owner', node: { tenantId: t1, scopeId: null } });
+      const file = await upload();
+      const [theirs, kept] = [await mint(carol, { attachmentId: file.id }), await mint(alice, { attachmentId: file.id })];
+      const into = udoc();
+      const writes = await (await as(carol)).invoke<{ secret: string }>('upl/mint', { entity: into });
+
+      await host.admin.shredSubject!(staff, t1, s1, carol);
+
+      expect(reasonOf(await refusal(read(theirs, file.id)))).toBe(DOWNLOAD_LINK_GONE);
+      expect(
+        await refusal(host.redeemUploadLink!(t1, s1, writes.secret, { entity: into, filename: 'a.txt', contentType: 'text/plain', body: bytes('x') })),
+      ).toBeDefined();
+      expect(await read(kept, file.id)).toBe('the recording');
+    });
   });
 }

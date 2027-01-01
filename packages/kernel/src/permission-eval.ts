@@ -153,6 +153,13 @@ export interface PermissionTupleRow {
 }
 
 /**
+ * The relations starting with `prefix`, as the half-open range `relation >= from AND relation < to`
+ * in SQLite's own (binary) text order: U+10FFFF sorts after any character a relation holds.
+ * Exact where `LIKE` is not (it ignores ASCII case and reads `_` as a wildcard, #1869).
+ */
+export const relationPrefixRange = (prefix: string): readonly [from: string, to: string] => [prefix, `${prefix}\u{10FFFF}`];
+
+/**
  * The scope-local half of the read: scope-level assignments/grants, entity-narrowed grants,
  * and the declared `parent` edges the entity walk follows. Entity tuples are scope-local by
  * construction, so all three live together.
@@ -163,8 +170,9 @@ export interface ScopeTupleReader {
   nextChild?(parent: string, after: string): GrantWalkRow | undefined;
   /**
    * Scope-level tuples for `subject` whose relation starts with `relationPrefix`. A
-   * pre-filter only: the adapters answer it with SQL `LIKE`, which ignores ASCII case and
-   * reads `_` as a wildcard, so the evaluator re-judges every row's relation exactly (#1869).
+   * pre-filter only: the evaluator re-judges every row's relation exactly (#1869). Read it as
+   * the range `relationPrefixRange` gives, which the key (subject, relation, object) seeks;
+   * a `LIKE` reads every tuple the subject holds.
    */
   tuples(subject: string, relationPrefix: string): MaybePromise<PermissionTupleRow[]>;
   /** The one grant tuple (subject, relation, object), if it exists. */
@@ -607,8 +615,8 @@ export function createTupleEvaluator(reader: PermissionTupleReader): PermissionC
     // `covers` (§ `subjectsOf`).
     const subjects = await subjectsOf(subject, node, now);
 
-    // The readers' prefix match is a pre-filter (SQL LIKE ignores case), so every row is held
-    // to the prefix exactly here: `Role:admin` must not expand as `role:admin` (#1869).
+    // The readers' prefix match is a pre-filter, so every row is held to the prefix exactly
+    // here: `Role:admin` must not expand as `role:admin` (#1869).
     const tuplesFor = async (
       subjectRefValue: string,
       prefix: string,
@@ -639,9 +647,15 @@ export function createTupleEvaluator(reader: PermissionTupleReader): PermissionC
             };
           }
         }
-        // Direct grants at the node.
-        for (const row of await tuplesFor(s.ref, `granted:${permission}`, nodeObj.scoped)) {
+        // Direct grants at the node. In a scope's store it is the one tuple, looked up by its key:
+        // that store also holds the subject's entity-narrowed grants of the same permission, one per
+        // record shared with it, and a read by relation would walk them all.
+        const direct = nodeObj.scoped
+          ? [await scope?.grant(s.ref, `granted:${permission}`, nodeObj.obj)]
+          : await tuplesFor(s.ref, `granted:${permission}`, false);
+        for (const row of direct) {
           if (
+            row !== undefined &&
             row.object === nodeObj.obj &&
             row.relation === `granted:${permission}` &&
             live(row, now)

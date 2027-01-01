@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
+import { SCOPE_PROMPT_BOUND_MS, boundedCall, scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
   CADENCE_DUE_BY_ALARM,
@@ -212,6 +212,8 @@ export type ScopePurgeAnswer =
        */
       retriesTaken?: true;
       freshnessTaken?: true;
+      /** K-69: schedules due that another caller's run held (`ScheduleRunReport.claimHeld`). Absent when none. */
+      claimHeld?: number;
     }
   | { held: string };
 
@@ -522,13 +524,16 @@ export function defineScopeSweeperDO<Env>(
     }
 
     /**
-     * Arm the loop if it is not armed. Idempotent: an already-set alarm is left
-     * exactly where it is, so this is safe to call on every request.
+     * Arm the loop if it is not armed. Idempotent: a set alarm is left where it
+     * is, so this is safe to call on every request.
      */
     async ensureArmed(): Promise<{ armed: boolean; alarmAt: number }> {
       await this.#wakeIfVersionChanged();
       const existing = await this.ctx.storage.getAlarm();
-      if (existing !== null) return { armed: false, alarmAt: existing };
+      // One standing more than 30 s past will not fire: armed again, as no alarm. The kernel's `noAlarmStanding`
+      // (`STANDING_ALARM_STALE_MS`), written out: this module is bundled into every vertical's upload without the kernel,
+      // and this comment is not (the bundle keeps doc comments, and has a ceiling).
+      if (existing !== null && existing >= Date.now() - 30_000) return { armed: false, alarmAt: existing };
       const alarmAt = Date.now() + config.intervalMs;
       await this.ctx.storage.setAlarm(alarmAt);
       return { armed: true, alarmAt };
@@ -1160,7 +1165,7 @@ export async function runScopeDueWork(
   options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean; retries?: boolean; freshness?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
-  const answer: { ran: number; failed: number; skipped: number; drained?: true; retriesTaken?: true; freshnessTaken?: true } = {
+  const answer: { ran: number; failed: number; skipped: number; drained?: true; retriesTaken?: true; freshnessTaken?: true; claimHeld?: number } = {
     ran: 0,
     failed: 0,
     skipped: 0,
@@ -1198,6 +1203,7 @@ export async function runScopeDueWork(
       answer.ran += r.fired;
       answer.failed += r.failed;
       answer.skipped += r.skipped;
+      if (r.claimHeld) answer.claimHeld = (answer.claimHeld ?? 0) + r.claimHeld;
       if (r.switchedOff) heldBy = `the schedules of ${reg.moduleId} are switched off or held on this scope`;
       if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
       purgeRequests += r.purgeRequests ?? 0;
@@ -1251,12 +1257,22 @@ export async function runScopeDueWork(
     }
   }
   if (needsPlatformDrain) options.kickPlatformDrain();
-  return heldBy !== null && answer.ran === 0 && answer.failed === 0 ? { held: heldBy } : { ...answer, ...(progressed ? { progressed } : {}) };
+  return heldBy && !(answer.ran || answer.failed || answer.claimHeld) ? { held: heldBy } : { ...answer, ...(progressed ? { progressed } : {}) };
 }
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
-export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  const res = await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
-  // The answer is not read: an unread body keeps the request open, and with it the object that made it.
-  await res?.body?.cancel().catch(() => undefined);
+export async function kickPlatformDrain<Env>(
+  env: Env,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  timeoutMs: number = SCOPE_PROMPT_BOUND_MS,
+): Promise<void> {
+  const ask = scopePromptOf(env as ScopePromptEnv);
+  if (!ask) return;
+  // Nobody awaits this (`waitUntil`), so nothing else would end a call that never answers.
+  await boundedCall(timeoutMs, async (signal) => {
+    const res = await ask({ tenantId, scopeId, platformRequests: true, exports: false }, signal);
+    // The answer is not read: an unread body keeps the request open, and with it the object that made it.
+    await res.body?.cancel().catch(() => undefined);
+  });
 }

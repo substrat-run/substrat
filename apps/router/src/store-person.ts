@@ -11,8 +11,8 @@ import { StoreActorKeyError, storePersonActor } from '@substrat-run/contracts';
  * contracts). The caller strips the token before the store is called.
  *
  * **Where the issuer comes from.** The directory, per scope: the control plane records the issuer
- * and client an instance's `substrat:auth` names when it delivers it (behind a control-plane setting,
- * off by default, nothing backfilled), the route carries the record, this router hands it to the
+ * and client an instance's `substrat:auth` names when it delivers it (nothing is backfilled by itself),
+ * the route carries the record, this router hands it to the
  * egress worker with the dispatch, and the egress worker passes it back as the store call's caller
  * (`StoreCallCaller.signIn`). Nothing a dispatched script does can change it. A scope with none
  * recorded refuses a call carrying a token, and a call without one is made as `app`, as before.

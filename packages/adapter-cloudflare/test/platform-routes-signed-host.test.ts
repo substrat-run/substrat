@@ -35,6 +35,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/stage-changes': { body: { scopeId, stageId: 'st1', seq: 1, tables: [{ ...page, deleted: [] }] } },
   'POST /internal/restore-staged': { body: { ...load, stageId: 'st1' } },
   'GET /internal/load-marker': { query: { scopeId } },
+  'POST /internal/move-seal': { body: { scopeId, act: 'release', moveId: 'm1' } },
   'POST /internal/wipe-carried': { body: { scopeId, expectLoadStamp: null, carriedTo: 'script-b', at: '2026-01-01T00:00:00.000Z' } },
   'GET /internal/kept-copy': { query: { scopeId } },
   'POST /internal/kept-copy/release': { body: { scopeId, revision: null } },
@@ -52,6 +53,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'GET /internal/peer-grants': { query: { scopeId } },
   'POST /internal/mark-copy': { body: { scopeId, lineage: { kind: 'preview', forkedFrom: null } }, onlyHost: true },
   'POST /internal/clear-copy-mark': { body: { scopeId, lineage: { kind: 'primary', forkedFrom: null } }, onlyHost: true },
+  'POST /internal/prune-report-ack': { body: { scopeId, upTo: 7 }, onlyHost: true },
   'POST /internal/mark-drained': { body: { scopeId, eventIds: [ulid()], drainedAt: '2026-01-01T00:00:00.000Z' }, onlyHost: true },
   'POST /internal/redrain-events': { body: { scopeId, drainedBefore: '2026-01-01T00:00:00.000Z' }, onlyHost: true },
   'POST /internal/platform-requests/retry': { body: { tenantId, scopeId, id: ulid() }, onlyHost: true },
@@ -98,7 +100,7 @@ function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: st
   const proofs: unknown[] = [];
   const answering = (into: string[]) =>
     new Proxy({} as Record<string, unknown>, {
-      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : {}))),
+      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : Object.assign([], { tables: [] })))),
     });
   const signedHost = answering(signed);
   const host = new Proxy({} as Record<string, unknown>, {

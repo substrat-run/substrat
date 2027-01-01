@@ -89,7 +89,7 @@ export async function reconcileWarmupPlan(
   }
   const idle = new Set(idleRows.filter((row) => row.vertical === vertical).map((row) => row.scopeId as string));
   const [scopes, state, contractsTo, entitlementsOf] = await Promise.all([
-    admin.listScopes(actor, { vertical, status: 'active' }),
+    admin.listScopes(actor, { vertical, status: 'active', unsettled: 'reconcile warm-up (an install being added reconciles itself)' }),
     admin.verticalServing(actor, vertical),
     contractsToInstalls(admin, actor),
     entitlementsOfTenants(admin, actor),

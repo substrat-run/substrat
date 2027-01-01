@@ -40,7 +40,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   tenant registry, lifecycle, identity links, and per-tenant SKU grants.
 - **Scopes** — `/scopes`, `/tenants/:t/scopes/:s` and its lifecycle verbs (`configure`,
   `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`,
-  `migration-status`, `reap`), the
+  `migration-status`, `reap`), an auth server's own way back for staff (`issuer-rewind`: its points and
+  what is still to do, then `point`, `:rewindId/settle` and `end-everything`; `rewind` refuses one), the
   read-only data window (`tables`, `tables/:table`, `query`, `export`, `health`, and the
   six event reads over it — `history`, one record's story; `facets`, the outbox narrowed,
   grouped and counted; `cause` and `effects`, one event walked backwards to what started it
@@ -190,7 +191,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   entries: its pages, and the writes caught while it was taken. `POST
   /scopes/:s/backups/:capturedAt/restore` loads one back into the scope, entry by entry, and
   is what a reap's `backupRef` names. With `{ "sourceScopeId" }` it loads a backup of another
-  scope of the tenant instead, so a reaped scope's backup lands in a new scope. Deleting a scope gives every backup of it an
+  scope of the tenant instead, so a reaped scope's backup lands in a new scope. A backup that does not say which indexes, triggers and views the scope had is refused; `{ "acceptSchemaLoss": { "reason" } }` loads it anyway, as it does on `POST /scopes/:s/restore`, and the admin row records the reason. A backup with cells that hold no value is refused too, naming each table and column; `{ "acceptEmptyCells": { "reason" } }`, on either route and from platform staff only, loads those cells as `NULL`, and the answer and the admin row name the columns. A column that must hold a value (`NOT NULL`, or part of the primary key), and any such cell in a scope store, refuses the backup whatever is accepted. A restore whose stores a job stages carries both again on the call that finishes it. That call is the one that judges the cells, so after a refusal there the stores are staged again. Deleting a scope gives every backup of it an
   `expiresAt` 30 days on, unless it already has a sooner one, and the list shows it; an operator's
   retention window can delete a backup before that. `GET /scopes/:s/backups/:capturedAt` returns the whole
   dump only for a backup stored in one entry, and answers `413` for one stored in several. Then there is
@@ -254,7 +255,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   this read charges nothing. Usage over the allowance is charged monthly from January 2027. A team's month counts every tenant below it (D-80), the ones its
   managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
   managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
-  allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+  allowance of its own.
 - **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
   and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
   promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`

@@ -252,8 +252,18 @@ export const SCOPE_OBJECT_CLASSES: ReadonlySet<string> = new Set(['ScopeDO', SUP
 /** The name the platform gives a tenant's own object (`TenantDirectoryDO`): `tenant:<tenant id>`. */
 const TENANT_OBJECT_NAME = /^tenant:([0-9A-HJKMNP-TV-Z]{26})$/;
 
+/** The builder studio's script: platform code, whose objects serve one team each (#3316). */
+const BUILDER_SCRIPT = 'substrat-builder';
+/**
+ * A team's `BuilderAgent` is named after it, or after it and one of its scopes (`studioAgentName`):
+ * `<tenant id>` or `scope:<tenant id>:<scope id>`.
+ */
+const BUILDER_AGENT_NAME = /^(?:([0-9A-HJKMNP-TV-Z]{26})|scope:([0-9A-HJKMNP-TV-Z]{26}):[0-9A-HJKMNP-TV-Z]{26})$/;
+/** The builder's classes whose object is a container instance, so the container's label names its team. */
+const BUILDER_SANDBOX_CLASSES: ReadonlySet<string> = new Set(['Sandbox', 'BuildSandbox']);
+
 interface ScriptInfo {
-  attribution: 'script' | 'platform' | 'unknown';
+  attribution: 'script' | 'platform' | 'unknown' | 'test';
   vertical: string | null;
   versionId: string | null;
   kind: 'live' | 'preview';
@@ -284,8 +294,12 @@ const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
 /** Which vertical, version and owner a script is, by the directory alone. */
-function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
+function scriptInfoOf(script: string, dir: CostDirectory, otherEnvironment?: ReadonlySet<string>): ScriptInfo {
   const none = { vertical: null, versionId: null, kind: 'live' as const, tenantId: null };
+  // The other environment's platform workers: the `-test` names the wrangler configs give them. This
+  // does not know which environment is reading: a plane whose own workers carry the suffix would
+  // read them as `test`, so such a plane leaves the cost rollup unset.
+  if (PLATFORM_SCRIPT_NAMES.has(script) && script.endsWith('-test')) return { attribution: 'test', ...none };
   if (script === COST_UNNAMED_LABEL || PLATFORM_SCRIPT_NAMES.has(script) || script.startsWith(SCOPE_STORE_SCRIPT_PREFIX) || script.startsWith(CONNECTOR_SCRIPT_PREFIX)) {
     return { attribution: 'platform', ...none };
   }
@@ -311,6 +325,8 @@ function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
   if (slug !== undefined) {
     return { attribution: 'script', vertical: slug, versionId: null, kind: 'live', tenantId: dir.ownerBySlug.get(slug) ?? null };
   }
+  // A script this directory does not know, that the other environment's namespace lists and ours does not.
+  if (otherEnvironment?.has(script)) return { attribution: 'test', ...none };
   return { attribution: 'unknown', ...none };
 }
 
@@ -353,8 +369,11 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     }
   };
 
+  // A name in both namespaces' lists is not told apart by the lists, so it stays unknown.
+  const ours = new Set((usage.scripts ?? []).map((x) => x.script));
+  const otherEnvironment = usage.scripts === undefined ? undefined : new Set((usage.otherEnvironmentScripts ?? []).map((x) => x.script).filter((x) => !ours.has(x)));
   const scriptRow = (script: string, objectClass: string | null) => {
-    const info = scriptInfoOf(script, dir);
+    const info = scriptInfoOf(script, dir, otherEnvironment);
     return {
       script,
       scopeId: null,
@@ -383,6 +402,10 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
   for (const i of usage.doInvocations) {
     add(scriptRow(i.script, namespaces.get(i.namespaceId)?.objectClass ?? null), 'do_requests', i.requests, i);
   }
+  // A builder sandbox's object is its container instance, whose label the platform set to the team.
+  const containerTenant = new Map<string, string>();
+  for (const c of usage.containers ?? []) if (c.tenant !== null && dir.tenants?.has(c.tenant)) containerTenant.set(c.instanceId, c.tenant);
+
   for (const o of usage.doObjects) {
     const ns = namespaces.get(o.namespaceId);
     const scope = dir.objects.get(o.objectId);
@@ -410,7 +433,17 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
       // runs in a platform script, so the name is the platform's, and the tenant must be one the
       // directory holds. Any other platform object serves every tenant and stays `platform`.
       const named = base.attribution === 'platform' && o.name !== undefined ? TENANT_OBJECT_NAME.exec(o.name)?.[1] : undefined;
-      const objectTenant = named !== undefined && dir.tenants?.has(named) ? named : null;
+      // The builder's objects each serve one team (#3316): an agent by the name the platform gave
+      // it, a sandbox by its container's label that day. Named, never billed, as a tenant's object is.
+      const builder = base.attribution === 'platform' && base.script === BUILDER_SCRIPT ? base.objectClass : null;
+      const builderTenant =
+        builder === 'BuilderAgent' && o.name !== undefined
+          ? ((m) => m?.[1] ?? m?.[2])(BUILDER_AGENT_NAME.exec(o.name))
+          : builder !== null && BUILDER_SANDBOX_CLASSES.has(builder)
+            ? containerTenant.get(o.objectId)
+            : undefined;
+      const objectTenant =
+        named !== undefined && dir.tenants?.has(named) ? named : builderTenant !== undefined && dir.tenants?.has(builderTenant) ? builderTenant : null;
       // A vertical script's object of a class that holds no scope is the installation's when the
       // directory records one tenant's scopes in that script. A scope class's object is not: its id
       // is recorded later, and an object of an unknown class may be one.
@@ -475,7 +508,7 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     for (const { script } of list ?? []) {
       if (seen.has(script)) continue;
       seen.add(script);
-      const info = scriptInfoOf(script, dir);
+      const info = scriptInfoOf(script, dir, otherEnvironment);
       const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
       const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
       const held = stems.get(key);
@@ -938,6 +971,8 @@ export interface CostDayTotal {
   kind: 'live' | 'preview';
   dimension: CostDimension;
   quantity: string;
+  /** Only on a residual `unknown` or `test` row, so the report can name the script; every other group sums across scripts. */
+  script?: string;
 }
 
 /** A scope the window's rows name, with the vertical and kind they attributed it to. */
@@ -962,6 +997,7 @@ export type CostTotalRow = {
   kind: 'live' | 'preview';
   dimension: CostDimension;
   quantity: string;
+  script?: string;
 };
 
 /**
@@ -972,7 +1008,8 @@ export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostD
   const groups = new Map<string, CostDayTotal>();
   return {
     add: (r) => {
-      const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension]);
+      const named = r.tenant_id === null && (r.attribution === 'unknown' || r.attribution === 'test') && r.script !== undefined ? r.script : undefined;
+      const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension, named ?? null]);
       const held = groups.get(key);
       if (held) held.quantity = addDecimal(held.quantity, r.quantity);
       else
@@ -984,6 +1021,7 @@ export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostD
           kind: r.kind,
           dimension: r.dimension,
           quantity: r.quantity,
+          ...(named === undefined ? {} : { script: named }),
         });
     },
     done: () =>
@@ -994,7 +1032,8 @@ export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostD
           a.attribution.localeCompare(b.attribution) ||
           (a.vertical ?? '').localeCompare(b.vertical ?? '') ||
           a.kind.localeCompare(b.kind) ||
-          a.dimension.localeCompare(b.dimension),
+          a.dimension.localeCompare(b.dimension) ||
+          (a.script ?? '').localeCompare(b.script ?? ''),
       ),
   };
 }
@@ -1016,7 +1055,7 @@ export function sumCostDayRows(sql: RedactionSql, filter: CostDayTotalsFilter): 
   pushDayWindow(filter, where, params);
   const clause = `WHERE ${where.join(' AND ')}`;
   const rows = sql(
-    `SELECT day, tenant_id, attribution, vertical, kind, dimension, quantity FROM _substrat_cost_days ${clause}`,
+    `SELECT day, tenant_id, attribution, vertical, kind, dimension, quantity, script FROM _substrat_cost_days ${clause}`,
     params,
   ) as CostTotalRow[];
   const totals = costDayTotaller();
@@ -1184,7 +1223,7 @@ export function attributeScopeObjectCost(sql: RedactionSql, input: ScopeObjectRe
   sql(
     `UPDATE _substrat_cost_days
         SET attribution = 'scope', scope_id = ?, tenant_id = ?, vertical = ?, kind = ?, version_id = ?, preview_tag = ?
-      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'copy', 'installation')`,
+      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'test', 'copy', 'installation')`,
     [input.scopeId, input.tenantId, input.vertical, input.kind, input.versionId, input.previewTag, input.objectId],
   );
 }

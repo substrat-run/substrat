@@ -51,6 +51,8 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
     dumpPageMaxBytes: 900_000,
   };
   const redactOnly = {
+    // Keeps nobody's sign-in records.
+    signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
     redactSubject: async () => ({
       events: 0,
       intents: 0,

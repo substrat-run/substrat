@@ -1,6 +1,6 @@
 import { environmentName, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryModeOf, type DeliveryMode } from '@substrat-run/kernel';
-import type { ScopePrompt } from './scope-prompt.js';
+import { SCOPE_PROMPT_BOUND_MS, boundedCall, type ScopePrompt } from './scope-prompt.js';
 
 /**
  * A scope that has work for the platform wakes itself (K-69, no scheduled walk over tenants;
@@ -43,6 +43,20 @@ export const SCOPE_WAKE_EVENTS_DELAY_MS = 5 * 60_000;
  */
 export const SCOPE_WAKE_BACKOFF_MS: readonly number[] = [60_000, 2 * 60_000, 4 * 60_000, 8 * 60_000, 15 * 60_000];
 
+/**
+ * K-74: how long a scope whose lake its broker owns leaves a young event to the broker before it asks the
+ * control plane to ship it itself: the control plane's own hold (`BROKER_LIVE_HOLD_MS`, held equal by a test
+ * there). An ask before it ships nothing, so the scope waits for the oldest undrained event to reach it.
+ */
+export const SCOPE_WAKE_LAKE_HOLD_MS = 10 * 60_000;
+
+/**
+ * K-74: the longest a scope of a lake its broker owns goes without an answer, and the gap between asks that left the
+ * same oldest event: the pass's hold plus the commit window, which is the cadence a scope asked at before, so it
+ * never asks more often than it did.
+ */
+export const SCOPE_WAKE_LAKE_ASK_EVERY_MS = 65 * 60_000;
+
 /** How long a scope leaves its lake shipping to the pass once the control plane says the pass owns it. */
 export const SCOPE_WAKE_PASS_HOLD_MS = 60 * 60_000;
 
@@ -63,6 +77,15 @@ export interface CommitWork {
 /** What the scope found at its alarm, which also asks whether any intent is still pending. */
 export interface WakeWork extends CommitWork {
   pendingIntents: boolean;
+  /**
+   * K-74: set only where the scope's lake is its broker's and it holds an undrained event: the oldest one's id
+   * and the instant it reaches the broker's hold (epoch ms). Before it, asking for the lake ships nothing; and
+   * asking again while the same event is still the oldest ships nothing more, since the ask that could ship it has
+   * been made (a row the lake refuses stays the oldest for good).
+   */
+  lake?: { oldest: string; youngUntil: number };
+  /** K-74: whether the broker owns this scope's lake, said on its own so that a look with nothing undrained does not read as `not owned`. */
+  lakeOwned?: boolean;
 }
 
 /** Who owns a phase's work, as the control plane answered (`scope`), or the pass still does. */
@@ -97,6 +120,8 @@ export interface WakeAnswer {
    * `peer-invoke` intent handed off live is owed the peer receiver. Taken only with `broker: 'live'`.
    */
   brokerPeer?: true;
+  /** K-74: the control plane's answer to a scope's ask for its outbox prune. Absent: a control plane that does not know the ask. */
+  pruneHandOff?: { granted: { versionId: string; retentionDays: number; acknowledged?: { at: string; upTo: number } } } | { refused: string };
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -117,6 +142,12 @@ export interface WakeKick {
    * to ask for, and a scope that has only just heard that it is live told no broker of the ones it holds.
    */
   broker?: true;
+  /**
+   * K-74: the scope's ask for its outbox prune, over the app's door only: `cannot` says why it will not delete itself (the
+   * pass then keeps it), else its version and what its alarm has deleted and not had acknowledged. Sent with
+   * `platformRequests: false, events: false`, written out.
+   */
+  prune?: { cannot: string } | { versionId: string; report?: { count: number; through: string; at: string; upTo: number } };
 }
 
 /** What a scope keeps between its wakes, in its own storage (`SCOPE_WAKE_KEY`). */
@@ -131,6 +162,13 @@ export interface ScopeWakeState {
   intentsMark?: string;
   /** Epoch ms until which lake shipping is left to the pass (`SCOPE_WAKE_PASS_HOLD_MS`). */
   eventsHeldUntil?: number;
+  /**
+   * K-74: the last answered ask for the lake: when, and which event was then the oldest undrained one. Kept
+   * (under this same key) for `SCOPE_WAKE_LAKE_ASK_EVERY_MS`: it is what lets a scope of a lake its broker owns
+   * wait out a young event, and wait between asks that left the same oldest event, with at most one ask an
+   * hour in either case — the hour is also how long a scope can go without hearing a switch (relay, peer calls).
+   */
+  lakeAsked?: { at: number; oldest: string | null };
 }
 
 /** The storage key a scope keeps its wake under. Storage KV, never SQL: dumps and module SQL cannot see it. */
@@ -201,16 +239,37 @@ export async function runWake(
   const due = (p: WakePhase) => next.due[p] !== undefined && next.due[p]! <= now;
   if (!due('intents') && !due('events')) return settled(next, now);
   const work = probe();
+  // K-74: a young event of a lake the broker owns is the broker's to ship: look again when it is old enough.
+  // Waited out, with no ask, while the last answer is under an hour old and either the oldest event is young or it
+  // is the one the last ask left: at an hour the ask is made anyway, so the scope hears every switch within it.
+  let waitUntil: number | undefined;
+  if (due('events') && work.undrainedEvents && work.lake) {
+    const last = state.lakeAsked;
+    const lastAskEnds = last !== undefined && last.at <= now ? last.at + SCOPE_WAKE_LAKE_ASK_EVERY_MS : undefined;
+    if (lastAskEnds !== undefined && lastAskEnds > now) {
+      if (work.lake.youngUntil > now) waitUntil = Math.min(work.lake.youngUntil, lastAskEnds);
+      else if (last!.oldest === work.lake.oldest) waitUntil = lastAskEnds;
+    } else if (work.lake.youngUntil > now && last === undefined) {
+      // Never asked: the wait starts the hour the scope may go without an answer, so a scope whose events the
+      // broker always ships first still asks (and hears any switch) within an hour of its first look.
+      waitUntil = work.lake.youngUntil;
+      next.lakeAsked = { at: now, oldest: null };
+    }
+  }
+  // A scope whose lake is not (any longer) its broker's has no use for the record.
+  if (work.lakeOwned === false && next.lakeAsked !== undefined && due('events')) delete next.lakeAsked;
+  const lakeYoung = waitUntil !== undefined;
   const asks = {
     intents: due('intents') && work.pendingIntents,
-    events: due('events') && work.undrainedEvents,
+    events: due('events') && work.undrainedEvents && !lakeYoung,
   };
+  if (lakeYoung) next.due.events = waitUntil!;
   // Looked at: a later commit wakes the scope only for an intent newer than this, settled or not.
   // Advanced whatever the kick's fate, since a pending intent's retries are the back-off's, not a commit's.
   if (due('intents') && work.newestIntent !== null) next.intentsMark = work.newestIntent;
   // A due phase whose work is gone is done: a drain from elsewhere (the router's kick, the pass) took it.
   for (const p of ['intents', 'events'] as const) {
-    if (due(p) && !asks[p]) {
+    if (due(p) && !asks[p] && !(p === 'events' && lakeYoung)) {
       delete next.due[p];
       delete next.retries[p];
     }
@@ -226,6 +285,7 @@ export async function runWake(
   }).catch(() => null);
   const owner = (p: WakePhase): WakeOwner | 'lost' =>
     answer === null ? 'lost' : ((p === 'intents' ? answer.platformRequests : answer.events) ?? 'pass');
+  if (asks.events && answer !== null && work.lake) next.lakeAsked = { at: now, oldest: work.lake.oldest };
   for (const p of ['intents', 'events'] as const) {
     if (!asks[p]) continue;
     const o = owner(p);
@@ -279,7 +339,7 @@ export function keepRegisteredMeanwhile(
 /** Drop what no longer says anything; null when the whole state says nothing. */
 function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
   if (state.eventsHeldUntil !== undefined && state.eventsHeldUntil <= now) delete state.eventsHeldUntil;
-  const keeps = wakeDueAt(state) !== null || state.eventsHeldUntil !== undefined || state.intentsMark !== undefined;
+  const keeps = wakeDueAt(state) !== null || state.eventsHeldUntil !== undefined || state.intentsMark !== undefined || state.lakeAsked !== undefined;
   if (!keeps) return null;
   // A mark with nothing armed is still worth keeping: without it the next commit would ask again for
   // an intent a kick already covered. It is one short string.
@@ -294,9 +354,14 @@ function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
 export async function kickControlPlane(
   ask: ScopePrompt,
   body: WakeKick,
-  signal?: AbortSignal,
+  timeoutMs: number = SCOPE_PROMPT_BOUND_MS,
 ): Promise<WakeAnswer | null> {
-  const res = await ask(body, signal);
+  // The scope's alarm awaits this before its retries, its purge and its prune, so a control plane that never answers
+  // would hold all of them for the runtime's own limit.
+  return boundedCall(timeoutMs, async (signal) => kickAnswerOf(await ask(body, signal)));
+}
+
+async function kickAnswerOf(res: Response): Promise<WakeAnswer | null> {
   if (!res.ok) {
     await res.body?.cancel();
     return null;
@@ -311,19 +376,23 @@ export async function kickControlPlane(
       brokerRelay?: unknown;
       brokerPeer?: unknown;
     };
+    pruneHandOff?: unknown;
   };
+  const pruneHandOff = pruneHandOffOf(answer.pruneHandOff);
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
   const platformRequests = ownerOf(wake.platformRequests);
   const events = ownerOf(wake.events);
+  const pruneOnly = pruneHandOff ? { pruneHandOff } : {};
   const broker = deliveryModeOf(wake.broker);
   // #3639: an environment's name, never production's; anything else is not a name, and a mode it
   // came with is not taken either, so a malformed answer never sends to production's broker instead.
   const named = wake.brokerEnvironment === undefined ? undefined : environmentName.safeParse(wake.brokerEnvironment);
   if (named && !named.success) {
-    return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}) };
+    return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}), ...pruneOnly };
   }
   return {
+    ...pruneOnly,
     ...(platformRequests ? { platformRequests } : {}),
     ...(events ? { events } : {}),
     ...(broker ? { broker } : {}),
@@ -335,4 +404,16 @@ export async function kickControlPlane(
     // D-90 (§5): the same for the broker's own peer delivery — anything else leaves peer calls to the drain.
     ...(broker === 'live' && wake.brokerPeer === true ? { brokerPeer: true as const } : {}),
   };
+}
+
+/** K-74: the answer to a scope's prune ask, taken only in its exact shape; anything else is no answer. */
+function pruneHandOffOf(v: unknown): WakeAnswer['pruneHandOff'] | undefined {
+  if (typeof v !== 'object' || v === null) return undefined;
+  const o = v as { granted?: unknown; refused?: unknown };
+  if (typeof o.refused === 'string') return { refused: o.refused.slice(0, 300) };
+  const g = o.granted as { versionId?: unknown; retentionDays?: unknown; acknowledged?: unknown } | undefined;
+  if (!g || typeof g.versionId !== 'string' || !Number.isInteger(g.retentionDays) || (g.retentionDays as number) < 1) return undefined;
+  const a = g.acknowledged as { at?: unknown; upTo?: unknown } | undefined;
+  const acknowledged = a && typeof a.at === 'string' && Number.isInteger(a.upTo) ? { at: a.at, upTo: a.upTo as number } : undefined;
+  return { granted: { versionId: g.versionId, retentionDays: g.retentionDays as number, ...(acknowledged ? { acknowledged } : {}) } };
 }

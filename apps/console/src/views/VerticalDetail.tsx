@@ -31,10 +31,10 @@ import {
 } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
-import type { InstallReview, RetirePlan } from '@substrat-run/control-plane-api/browser';
+import { FORK_DELETE_COPY_DAYS, type InstallReview, type RetirePlan } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
-import { retireScope } from '../lib/retire';
+import { bulkRetireApart, mayDeleteWithoutCopy, retireOutcomeWords, retireScope, WITHOUT_COPY_PHRASE, type RetireOutcome } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
@@ -161,6 +161,11 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   const [boundScopes, setBoundScopes] = useState<Scope[]>([]);
   const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[]; plan: RetirePlan } | null>(null);
   const [retireInput, setRetireInput] = useState('');
+  // #5537: a fork whose copy was just refused, and why. Set by that refusal alone, so deleting without a copy is
+  // never offered first and never happens by itself.
+  const [noCopy, setNoCopy] = useState<{ scope: Scope; plan: RetirePlan; why: string; unanswered: boolean } | null>(null);
+  const [noCopyTyped, setNoCopyTyped] = useState('');
+  const [noCopyReason, setNoCopyReason] = useState('');
 
   // Bulk selection over the bound scopes, keyed by id so a reload never carries a stale
   // row into an action — everything derives from the current `boundScopes`.
@@ -280,13 +285,16 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
    * `key` is what the spinner is pinned to — a per-row string (`admit:<id>`) where the
    * action repeats down a table, a plain name where it does not.
    */
-  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string) {
+  // `notClean`: words for a write that landed but is not a plain success (#5537), shown instead of `title`.
+  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string, notClean?: () => { title: string; detail: string } | null) {
     setBusy(key);
     try {
       // Read again after a refusal too: a write can fail after a step that landed (a retire's archive).
       const outcome = await afterWrite(fn, () => loadDetail(vertical.slug));
       onChanged();
-      if (outcome.ok) toastAfter(outcome.stale, title, detail);
+      const words = outcome.ok ? (notClean?.() ?? null) : null;
+      if (words) toastAfter(outcome.stale, words.title, words.detail, 'danger');
+      else if (outcome.ok) toastAfter(outcome.stale, title, detail);
       else onToast('Refused', (outcome.error as Error).message, 'danger');
     } finally {
       setBusy(null);
@@ -314,12 +322,42 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function confirmRetire() {
     if (!retire) return;
     const s = retire.scope;
+    let left: RetireOutcome = 'done';
     await run(
       'retire',
-      () => retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan }),
+      async () => {
+        try {
+          left = await retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan });
+        } catch (e) {
+          const offer = mayDeleteWithoutCopy(s, e);
+          if (offer) {
+            setNoCopyTyped('');
+            setNoCopyReason('');
+            setNoCopy({ scope: s, plan: retire.plan, why: (e as Error).message, unanswered: offer === 'unanswered' });
+          }
+          throw e;
+        }
+      },
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
+      () => retireOutcomeWords(left, s.slug),
     ).then(() => setRetire(null));
+  }
+
+  // The second, explicit choice after a refused copy (#5537).
+  async function confirmWithoutCopy() {
+    if (!noCopy) return;
+    const s = noCopy.scope;
+    let left: RetireOutcome = 'done';
+    await run(
+      'retire-without-copy',
+      async () => {
+        left = await retireScope(api, s, { archived: s.status === 'archived', plan: noCopy.plan, withoutCopy: { reason: noCopyReason.trim() } });
+      },
+      'Snapshot deleted without a copy',
+      s.slug,
+      () => retireOutcomeWords(left, s.slug),
+    ).then(() => setNoCopy(null));
   }
 
   const selectedScopes = boundScopes.filter((s) => selectedIds.has(s.id));
@@ -437,15 +475,25 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    // #5537: shown apart from the retired count, so staff see what needs a second look.
+    let stranded = 0;
+    let unconfirmed = 0;
+    let uncopied = 0;
     for (const s of bulkRetire.scopes) {
       try {
         const plan = bulkRetire.plans.get(s.id);
         // Every scope in the selection had its plan read when the dialog opened; one without is not retired.
         if (!plan) throw new Error(`no confirmed plan for ${s.id}`);
-        await retireScope(api, s, { archived: s.status === 'archived', plan });
-        ok++;
-      } catch {
-        failed++;
+        const left = await retireScope(api, s, { archived: s.status === 'archived', plan });
+        if (left === 'stranded') stranded++;
+        else if (left === 'unconfirmed') unconfirmed++;
+        else ok++;
+      } catch (e) {
+        // A refused fork stays, and is offered the choice only when retired on its own. One that got no answer may be gone.
+        const offer = mayDeleteWithoutCopy(s, e);
+        if (offer === 'refused') uncopied++;
+        else if (offer === 'unanswered') unconfirmed++;
+        else failed++;
       }
     }
     setBulkRetire(null);
@@ -453,12 +501,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     onChanged();
     const stale = await loadDetail(vertical.slug);
     setBulkBusy(false);
-    toastAfter(
-      stale,
-      `${ok} scope${ok === 1 ? '' : 's'} retired`,
-      failed > 0 ? `${failed} failed` : undefined,
-      failed > 0 ? 'danger' : 'success',
-    );
+    const apart = bulkRetireApart({ failed, stranded, unconfirmed, uncopied });
+    toastAfter(stale, `${ok} scope${ok === 1 ? '' : 's'} retired`, apart ?? undefined, apart ? 'danger' : 'success');
   }
 
   const versionById = (id: string) => versions.find((v) => v.id === id);
@@ -595,6 +639,19 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
           </span>
         );
       },
+    },
+    // K-74: `false` is what the platform read off the upload at push: no kernel scope, nothing to deliver, so the delivery-broker gate does not apply. Anything else says nothing of the code.
+    {
+      header: 'Kernel scope',
+      render: (v) =>
+        v.kernelScope === false ? (
+          <span title="The platform read this upload as carrying no kernel scope: it has nothing to deliver, so the delivery-broker gate does not apply to it. The scheduled pass still holds its pair.">
+            <Badge status="neutral">no kernel scope</Badge>
+          </span>
+        ) : (
+          <span style={{ color: 'var(--text-placeholder)' }}>—</span>
+        ),
+      width: 'auto',
     },
     {
       // The declared outbound surface (#303, D-46) — part of what admitting means, so it
@@ -1213,17 +1270,17 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         />
       </Dialog>
 
-      {/* Retire one bound scope — the reap, made visible. Names every hostname it will
-          release, and arms behind a type-the-slug confirm because retiring a primary scope
-          reaps its storage (a fork is hard-deleted); a fork has no copy, a primary scope gets one. */}
+      {/* Retire one bound scope — the reap, made visible. Names every hostname that
+          goes offline, and arms behind a type-the-slug confirm because retiring a primary scope
+          reaps its storage (a fork is hard-deleted). Both take a copy first; only a primary's can be restored. */}
       <Dialog
         open={retire !== null}
         danger
         title={retire ? `Retire ${retire.scope.slug}` : ''}
         description={
           retire?.scope.forkedFrom
-            ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped after a copy is taken, which is kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible.'
+            ? 'Deletes this snapshot fork — its storage, hostnames, and directory row — once a copy is taken and checked (if none can be made, you are asked whether to delete without one). Irreversible: the copy is held for up to ' + FORK_DELETE_COPY_DAYS + ' days, and the console and the API cannot restore a deleted fork’s copy.'
+            : 'Archives the scope, then reaps it. Its platform addresses are kept for its team, and its other hostnames are released. Its storage is wiped after a copy is taken, which is kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1255,6 +1312,41 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
               placeholder={retire.scope.slug}
               value={retireInput}
               onChange={(e) => setRetireInput(e.target.value)}
+            />
+          </div>
+        )}
+      </Dialog>
+
+      {/* #5537: reached only from a refused copy. A fork holds real people's data, so deleting it is never a dead end. */}
+      <Dialog
+        open={noCopy !== null}
+        danger
+        title={noCopy ? `Delete ${noCopy.scope.slug} without a copy` : ''}
+        description={
+          noCopy?.unanswered
+            ? 'The delete got no answer, so it is not known whether this snapshot fork was deleted, or is still being deleted. Reload and check the list first. If it is still there, you can delete it without a copy; that takes no copy, and it cannot be undone.'
+            : 'No copy of this snapshot fork could be made, so it was not deleted. You can delete it anyway. This delete takes no copy, and it cannot be undone.'
+        }
+        confirmLabel="Delete without a copy"
+        confirmDisabled={noCopyTyped !== WITHOUT_COPY_PHRASE || noCopyReason.trim() === '' || pageBusy}
+        busy={busy === 'retire-without-copy'}
+        onConfirm={() => void confirmWithoutCopy()}
+        onCancel={() => setNoCopy(null)}
+      >
+        {noCopy && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{noCopy.why}</div>
+            <Input
+              label="Why it has to be deleted without one (kept in the audit log)"
+              value={noCopyReason}
+              onChange={(e) => setNoCopyReason(e.target.value.slice(0, 500))}
+            />
+            <Input
+              label={`Type ${WITHOUT_COPY_PHRASE} to confirm`}
+              mono
+              placeholder={WITHOUT_COPY_PHRASE}
+              value={noCopyTyped}
+              onChange={(e) => setNoCopyTyped(e.target.value)}
             />
           </div>
         )}
@@ -1338,7 +1430,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={bulkRetire !== null}
         danger
         title={bulkRetire ? `Retire ${bulkRetire.scopes.length} scope${bulkRetire.scopes.length === 1 ? '' : 's'}` : ''}
-        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped after a copy is taken, kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible."
+        description="For each scope: archives it, then reaps it (a snapshot fork is hard-deleted). An archived app’s platform addresses are kept for its team; every other hostname is released. Storage is wiped after a copy is taken, kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it), except a deleted fork’s copy, which the console and the API cannot restore. The wipe itself is irreversible."
         confirmLabel="Retire scopes"
         confirmDisabled={bulkArmed !== String(bulkRetire?.scopes.length ?? 0)}
         busy={bulkBusy}

@@ -13,6 +13,7 @@ import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@su
 import {
   childScopesContractSuite,
   connectionsEndingContractSuite,
+  scopeReturnedContractSuite,
   SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
@@ -41,6 +42,11 @@ scopeTypesContractSuite('adapter-cloudflare', async () => {
 
 // #4315 (§5.8): a revoke, a team's delete and an app's archive (its children with it) first run the work done
 // as the connection, in the worker and never inside the ControlPlaneDO's unit; a refused change runs none.
+scopeReturnedContractSuite('adapter-cloudflare', async (options) => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, checker: UNSAFE_allowAllChecker, ...options });
+  return { host, cleanup: async () => host.close() };
+});
+
 connectionsEndingContractSuite('adapter-cloudflare', async (options) => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE_TYPES_SCOPE,

@@ -251,6 +251,10 @@ const sweepFields = fields<SweepRunEntry>()('kind', 'outcome', 'tenantId', 'scop
 const connectionFields = fields<ConnectionHealthEntry>()(
   'tenantId', 'vertical', 'provider', 'status', 'health', 'lastOkAt', 'lastErrorAt', 'expiresAt', 'expiryWarning',
 )('lastError');
+const connectionRecord = (e: ConnectionHealthEntry) => ({
+  ...connectionFields(e),
+  ...(e.syncFailing ? { syncFailingSince: e.syncFailing.since } : {}),
+});
 const healthCounts = fields<ConnectionHealthPage['summary']>()('total', 'healthy', 'erroring', 'stale', 'never-used', 'expiring', 'expired')();
 const deadLetterFields = fields<ConnectionHealthPage['deadLetters'][number]>()('provider', 'count', 'capped')();
 const backlogFields = fields<PlatformRequestBacklog>()('total', 'capped', 'since', 'windowDays')();
@@ -387,28 +391,29 @@ export const ASSISTANT_READS = {
     FINDING_RETENTION_DAYS,
   ),
   list_sweep_runs: read(
-    'Scheduled sweep runs across the fleet and how each ended, newest first. The outcome "started" marks a run that began, and its result is a record of its own; "skipped" did no work, and is not a success (a schedule that was simply not due has no row; a skipped schedule row is one switched off or held, or the periodic sign from the scope that the sweeper reached it). Narrow by kind, outcome, tenantId, scopeId, app or a time window.',
+    'Scheduled sweep runs across the fleet and how each ended, newest first. The outcome "started" marks a run that began, and its result is a record of its own; "partial" is a pass of the platform’s request drain that finished without counting some apps, each of them missing for a day or more: not a success, and its error names them and since when. "skipped" did no work, and is not a success (a schedule that was simply not due has no row; a skipped schedule row is one switched off or held, or the periodic sign from the scope that the sweeper reached it). Narrow by kind, outcome, tenantId, scopeId, app or a time window.',
     z.object({ kind: sweepRunKind.optional(), outcome: sweepRunOutcome.optional(), ...ofScope, vertical: vertical.optional(), ...period, ...page }),
     (i) => at('/sweep-runs', { ...i, order: 'desc' }),
     pageOf(sweepFields),
     SWEEP_RUN_RETENTION_DAYS,
   ),
   connection_health: read(
-    'Tenants’ third-party connections, one page, with their health: "never-used" and "stale" are not known to work. Revoked ones are left out. `summary` counts every connection of the tenantId and provider asked for, whatever the status. `deadLetters` is work given up on per provider since deadLettersSince, at least that many when capped. Narrow by status (a health), provider or tenantId.',
+    'Tenants’ third-party connections, one page, with their health: "never-used" and "stale" are not known to work. Revoked ones are left out. With `syncFailingSince`, its syncs have had no success for a day and have failed since then, and it is "erroring" for that whatever its last call said; with `syncFailingTruncated`, there were more connections than are judged, so one without it may be failing too. `summary` counts every connection of the tenantId and provider asked for, whatever the status. `deadLetters` is work given up on per provider since deadLettersSince, at least that many when capped. Narrow by status (a health), provider or tenantId.',
     z.object({ status: connectionHealthState.optional(), provider: connectionProvider.optional(), ...ofTenant, ...page }),
     (i) => at('/connections/health', i),
     (a: ConnectionHealthPage) => ({
-      ...(pageOf(connectionFields)(a) as object),
+      ...(pageOf(connectionRecord)(a) as object),
       summary: healthCounts(a.summary),
       deadLetters: a.deadLetters.map(deadLetterFields),
       deadLettersSince: a.deadLettersSince,
+      ...(a.syncFailingTruncated ? { syncFailingTruncated: true } : {}),
     }),
   ),
   platform_request_backlog: read(
     'The platform’s request drain. `total` is what it gave up on since `since`, never what is waiting: only provisioning, archiving, entitlements, usage and sweep records, and connector deliveries are counted, and other requests that gave up are in list_failures. `pendingAtLastPass` is what was waiting at its newest pass. With `capped` or `floor` the number is a minimum.',
     z.object({}),
     () => '/platform-requests/backlog',
-    (a: PlatformRequestBacklog) => ({ ...backlogFields(a), pendingAtLastPass: a.pending ? pendingFields(a.pending) : 'not known: no pass is on record' }),
+    (a: PlatformRequestBacklog) => ({ ...backlogFields(a), pendingAtLastPass: a.pending ? pendingFields(a.pending) : 'not known: no recent pass counted' }),
   ),
   admin_log: read(
     'What staff and automation changed, newest first: which actor, which action, on what. `outcome` is there only for a change recorded in two steps (a record before and one after): when it is not "applied", the change is not known to have happened. What exactly changed is not shown. Narrow by tenantId, scopeId, actor or a time window.',

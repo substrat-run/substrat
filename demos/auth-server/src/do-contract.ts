@@ -38,6 +38,15 @@ export interface IssuerState {
  */
 export type PreviewClientOutcome<T> = { ok: true; value: T } | { ok: false; status: 400 | 403 | 409; error: string };
 
+/**
+ * A rewind verb's answer (`rewind-door.ts`): a value for the reason `PreviewClientOutcome` gives. A 4xx
+ * changed nothing, and the control plane writes its log row by that. Never a 501, which means a build from before these.
+ */
+export type IssuerRewindOutcome<T> = { ok: true; value: T } | { ok: false; status: 403 | 409 | 503; error: string };
+
+/** What every door of a closed issuer throws. The routes answer 503 for it: an RPC error keeps only its message. */
+export const ISSUER_CLOSED = 'this issuer is closed while it is taken back to an earlier point';
+
 /** The DO's callable surface (avoids leaking the full class type through the binding). */
 export type AuthServerStub = {
   fetch(request: Request): Promise<Response>;
@@ -102,6 +111,13 @@ export type AuthServerStub = {
   removeStudioClient(
     input: import('@substrat-run/contracts').StudioClientRemove,
   ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').RemovedStudioClient>>;
+  /** Going back to an earlier point (`rewind-door.ts`), for the platform's staff alone. */
+  rewindState(at: import('@substrat-run/contracts').IssuerRewindAddress): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindState>>;
+  rewindCheck(input: import('@substrat-run/contracts').IssuerRewindCheck): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerPoint>>;
+  rewindPoint(input: import('@substrat-run/contracts').IssuerPointTake): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerPoint>>;
+  rewindStart(input: import('@substrat-run/contracts').IssuerRewindStart): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindStarted>>;
+  rewindSettle(input: import('@substrat-run/contracts').IssuerRewindSettle): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindSettled>>;
+  rewindEnd(input: import('@substrat-run/contracts').IssuerRewindEnd): Promise<IssuerRewindOutcome<import('@substrat-run/contracts').IssuerRewindEnded>>;
   /**
    * Platform sign-in's self-heal (#1544, `social-relay-heal.ts`): claim an automatic attempt —
    * null when this install cannot ask, or asked inside the interval — and record what it came to,

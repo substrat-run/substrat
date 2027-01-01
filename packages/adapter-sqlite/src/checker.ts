@@ -4,6 +4,7 @@ import {
   byCheckedNode,
   capabilityByIdQuery,
   createTupleEvaluator,
+  relationPrefixRange,
   shapeProtectedTypesQuery,
   REQUIREMENTS_OF_QUERY,
   anyRequirementQuery,
@@ -97,8 +98,8 @@ const scopeReader = (db: Database.Database): ScopeTupleReader => {
     tuples: (subject, relationPrefix) =>
       (tuplesStmt ??= db.prepare(
         `SELECT ${TUPLE_COLUMNS} FROM _substrat_tuples
-         WHERE subject = ? AND relation LIKE ?`,
-      )).all(subject, `${relationPrefix}%`) as PermissionTupleRow[],
+         WHERE subject = ? AND relation >= ? AND relation < ?`,
+      )).all(subject, ...relationPrefixRange(relationPrefix)) as PermissionTupleRow[],
     grant: (subject, relation, object) =>
       (grantStmt ??= db.prepare(
         `SELECT ${TUPLE_COLUMNS} FROM _substrat_tuples
@@ -148,8 +149,8 @@ export function directoryTenantReader(
     tenantTuples: (tenantId, subject, relationPrefix) =>
       (tuplesStmt ??= deps.directory.prepare(
         `SELECT ${TUPLE_COLUMNS} FROM _substrat_tenant_tuples
-         WHERE tenant_id = ? AND subject = ? AND relation LIKE ?`,
-      )).all(tenantId, subject, `${relationPrefix}%`) as PermissionTupleRow[],
+         WHERE tenant_id = ? AND subject = ? AND relation >= ? AND relation < ?`,
+      )).all(tenantId, subject, ...relationPrefixRange(relationPrefix)) as PermissionTupleRow[],
     getRole: (tenantId, key) => deps.getRole(tenantId, key),
   };
 }

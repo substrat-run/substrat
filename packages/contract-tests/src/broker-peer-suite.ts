@@ -40,6 +40,7 @@ import {
   tenantId,
   type DrainedEvent,
   type PlatformRequest,
+  type PlatformRequestEntry,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -47,7 +48,7 @@ import { messagesOf, ulid, type BrokerMessage, type HandOffOptions, type PeerInt
 import type { DriveHandler } from './broker-mode-suite.js';
 
 /** The platform's delivery of one queued peer call, as the broker's seam asks it. Must do no I/O. */
-export type PeerDeliverHandler = (ask: { tenantId: string; scopeId: string; request: PlatformRequest }) => Promise<PeerIntentAnswer>;
+export type PeerDeliverHandler = (ask: { tenantId: string; scopeId: string; request: PlatformRequestEntry }) => Promise<PeerIntentAnswer>;
 
 export interface BrokerPeerFixture {
   host: ScopeHost;
@@ -162,6 +163,8 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
         return 'driven';
       });
       fixture.setPeer(async ({ request }) => {
+        // The suite queues no row that fails to decode; the platform's step refuses one (control-plane-api's suite).
+        if (isUndecodablePlatformRequest(request) || request.decodeError !== undefined) return { owned: false };
         if (notOwned) return { owned: false };
         if (held) return { deferred: true, reason: 'the team is paused' };
         if (crash.before > 0) {
@@ -332,16 +335,20 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
       expect(await outcomes(t, s)).toEqual([[PEER_CALL_DONE, bare, null], [PEER_CALL_DONE, unread, null]]);
     });
 
-    it('a held call (a paused team, a held scope) is the drain’s, and the broker spends nothing on it', async () => {
+    it('a held call (a paused team, a held scope) waits at the broker, spending nothing, and goes once the hold lifts', async () => {
       const { t, s } = await fresh(true);
       const id = await queue(t, s);
       held = true;
       try {
         await fixture.deliverDue(t);
+        await fixture.deliverDue(t);
       } finally {
         held = false;
       }
-      expect(calls.filter((c) => c.key === id)).toEqual([{ key: id, path: 'drain' }]);
+      expect(calls.filter((c) => c.key === id)).toEqual([]);
+      expect(await status(t, s, id)).toMatchObject({ status: 'pending', attempts: 0 });
+      await fixture.deliverDue(t);
+      expect(calls.filter((c) => c.key === id)).toEqual([{ key: id, path: 'broker' }]);
       expect(await status(t, s, id)).toMatchObject({ status: 'done', attempts: 1 });
       expect(await outcomes(t, s)).toEqual([[PEER_CALL_DONE, id, null]]);
     });

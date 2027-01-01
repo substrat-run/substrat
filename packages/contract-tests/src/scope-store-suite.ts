@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { DUMP_OBJECT_KINDS, errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost, type ScopeStoreRunner, type StoreCallReport } from '@substrat-run/kernel';
 import { STORE_CALL_SINK_KEY, tallyStoreCall, type StoreCallTally } from '@substrat-run/kernel/invocation-line';
 import { counterScopeStoreRunner, invalidStoreInput, objectNameOf } from './counter-runner.js';
@@ -98,7 +98,7 @@ export function scopeStoreContractSuite(
     });
 
     /** A valid table no scope has: present after a restore only if the dump's tables loaded. */
-    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], rows: [['x']] };
+    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], objectKinds: [...DUMP_OBJECT_KINDS], rows: [['x']] };
     const tableNames = async (scope: typeof scopeA) =>
       (await host.admin.exportScope(staff, tenant, scope)).tables.map((table) => table.name);
 
@@ -294,6 +294,23 @@ export function scopeStoreContractSuite(
       expect(errorCodeOf(refusal)).toBe('not_found');
       // Neither the restore of the dump's GRAPH (before + 3) nor its tables were written.
       expect(await store.invoke('read')).toBe(before + 4);
+      expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
+    });
+
+    // The scope's tables load before its stores, so the stores are judged before either.
+    it('a restore whose store holds a value no column can writes nothing', async () => {
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const dump = await host.admin.exportScope(staff, tenant, scopeB);
+      await store.invoke('increment', { by: 1 });
+      const now = Number(await store.invoke('read'));
+      const stores = dump.stores.map((one) => ({ ...one, tables: one.tables.map((t) => ({ ...t, rows: [...t.rows, [null, {}]] })) }));
+      const refusal = await host.restoreScope(staff, tenant, scopeB, { ...dump, tables: [...dump.tables, PROBE_TABLE], stores }).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(errorCodeOf(refusal)).toBe('conflict');
+      expect((refusal as Error).message).toMatch(/scope store 'GRAPH': .*a value no database column can hold/);
+      expect(await store.invoke('read')).toBe(now);
       expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
     });
 

@@ -108,7 +108,7 @@ describe.runIf(built && kernelBuilt)('push --check refuses the same tree', () =>
  */
 describe.runIf(built)('the commands pass the strict switch to the push', () => {
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-  const command = (args: string[], env: NodeJS.ProcessEnv = {}) => {
+  const command = (args: string[], env: NodeJS.ProcessEnv = {}, dataLoss: unknown = { status: 'skipped', why: 'fixture has no kernel' }) => {
     // The vertical's own (fake) wrangler builds it: `vertical()` installs one.
     const scratch = mkdtempSync(join(tmpdir(), 'substrat-cli-cmd-'));
     const r = spawnSync(process.execPath, ['--input-type=module'], {
@@ -118,7 +118,7 @@ describe.runIf(built)('the commands pass the strict switch to the push', () => {
           if (String(url).endsWith('/deploy')) {
             const source = JSON.parse(init.body);
             if (source.requireDataLossCheck) return Response.json({ detail: '--require-data-loss-check (or SUBSTRAT_REQUIRE_DATA_LOSS_CHECK=1) refuses a push it could not fully check' }, { status: 422 });
-            return Response.json({ id: 'v', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'helpdesk', dataLoss: { status: 'skipped', why: 'fixture has no kernel' } });
+            return Response.json({ id: 'v', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'helpdesk', dataLoss: ${JSON.stringify(dataLoss)} });
           }
           return Response.json({ tag: 'pr-1', scopeId: 's', versionId: 'v', url: 'https://preview.example.test' });
         };
@@ -155,6 +155,11 @@ describe.runIf(built)('the commands pass the strict switch to the push', () => {
       expect(permissive.out).toContain('data-loss check: SKIPPED');
       expect(permissive.out).toContain('submitting source');
       expect(permissive.out).not.toMatch(REFUSED);
+    });
+
+    it(`${name}: prints the index a hosted build says the migrations lose`, () => {
+      const lostObjects = [{ key: 'helpdesk@0002', type: 'index', unique: false, name: 'ticket_title', table: 'ticket' }];
+      expect(command(args(unchecked()), {}, { status: 'passed', authored: 2, lostObjects }).out).toContain('⚠ helpdesk@0002 loses the index ticket_title on ticket');
     });
 
     it(`${name}: SUBSTRAT_REQUIRE_DATA_LOSS_CHECK=true does the same`, () => {

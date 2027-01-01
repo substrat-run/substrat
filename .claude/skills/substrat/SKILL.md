@@ -363,7 +363,11 @@ The moment the attack fails is the demo; make sure the user sees it.
 
 If they want a UI, scaffold a minimal Vite + React app under `app/` over the generated
 client (`substrat.client` → `app/src/api.generated.ts`), with the issuer login in the top
-bar. Ask first — it roughly doubles
+bar. The login shows **three states, never a bare "Sign in" link**: signed out, signed in, and
+signed in without access here. Set `unbound: true` in the module `substrat.entry.door` names
+and wrap the app in `<sub-auth-gate>` from `@substrat-run/elements` (`demos/todo` does both);
+a person whose sign-in gives them no seat (an owner who installed with another address) is
+otherwise sent to the issuer and signed straight back in, on a page that never changes. Ask first — it roughly doubles
 the work and plenty of people want the API and their own frontend.
 
 **The same change that creates `app/` declares it** (#881) — before a single component is

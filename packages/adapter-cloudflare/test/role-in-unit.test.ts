@@ -211,7 +211,7 @@ describe('a CP-less restore judges and projects its role repair in the load’s 
   });
   afterAll(() => local.close());
 
-  const NOTES = { name: 'ru_notes', ddl: 'CREATE TABLE ru_notes (id TEXT PRIMARY KEY)', columns: ['id'] };
+  const NOTES = { name: 'ru_notes', ddl: 'CREATE TABLE ru_notes (id TEXT PRIMARY KEY)', columns: ['id'], objects: [] };
 
   /** A source scope holding a person's seat in `staffer`, and a destination with rows of its own and no such seat. */
   const world = async () => {

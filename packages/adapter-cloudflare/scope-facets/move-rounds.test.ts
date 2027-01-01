@@ -6,7 +6,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { SCOPE_COPY_LEASE_MS, ulid } from '@substrat-run/kernel';
-import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, FacetMoveWindowOverrun, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { copyAndSeal, FACET_MOVE_CALL_HOLD_MAX_MS, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, FacetMoveWindowOverrun, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
@@ -145,11 +145,18 @@ it('takes no round from a source that does not follow its capture, and moves it 
   expect(to.rounds.n).toBe(0);
 });
 
-/** The object form's daily outbox prune, due now: an alarm job that records when it ran (`ranAt`). */
+/**
+ * Runs `stub`'s alarm once, and returns when it has. Armed ahead, so nothing else runs it: one armed for now
+ * fires by itself, and the test's reads would race it.
+ */
+const runAlarm = async (stub: DurableObjectStub) => {
+  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+};
+/** The object form's daily outbox prune, due now: an alarm job that records when it ran (`ranAt`). Run it with `runAlarm`. */
 const pruneDue = (s: string) =>
   runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), async (_i, state) => {
     await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() - 1 });
-    await state.storage.setAlarm(Date.now());
   });
 /** When the prune last ran, and the alarm the object holds. */
 const pruneSeen = (s: string) =>
@@ -169,7 +176,7 @@ it('defers the source alarm due inside the window, and seals without copying aga
     if (!window) {
       const asked = Date.now();
       await pruneDue(s);
-      await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
+      await runAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
       window = { ...(await pruneSeen(s)), asked };
     }
     return marker();
@@ -189,15 +196,14 @@ it('runs the alarm a hold deferred exactly once after the hold ends', async () =
   const source = side(e.OBJECT_SCOPE, s);
   expect(await source.holdCalls!('h', 5_000)).toEqual({ held: true });
   await pruneDue(s);
-  await runDurableObjectAlarm(stub);
+  await runAlarm(stub);
   expect((await pruneSeen(s)).ranAt).toBeNull();
   await source.releaseCalls!('h');
   await runDurableObjectAlarm(stub);
   const ran = (await pruneSeen(s)).ranAt;
   expect(ran).not.toBeNull();
   // Due again only tomorrow: a second alarm does not run it again.
-  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
-  await runDurableObjectAlarm(stub);
+  await runAlarm(stub);
   expect((await pruneSeen(s)).ranAt).toBe(ran);
 });
 
@@ -268,8 +274,7 @@ it('runs an alarm job at the later of its due time and the hold\'s end: one due 
   await runInDurableObject(stub, (_i, state) => state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: dueAt }));
   expect(await source.holdCalls!('h', 5_000)).toEqual({ held: true });
   // An alarm for something else fires under the hold: it comes back at the hold's end, earlier than the prune.
-  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
-  await runDurableObjectAlarm(stub);
+  await runAlarm(stub);
   const deferred = await pruneSeen(s);
   expect(deferred.ranAt).toBeNull();
   expect(deferred.alarm).toBeLessThan(dueAt);
@@ -540,17 +545,25 @@ it('stops the move after two copies whose last steps outlast the hold, with both
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   // In every attempt a write is sent once the calls are held, and the last steps take three times the hold's bound:
-  // the hold runs out by itself, the write goes in, and it lands before the seal.
+  // the hold ends, the write goes in, and it lands before the seal. Decided by order, not by how fast the runner is:
+  // the source's door holds for the longest it admits and the test ends the hold itself at the last step (the take),
+  // as the bound would, once three bounds have passed, so no slow step before it can let the write in first.
   const hold = from.holdCalls!.bind(from);
+  const release = from.releaseCalls!.bind(from);
   const writes: Promise<unknown>[] = [];
-  from.holdCalls = async (id, ms) => {
-    const held = await hold(id, ms);
+  let held: { id: string; at: number } | undefined;
+  from.holdCalls = async (id, _ms) => {
+    const out = await hold(id, FACET_MOVE_CALL_HOLD_MAX_MS);
+    held = { id, at: Date.now() };
     writes.push(invoke(routed, t, s, 'facets/touch', { noteId: `held-${writes.length}` }));
-    return held;
+    return out;
   };
   const take = to.takeScopeWorkState.bind(to);
   to.takeScopeWorkState = async (...args) => {
-    await new Promise((r) => setTimeout(r, 3 * holdMs));
+    expect(held).toBeDefined();
+    while (Date.now() < held!.at + 3 * holdMs) await new Promise((r) => setTimeout(r, 5));
+    expect(await release(held!.id)).toEqual({ released: true });
+    await writes[writes.length - 1];
     return take(...args);
   };
   let attempts = 0;
@@ -572,25 +585,33 @@ it('stops the move after two copies whose last steps outlast the hold, with both
 
 it('carries its overrun count across a pause, so the second overrun in the try stops the move in the run that continues it', async () => {
   const { t, s } = await existingScope();
-  // The window holds one cold start of the facet: the load's last step pins the tenant, which names the facet's
-  // isolate, so the next call starts it again (about 60 ms locally, and past 200 ms once on a loaded CI runner). The
-  // hold covers that with room to spare, and only the delayed take below outlasts it. Two takes at twice the hold
-  // make this test about 2.5 s, over the workerd budget for that reason; the suite's 30 s timeout is well over 3x it.
-  const holdMs = 600;
+  // Decided by order, not by how fast the runner is: the source's door holds the calls for the longest it admits, so
+  // nothing lets the held write in by time, and the test opens the door itself at the load's last step (the take),
+  // where the window is meant to run long. The move judges that write against its own bound of 1 ms, by then passed:
+  // an overrun, and only there.
+  const holdMs = 1;
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   const hold = from.holdCalls!.bind(from);
+  const release = from.releaseCalls!.bind(from);
   const writes: Promise<unknown>[] = [];
-  from.holdCalls = async (id, ms) => {
-    const held = await hold(id, ms);
+  let held: { id: string; at: number } | undefined;
+  from.holdCalls = async (id, _ms) => {
+    const out = await hold(id, FACET_MOVE_CALL_HOLD_MAX_MS);
+    held = { id, at: Date.now() };
     writes.push(invoke(routed, t, s, 'facets/touch', { noteId: `held-${writes.length}` }));
-    return held;
+    return out;
   };
   const take = to.takeScopeWorkState.bind(to);
   let takes = 0;
   to.takeScopeWorkState = async (...args) => {
     takes++;
-    await new Promise((r) => setTimeout(r, 2 * holdMs));
+    // The hold ends here, as its bound would end it: the held write lands before the seal, and the move's clock is
+    // past the bound it judges by.
+    expect(held).toBeDefined();
+    expect(await release(held!.id)).toEqual({ released: true });
+    await writes[writes.length - 1];
+    while (Date.now() <= held!.at + holdMs) await new Promise((r) => setTimeout(r, 1));
     return take(...args);
   };
   // The first attempt overruns; the copy again pauses at its first boundary, before any hold.

@@ -103,6 +103,8 @@ export const COMPUTED_TARGETS = {
     { sites: 4, reason: "a directory copy's snapshot (#2868) and a paged restore's stage (#3494): their own tables and numbered row tables, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/capture-cut-sql.ts':
     { sites: 2, reason: "a busy copy's cut: the changed rows set aside into the copy's own numbered _substrat_capture_cut_* tables, which only the copy reads and which end with it" },
+  'packages/adapter-cloudflare/src/broker-move.ts':
+    { sites: 1, reason: "a delivery broker's rows copied between its object and its facet: only a broker_* table the target itself lists is written (BrokerEnd.take), in a broker's database, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/app-install-index.ts':
     { sites: 8, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants, its copy of the directory's scope rows, option A's install intents and a delete's close) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
@@ -113,6 +115,9 @@ export const COMPUTED_TARGETS = {
     { sites: 4, reason: "K-68 step 3c: the backfill's own run and per-owner progress rows (a walk's and a restore's refill), and the dual-write's claims-due list, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-verify.ts':
     { sites: 2, reason: "K-68 step 3d: the comparison's own run and per-owner report rows, in the control plane, which holds no scope's attachments" },
+  'packages/control-plane-api/platform-entry/identity-carry.ts':
+    { sites: 1, reason: "a scope's rows in a vertical's identity store, into the tables of that object alone, which holds no attachments" },
+  'packages/control-plane-api/src/platform-entry.generated.ts': { sites: 1, reason: "the same insert, as the identity store's module is bundled" },
   'scripts/lake/lakes.mjs': { sites: 1, reason: 'an R2 SQL pipeline statement for the lake, not SQLite' },
   'packages/contract-tests/src/entity-state-module.ts': { sites: 2, reason: "a test fixture module writing its own tables" },
   'packages/contract-tests/src/entity-state-suite.ts': { sites: 1, reason: 'a test suite writing a fixture table through an operation' },

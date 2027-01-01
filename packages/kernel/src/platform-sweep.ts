@@ -1,9 +1,11 @@
-import { R2_ANALYTICS_DAYS, drainedEvent, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
+import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, connectionPersonWaitLine, connectionPersonWaitOf, connectorPersonWait, drainedEvent, errorCodeOf, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
+  ConnectorPersonWait,
   AccessLogEntry,
   Connection,
   ConnectionId,
+  ErrorCode,
   MigrationProgress,
   MigrationStraggler,
   PlatformActorId,
@@ -27,10 +29,11 @@ import type {
   ManifestImports,
   WantedEvent,
 } from '@substrat-run/contracts';
-import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, InvokeOptions, SweepRunInput } from './scope-host.js';
+import { SHIPPED_ACCESS_IDS_MAX } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
-import { closeSweepMarker, openSweepMarker, readSweepMarker, settleCrashes, type SweepCloseNote, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+import { closeSweepMarker, openSweepMarker, readSweepMarker, setSweepFailing, settleCrashes, type SweepCloseNote, type SweepFailing, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
 import {
   OWNED_REAP_HORIZON_MS,
   isRetentionReapDue,
@@ -75,6 +78,7 @@ import {
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
 import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import type { StoredMailMode } from './email-intent.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
@@ -88,6 +92,24 @@ import { backgroundPauseReader } from './background-pause.js';
 import { runningImportsOf } from './export-break.js';
 import { ORPHAN_SWEEP_DRY_RUN_WINDOW_MS, type OrphanSweepReport } from './attachment-sweep.js';
 import { LandingPass, binderOf, type ConnectionLandingOptionsInput } from './connection-landings.js';
+import { SecretBoxUnconfiguredError } from './secret-box.js';
+
+/** What an entry of `PlatformSweepReport.errors` says beside its text. */
+type FailureFacts = Pick<PlatformSweepReport['errors'][number], 'status' | 'code' | 'own'>;
+
+/** What a thrown failure says of itself beside its text. */
+function factsOf(err: unknown): FailureFacts {
+  const status = (err as { status?: unknown } | null | undefined)?.status;
+  // A code that is not the platform's is said to be there, and not repeated.
+  const code = errorCodeOf(err) ?? (typeof (err as { code?: unknown } | null | undefined)?.code === 'string' ? 'unknown' : undefined);
+  return {
+    ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+    ...(code ? { code } : {}),
+  };
+}
+
+/** A failed unit's reason: its text, and its status and code beside it. */
+const thrown = (err: unknown) => ({ error: message(err), ...factsOf(err) });
 
 // #2314: the one record of deleted keys when the admin log could not take it.
 declare const console: { error(message: string): void };
@@ -135,15 +157,58 @@ export interface ConnectorSweepAnswer {
   /**
    * `error` is staff's (it may carry the provider's answer); `said`, when the connector gives one, is
    * what the connection's tenant may read about why, built from the connector's own words (#3103).
+   *
+   * `whole` says the whole binding failed: nothing of it was landed. Only a sweep whose every binding
+   * says so (or is unsupported) is waited out; an entry that does not say it never slows a connection,
+   * since one failure may stand for one record of a binding whose others landed. It is the sweeper's
+   * word as far as it saw: what committed through the pass's own door ({@link countedDoor}) overrides it.
+   *
+   * `waitsForPerson` says the binding can only go on once a person has done something at the provider.
    */
-  failed: readonly { scopeId: string; error: string; said?: string }[];
+  failed: readonly { scopeId: string; error: string; said?: string; whole?: true; waitsForPerson?: ConnectorPersonWait }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
+  /**
+   * How often the connection asks to be swept, as the app's own connector declares it: the shortest over
+   * its bindings. Absent where one of them declares none, or has more to read now.
+   */
+  sweepEveryMinutes?: number;
 }
+
+/**
+ * The host one sweep is handed: the same host, telling `committed` of each invoke that succeeds through
+ * a connector's scope. Counted here, where every in-process sweep lands, so a connection that lands
+ * something is never waited out, whatever its sweeper answers or throws. A read through the door counts
+ * too: it errs towards sweeping.
+ */
+function countedDoor(host: ScopeHost, committed: () => void): ScopeHost {
+  const getConnectorScope: ScopeHost['getConnectorScope'] = async (...at) => {
+    const scope = await host.getConnectorScope(...at);
+    const invoke = async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+      const answer = await scope.invoke<O, I>(operation, input, options);
+      committed();
+      return answer;
+    };
+    return { ...scope, invoke };
+  };
+  return new Proxy(host, {
+    get(target, property) {
+      if (property === 'getConnectorScope') return getConnectorScope;
+      const value: unknown = Reflect.get(target, property, target);
+      // Bound to the host itself, whose private fields a proxy does not carry.
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+const waitsForPersonOf = (value: unknown): { waitsForPerson?: ConnectorPersonWait } => {
+  const waitsForPerson = connectorPersonWait.safeParse(value).data;
+  return waitsForPerson ? { waitsForPerson } : {};
+};
 
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
 export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | null {
   if (typeof result !== 'object' || result === null) return null;
-  const { found, failed, unsupported } = result as { found?: unknown; failed?: unknown; unsupported?: unknown };
+  const { found, failed, unsupported, sweepEveryMinutes } = result as { found?: unknown; failed?: unknown; unsupported?: unknown; sweepEveryMinutes?: unknown };
   if (typeof found !== 'number' || !Array.isArray(failed)) return null;
   return {
     found,
@@ -152,12 +217,15 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
           .map((u) => ({ scopeId: String(u.scopeId), reason: String(u.reason) }))
       : [],
     failed: failed
-      .filter((f): f is { scopeId: unknown; error: unknown; said?: unknown } => typeof f === 'object' && f !== null)
+      .filter((f): f is { scopeId: unknown; error: unknown; said?: unknown; whole?: unknown; waitsForPerson?: unknown } => typeof f === 'object' && f !== null)
       .map((f) => ({
         scopeId: String(f.scopeId),
         error: String(f.error),
         ...(typeof f.said === 'string' && f.said !== '' ? { said: f.said.slice(0, SAID_LIMIT) } : {}),
+        ...(f.whole === true ? { whole: true as const } : {}),
+        ...waitsForPersonOf(f.waitsForPerson),
       })),
+    ...(typeof sweepEveryMinutes === 'number' ? { sweepEveryMinutes } : {}),
   };
 }
 
@@ -354,6 +422,13 @@ export interface PlatformSweepOptions {
   /** Provider poll interval in minutes. Absent providers poll on every pass. */
   sweepEveryMinutes?: Record<string, number>;
   /**
+   * Providers whose failing sweeps are run again at their usual cadence however often they fail: no
+   * wait is recorded for them, and none is held. Any other provider's sweep that provably achieved
+   * nothing is waited out in growing steps. A sweep that took its pass down is waited out for every
+   * provider, these included.
+   */
+  sweepNeverWaitedOut?: ReadonlySet<string>;
+  /**
    * The sweeper for a connection `sweepers` has no entry for (a vertical-defined provider, whose
    * sweeper is built per connection). Asked only when the record has none; absent, such a
    * connection is skipped, as before.
@@ -413,6 +488,21 @@ export interface PlatformSweepOptions {
     /** Pending intents nothing could run or settle — their stored id is not an id (#1637). */
     unsettleable?: { count: number; ids: (string | null)[] };
   }>;
+  /**
+   * K-69 (#3540), the intent drain's net: a scope the platform-intent phase leaves to the net, decided
+   * from the listed scope before anything is read or called for it. True: the phase does not drain it
+   * this pass, and counts it in `platformRequestNetLeft`. Unset (the default): every active scope is
+   * drained, as before.
+   *
+   * The daily canary: a scope the filter would leave that is due for the storage gauge (never tried, or
+   * last tried `maxAgeMs` ago) is drained as before instead, at most the gauge's `batch` of them a pass,
+   * stalest first, so the gauge reads it as a reached scope and the drain finds what the net missed in it.
+   * That is one drain per left scope per `maxAgeMs`, riding the wake the gauge makes anyway. It reads the
+   * gauge's attempts once, before this phase, and the gauge reuses that read. Where it cannot (no gauge,
+   * a `batch` of 0, or the read failed), the filter is not applied this pass: every scope is drained, and
+   * the reason is `platformRequestNetFellBack`.
+   */
+  platformRequestsLeftToNet?: (scope: Scope) => boolean;
   /**
    * Re-run one scope's provision in the vertical's own deployment (#1172).
    *
@@ -558,17 +648,16 @@ export interface PlatformSweepOptions {
    * Where each scope's domain events are shipped (#1334). UNSET ⇒ no scope is
    * drained, exactly as before the seam existed — the same "absent is a supported
    * answer" shape `accessLogSink` and `recordSweepRun` already have.
-   */
-  eventSink?: EventSink;
-  /**
-   * #3464 (K-37 limit 6): seal each drained event's payload under its subject's own key before it
-   * reaches `eventSink`, so a later erasure reaches the lake copy. Only events the kernel
+   *
+   * #3464 (K-37 limit 6): each drained event's payload is sealed under its subject's own key before
+   * it reaches the sink, always, so a later erasure reaches the lake copy. Only events the kernel
    * classified (`piiClass` other than `none`) with a payload are sealed; the envelope stays in the
    * clear. A tombstoned subject's payload ships as `null` and no key is minted for them. A seal
-   * that fails throws before the ship, so nothing unsealed leaves and nothing is stamped. One
-   * `sealSubjectPayloads` call per scope batch. UNSET or false ships payloads as before.
+   * that fails throws before the ship, so nothing unsealed leaves and nothing is stamped: a host
+   * with a sink needs a `secretBox`, or a scope whose batch carries personal data waits
+   * (`LAKE_SEAL_KEY_MISSING`). One `sealSubjectPayloads` call per scope batch.
    */
-  sealEventPayloads?: boolean;
+  eventSink?: EventSink;
   /** Events drained per scope per pass. Default 200. */
   eventDrainBatch?: number;
   /**
@@ -586,8 +675,10 @@ export interface PlatformSweepOptions {
    * per-scope runner its delivery broker asks, which ships one batch at a time), so this phase ships
    * nothing for it and counts it `delegated`. Its pruning still runs here. A throw is that scope's
    * `event-drain` error and ships nothing for it either. UNSET: the phase ships every scope.
+   * `at.due` is whether the scope's prune is due this pass, judged once by the phase's own instant
+   * and handed to its prune as well, so the two never read the hour apart (#3540).
    */
-  eventDrainDelegate?: (scope: Scope) => Promise<boolean>;
+  eventDrainDelegate?: (scope: Scope, at: { due: boolean }) => Promise<boolean>;
   /**
    * #4364: who ships the rest of a scope whose batch came back full. The pass ships one batch per
    * scope and never loops, so without this a scope that writes faster than one batch a pass falls
@@ -610,6 +701,12 @@ export interface PlatformSweepOptions {
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
    */
   outboxRetentionDays?: number;
+  /**
+   * What the pass does with mail settled before every settle cleared it, in the visit it makes in each scope's
+   * prune hour and, once a day, in the platform's failure records. Absent: neither counted nor cleared. Mail
+   * settled since is cleared on that same visit whatever this says.
+   */
+  storedMail?: StoredMailMode;
   /**
    * Deliver cross-vertical events (#1705). For every active primary scope whose running code
    * imports from another vertical, resolve that vertical's instance in the SAME tenant, read
@@ -823,7 +920,7 @@ export interface PlatformSweepReport {
   connectionsSkipped: number;
   /** #3324: of those, the ones an operator paused. */
   connectionsPaused: number;
-  /** #3324: of those, the ones waited out after sweeps the pass died in. */
+  /** #3324: of those, the ones waited out: after sweeps the pass died in, or sweeps that achieved nothing. */
   connectionsBackingOff: number;
   /**
    * #2316: what the landing step granted and bound from declarations, summed over connections, or
@@ -848,6 +945,28 @@ export interface PlatformSweepReport {
    * nothing of theirs is in `platformRequestTotals`. Each is still asked on every pass.
    */
   platformRequestNotHeld?: { tenantId: TenantId; scopeId: ScopeId }[];
+  /**
+   * K-69 (#3540): active scopes the platform-intent phase left to the net (`platformRequestsLeftToNet`),
+   * neither read nor called. Absent when no filter was given.
+   */
+  platformRequestNetLeft?: number;
+  /**
+   * K-69 (#3540): scopes left to the net whose schedules enqueued platform requests this pass, and which
+   * the schedule phase therefore drained once itself. Absent when none.
+   */
+  platformRequestNetDrainedAfterSchedules?: number;
+  /** K-69 (#3540): scopes the filter would have left, drained this pass as the daily canary. Absent when no filter applied. */
+  platformRequestNetCanary?: number;
+  /**
+   * K-69 (#3540): canary scopes whose drain reached no deployment, threw or was not held. The storage gauge records a
+   * declined attempt for each, so none is the stalest again on the next pass. Absent when none.
+   */
+  platformRequestNetCanaryUnreached?: number;
+  /**
+   * K-69 (#3540): why the filter was not applied this pass, so every scope was drained: `no-canary`, no gauge
+   * to time the canary (none configured, or a `batch` of 0); `attempts-unread`, the gauge's attempts read failed.
+   */
+  platformRequestNetFellBack?: 'no-canary' | 'attempts-unread';
   /**
    * WHERE `platformRequestTotals.unsettleable` stands (#1637): one entry per scope whose queue
    * holds a row nothing can settle — ABSENT when no scope's does. Like `eventDrain.skipped`, a
@@ -965,7 +1084,15 @@ export interface PlatformSweepReport {
       // Named once per pass by its id and the fields that failed (`scopeReaderFor`).
       | 'scope-row';
     id: string;
+    /** The reason, for the pass's log. It can quote what an app or a provider answered. */
     error: string;
+    /** The status and the code the failure carried, where it carried one. `unknown`: a code that is not the platform's. */
+    status?: number;
+    code?: ErrorCode | 'unknown';
+    /** The app, module or operation past the `:` of `id`, where the directory or a declaration says it. The failure mail repeats it. */
+    name?: string;
+    /** Set where `error` is written here in full, of ids and counts: the only text the failure mail repeats. */
+    own?: true;
   }[];
 }
 
@@ -1155,6 +1282,8 @@ export interface ScopeStorageReadOutcome {
   /** Reads the deployment cannot make, counted per read. */
   unsupported: number;
   error?: string;
+  /** On a failure: the status and the code it carried. */
+  failure?: FailureFacts;
 }
 
 /**
@@ -1425,16 +1554,42 @@ export interface MeterSnapshotSweepReport {
  */
 export type OrphanAttachmentOutcome =
   | { swept: OrphanSweepReport }
-  | { refused: string }
+  | { refused: string; reason?: OrphanRefusalReason }
   | { unsupported: string }
   | { unlicensed: string };
 
 /**
+ * Why a scope's orphan-attachment visit was refused, as one of a fixed list. The words beside it can name
+ * a script or be the deployment's own, so a log line takes only this. `copy-moving` ends when the move
+ * settles; `copy-held` is a copy no move settles (kept, retained, stranded), so it stands until staff act.
+ */
+export type OrphanRefusalReason =
+  | 'scope-not-on-record'
+  | 'scope-not-active'
+  | 'scope-is-a-copy'
+  | 'no-app'
+  | 'tenant-not-active'
+  | 'copy-moving'
+  | 'copy-held'
+  | 'no-deployment'
+  | 'no-version'
+  | 'deployment-unreachable'
+  | 'deployment-conflict'
+  | 'deployment-not-found';
+
+/**
  * How the orphan-attachment phase runs (#2314).
  *
- * It takes a window of at most `batch` active primary scopes per pass, starting at `rng()` of the
- * way round the id order and wrapping (the provision reconcile's rule, #1653), so a scope that
- * fails on every pass cannot hold a slot for good and every scope is reached over enough passes.
+ * It visits each active primary scope at most once in `everyMs`, a day by default, whatever the fleet's
+ * size. Time is cut into slots of one pass each (`passEveryMs`), and a round of slots is one longer than
+ * `everyMs` needs. A scope's slot in the round follows from its id, so nothing is stored about the last
+ * visit, two visits are never less than `everyMs` apart, and each round's visit falls one slot later in
+ * the day than the last, so a time of day whose pass never gets here costs a scope one visit, not all.
+ *
+ * A pass takes the scopes of its slot, at most `batch` of them. A slot holding more takes the next
+ * `batch` in id order each round, wrapping, so a fleet past `batch` scopes a slot gets round in more
+ * rounds, never with more visits a pass. At the defaults some 2,000 scopes fit one round; 5,000
+ * scopes take two or three.
  *
  * `mode: 'delete'` is not enough on its own to delete a scope's bytes. A scope is swept for real
  * only when the admin log holds a DRY-RUN row for it (`sweepOrphanAttachments`, `dryRun: true`)
@@ -1455,18 +1610,29 @@ export interface OrphanAttachmentSweepOptions {
   sweepScopeFn: (tenantId: TenantId, scopeId: ScopeId, opts: { dryRun: boolean }) => Promise<OrphanAttachmentOutcome>;
   /** The most scopes one pass visits. Default {@link ORPHAN_ATTACHMENT_SWEEP_BATCH}. `0` pauses the phase. */
   batch?: number;
-  /** Where the window starts, in [0, 1). `Math.random` unless given, and injectable to test reach. */
-  rng?: () => number;
+  /**
+   * The least time between two visits of one scope. Default {@link ORPHAN_ATTACHMENT_SWEEP_EVERY_MS}.
+   * `0` visits on every pass, up to `batch`.
+   */
+  everyMs?: number;
+  /**
+   * How far apart the host's passes are. Default {@link ORPHAN_ATTACHMENT_PASS_EVERY_MS}, the hosted
+   * cron's. A host whose passes come closer together says so, or one slot meets several passes.
+   */
+  passEveryMs?: number;
   /** How recent a scope's dry-run row must be for a delete. Default {@link ORPHAN_SWEEP_DRY_RUN_WINDOW_MS}. */
   dryRunWindowMs?: number;
-  /** The instant the dry-run window is judged against. Default the wall clock. */
+  /**
+   * The instant the pass's slot and the dry-run window are judged against. Default the wall clock. A
+   * host whose pass can start late gives the time it was due, so no two passes share a slot.
+   */
   now?: () => string;
   /**
    * K-69 (#3540): who visits the scopes, in place of the pass. Set, the phase still takes its window
    * exactly as it would visit it and hands those scopes to the owner instead, so each is swept by its
    * tenant's alarm ({@link visitOrphanAttachmentScope}, the visit the pass makes). Nothing is recorded
-   * for a scope handed over: the window is drawn again next pass, which is the check. Unset, the pass
-   * visits, as before.
+   * for a scope handed over: its slot comes round again, which is the check. Unset, the pass visits, as
+   * before.
    */
   owner?: OrphanAttachmentOwner;
 }
@@ -1476,7 +1642,7 @@ export interface OrphanAttachmentOwner {
   /**
    * Make each scope's visit due on its owner, now, and answer the tenants whose owner could not be
    * reached (logged by the owner). Their scopes count as not handed over: each is an
-   * `attachment-sweep` error of this pass, and some later window draws it again. A throw reads as
+   * `attachment-sweep` error of this pass, and its slot comes round again. A throw reads as
    * every tenant in `scopes` failing.
    */
   handOver(scopes: readonly Scope[]): Promise<{ failedTenants: readonly string[] }>;
@@ -1484,6 +1650,12 @@ export interface OrphanAttachmentOwner {
 
 /** The orphan-attachment phase's per-pass bound when `batch` is unset (#2314). */
 export const ORPHAN_ATTACHMENT_SWEEP_BATCH = 25;
+
+/** The least time between two visits of one scope when `everyMs` is unset: a day. */
+export const ORPHAN_ATTACHMENT_SWEEP_EVERY_MS = 86_400_000;
+
+/** How far apart passes are taken to be when `passEveryMs` is unset: the hosted cron's quarter hour. */
+export const ORPHAN_ATTACHMENT_PASS_EVERY_MS = 15 * 60_000;
 
 /**
  * How recent a scope's dry-run row must be before a pass deletes its bytes, by default (#2314). The
@@ -1501,7 +1673,7 @@ export interface OrphanAttachmentSweepReport {
   eligible: number;
   /** Of those, the ones in this pass's window. */
   visited: number;
-  /** Of those, the ones past this pass's `batch`. */
+  /** Of those, the ones left to another pass: not their slot, or past this pass's `batch`. */
   deferred: number;
   /** Passes run, by kind: a dry run, and a real one. */
   dryRuns: number;
@@ -1597,6 +1769,12 @@ export interface EventDrainReport {
    */
   pruneUnsupported?: number;
 }
+
+/** The hour's first pass, of the four that run in it. */
+const isFirstPassOfHour = (nowMs: number): boolean => new Date(nowMs).getUTCMinutes() < 15;
+
+/** The day's one pass that looks at the text of old mail failures (`clearMailFailureText`, which says when this goes). */
+const isMailFailurePass = (nowMs: number): boolean => new Date(nowMs).getUTCHours() === 3 && isFirstPassOfHour(nowMs);
 
 /** One scope's share of `EventDrainReport.skipped`. */
 export interface EventDrainSkipped {
@@ -1715,6 +1893,8 @@ export interface CrossVerticalEdge {
   duplicates: number;
   /** The sentence a person reads. Set on every state but `delivered` and `idle`. */
   reason?: string;
+  /** On a `failed` edge: the status and the code the failure carried, or that `reason` is written here. */
+  failure?: FailureFacts;
   /** Types the consumer imports that the producer does not export (reported, not paused). */
   unexported?: WantedEvent[];
   /** The producer had more than one batch waiting. The next pass takes the rest. */
@@ -1736,9 +1916,9 @@ export interface CrossVerticalReport {
 export interface AccessLogSweepReport {
   /** Rows handed to the sink and confirmed durable. */
   shipped: number;
-  /** Rows stamped `drainedAt` as a result. Below `shipped` only on a re-run. */
+  /** Rows released as shipped, which leave the directory in the same write. Below `shipped` only on a re-run. */
   marked: number;
-  /** Drained rows deleted from the directory this pass. */
+  /** Shipped rows deleted from the directory this pass: `marked`, plus rows an earlier release stamped. */
   pruned: number;
   /** Where the batch landed, as the sink reported it. Null when nothing shipped. */
   ref: string | null;
@@ -1813,6 +1993,7 @@ function tallyPlatformDrain(report: PlatformSweepReport, s: Scope, r: PlatformRe
       kind: 'platform-request',
       id: s.id,
       error: 'the second drain of this pass reached no deployment; what the schedules enqueued waits for the next pass',
+      own: true,
     });
     return;
   }
@@ -1926,6 +2107,10 @@ function assertSweepBatches(options: PlatformSweepOptions): void {
   if (orphans?.batch !== undefined && !(Number.isInteger(orphans.batch) && orphans.batch >= 0)) {
     throw substratError('validation_failed', `orphanAttachments.batch must be a non-negative integer, got ${String(orphans.batch)}`);
   }
+  if (orphans?.everyMs !== undefined && !(Number.isFinite(orphans.everyMs) && orphans.everyMs >= 0)) {
+    throw substratError('validation_failed', `orphanAttachments.everyMs must be a non-negative number of ms, got ${String(orphans.everyMs)}`);
+  }
+  if (orphans?.passEveryMs !== undefined) assertPositiveMs('orphanAttachments.passEveryMs', orphans.passEveryMs);
   if (orphans && orphans.mode !== 'dry-run' && orphans.mode !== 'delete') {
     throw substratError('validation_failed', `orphanAttachments.mode must be 'dry-run' or 'delete', got ${String(orphans.mode)}`);
   }
@@ -1982,6 +2167,7 @@ function scopeReaderFor(admin: HostAdmin, actor: PlatformActorId, report: Pick<P
           kind: 'scope-row',
           id: row.scopeId,
           error: `the directory row of tenant ${row.tenantId} does not read as a scope (${row.fields.join(', ')}); stepped over this pass`,
+          own: true,
         });
       } else {
         capped = true;
@@ -1989,6 +2175,7 @@ function scopeReaderFor(admin: HostAdmin, actor: PlatformActorId, report: Pick<P
           kind: 'scope-row',
           id: '*',
           error: `more than ${UNREADABLE_SCOPE_ROWS_NAMED} directory rows do not read as a scope; only the first ${UNREADABLE_SCOPE_ROWS_NAMED} are named this pass`,
+          own: true,
         });
       }
     }
@@ -2142,7 +2329,7 @@ async function runPlatformSweepPass(
       } catch (err) {
         // A throw is transport/gating trouble (DO unreachable, K-3 mismatch),
         // not a migration verdict — recorded and stepped over like every unit.
-        report.errors.push({ kind: 'migrate', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'migrate', id: s.id, ...thrown(err) });
       }
     });
 
@@ -2160,7 +2347,7 @@ async function runPlatformSweepPass(
       try {
         options.onMigrationsFlagged(flagged);
       } catch (err) {
-        report.errors.push({ kind: 'migrate', id: 'onMigrationsFlagged', error: message(err) });
+        report.errors.push({ kind: 'migrate', id: 'onMigrationsFlagged', ...thrown(err) });
       }
     }
   }
@@ -2170,6 +2357,8 @@ async function runPlatformSweepPass(
   // namespace is a placeholder, so the platform-intent drain is what reaches the vertical's DO
   // and is the phase that counts whenever it is configured.
   const reachedThisPass = new Map<string, Scope>();
+  // The scopes the intent phase left to the net: the gauge reads them when due, since no drain wakes them.
+  const leftThisPass = new Map<string, Scope>();
   const viaPlatformDrain = Boolean(options.drainPlatformRequestsFn);
 
   if (options.drainRetries !== false) {
@@ -2185,7 +2374,7 @@ async function runPlatformSweepPass(
         report.drainTotals.retrying += r.retrying;
         report.drainTotals.deadLettered += r.deadLettered;
       } catch (err) {
-        report.errors.push({ kind: 'drain', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'drain', id: s.id, ...thrown(err) });
       }
     });
   }
@@ -2198,11 +2387,34 @@ async function runPlatformSweepPass(
   // second drain of a scope whose schedules enqueued requests.
   const drainedThisPass = new Map<string, PlatformRequestDrain>();
   const drain = options.drainPlatformRequestsFn;
+  let gaugeTried: ReadonlyMap<string, string> | undefined;
+  // The canary's scopes (see `netCanaryOf`): the gauge reads each its drain reached and records a declined attempt for the rest.
+  const canaryScopes = new Map<string, Scope>();
   if (drain) {
     const scopes = await listScopes({ status: 'active' });
+    let leftToNet = options.platformRequestsLeftToNet;
+    if (leftToNet) {
+      const canary = await netCanaryOf(host.admin, options, scopes.filter((s) => !failedThisPass.has(s.id) && leftToNet!(s)));
+      if ('fellBack' in canary) {
+        report.platformRequestNetFellBack = canary.fellBack;
+        leftToNet = undefined;
+      } else {
+        gaugeTried = canary.tried;
+        report.platformRequestNetLeft = 0;
+        report.platformRequestNetCanary = canary.due.size;
+        for (const s of scopes) if (canary.due.has(s.id)) canaryScopes.set(s.id, s);
+        const filter = leftToNet;
+        leftToNet = (s) => filter(s) && !canary.due.has(s.id);
+      }
+    }
     await mapBounded(scopes, concurrency, async (s) => {
       if (failedThisPass.has(s.id)) {
         report.platformRequestTotals.skipped += 1;
+        return;
+      }
+      if (leftToNet?.(s)) {
+        report.platformRequestNetLeft! += 1;
+        leftThisPass.set(s.id, s);
         return;
       }
       try {
@@ -2217,7 +2429,7 @@ async function runPlatformSweepPass(
           (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
           return;
         }
-        report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'platform-request', id: s.id, ...thrown(err) });
       }
     });
   }
@@ -2230,7 +2442,13 @@ async function runPlatformSweepPass(
     typeof host.admin.recordScopeStorage === 'function' &&
     typeof host.admin.listScopeStorageAttempts === 'function'
   ) {
-    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes);
+    // A canary scope its drain did not reach (no deployment, a drain that threw, or one not held) would never get an
+    // attempt, and would be the stalest again on every pass, holding a slot from the rest. The gauge records a declined
+    // attempt for it (no size, no error, as for a scope it cannot measure), so it waits its day like any other. The
+    // gauge never reads an unreached active scope, so no reading is lost.
+    const unreached = [...canaryScopes.values()].filter((s) => !reachedThisPass.has(s.id));
+    if (unreached.length > 0) report.platformRequestNetCanaryUnreached = unreached.length;
+    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried, unreached);
   }
 
   // -- provision reconcile (#1172, #1653) -------------------------------------
@@ -2260,7 +2478,7 @@ async function runPlatformSweepPass(
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
     const contractsTo = await contractsToInstalls(host.admin, options.actor);
     const entitlementsOf = await entitlementsOfTenants(host.admin, options.actor);
-    const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
+    const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean; routedBy: { ref: string | null } }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
     for (const s of scopes) {
@@ -2281,7 +2499,7 @@ async function runPlatformSweepPass(
         leftToWake += 1;
         continue;
       }
-      behind.push({ id: s.id, tenantId: s.tenantId, ...due });
+      behind.push({ id: s.id, tenantId: s.tenantId, ...due, routedBy: { ref: s.servingRef ?? null } });
     }
     provisionReconcile.behind = behind.length + leftToWake;
     if (wakeOnly !== undefined) provisionReconcile.leftToWake = leftToWake;
@@ -2305,10 +2523,10 @@ async function runPlatformSweepPass(
       let refused = 0;
       try {
         if (window.length > 0) refused = await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
-        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over` });
+        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over`, own: true });
       } catch (err) {
         refused = window.length;
-        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: message(err) });
+        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', ...thrown(err) });
       }
       provisionReconcile.handedOver = window.length - refused;
       provisionReconcile.failed = refused;
@@ -2331,14 +2549,14 @@ async function runPlatformSweepPass(
         // new version marked by a reconcile that ran against the old one. The serving
         // pointer is written only after its upload succeeds, so the version read here is
         // one the script was already running when the pass read it.
-        await host.admin.markScopeProvisioned(options.actor, s.tenantId, s.id, s.target, typeof outcome === 'object' ? outcome : undefined);
+        await host.admin.markScopeProvisioned(options.actor, s.tenantId, s.id, s.target, { ...(typeof outcome === 'object' ? outcome : {}), routedBy: s.routedBy });
         provisionReconcile.reconciled += 1;
       } catch (err) {
         // Left unmarked on purpose: it stays behind and is retried next pass, which is
         // the whole difference between a backstop and a one-shot. One scope's failure
         // is its own: the rest of the window carries on.
         provisionReconcile.failed += 1;
-        report.errors.push({ kind: 'provision-reconcile', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'provision-reconcile', id: s.id, ...thrown(err) });
       }
     });
     report.provisionReconcile = provisionReconcile;
@@ -2385,7 +2603,8 @@ async function runPlatformSweepPass(
             platformRequests += r.platformRequests ?? 0;
             purgeRequests += r.purgeRequests ?? 0;
             for (const e of r.errors) {
-              report.errors.push({ kind: 'schedule', id: `${s.id}:${e.operation}`, error: e.error });
+              // A failed purge adds its entity's id after a space.
+              report.errors.push({ kind: 'schedule', id: `${s.id}:${e.operation}`, name: e.operation.split(' ')[0]!, error: e.error });
             }
             // #1232: the durable per-schedule record. A schedule that was not due has no row (a row
             // written costs 1000 times a row read, and said only "not yet"); a `skipped` run that was
@@ -2427,7 +2646,7 @@ async function runPlatformSweepPass(
           } catch (err) {
             // A throw here is transport/gating trouble (DO unreachable, K-3
             // mismatch), not a schedule verdict — recorded and stepped over.
-            report.errors.push({ kind: 'schedule', id: `${s.id}:${reg.moduleId}`, error: message(err) });
+            report.errors.push({ kind: 'schedule', id: `${s.id}:${reg.moduleId}`, name: reg.moduleId, ...thrown(err) });
           }
         }
         // The one signal that this pass reached a scope whose schedules were all not due: a dashboard
@@ -2454,13 +2673,28 @@ async function runPlatformSweepPass(
         // for the next pass. It skips every intent the first drain tried, so no intent spends two
         // attempts toward its ceiling in one pass and none is counted twice. What it reports, an
         // unreachable answer included, is read by `tallyPlatformDrain`; a throw lands in `errors`.
+        // K-69 (#3540): a scope the intent phase left to the net was not drained, so this is its first drain of
+        // the pass, counted as one: what its schedules just enqueued does not wait for its own wake.
         const earlier = drainedThisPass.get(s.id);
-        if (!earlier) return;
+        const left = !earlier && leftThisPass.has(s.id);
+        if (!earlier && !left) return;
         try {
-          const again = await drain!(s.tenantId, s.id, { skip: earlier.attempted });
+          if (left) {
+            const first = await drain!(s.tenantId, s.id, {});
+            report.platformRequestNetDrainedAfterSchedules = (report.platformRequestNetDrainedAfterSchedules ?? 0) + 1;
+            tallyPlatformDrain(report, s, first);
+            return;
+          }
+          const again = await drain!(s.tenantId, s.id, { skip: earlier!.attempted });
           tallyPlatformDrain(report, s, again, earlier);
         } catch (err) {
-          report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
+          // A left scope's first drain answers a deployment that does not hold it as the intent phase's would: a standing
+          // condition named in `platformRequestNotHeld`, never an error.
+          if (left && isNotHeld(err)) {
+            (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
+            return;
+          }
+          report.errors.push({ kind: 'platform-request', id: s.id, ...thrown(err) });
         }
       });
       report.schedules = schedules;
@@ -2505,7 +2739,7 @@ async function runPlatformSweepPass(
             });
           }
         } catch (err) {
-          report.errors.push({ kind: 'freshness', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'freshness', id: s.id, ...thrown(err) });
         }
       });
     }
@@ -2562,7 +2796,7 @@ async function runPlatformSweepPass(
           await reap(s.tenantId, s.id);
           report.snapshotsReaped += 1;
         } catch (err) {
-          report.errors.push({ kind: 'gc', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'gc', id: s.id, ...thrown(err) });
         }
       });
     }
@@ -2598,7 +2832,7 @@ async function runPlatformSweepPass(
           await reap(s.tenantId, s.id);
           report.archivedScopesReaped += 1;
         } catch (err) {
-          report.errors.push({ kind: 'reap', id: s.id, error: message(err) });
+          report.errors.push({ kind: 'reap', id: s.id, ...thrown(err) });
         }
       });
     }
@@ -2640,7 +2874,7 @@ async function runPlatformSweepPass(
           await reapTenant(t.id);
           report.tenantsReaped += 1;
         } catch (err) {
-          report.errors.push({ kind: 'reap-tenant', id: t.id, error: message(err) });
+          report.errors.push({ kind: 'reap-tenant', id: t.id, ...thrown(err) });
         }
       });
     }
@@ -2654,7 +2888,7 @@ async function runPlatformSweepPass(
       } catch (err) {
         // Nothing is reaped in its place: a reap is irreversible, and the owner may be mid-run.
         // The next pass hands the same reaps over again.
-        report.errors.push({ kind: 'reap-owner', id: '*', error: message(err) });
+        report.errors.push({ kind: 'reap-owner', id: '*', ...thrown(err) });
       }
     }
   }
@@ -2704,8 +2938,10 @@ async function runPlatformSweepPass(
     const holdFrom = check ? new Date(sweptAt - Math.max(0, check.graceMs)).toISOString() : undefined;
     await mapBounded(drainable, concurrency, async (s) => {
       try {
+        // A new lap starts in the scope's hour, judged once by `sweptAt`; one a cap stopped continues every pass.
+        const due = outboxPruneDue(s.id, sweptAt);
         // A6: a scope whose lake its broker owns is shipped by its own runner, never beside it here.
-        const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s) : false;
+        const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s, { due }) : false;
         if (delegated) report.eventDrain!.delegated = (report.eventDrain!.delegated ?? 0) + 1;
         const backlog = options.eventDrainBacklog;
         const { shipped, skipped, held, left } = delegated
@@ -2744,8 +2980,11 @@ async function runPlatformSweepPass(
           const pruned = await host.admin.pruneDrainedEvents(options.actor, s.tenantId, s.id, {
             drainedBefore,
             limit: OUTBOX_PRUNE_BATCH,
-            // A new lap starts in the scope's hour; one a cap stopped continues every pass.
-            due: outboxPruneDue(s.id, sweptAt),
+            due,
+            // What `drainedBefore` was cut with, for a scope handed its prune: its alarm deletes by the same retention.
+            retentionDays,
+            // Counting reads the same mails each time, so the hour's first pass asks and the others do not. Clearing moves on.
+            ...(due && options.storedMail && (options.storedMail === 'clear' || isFirstPassOfHour(sweptAt)) ? { storedMail: options.storedMail } : {}),
           });
           if (pruned === null) report.eventDrain!.pruneUnsupported = (report.eventDrain!.pruneUnsupported ?? 0) + 1;
           else if (pruned > 0) report.eventDrain!.pruned = (report.eventDrain!.pruned ?? 0) + pruned;
@@ -2759,7 +2998,7 @@ async function runPlatformSweepPass(
         // One scope's failure never sinks the sweep, and never stamps: a throw
         // anywhere in read→ship→mark leaves its events exactly where they were,
         // to be taken again next tick.
-        report.errors.push({ kind: 'event-drain', id: s.id, error: message(err) });
+        report.errors.push({ kind: 'event-drain', id: s.id, ...thrown(err) });
       }
     });
   }
@@ -2773,9 +3012,11 @@ async function runPlatformSweepPass(
       report.telemetry = await host.admin.pruneTelemetry(
         options.actor,
         options.telemetryBatch ?? TELEMETRY_PRUNE_BATCH,
+        // On one pass a day: it reads the failure records by age, which no other pass has to.
+        isMailFailurePass(Date.now()) ? options.storedMail : undefined,
       );
     } catch (err) {
-      report.errors.push({ kind: 'telemetry', id: 'telemetry', error: message(err) });
+      report.errors.push({ kind: 'telemetry', id: 'telemetry', ...thrown(err) });
     }
   }
 
@@ -2786,7 +3027,7 @@ async function runPlatformSweepPass(
     try {
       report.findings = await host.admin.pruneFindings(options.actor, options.telemetryBatch ?? TELEMETRY_PRUNE_BATCH);
     } catch (err) {
-      report.errors.push({ kind: 'findings', id: 'findings', error: message(err) });
+      report.errors.push({ kind: 'findings', id: 'findings', ...thrown(err) });
     }
   }
 
@@ -2858,7 +3099,7 @@ async function runPlatformSweepPass(
     } catch (err) {
       // One bad pass never sinks the sweep, and never prunes: a throw anywhere in
       // ship→stamp→prune leaves the rows exactly where they were.
-      report.errors.push({ kind: 'access-log', id: 'access-log', error: message(err) });
+      report.errors.push({ kind: 'access-log', id: 'access-log', ...thrown(err) });
     }
   }
 
@@ -2869,7 +3110,7 @@ async function runPlatformSweepPass(
     try {
       await sweepDirectoryLake(host.admin, options.actor, options.directoryLake, report.directoryLake);
     } catch (err) {
-      report.errors.push({ kind: 'directory-lake', id: 'directory-lake', error: message(err) });
+      report.errors.push({ kind: 'directory-lake', id: 'directory-lake', ...thrown(err) });
     }
   }
 
@@ -2942,7 +3183,10 @@ async function sweepCrossVertical(
       report.errors.push({
         kind: 'vertical-events',
         id: `${edge.consumer.scopeId}:${edge.producer.vertical}`,
+        // A producer with a scope is an installed app; without one the name is only what the consumer asked for.
+        ...(edge.producer.scopeId === null ? {} : { name: edge.producer.vertical }),
         error: edge.reason ?? 'failed',
+        ...edge.failure,
       });
     }
     // Idle writes no row: one green row per edge per tick would bury the ones that matter.
@@ -3001,7 +3245,7 @@ async function sweepCrossVertical(
       },
     });
   } catch (err) {
-    report.errors.push({ kind: 'vertical-events', id: 'candidates', error: message(err) });
+    report.errors.push({ kind: 'vertical-events', id: 'candidates', ...thrown(err) });
     return out;
   }
   // A kick pass calls only the consumers the registry KNOWS import from this producer. A scope
@@ -3018,7 +3262,7 @@ async function sweepCrossVertical(
     if (failedThisPass.has(consumer.id)) return;
     // The consumer side, failing before any producer is named: an edge to `*`, so it lands in
     // the sweep-run rows under `<scope>:*` beside the per-producer edges, not only in `errors`.
-    const consumerFailed = (reason: string): void =>
+    const consumerFailed = (reason: string, failure: FailureFacts): void =>
       record({
         tenantId: consumer.tenantId,
         consumer: { scopeId: consumer.id, vertical: consumer.vertical ?? '' },
@@ -3029,12 +3273,13 @@ async function sweepCrossVertical(
         withheld: 0,
         duplicates: 0,
         reason,
+        failure,
       });
     let state: ImportState;
     try {
       state = await reach.importState(consumer.tenantId, consumer.id);
     } catch (err) {
-      consumerFailed(`could not read the consumer's imports: ${message(err)}`);
+      consumerFailed(`could not read the consumer's imports: ${message(err)}`, factsOf(err));
       return;
     }
     // A scope the narrowing KNOWS imports (`hint.known`) whose deployment answers that it imports
@@ -3046,6 +3291,7 @@ async function sweepCrossVertical(
       consumerFailed(
         "the version registry says this scope's code imports events, but its deployment answers that it " +
           'imports nothing — it is not running the version the registry names; redeploy or reconcile it',
+        { own: true },
       );
       return;
     }
@@ -3285,7 +3531,7 @@ async function sweepEdge(
       ...(batch.more ? { more: true } : {}),
     });
   } catch (err) {
-    return edge({ ...at, state: 'failed', reason: message(err) });
+    return edge({ ...at, state: 'failed', reason: message(err), failure: factsOf(err) });
   }
 }
 
@@ -3614,7 +3860,7 @@ export type EventDrainHost = { admin: Pick<HostAdmin, 'readUndrainedEvents' | 'm
 
 export async function drainScopeEvents(
   host: EventDrainHost,
-  options: Pick<PlatformSweepOptions, 'actor' | 'sealEventPayloads'>,
+  options: Pick<PlatformSweepOptions, 'actor'>,
   sink: EventSink,
   /**
    * `holdFrom` (K-69 check mode) holds the batch if every event is that young. `brokerHoldFrom`
@@ -3694,7 +3940,7 @@ export async function drainScopeEvents(
     }
     // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
     // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
-    const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
+    const shipping = await sealLakePayloads(host, options.actor, input, due);
     const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
     const unfit = new Set(answer.refused);
     const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
@@ -3726,6 +3972,15 @@ export async function drainScopeEvents(
 }
 
 /**
+ * What the event drain says when the host holds no wrapping key to seal with: what to do, and
+ * that nothing is lost while it waits (only a row the lake has taken is ever pruned, `outbox-prune.ts`).
+ */
+export const LAKE_SEAL_KEY_MISSING =
+  'event drain: the lake seals personal data and this host holds no wrapping key, so this scope ships nothing. ' +
+  'Give the host its wrapping key. Until then its events wait in the outbox, ' +
+  'unshipped and unstamped, and none is lost.';
+
+/**
  * #3464: the batch with every classified payload sealed under its subject's key, in one
  * `sealSubjectPayloads` call (the directory holds the keys; a shred tombstones them). Returns new
  * events; the input is not changed. An event with no personal data, or no payload (a redacted
@@ -3751,12 +4006,13 @@ async function sealLakePayloads(
     targets.push({ index, subjectId: e.subjectId, plaintext: JSON.stringify(e.payload) });
   });
   if (targets.length === 0) return out;
-  const sealed = await host.admin.sealSubjectPayloads(
-    actor,
-    scope.tenantId,
-    scope.scopeId,
-    targets.map(({ subjectId, plaintext }) => ({ subjectId, plaintext })),
-  );
+  const sealed = await host.admin
+    .sealSubjectPayloads(actor, scope.tenantId, scope.scopeId, targets.map(({ subjectId, plaintext }) => ({ subjectId, plaintext })))
+    .catch((err: unknown) => {
+      // A host with no wrapping key: say what to do, not the credential store's words.
+      if ((err as { name?: unknown } | null)?.name !== 'SecretBoxUnconfiguredError') throw err;
+      throw new SecretBoxUnconfiguredError(LAKE_SEAL_KEY_MISSING);
+    });
   if (sealed.length !== targets.length) {
     throw new Error(`event drain: the sealer answered ${sealed.length} of ${targets.length} payloads; nothing shipped`);
   }
@@ -3785,17 +4041,19 @@ function skippedSum(a: UndrainedSkipped | undefined, b: UndrainedSkipped | undef
 }
 
 /**
- * One ship→stamp→prune cycle over the access log. Split out because the ORDER is the
+ * One ship→delete cycle over the access log. Split out because the ORDER is the
  * whole safety property and deserves to be readable in one screen:
  *
  *   1. read the oldest undrained rows (bounded — a tick has a budget);
  *   2. ship them, and let the sink confirm durability before returning;
- *   3. only then stamp `drainedAt`, which is what licenses deletion;
- *   4. prune drained rows.
+ *   3. only then delete what was shipped, by its ids (`deleteShippedAccessLog`: the stamp
+ *      and the prune of those rows as one write, with both admin entries);
+ *   4. prune rows stamped `drainedAt` by an earlier release.
  *
- * Reversing 2 and 3 would let one failed upload delete evidence permanently. Step 4
- * prunes independently of what this pass shipped — rows stamped by an earlier tick
- * whose prune was interrupted are exactly as eligible, so the cycle self-heals.
+ * Reversing 2 and 3 would let one failed upload delete evidence permanently. A tick that
+ * dies between 2 and 3 leaves the rows undrained, and the next one ships them again. Step 4
+ * prunes independently of what this pass shipped — rows stamped by a tick of the earlier
+ * release whose prune was interrupted are exactly as eligible, so the cycle self-heals.
  *
  * The log never reaches empty, and should not: the read in step 1 is itself a staff
  * read and records one row (K-24 — reading the record of who looked is a read). That
@@ -3823,16 +4081,22 @@ async function sweepAccessLog(
       const { ref } = await sink.ship(pending);
       out.shipped += pending.length;
       out.ref = ref;
-      // The batch's last id IS the watermark: ULID order is chronological and the log is
-      // append-only, so rows written during the shipment sort strictly after it and are
-      // left for the next batch rather than being stamped unshipped.
-      const upToId = pending[pending.length - 1]!.id;
-      out.marked += await host.admin.markAccessLogDrained(
-        options.actor,
-        upToId,
-        instant.parse(new Date().toISOString()),
-      );
+      // The stamp and the prune of what was just shipped, as one delete of exactly those rows: the
+      // rows are written once as they leave, not stamped and then deleted. By their ids: a row is
+      // removed only once its own shipment is confirmed. The admin log keeps both entries. A batch
+      // set above what one call takes goes in slices, or the same rows would ship every pass.
+      const ids = pending.map((r) => r.id);
+      const drainedAt = instant.parse(new Date().toISOString());
+      // The drain's entry names the object the sink confirmed and the rows put in it. Only when the sink
+      // named something: a receipt never decides whether the drain runs.
+      const shipment = typeof ref === 'string' && ref.length > 0 ? { ref, rows: pending.length } : undefined;
+      for (let at = 0; at < ids.length; at += SHIPPED_ACCESS_IDS_MAX) {
+        const left = await host.admin.deleteShippedAccessLog(options.actor, ids.slice(at, at + SHIPPED_ACCESS_IDS_MAX), drainedAt, shipment);
+        out.marked += left;
+        out.pruned += left;
+      }
     }
+    // Rows an earlier release stamped and did not prune: as eligible as ever.
     out.pruned += await host.admin.pruneAccessLog(options.actor, batch);
     if (pending.length < batch) return;
   }
@@ -3905,6 +4169,48 @@ const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
  * scope keeps its last sample and waits a day like any other.
  */
 
+/** When the storage gauge last tried each scope: the one read a pass makes of its attempts. */
+async function storageAttemptsOf(admin: HostAdmin, actor: PlatformActorId): Promise<ReadonlyMap<string, string>> {
+  return new Map((await admin.listScopeStorageAttempts!(actor)).map((a) => [a.scopeId as string, a.attemptedAt]));
+}
+
+/** The gauge's due scopes among `candidates`: never tried first (by id), then the longest since their last attempt. */
+function gaugeDue(candidates: readonly Scope[], tried: ReadonlyMap<string, string>, staleBefore: string): Scope[] {
+  return candidates
+    .filter((s) => {
+      const at = tried.get(s.id);
+      return at === undefined || at <= staleBefore;
+    })
+    .sort((a, b) => cmp(tried.get(a.id) ?? '', tried.get(b.id) ?? '') || cmp(a.id, b.id));
+}
+
+/**
+ * K-69 (#3540): the intent drain net's daily canary (`platformRequestsLeftToNet`). Of the scopes the filter
+ * would leave, those due for the storage gauge, at most its `batch`, stalest first, as the gauge orders them;
+ * and the attempts read it judged them by, for the gauge to reuse. A reason instead where it cannot judge.
+ */
+async function netCanaryOf(
+  admin: HostAdmin,
+  options: PlatformSweepOptions,
+  left: readonly Scope[],
+): Promise<{ due: ReadonlySet<string>; tried: ReadonlyMap<string, string> } | { fellBack: 'no-canary' | 'attempts-unread' }> {
+  const gauge = options.storageGauge;
+  const batch = gauge?.batch ?? STORAGE_SAMPLE_BATCH;
+  if (!gauge || typeof admin.listScopeStorageAttempts !== 'function' || typeof admin.recordScopeStorage !== 'function' ||
+    !Number.isInteger(batch) || batch <= 0) {
+    return { fellBack: 'no-canary' };
+  }
+  let tried: ReadonlyMap<string, string>;
+  try {
+    tried = await storageAttemptsOf(admin, options.actor);
+  } catch {
+    return { fellBack: 'attempts-unread' };
+  }
+  const nowAt = Date.parse((gauge.now ?? (() => new Date().toISOString()))());
+  const staleBefore = new Date(nowAt - (gauge.maxAgeMs ?? STORAGE_SAMPLE_MAX_AGE_MS)).toISOString();
+  return { due: new Set(gaugeDue(left, tried, staleBefore).slice(0, batch).map((s) => s.id as string)), tried };
+}
+
 async function sweepStorageGauge(
   admin: HostAdmin,
   options: PlatformSweepOptions,
@@ -3912,6 +4218,10 @@ async function sweepStorageGauge(
   reachedThisPass: ReadonlyMap<string, Scope>,
   report: PlatformSweepReport,
   listScopes: ScopeReader,
+  /** The attempts the intent drain's canary already read this pass (`netCanaryOf`), so they are read once. */
+  triedRead?: ReadonlyMap<string, string>,
+  /** The canary's scopes its drain did not reach: each gets a declined attempt, so it waits its day. */
+  canaryUnreached: readonly Scope[] = [],
 ): Promise<StorageGaugeSweepReport> {
   const out: StorageGaugeSweepReport = {
     reached: reachedThisPass.size,
@@ -3937,20 +4247,15 @@ async function sweepStorageGauge(
       ).filter(holdsStore);
       out.resting = resting.length;
       const candidates = [...reachedThisPass.values(), ...resting.filter((s) => !reachedThisPass.has(s.id))];
-      const tried = new Map(
-        (await admin.listScopeStorageAttempts!(options.actor)).map((a) => [a.scopeId as string, a.attemptedAt]),
-      );
-      const staleBefore = new Date(Date.parse(now()) - maxAgeMs).toISOString();
-      // Never-tried scopes first (by id), then the longest since their last attempt.
-      const due = candidates
-        .filter((s) => {
-          const at = tried.get(s.id);
-          return at === undefined || at <= staleBefore;
-        })
-        .sort((a, b) => cmp(tried.get(a.id) ?? '', tried.get(b.id) ?? '') || cmp(a.id, b.id));
+      const tried = triedRead ?? (await storageAttemptsOf(admin, options.actor));
+      const due = gaugeDue(candidates, tried, new Date(Date.parse(now()) - maxAgeMs).toISOString());
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;
+      // The canary's unreached scopes: a declined attempt each (no size, no error), in the gauge's own write.
+      const declinedAt = now();
+      const declined: ScopeStorageReadingInput[] = canaryUnreached.map((s) => ({ tenantId: s.tenantId, scopeId: s.id, bytes: null, readAt: declinedAt }));
+      out.skipped += declined.length;
       if (gauge.owner) {
         // K-69 (#3540): the tenant's alarm reads them; no attempt is recorded here (see `owner`). A
         // tenant whose owner fails is skipped for the rest of the pass and its slots refilled from the
@@ -3974,14 +4279,15 @@ async function sweepStorageGauge(
           handed += chunk.filter((s) => !failed.has(s.tenantId)).length;
         }
         out.handedOver = handed;
+        if (declined.length > 0) await admin.recordScopeStorage!(options.actor, declined);
       } else {
-        const attempts: ScopeStorageReadingInput[] = [];
+        const attempts: ScopeStorageReadingInput[] = [...declined];
         await mapBounded(take, options.concurrency ?? 8, async (s) => {
           const r = await readScopeStorage(gauge, s, now());
           attempts.push(r.attempt);
           out[r.outcome] += 1;
           out.unsupported += r.unsupported;
-          if (r.error !== undefined) report.errors.push({ kind: 'storage', id: s.id, error: r.error });
+          if (r.error !== undefined) report.errors.push({ kind: 'storage', id: s.id, error: r.error, ...r.failure });
         });
         if (attempts.length > 0) out.recorded = (await admin.recordScopeStorage!(options.actor, attempts)).recorded;
       }
@@ -3992,7 +4298,7 @@ async function sweepStorageGauge(
   } catch (err) {
     // A directory read or write failed: this pass's attempts are lost, never half-kept, and
     // the next pass finds the same scopes due.
-    report.errors.push({ kind: 'storage', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'storage', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4025,18 +4331,18 @@ export async function readScopeStorage(
     // slow scope holds its slot for one deadline, not two.
     const beside: Pick<ScopeStorageReadingInput, 'stores' | 'attachments'> = {};
     const timeoutMs = gauge.storeReadTimeoutMs ?? STORE_READ_TIMEOUT_MS;
-    /** One read beside the database: its failure message, or nothing. */
+    /** One read beside the database: its failure, or nothing. */
     const readBeside = async <T>(
       read: ((scope: Scope) => Promise<T | null>) | undefined,
       label: string,
       keep: (value: T) => void,
-    ): Promise<string | undefined> => {
+    ): Promise<{ error: string; facts: FailureFacts } | undefined> => {
       if (!read) return undefined;
       try {
         const value = await withinDeadline(read.call(gauge, s), timeoutMs, `${label} of ${s.id}`);
         if (value !== null) keep(value);
       } catch (err) {
-        if (!isUnsupported(err)) return message(err);
+        if (!isUnsupported(err)) return { error: message(err), facts: factsOf(err) };
         unsupported += 1;
       }
       return undefined;
@@ -4052,16 +4358,16 @@ export async function readScopeStorage(
           beside.attachments = attachments;
         }),
       ])
-    ).filter((failure): failure is string => failure !== undefined);
+    ).filter((failure) => failure !== undefined);
     if (failures.length > 0) {
-      const error = failures.join('; ');
-      return { attempt: { ...attempt, bytes, ...beside, error }, outcome: 'failed', unsupported, error };
+      const error = failures.map((f) => f.error).join('; ');
+      return { attempt: { ...attempt, bytes, ...beside, error }, outcome: 'failed', unsupported, error, failure: failures[0]!.facts };
     }
     return { attempt: { ...attempt, bytes, ...beside }, outcome: 'read', unsupported };
   } catch (err) {
     const error = message(err);
     if (isUnsupported(err)) return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported: unsupported + 1 };
-    return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported, error };
+    return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported, error, failure: factsOf(err) };
   }
 }
 
@@ -4193,7 +4499,7 @@ async function sweepRequestRollup(
           const { run, repeated } = extendRun(previous, error, attemptedAt);
           out.streak = run;
           if (repeated) out.repeated += 1;
-          else report.errors.push({ kind: 'request-rollup', id: day, error });
+          else report.errors.push({ kind: 'request-rollup', id: day, ...thrown(err) });
           // The failure is the day's attempt, so the day waits `retryMs` rather than taking a slot
           // on every pass. If even this write fails, the day is simply due again next pass.
           await admin
@@ -4217,6 +4523,7 @@ async function sweepRequestRollup(
           kind: 'request-rollup',
           id: 'saturated',
           error: `${saturated.length} day(s) hold more groups than one read answers and are kept unread: ${saturated.join(', ')}`,
+          own: true,
         });
       }
     }
@@ -4226,7 +4533,7 @@ async function sweepRequestRollup(
   } catch (err) {
     // A directory read or the prune failed: whatever days were recorded stay recorded, and the
     // next pass finds the rest due.
-    report.errors.push({ kind: 'request-rollup', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'request-rollup', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4264,7 +4571,7 @@ async function sweepScopeObjects(
       }
     }
   } catch (err) {
-    report.errors.push({ kind: 'scope-objects', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'scope-objects', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4310,7 +4617,7 @@ async function sweepCostRollup(
           previous = NO_ATTEMPT;
           if (rollup.onRecorded) {
             await rollup.onRecorded(day).catch((err: unknown) => {
-              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, error: message(err) });
+              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, ...thrown(err) });
             });
           }
         } catch (err) {
@@ -4320,7 +4627,7 @@ async function sweepCostRollup(
           const { run, repeated } = extendRun(previous, error, attemptedAt);
           out.streak = run;
           if (repeated) out.repeated += 1;
-          else report.errors.push({ kind: 'cost-rollup', id: day, error });
+          else report.errors.push({ kind: 'cost-rollup', id: day, ...thrown(err) });
           // This day, and the two newest due, which the directory's present state still speaks for.
           // Never an earlier one: a day this pass has read would lose its analytics. Each is stamped
           // with the failure's instant, so the failed day, first in day order, stays the last attempt.
@@ -4352,7 +4659,7 @@ async function sweepCostRollup(
       out.pruned = await admin.pruneCostDays(actor, rollup.pruneBatch ?? COST_ROLLUP_PRUNE_BATCH, months);
     }
   } catch (err) {
-    report.errors.push({ kind: 'cost-rollup', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'cost-rollup', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4442,7 +4749,7 @@ async function sweepMeterSnapshot(
         const { run, repeated } = extendRun(previousAttempt(takes), error, at);
         out.streak = run;
         if (repeated) out.repeated = 1;
-        else report.errors.push({ kind: 'meter-snapshot', id: day, error });
+        else report.errors.push({ kind: 'meter-snapshot', id: day, ...thrown(err) });
         // The attempt's own instant, so its record lands on its day even when the deadline ran past
         // midnight. If even this write fails, the next pass simply tries again.
         await admin
@@ -4456,7 +4763,7 @@ async function sweepMeterSnapshot(
   } catch (err) {
     // A directory read or the prune failed: a snapshot already taken stays taken, and the next pass
     // tries the day again if it was not.
-    report.errors.push({ kind: 'meter-snapshot', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'meter-snapshot', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4507,14 +4814,14 @@ async function sweepStaleScopes(
         const { run, repeated } = extendRun(previousAttempt(takes), error, at);
         out.streak = run;
         if (repeated) out.repeated = 1;
-        else report.errors.push({ kind: 'stale-scopes', id: day, error });
+        else report.errors.push({ kind: 'stale-scopes', id: day, ...thrown(err) });
         await admin
           .recordStaleScopes!(actor, { at, error, failingSince: run.since, failingCount: run.failures })
           .catch(() => undefined);
       }
     }
   } catch (err) {
-    report.errors.push({ kind: 'stale-scopes', id: 'directory', error: message(err) });
+    report.errors.push({ kind: 'stale-scopes', id: 'directory', ...thrown(err) });
   }
   return out;
 }
@@ -4578,7 +4885,7 @@ export function emptyOrphanAttachmentReport(mode: 'dry-run' | 'delete'): OrphanA
  * licence, the dry run at once when the scope's own licence is missing (#2350), and the admin-log row
  * when the pass found or deleted anything. Counted into `out`; a failure throws. The pass makes it for
  * each scope in its window, and a tenant's alarm for each scope the pass handed it (K-69, #3540), so
- * both hold every rule the same way.
+ * both hold every rule the same way. Answers what the visit came to: the last outcome, when it asked twice.
  */
 export async function visitOrphanAttachmentScope(
   host: ScopeHost,
@@ -4586,7 +4893,7 @@ export async function visitOrphanAttachmentScope(
   phase: Pick<OrphanAttachmentSweepOptions, 'mode' | 'sweepScopeFn' | 'dryRunWindowMs' | 'now'>,
   s: Pick<Scope, 'id' | 'tenantId'>,
   out: OrphanAttachmentSweepReport,
-): Promise<void> {
+): Promise<OrphanAttachmentOutcome> {
   const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
   const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
   let dryRun = true;
@@ -4600,8 +4907,14 @@ export async function visitOrphanAttachmentScope(
     out.awaitingDryRun += 1;
     outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
   }
-  if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
-  if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
+  if ('refused' in outcome || 'unlicensed' in outcome) {
+    pushCapped(out.refused, s.id);
+    return outcome;
+  }
+  if ('unsupported' in outcome) {
+    pushCapped(out.unsupported, s.id);
+    return outcome;
+  }
   const r = outcome.swept;
   // The deployment's word on what it did, never the mode asked for: a deployment that ignored
   // the flag is reported as what it was.
@@ -4638,6 +4951,31 @@ export async function visitOrphanAttachmentScope(
       );
     }
   }
+  return outcome;
+}
+
+/**
+ * The scopes one pass visits: those whose slot in the round this is, at most `batch`
+ * ({@link OrphanAttachmentSweepOptions} says the rule). Every visit of a scope is a whole number of
+ * rounds from its last, whatever joined or left the fleet between.
+ */
+function orphanAttachmentWindow(scopes: readonly Scope[], batch: number, phase: OrphanAttachmentSweepOptions): Scope[] {
+  if (batch <= 0) return [];
+  const passEveryMs = phase.passEveryMs ?? ORPHAN_ATTACHMENT_PASS_EVERY_MS;
+  // One slot more than the interval holds: two passes in one slot of successive rounds may fall at its two ends.
+  const slots = Math.ceil((phase.everyMs ?? ORPHAN_ATTACHMENT_SWEEP_EVERY_MS) / passEveryMs) + 1;
+  const pass = Math.floor(Date.parse(phase.now?.() ?? new Date().toISOString()) / passEveryMs);
+  const mine = scopes.filter((s) => orphanAttachmentSlot(s.id, slots) === pass % slots).sort((a, b) => cmp(a.id, b.id));
+  if (mine.length <= batch) return mine;
+  const start = (Math.floor(pass / slots) * batch) % mine.length;
+  return Array.from({ length: batch }, (_, i) => mine[(start + i) % mine.length]!);
+}
+
+/** A scope's slot in a round, spread by its id (FNV-1a, 32 bits); not a secret. */
+function orphanAttachmentSlot(scopeId: string, slots: number): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < scopeId.length; i += 1) h = Math.imul(h ^ scopeId.charCodeAt(i), 0x01000193);
+  return (h >>> 0) % slots;
 }
 
 /** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
@@ -4651,22 +4989,24 @@ async function sweepOrphanAttachmentWindow(
   const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
   const out = emptyOrphanAttachmentReport(phase.mode);
   out.eligible = scopes.length;
-  const window = reconcileWindow(scopes, batch, phase.rng ?? Math.random);
+  const window = orphanAttachmentWindow(scopes, batch, phase);
   out.visited = window.length;
   out.deferred = scopes.length - window.length;
   if (phase.owner) {
     // K-69: the window's scopes go to their tenants' alarms, which make the visit below.
     let failed: ReadonlySet<string>;
     let cause = '';
+    let facts: FailureFacts = { own: true };
     try {
       failed = new Set((await phase.owner.handOver(window)).failedTenants);
     } catch (err) {
       failed = new Set(window.map((s) => s.tenantId));
       cause = ` (${message(err)})`;
+      facts = factsOf(err);
     }
     out.handedOver = 0;
     for (const s of window) {
-      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again` });
+      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; its next slot hands it over again`, ...facts });
       else out.handedOver += 1;
     }
     return out;
@@ -4675,7 +5015,7 @@ async function sweepOrphanAttachmentWindow(
     try {
       await visitOrphanAttachmentScope(host, options.actor, phase, s, out);
     } catch (err) {
-      report.errors.push({ kind: 'attachment-sweep', id: s.id, error: message(err) });
+      report.errors.push({ kind: 'attachment-sweep', id: s.id, ...thrown(err) });
     }
   });
   return out;
@@ -4694,6 +5034,32 @@ export const CONNECTOR_SWEEP_ALLOWANCE_PAUSED =
  * 30 minutes, then an hour, two, …, a day. Jittered by `backoffAt`.
  */
 export const CONNECTOR_CRASH_BACKOFF = { baseDelayMs: 30 * 60_000, maxDelayMs: 24 * 3_600_000 } as const;
+
+/**
+ * The longest a connection whose sweeps achieve nothing is waited out. The first such sweep is retried
+ * at the usual cadence; each one after it doubles the wait from the provider's interval, up to this.
+ * Under a day, so the connection's failed row is renewed inside what judges a sync as failing.
+ */
+const CONNECTOR_FAILURE_MAX_MS = 6 * 3_600_000;
+
+/**
+ * The longest for a provider that takes payments (one connection per install, `exclusive`): its pass is
+ * how a payment is found where no webhook comes, so a wait after an outage stays short.
+ */
+const CONNECTOR_PAYMENT_FAILURE_MAX_MS = 3_600_000;
+
+/**
+ * How long a connection that waits for a person is left before the platform looks again by itself. What a
+ * person does here ends the wait at once; this is for what they do at the provider and nobody tells us.
+ * A provider with an `exclusive` binder is looked at hourly instead ({@link CONNECTOR_PAYMENT_FAILURE_MAX_MS}). An app's own
+ * connector never has one, so its guide can say once a day.
+ */
+const CONNECTOR_PERSON_WAIT_MS = 24 * 3_600_000;
+
+/** The interval a provider with none of its own is taken to be swept at, for the failure back-off. */
+const CONNECTOR_FAILURE_BASE_MS = 15 * 60_000;
+/** Passes do not start to the second: a sweep due within this is due now, not a whole pass later. */
+const CONNECTOR_INTERVAL_SLACK_MS = 60_000;
 
 /**
  * How long an open attempt marker stands for a sweep still running, in shares of the connection's time
@@ -4763,6 +5129,7 @@ export type ConnectorSweepOptions = ConnectorSweepTarget & Pick<
   | 'fetch'
   | 'sweepers'
   | 'sweepEveryMinutes'
+  | 'sweepNeverWaitedOut'
   | 'sweeperFor'
   | 'connectionLandings'
   | 'recordSweepRun'
@@ -4858,7 +5225,7 @@ async function sweepConnections(
       found = statusOf(options.actor, tenantId).then(
         (status) => (status !== null && status !== 'active' ? status : null),
         (err: unknown) => {
-          report.errors.push({ kind: 'sweep', id: tenantId, error: `tenant status unreadable: ${message(err)}` });
+          report.errors.push({ kind: 'sweep', id: tenantId, error: `tenant status unreadable: ${message(err)}`, ...factsOf(err) });
           return 'unreadable';
         },
       );
@@ -4931,7 +5298,7 @@ async function sweepConnections(
       try {
         reach = await host.admin.connectionReach(options.actor, c.tenantId, c.ownerScopeId);
       } catch (err) {
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read whether the scope owning the connection may make effects: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read whether the scope owning the connection may make effects: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -4977,7 +5344,7 @@ async function sweepConnections(
         }
       } catch (err) {
         // Without the record, a sweep that kills its pass would be run again on every one.
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read the connection's sweep attempts: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read the connection's sweep attempts: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -4989,7 +5356,7 @@ async function sweepConnections(
           options.onNextAttempt?.(c.id, retryAt);
           report.connectionsBackingOff += 1;
           report.connectionsSkipped += 1;
-          report.errors.push({ kind: 'sweep', id: c.id, error: `${said}; next attempt after ${new Date(retryAt).toISOString()}` });
+          report.errors.push({ kind: 'sweep', id: c.id, error: `${said}; next attempt after ${new Date(retryAt).toISOString()}`, own: true });
           return;
         }
         // Filed once per retry, so the failure digest names a connection whose sweeps keep dying.
@@ -4998,6 +5365,58 @@ async function sweepConnections(
         );
       }
     }
+    // A sweep that provably achieved nothing is run again at the usual cadence once; after that it is
+    // waited out in growing steps, until the wait ends, something it ran against changes, or a poll of
+    // the connection succeeds some other way. Nothing is written while it waits, so the failed row stays the
+    // newest one and no failure is filed for a sweep that did not run. No `onNextAttempt`: the
+    // connection's own alarm keeps its cadence, so a changed release or binding is seen at the next wake.
+    // Null when it cannot be read: a wait is never held over what cannot be compared.
+    const stateNow = async (): Promise<string | null> => {
+      try {
+        // The generation is raised by every rotation a person or an app makes, never by a token refresh.
+        const generation = await host.admin.getConnectorState(c.id, SOURCE_CREDENTIAL_GENERATION_KEY, { tenantId: c.tenantId });
+        return JSON.stringify([generation ?? null, landings ? await landings.stateOf(c) : '']);
+      } catch {
+        return null;
+      }
+    };
+    const waits = !options.sweepNeverWaitedOut?.has(c.provider);
+    let failing = waits ? marker.marker?.failing : undefined;
+    const personWait = connectionPersonWaitOf(c);
+    // Read before the sweep, so what changes while it runs ends the wait at the next pass. Only for a
+    // connection already failing: a first failure is not waited out, so it costs a healthy one nothing.
+    // And for one whose connector asked for an interval, which holds only while the same is true.
+    const every = options.sweepEveryMinutes?.[c.provider] ? undefined : marker.marker?.every;
+    const before = failing || every ? await stateNow() : undefined;
+    if (failing) {
+      const [newestOk] = await host.admin
+        .listSweepRuns(options.actor, { kind: 'connector', unit: c.id, outcome: 'ok', limit: 1 })
+        .catch(() => []);
+      // A wait for a person is told on the connection's own line: once that is cleared (a use that worked), it is over.
+      const told = failing.person === undefined || personWait !== null;
+      if (failing.against !== before || !told || (newestOk !== undefined && newestOk.at > failing.at)) {
+        failing = undefined;
+      } else if (clock() < Date.parse(failing.notBefore)) {
+        report.connectionsBackingOff += 1;
+        report.connectionsSkipped += 1;
+        return;
+      }
+    }
+    const nextFailing = async (person?: ConnectorPersonWait): Promise<SweepFailing | undefined> => {
+      if (!waits) return undefined;
+      // Failing and waiting for a person are two runs: one does not lengthen the other.
+      const count = (failing && (failing.person === undefined) === (person === undefined) ? failing.count : 0) + 1;
+      const at = clock();
+      const interval = (options.sweepEveryMinutes?.[c.provider] ?? 0) * 60_000 || CONNECTOR_FAILURE_BASE_MS;
+      const exclusive = options.connectionLandings && binderOf(options.connectionLandings, c)?.exclusive;
+      const longest = exclusive ? CONNECTOR_PAYMENT_FAILURE_MAX_MS : CONNECTOR_FAILURE_MAX_MS;
+      const held = person ? (exclusive ? longest : CONNECTOR_PERSON_WAIT_MS) : Math.min(interval * 2 ** (count - 1), longest);
+      const wait = count < 2 ? 0 : held;
+      return { count, at: new Date(at).toISOString(), notBefore: new Date(at + wait).toISOString(), against: before ?? (await stateNow()) ?? '', ...(person ? { person } : {}) };
+    };
+    // Said on the sweep row from the second in a row, so a reader of it knows why the next is not sooner.
+    const waitSaid = (next: SweepFailing | undefined): string[] =>
+      next && next.count > 1 ? [`${next.count} sweeps in a row have landed nothing, so the next is not before ${next.notBefore}`] : [];
     const started = Date.now();
     // #2316: what the running versions declare, granted and bound before the poll reads bindings.
     // Never sinks the sweep: its failures join the poll's on the connection's row.
@@ -5008,6 +5427,8 @@ async function sweepConnections(
       report.connectionLandings.failed += landed.failed.length;
     }
     const landingFailed = landed?.failed ?? [];
+    // A scope newly granted or bound, with nothing failed for it: the step got somewhere.
+    const progressed = [...(landed?.granted ?? []), ...(landed?.bound ?? [])].some((id) => !landingFailed.some((f) => f.scopeId === id));
     // #2316: the row is the connection's tenant's to read, so it says what became of the sweep, in
     // the platform's words with counts, under one reference; the text (a provider's answer, a landing
     // refusal) is staff's row under the same reference, or the report's when nothing files one.
@@ -5058,6 +5479,13 @@ async function sweepConnections(
     };
     const landingSaid = landingFailed.length > 0 ? [`${counted(landingFailed.length, 'declared landing')} could not be granted or bound`] : [];
     const landingFailures: SweepFailure[] = landingFailed.map((f) => ({ ...f, landing: true }));
+    // A landing that failed where nothing is polled. It counts only against a connection already
+    // achieving nothing: one whose polls work is never slowed for a landing beside them.
+    const failWithoutPoll = async (): Promise<void> => {
+      const next = failing && !progressed ? await nextFailing() : undefined;
+      await fail([...landingSaid, ...waitSaid(next)], landingFailures);
+      if (marker.marker?.failing) await setSweepFailing(host, c, next ?? null).catch(() => undefined);
+    };
     // #4141: nothing can land in a scope that is not active, so nothing is read for it. Judged on every
     // pass from the directory alone, so a restored scope is polled again with no other step, and after
     // the landings, which may just have bound an active one. A scope this cannot read is left to the
@@ -5070,7 +5498,10 @@ async function sweepConnections(
         const bound = [...(c.ownerScopeId ? [c.ownerScopeId] : []), ...(binder ? (await binder.list(host, c)).map((b) => b.scopeId) : [])];
         if (bound.length > 0 && bound.every((id) => inactive.has(id))) {
           if (landingFailed.length > 0) {
-            fail(landingSaid, landingFailures);
+            // Nothing can be polled for it, so this counts from the first.
+            const next = options.recordSweepAttempt && !progressed ? await nextFailing() : undefined;
+            await fail([...landingSaid, ...waitSaid(next)], landingFailures);
+            if (next) await setSweepFailing(host, c, next).catch(() => undefined);
           } else {
             // Said once: a standing condition is one row, not one a pass. Any other outcome since
             // (a restored scope, then archived again) says it afresh. So does an attempt left with no
@@ -5085,7 +5516,17 @@ async function sweepConnections(
         }
       }
     } catch (err) {
-      report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}` });
+      report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}`, ...factsOf(err) });
+    }
+    // The interval the app's own connector declares. Held only after a sweep that went well, and only while
+    // the credential, the bindings, the grants and the versions are what that sweep ran against. No
+    // `onNextAttempt`, as for a wait above: the connection's own alarm keeps its cadence and sees a change.
+    if (every?.against !== undefined && every.against === before && !openAttempt && !failing && !progressed && landingFailed.length === 0) {
+      const last = Date.parse(marker.marker?.lastPolledAt ?? '');
+      if (clock() - last < every.minutes * 60_000 - CONNECTOR_INTERVAL_SLACK_MS) {
+        report.connectionsSkipped += 1;
+        return;
+      }
     }
     const everyMinutes = options.sweepEveryMinutes?.[c.provider];
     // The last sweep that polled, from the marker's close where it says (an OK row may be held back for
@@ -5096,7 +5537,7 @@ async function sweepConnections(
       const lastAttempt = Math.min(Date.parse(polledAt), now);
       if (now - lastAttempt < everyMinutes * 60_000) {
         options.onNextAttempt?.(c.id, lastAttempt + everyMinutes * 60_000);
-        if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
+        if (landingFailed.length > 0) await failWithoutPoll();
         report.connectionsSkipped += 1;
         return;
       }
@@ -5112,14 +5553,14 @@ async function sweepConnections(
         const lastAttempt = Math.max(0, ...[ok[0], failed[0], unsupported[0]].filter((row) => row !== undefined).map((row) => Date.parse(row.at)).filter((at) => at <= now));
         if (now - lastAttempt < everyMinutes * 60_000) {
           options.onNextAttempt?.(c.id, lastAttempt + everyMinutes * 60_000);
-          if (landingFailed.length > 0) fail(landingSaid, landingFailures);
+          if (landingFailed.length > 0) await failWithoutPoll();
           report.connectionsSkipped += 1;
           return;
         }
       } catch (err) {
         // Without the ledger's clock, do not risk spending the provider's daily allowance.
         if (landingFailed.length > 0) fail(landingSaid, landingFailures);
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read connector cadence: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read connector cadence: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -5137,7 +5578,7 @@ async function sweepConnections(
         );
       } catch (err) {
         if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
-        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot note the sweep's attempt, so it waits for the next pass: ${message(err)}` });
+        report.errors.push({ kind: 'sweep', id: c.id, error: `cannot note the sweep's attempt, so it waits for the next pass: ${message(err)}`, ...factsOf(err) });
         report.connectionsSkipped += 1;
         return;
       }
@@ -5150,10 +5591,12 @@ async function sweepConnections(
       if (mine) await closeSweepMarker(host, c, mine, new Date(clock()).toISOString(), note);
     };
     let result: unknown;
+    let committed = false;
+    const door = countedDoor(host, () => (committed = true));
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
       // #3324: and the connection reads no more than its share of the pass (`budgetedFetch`).
-      result = await sweeper(host, c.id, {
+      result = await sweeper(door, c.id, {
         fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
         of: { tenantId: c.tenantId },
         ...(inactive.size > 0 ? { inactiveScopes: inactive } : {}),
@@ -5161,11 +5604,13 @@ async function sweepConnections(
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
       const spent = budgetSpentIn(message(err));
+      // A sweep the connection's share ran out on keeps what it landed, so it is not waited out.
+      const next = spent || progressed || committed ? undefined : await nextFailing();
       await fail(
-        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
+        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete', ...waitSaid(next)],
         [...landingFailures, { error: message(err) }],
       );
-      await closeAttempt({ outcome: 'failed' });
+      await closeAttempt({ outcome: 'failed', ...(next ? { failing: next } : {}) });
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -5183,13 +5628,43 @@ async function sweepConnections(
     const pollFailed = answer?.failed ?? [];
     const unsupported = answer?.unsupported ?? [];
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
+    // Every binding polled says it waits for a person: not a failure to file, so nothing is. Said once on a
+    // `skipped` row, as a standing condition is, and on the connection's line, which its own page reads.
+    // One that waits beside others that do not is recorded as any failed binding.
+    // What landed before the answer does not matter here, as it does for a failure: it is kept, the cursor did not
+    // move, and sweeping again sooner would only meet the same wait.
+    const waitingScopes = new Set(pollFailed.filter((f) => f.waitsForPerson).map((f) => f.scopeId));
+    const person = waits && landingFailed.length === 0 && waitingScopes.size > 0 && answer!.found === waitingScopes.size + unsupported.length
+      && pollFailed.every((f) => f.waitsForPerson) ? pollFailed[0]!.waitsForPerson : undefined;
+    if (person) {
+      const line = connectionPersonWaitLine(person, personWait?.since ?? new Date(clock()).toISOString());
+      await host.admin.recordConnectionUse(c.id, { ok: false, error: line }, { tenantId: c.tenantId }).catch(() => undefined);
+      const [latest] = await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 }).catch(() => []);
+      if (openAttempt || latest?.outcome !== 'skipped' || latest.error !== line) await record('skipped', { error: line, elapsedMs: Date.now() - started });
+      const next = await nextFailing(person);
+      await closeAttempt({ outcome: 'failed', landed: landedCount, ...(next ? { failing: next } : {}) });
+      return;
+    }
     if (landingFailed.length > 0 || pollFailed.length > 0) {
+      // Waited out only on proof that nothing was achieved: nothing committed through the door, and every
+      // binding says it failed whole, or has nothing to poll. Scopes are counted, not entries, since one
+      // binding may fail record by record.
+      // A sweeper that says nothing about its bindings is taken to have achieved something.
+      const failedWhole = new Set(pollFailed.filter((f) => f.whole).map((f) => f.scopeId));
+      const achieved =
+        committed ||
+        progressed ||
+        (landedCount ?? 0) > 0 ||
+        answer === null ||
+        answer.found > failedWhole.size + unsupported.length ||
+        pollFailed.some((f) => budgetSpentIn(f.error) !== null);
+      const next = achieved ? undefined : await nextFailing();
       await fail(
-        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
+        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0), ...waitSaid(next)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );
-      await closeAttempt({ outcome: 'failed', landed: landedCount });
+      await closeAttempt({ outcome: 'failed', landed: landedCount, ...(next ? { failing: next } : {}) });
       return;
     }
     if (answer && answer.found === 0) {
@@ -5206,7 +5681,10 @@ async function sweepConnections(
       const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
       const row = { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
       await record('ok', row);
-      await closeAttempt({ outcome: 'ok', landed: landedCount });
+      // It works again, whether or not this sweep had to call the provider to know.
+      if (personWait) await host.admin.recordConnectionUse(c.id, { ok: true }, { tenantId: c.tenantId }).catch(() => undefined);
+      const minutes = answer?.sweepEveryMinutes;
+      await closeAttempt({ outcome: 'ok', landed: landedCount, every: minutes ? { minutes, ...(before ? { against: before } : {}) } : null });
     }
   });
 

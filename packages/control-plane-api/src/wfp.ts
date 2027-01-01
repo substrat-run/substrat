@@ -55,6 +55,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
 import { saysStartupTooSlow } from './startup-refusal.js';
 import { propsUnread } from './wire-settings.js';
+import { SUPERVISOR_SIGNED_PATH_NAMES, SUPERVISOR_SIGNED_PATHS, supervisorSignedRefusal, type SupervisorSignedApps, type SupervisorSignedEnvironment } from './supervisor-signed-setting.js';
 import { PLATFORM_FACET_EGRESS_MODULE, platformHostDecision, withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
@@ -279,18 +280,10 @@ export interface WfpUploaderOptions {
    */
   storeCallPersonApps?: ReadonlySet<string>;
   /**
-   * B18 (K-74): the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_INTENT_CAPS`
-   * bound `broker`, so a scope of theirs that its broker serves live refuses at nothing instead of at
-   * the pending-intent caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
-   * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
-   * each upload and serve.
-   */
-  intentCapsBrokerApps?: ReadonlySet<string> | 'all';
-  /**
-   * #4361 row 6: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS`
-   * bound `on`, so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined,
-   * or an app not in it, binds nothing: the socket answers `501` and pages poll. Plain text, so it
-   * follows the setting at each upload and serve.
+   * K-78: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS` bound `on`,
+   * so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined is every app,
+   * as the setting's default is; an empty set (the setting `off`) binds nothing, and the socket answers `501`
+   * and pages poll. Plain text, so it follows the setting at each upload and serve.
    */
   readSignalsApps?: ReadonlySet<string> | 'all';
   /**
@@ -315,6 +308,13 @@ export interface WfpUploaderOptions {
    * facet already loaded keeps the exit it was loaded with until then.
    */
   facetEgressApps?: ReadonlySet<string> | 'all';
+  /**
+   * Track B (#3466): the apps (exact registry IDs, or `all`) whose scope supervisors verify a signed call
+   * themselves, per path (`supervisorSignedApps`), and what this control plane's own settings say. Each path's variable is bound `on` only where
+   * `supervisorSignedRefusal` finds nothing against it. Otherwise it is left off whole, the reason is
+   * logged, and the upload goes on. Plain text, so it follows the setting at each upload and serve.
+   */
+  supervisorSigned?: { readonly apps: SupervisorSignedApps; readonly environment: SupervisorSignedEnvironment };
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -545,16 +545,17 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const gateProps = servedProps && 'supply' in host && host.supply && host.state === 'trusted'
       ? { ...servedProps, isolated: true as const, hostDigest: host.digest }
       : servedProps;
-    // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
-    // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
-    // the broker, so they are still the drain's however the scope was told.
+    // B18 (K-74): every app's script gets `SUBSTRAT_INTENT_CAPS=broker`, so a scope of it that its broker
+    // serves live for production refuses at nothing instead of at the pending-intent caps; a scope on the
+    // drain path keeps them (`intentCapsLifted`). Never the issuer whose mail the broker carries: until
+    // the issuer acknowledges the live mail binding, the drain holds none of its intents for the broker,
+    // so they are still the drain's however the scope was told. Plain text, bound at every upload and serve.
     const bindIntentCaps =
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
-      (opts.intentCapsBrokerApps === 'all' || (opts.intentCapsBrokerApps?.has(app.text) ?? false)) &&
       app.text !== issuerMailBroker?.app;
-    // #4361 row 6: only for an app the setting names. The app is the upload's own reserved binding.
-    const bindReadSignals = relayApp !== undefined &&
-      (opts.readSignalsApps === 'all' || (opts.readSignalsApps?.has(relayApp) ?? false));
+    // K-78: every app unless the setting says otherwise. The app is the upload's own reserved binding.
+    const readSignals = opts.readSignalsApps ?? 'all';
+    const bindReadSignals = relayApp !== undefined && (readSignals === 'all' || readSignals.has(relayApp));
     // K-69: only for an app the setting names. The app is the upload's own reserved binding.
     const bindExecutorFirstDue = relayApp !== undefined &&
       (opts.executorFirstDueApps === 'all' || (opts.executorFirstDueApps?.has(relayApp) ?? false));
@@ -583,6 +584,16 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
         throw refuse("the release carries no facet exit (SubstratFacetEgress): the platform entry does not wrap this bundle");
       }
     }
+    // #3466: only for an app the path's setting names, and only on a script that can take the path whole.
+    const signedPaths = SUPERVISOR_SIGNED_PATH_NAMES.filter((path) => {
+      const signed = opts.supervisorSigned;
+      const apps = signed?.apps[path];
+      if (relayApp === undefined || !signed || !apps || !(apps === 'all' || apps.has(relayApp))) return false;
+      const reason = supervisorSignedRefusal(path, bundle, signed.environment);
+      if (reason === null) return true;
+      console.warn(JSON.stringify({ substrat: 'supervisor-signed-refused', setting: SUPERVISOR_SIGNED_PATHS[path].setting, vertical: relayApp, deploymentRef, reason }));
+      return false;
+    });
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -675,6 +686,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(bindReadSignals ? [{ type: 'plain_text', name: READ_SIGNALS_BINDING, text: READ_SIGNALS_ON }] : []),
       ...(bindFacetMove ? [{ type: 'plain_text', name: SCOPE_FACET_MOVE_VAR, text: 'on' }] : []),
       ...(bindFacetEgress ? [{ type: 'plain_text', name: PLATFORM_FACET_EGRESS_VAR, text: PLATFORM_FACET_EGRESS_GATE }] : []),
+      ...signedPaths.map((path) => ({ type: 'plain_text', name: SUPERVISOR_SIGNED_PATHS[path].variable, text: 'on' })),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not
@@ -1102,6 +1114,9 @@ export function createWfpBindingsPatcher(
  */
 export const CONTENT_READ_WAIT_MS = 90_000;
 
+/** The namespace still answers 404 for a script after `CONTENT_READ_WAIT_MS`: it is gone, not late. */
+export class ScriptMissingError extends Error {}
+
 /**
  * A `FetchVerticalModulesFn` over the namespace's script-content endpoint. The archive
  * script (one per pushed version) is the platform's bundle store — promote and backout
@@ -1145,9 +1160,8 @@ export function createWfpModulesFetcher(
     }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(
-        `WfP content read failed (${res.status}) for '${deploymentRef}': ${clip(body)}`,
-      );
+      const said = `WfP content read failed (${res.status}) for '${deploymentRef}': ${clip(body)}`;
+      throw res.status === 404 ? new ScriptMissingError(said) : new Error(said);
     }
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('multipart/form-data')) {

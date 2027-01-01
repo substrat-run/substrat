@@ -41,6 +41,10 @@ export function platformRequestHistoryQuery(filter?: PlatformRequestFilter): {
     where.push('status = ?');
     params.push(f.status);
   }
+  if (f.before !== undefined) {
+    where.push('id < ?');
+    params.push(f.before);
+  }
   params.push(f.limit ?? DEFAULT_PLATFORM_REQUEST_HISTORY_LIMIT);
   return {
     sql:

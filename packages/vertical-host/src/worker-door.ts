@@ -98,6 +98,7 @@ import {
   WORLD_BUILD_FAILED,
   WORLD_BUILD_NONE,
   WORLD_BUILD_RUNNING,
+  countOf,
   type BecomeLinkState,
   type BoundedBecomeMint,
   type BoundedBecomeRevoke,
@@ -160,13 +161,14 @@ import {
 } from '@substrat-run/vertical-auth/invite-routes';
 import { mountOwnerClaim, type OwnerClaimRouteDeps } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session-route';
+import { noAccessPage } from './no-access-page.js';
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
 import { DelegatedTokenError, delegatedToken, personTokenCache, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
 import { presentedMcpBearer, presentedPersonToken } from '@substrat-run/vertical-auth/provider';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
 import { mountDownloadLinkRedeem } from './download-link.js';
-import { problemResponse } from './errors.js';
+import { problemResponse, scopeMovedProblem } from './errors.js';
 import { mcpChannelOf, mcpScopeOptions, type McpChannel } from './mcp.js';
 import { carriesAct } from './mcp-guard.js';
 import type { McpAppRoute } from './mcp-apps.js';
@@ -267,6 +269,16 @@ export interface WorkerDoorDeps<E extends object> {
    * sends a signed-out visitor straight to the issuer needs it (`<sub-auth-gate>`), or it loops.
    */
   unbound?: true;
+  /**
+   * A sign-in that binds nobody here ends on the host's own page (`no-access-page.ts`): who the
+   * person is signed in as, that this account has no access, and what to do — another account,
+   * sign out, or ask the owner. On by default, so no page of the app has to tell this case apart:
+   * a page that only offers "sign in" would send them back to the issuer, whose own session signs
+   * them straight in again. `false` returns the callback to the page the sign-in began on, as
+   * before: for an app that shows this case itself (`unbound` and `<sub-auth-gate>`), or one with
+   * a public front a signed-in visitor without a seat may use.
+   */
+  noAccessPage?: false;
   /**
    * The tenant's scopes are picked in-app (#3524, multi-scope-manyfold.md): a request may select
    * another scope of the ROUTED tenant, by id in `x-scope` or by slug in `x-site`, resolved through
@@ -443,6 +455,15 @@ export interface DoorSignUp {
    * install, as before.
    */
   setting?: string;
+  /**
+   * The declared `kind: 'count'` setting (a key of `envSpec`, not a secret) that limits how many new
+   * people this install admits a minute (#2773): the install's own value, then the binding, then the
+   * declared default. No value (unset, or the empty string) is no limit. `0`, and any value that is
+   * not a whole number, admits nobody: a mistyped limit never reads as no limit. Counted in the identity
+   * object's memory (`IdentityStub.takeSignUp`), so exact until it is evicted. A refused newcomer is
+   * answered as sign-up closed is, a 401: nothing says a limit exists.
+   */
+  rateSetting?: string;
 }
 
 /** The values a sign-up `setting` takes (#3378): `open` (or none) admits newcomers, anything else does not. */
@@ -459,6 +480,18 @@ export function signUpOpenOn(open: Pick<DoorSignUp, 'setting'>, settings: Readon
   const value = settings[open.setting];
   if (value === undefined || value === '') return true;
   return value.trim().toLowerCase() === SIGN_UP_OPEN;
+}
+
+/**
+ * How many new people one install's sign-up admits a minute (#2773): null for no limit (the vertical names
+ * no `rateSetting`, or its value is unset or empty), otherwise a whole number, 0 admitting nobody. A value
+ * that is not a whole number reads as 0, never as no limit.
+ */
+export function signUpLimitOn(open: Pick<DoorSignUp, 'rateSetting'>, settings: Readonly<Record<string, string | undefined>>): number | null {
+  if (open.rateSetting === undefined) return null;
+  const value = settings[open.rateSetting];
+  if (value === undefined || value === '') return null;
+  return countOf(value) ?? 0;
 }
 
 /** The host verb a sign-up with a `record` gives its shapes with (#3378). `CloudflareScopeHost` has it. */
@@ -679,6 +712,7 @@ type DoorHooks<E> = Required<
     PlatformSurfaceDeps<E>,
     | 'onProvision'
     | 'onConfigure'
+    | 'onUnconfigure'
     | 'onReadPreviewConfig'
     | 'serviceAccounts'
     | 'onDeleteScope'
@@ -902,6 +936,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     if (!declared) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', which envSpec does not declare`);
     if (declared.secret) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', a secret; whether sign-up is open is no secret`);
   }
+  if (deps.signUp?.rateSetting !== undefined) {
+    const declared = deps.envSpec.find((s) => s.key === deps.signUp!.rateSetting);
+    if (!declared) throw new Error(`workerDoor: signUp.rateSetting names '${deps.signUp.rateSetting}', which envSpec does not declare`);
+    if (declared.secret) throw new Error(`workerDoor: signUp.rateSetting names '${deps.signUp.rateSetting}', a secret; a rate is no secret`);
+    // Only a count is refused where it is written, so a malformed one never reaches a reader as no limit.
+    if (declared.kind !== 'count') throw new Error(`workerDoor: signUp.rateSetting names '${deps.signUp.rateSetting}', which is not kind 'count'`);
+  }
   const people = deps.people;
   /** K-67: whether a store call naming no `onBehalf` is the signed-in person's on this request's env. */
   const storeCallsPerson = (env: E): boolean => deps.storeCalls?.(env) === 'person';
@@ -1107,10 +1148,57 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         : await admit(env, node, directory, subject);
       // The routed scope's settings: whether sign-up is open is the install's, like its sign-in.
       if (!principal && deps.signUp && signUpOpenOn(deps.signUp, instance.settings)) {
-        principal = await signUp(env, node, directory, subject, deps.signUp);
+        principal = await signUp(env, node, directory, subject, deps.signUp, signUpLimitOn(deps.signUp, instance.settings));
       }
     }
     return { node, subject, principal, identity: instance.identity, instance, place };
+  };
+
+  /**
+   * The parameters a link's token rides on in the page a sign-in returns to: an owner claim and a
+   * member invite (`ownerClaimPath`, `invitePath`), and `token`, which an app's own link pages use.
+   */
+  const LINK_PARAMS = ['claim', 'invite', 'token'] as const;
+
+  /**
+   * The login callback's redirect, or the no-access page in its place (`noAccessPage`). The
+   * session the callback just set is resolved the way any later request resolves it, so the
+   * owner's claim by address, an invite and open sign-up all bind here first, and only a person
+   * none of them binds gets the page. It carries the callback's cookies, so they are signed in and
+   * "Sign out" ends the issuer's session too. Anything that fails while deciding returns the
+   * redirect unchanged: this page never stands between anyone and a sign-in.
+   */
+  const landing = async (env: E, req: Request, res: Response): Promise<Response> => {
+    try {
+      // A sign-in made to redeem a link (`/?claim=`, `/?invite=`) binds nobody until the page it
+      // returns to redeems the token, so it goes back there as before.
+      const back = new URL(res.headers.get('location') ?? '/', req.url);
+      if (LINK_PARAMS.some((name) => back.searchParams.has(name))) return res;
+      const set = (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      const fresh = set.map((c) => c.split(';', 1)[0]!).filter((pair) => !pair.endsWith('='));
+      if (fresh.length === 0) return res;
+      const headers = new Headers(req.headers);
+      headers.set('cookie', fresh.join('; '));
+      const { node, subject, principal } = await callerOf(env, new Request(req.url, { headers }));
+      if (!subject || principal) return res;
+      const seat = await deps.directory(env, node).ownerSeat(node.scopeId);
+      const { display, email } = sessionAnswer('', subject);
+      const returnTo = res.headers.get('location') ?? '/';
+      return noAccessPage(
+        {
+          display,
+          ...(email ? { email } : {}),
+          ...(seat.state === 'unclaimed'
+            ? { seat: seat.addressReserved ? ('reserved' as const) : seat.firstSignIn?.open ? ('open' as const) : ('unclaimed' as const) }
+            : {}),
+          returnTo: returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/',
+        },
+        set,
+      );
+    } catch (err) {
+      console.error(JSON.stringify({ host: 'door-landing-failed', message: err instanceof Error ? err.message : String(err) }));
+      return res;
+    }
   };
 
   /**
@@ -1150,8 +1238,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * the role given on the way is taken back. Null for an unverified address and for a record
    * somebody already holds a shape on.
    */
-  const signUp = async (env: E, node: DoorNode, directory: IdentityStub, subject: AuthSubject, open: DoorSignUp): Promise<string | null> => {
+  const signUp = async (env: E, node: DoorNode, directory: IdentityStub, subject: AuthSubject, open: DoorSignUp, limit: number | null): Promise<string | null> => {
     if (verifiedEmailOf(subject) === null) return null;
+    // A limit of 0 admits nobody, and asks nothing of the scope or the directory.
+    if (limit === 0) return null;
     const host = deps.hostFor(env);
     const { assignScopeRole, revokeScopeRole, grantSignUpShapesLocal } = host;
     if (!assignScopeRole || !revokeScopeRole || (open.record && !grantSignUpShapesLocal)) {
@@ -1169,6 +1259,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         console.log(JSON.stringify({ host: 'door-sign-up-not-admitted', ...node }));
         return null;
       }
+    }
+    // After `admits`, so a stranger it refuses spends none of the install's minute; before the first write.
+    if (limit !== null && !(await directory.takeSignUp(node.scopeId, limit))) {
+      console.log(JSON.stringify({ host: 'door-sign-up-rate-limited', ...node, limit }));
+      return null;
     }
     let admitted = false;
     try {
@@ -1280,8 +1375,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     return store.invoke(call.operation, call.input, minted.proof);
   };
   /** The caller's files, once they have arrived as `scope` has them arrive (#3139). */
-  const attachmentsOf = async (c: Context<{ Bindings: E }>): Promise<ScopeAttachments> => {
+  const attachmentsOf = async (c: Context<{ Bindings: E }>, reached: { scopeId?: string } = {}): Promise<ScopeAttachments> => {
     const { node, subject, principal, scope } = await signedIn(c);
+    reached.scopeId = node.scopeId;
     await arrive(c.env, node, principal, subject, scope);
     const host = deps.hostFor(c.env);
     if (!host.attachments) throw substratError('unavailable', 'this scope host serves no files (ScopeHost.attachments)');
@@ -1753,7 +1849,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
   return {
     mount(app) {
-      app.on(['GET', 'POST'], '/api/auth/*', async (c) => (await authProvider(c.env, c.req.raw)).handle(c.req.raw));
+      app.on(['GET', 'POST'], '/api/auth/*', async (c) => {
+        const res = await (await authProvider(c.env, c.req.raw)).handle(c.req.raw);
+        if (deps.noAccessPage === false || c.req.path !== '/api/auth/callback' || res.status !== 302) return res;
+        return landing(c.env, c.req.raw, res);
+      });
       mountSession(app, {
         caller: (c) => callerOf(c.env, c.req.raw),
         directory: deps.directory,
@@ -1808,10 +1908,12 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (deps.attachments) {
         app.get(DOOR_ATTACHMENT_PATH, async (c) => {
           hardenFileResponse(c);
+          const reached: { scopeId?: string } = {};
           try {
-            return await serveAttachment(c, await attachmentsOf(c), c.req.param('attachmentId'));
+            return await serveAttachment(c, await attachmentsOf(c, reached), c.req.param('attachmentId'));
           } catch (err) {
-            return problemResponse(c, err);
+            // A read the scope's copy refused at its entry, as no longer the one served: nothing ran, so the router may send it again.
+            return (reached.scopeId !== undefined ? scopeMovedProblem(c, err, reached.scopeId) : null) ?? problemResponse(c, err);
           }
         });
         // A download link needs no session: the file is read as the person who minted it.
@@ -1962,6 +2064,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         return seat;
       },
       onConfigure: (env, b) => deps.directory(env, b).setScopeConfig(b.scopeId, b.entries),
+      // Only what the platform delivered: the service accounts' record is the app's own, under a key it
+      // chose, so a removal naming it leaves it where it is.
+      onUnconfigure: async (env, b) => {
+        const keys = b.keys.filter((key) => key !== deps.services?.record);
+        await deps.directory(env, b).removeScopeConfig(b.scopeId, keys);
+        return keys;
+      },
       onReadPreviewConfig: (env, b) => deps.directory(env, b).getScopeConfig(b.scopeId),
       serviceAccounts: {
         read: async (env, node) => (await servicesOf(env, node)) ?? {},

@@ -26,7 +26,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ConnectionNotRenewed, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -67,6 +67,8 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { copyRefusalOf, FORK_DELETE_COPY_DAYS, type CopyRefusal } from './copy-refusal.js';
+export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -192,7 +194,7 @@ export {
   type StoreMoveJobs,
   type StoreMoveJobSpec,
 } from './store-move-job.js';
-export { sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
+export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
   ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
@@ -222,9 +224,10 @@ export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
 } from './catalog-scripts.js';
 export {
-  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
-  settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
+  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, reapSignInRecords, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
+  settleExpiredScopeScriptCopies, STALE_ROUTE_MS, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
+export { MOVE_SEAL_TIMES, type MoveSealTimes } from './scope-move-seal.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';
 // #1705 PR 2: the cross-vertical phase's reach for a control plane whose scopes live elsewhere.
 export { hostedCrossVerticalReach } from './cross-vertical.js';
@@ -254,15 +257,21 @@ export {
   INTENT_DRAIN_NET_SETTING,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   SCOPE_DUE_NOTE_TIMEOUT_MS,
+  SCOPE_DUE_UNSETTLEABLE_AT,
+  scopeDueLate,
   scopeDueOf,
   scopeScriptKey,
   unreachedRowFate,
+  walkedWakeOf,
   type IntentDrainNet,
   type IntentDrainNetComparison,
+  type IntentDrainNetMissed,
+  type IntentDrainNetMissedWhy,
   type ScopeDue,
   type ScopeDueIndex,
   type ScopeDueRef,
@@ -332,7 +341,8 @@ export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
 export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
-export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
+export { MOVED_RECONCILE_MS } from './moved-scope-reconcile.js';
+export { CONNECTION_REVOCATIONS_MAX, reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, resendConnectionRevocations, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
 export {
@@ -344,6 +354,7 @@ export {
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   type InstallReconcileDeps,
+  type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
@@ -358,10 +369,16 @@ export {
 } from './reconcile-warmup.js';
 export {
   tenantDueEvidenceRange,
+  tenantDueObjectsOf,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
+  TENANT_DUE_OBJECTS_MAX,
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReader,
   type TenantDueEvidenceReading,
+  type DirectoryArmedWorkReader,
+  type DirectoryArmedWorkReading,
+  type TenantDueObjectReading,
+  type TenantDueObjectsReader,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
@@ -413,7 +430,7 @@ export {
   type DeclaredScopeStore,
   declaredStoresOf,
 } from './platform-scope-stores.js';
-export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
+export { dependentsOf, erasePersonAtScope, OWN_DATA_AFTER_DOOR, ownDataOfReceipt } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
@@ -543,15 +560,28 @@ export {
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
-export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
-export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
+export {
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  SUPERVISOR_SIGNED_PEER_HELD,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  supervisorSignedHeld,
+  supervisorSignedRefusal,
+  type SupervisorSignedApps,
+  type SupervisorSignedPath,
+} from './supervisor-signed-setting.js';
 export type { AppSelection } from './app-selection.js';
+export { teamsNamed, type PublishPerson, type TeamSelection } from './publish-approval.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_COMPARE_DAYS,
+  LAKE_PASS_NET_COMPARED_SINCE_SETTING,
   LAKE_PASS_NET_SETTING,
   LakePassNetTally,
   lakePassNetOf,
@@ -559,6 +589,7 @@ export {
   lakePassWouldSkip,
   lakePruneDifference,
   type LakePassNet,
+  type LakeBehindVisit,
   type LakePassNetVisit,
   type LakePruneDifference,
 } from './lake-pass-net.js';
@@ -621,6 +652,12 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneAskDecision,
+  platformKernelScopeDecision,
+  kernelScopeRunning,
+  kernelFreeMoveRefusal,
+  versionsNotKnownKernelFree,
+  platformLakePruneHandOffDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
@@ -686,6 +723,7 @@ export {
   SETTLE_GRACE_MS,
   UNRECORDED_OUTCOME_LOG,
 } from './audited-change.js';
+export { UNDER_MARK_MS } from './sign-in-record.js';
 export type { AuditedChange, AuditedChangeSpec, AuditedRow, SettleAdmin, SettleOptions, SettleResult } from './audited-change.js';
 export {
   createCustomHostnameProvisioner,
@@ -730,6 +768,7 @@ export type {
   ServiceMetricsRow,
   RecentLogEvent,
   RecentLogs,
+  LogsEmptyReason,
   TenantMetricsBucket,
   ConnectorCallsBucket,
   PublicReadRow,
@@ -768,6 +807,8 @@ export {
   REQUEST_SEARCH_NOT_COUNTED,
   LOG_PATTERN_TOP,
   LOGS_INCOMPLETE_HEADER,
+  LOGS_UNPLACED_HEADER,
+  LOGS_EMPTY_REASON_HEADER,
   INVOCATION_KINDS,
   invocationKindOf,
   outboundCallsOf,
@@ -780,6 +821,7 @@ export {
 } from './storage-meter.js';
 export type { StoragePageInput, StorageScope } from './storage-meter.js';
 export type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
+export type { EnvironmentNamespace } from './environment-services.js';
 export { createCfDoNamespaceReader, namespacesForScript } from './do-namespaces.js';
 export type { DoNamespaceReader, DoNamespaceRecord, CfDoNamespaceOptions } from './do-namespaces.js';
 export {
@@ -810,7 +852,7 @@ export {
   type ModelReconcilePassReport,
   type WorkersAiGroup,
 } from './model-reconcile.js';
-export { MODEL_RECONCILIATION_MAX_DAYS, costAnomaliesOf } from './api.js';
+export { MODEL_RECONCILIATION_MAX_DAYS, MOVE_RETRY_WAITS_MS, MOVE_WAITS_CAP_MS, costAnomaliesOf } from './api.js';
 // #1923: the one sanctioned reading of a line's `outputFields` — tenant- and app-scoped, aggregate only.
 export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-coverage-tally.js';
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';
@@ -865,6 +907,7 @@ export {
   prunableDirectoryDatasets,
   readAdminLogHistory,
   readWholeAdminLog,
+  type DirectoryHistoryNotRead,
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
@@ -895,8 +938,22 @@ export { createPseudonymizer, kindOf, kindUnder } from './pseudonymize.js';
 export type { PiiKind, Pseudonymizer } from './pseudonymize.js';
 
 // D-90: the read of which deployed apps make a synchronous call that is not a query.
-export { peerCallReport, peerCallVerdict, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
+export {
+  addPeerCallCounts,
+  peerCallFailureOf,
+  peerCallParts,
+  peerCallReport,
+  peerCallVerdict,
+  readPeerCallsInParts,
+  PEER_CALL_PART_HOURS,
+  PEER_CALL_PARTS_PER_REQUEST,
+  PEER_CALL_READ_BUDGET_MS,
+  PEER_CALL_READ_HOURS_MAX,
+} from './peer-call-read.js';
+export type { PeerCallFailureCause, PeerCallPart, PeerCallPartFailure, PeerCallPartsRead } from './peer-call-read.js';
 export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
+export { LOG_COUNT_NAMES, readLogCountsInParts } from './log-counts-read.js';
+export type { LogCount, LogCountName, LogCountRead, LogCountRow, LogCountsPart, LogCountsRead, LogCountUnread } from './log-counts-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';
 
@@ -917,10 +974,11 @@ export {
 } from './vertical-connectors.js';
 export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
-export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
-export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { connectorWebhookAddress, connectorWebhookResponse, countWebhookFault, enterConnectorWebhook, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
+export type { ConnectorWebhookIngress, WebhookFaultCounter, WebhookVerdict } from './connector-webhooks.js';
+export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
@@ -946,10 +1004,14 @@ export {
   platformS3UploadCalls,
   type PlatformS3Options,
   type PlatformS3Target,
+  type PlatformS3Step,
   type PlatformS3Use,
 } from './source-upload-s3.js';
+export { SOURCE_UPLOAD_LAST_FAILURE_KEY, readSourceUploadFailure, recordSourceUploadFailure, sourceUploadLastFailure, type SourceUploadLastFailure } from './source-upload-failure.js';
 export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
+  connectionTakesUploads,
+  listSourceBindingFolders,
   readSourceBindingMode,
   setSourceBindingMode,
   type SourceBindingModeOptions,
@@ -1029,6 +1091,7 @@ export {
   completeConnectorOAuthRound,
   refreshConnectorOAuth,
   startConnectorOAuthRound,
+  connectorOAuthLapsed,
   CONNECTOR_OAUTH_LAPSED_REASON,
   type ConnectorOAuthCompleteDeps,
   type ConnectorOAuthFetch,

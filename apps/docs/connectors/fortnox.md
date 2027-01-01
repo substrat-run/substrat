@@ -124,6 +124,11 @@ sweep seats an invoice binding but polls nothing for it, and reports it as **uns
 }
 ```
 
+The content hash leaves out the file's `#GEN` line, which states the day it was exported, and its
+`#KSUMMA` lines, a checksum that covers `#GEN`, so the same books read on another day are not landed
+again. `sie` is still the file as Fortnox sent it, so two files under one `syncId` can differ in
+those lines.
+
 The summary form lands monthly sums, which is what a chart wants, and it leaves out what the file
 holds beyond them: the opening and closing balances, and every voucher. An app that needs those
 already reads SIE, because that is how its users bring in the books by hand, so the file goes through
@@ -139,9 +144,10 @@ out, it keeps none.
 - **The current year is read every pass**, and lands only if the file changed.
 - **The cursor** is per year, written after that year landed, so a refused file is offered again
   next pass and the other years are not held back. A landing should be idempotent on `syncId`.
-- **The current year** is the one that overlaps the calendar year, as for a summary, which for a
-  broken financial year means the newest one. The year before it is an older year, and it needs
-  `years` to be kept up to date past the turn of the year.
+- **The current year** is the one that contains today, as for a summary. Until the company has opened
+  a year that does, it is the latest one that has begun. Once the new year is open, the year before it
+  is an older year, and it needs `years` (`1` is enough) to be kept up to date past the turn of the
+  year: a December voucher booked in January lands within a day.
 
 ### What an invoice binding lands
 
@@ -598,12 +604,17 @@ whether a callback URL is registered — an unregistered one still returns the l
 Per bound scope, each sweep pass:
 
 1. **Mint** an access token (cached for the pass — one mint, not one per request).
-2. **`GET /3/financialyears`** and pick the year that **overlaps** the period.
+2. **`GET /3/financialyears`** and pick the year that **contains today**, or the latest one that has
+   begun when the company has not opened the new one yet. A back-fill that names a period gets the
+   year that **overlaps** it. While no year contains today, the pass's result and the connection's
+   page in the console say so, and which year is read meanwhile.
 3. **`GET /3/sie/4?financialyear=<id>`** — the whole year's bookkeeping in one request, instead of
    walking per-voucher REST endpoints.
-4. **Hash** the payload. Unchanged since last sync ⇒ stop here, land nothing.
+4. **Hash** the payload, without its `#GEN` line (the day of the export) and `#KSUMMA` lines.
+   Unchanged since last sync ⇒ stop here, land nothing.
 5. **Parse** the SIE4 (`#VER` / `#TRANS`, plus `#KONTO`, `#DIM`, `#OBJEKT` for labels).
-6. **Sum** per (account, cost centre, month) with exact decimal arithmetic.
+6. **Sum** per (account, cost centre, month) with exact decimal arithmetic. A broken financial year
+   (July to June, say) lands all its months, on both sides of the turn of the year.
 7. **Land** it in pages of 500 through the binding's operation, as the connection itself.
 
 The cursor is written **only after every page lands**, so a mid-way failure leaves it at the
@@ -640,9 +651,13 @@ Two consequences worth copying into any SIE reader you write:
 implement rather than guessing, and `FortnoxMock` now encodes CP437 the way the provider really
 does.
 
-**Pick the year by overlap, never containment.** A newly-acquired company's first financial year
+**Pick a period's year by overlap, never containment.** A newly-acquired company's first financial year
 can start mid-month (24 April, say). Searching for "the year containing 1 January" finds nothing,
 and the sync reports empty books for a company with a full year of bookkeeping.
+
+**A summary follows the current year alone.** Once the company has opened the new year, the summary
+lands that one and no longer reads the one that ended, so a December voucher booked in January does not
+reach it. An app that needs it takes [the whole SIE file](#the-whole-sie-file) with `years: 1`.
 
 **Amounts are debit-positive, and this connector does not normalize them.** A cost account carries
 a positive amount for a cost; a revenue account (a credit) carries a negative one. That is correct

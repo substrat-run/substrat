@@ -33,18 +33,18 @@ const MAIN = index('ledger_by_who', 'CREATE INDEX main.ledger_by_who ON ledger (
 describe('assertReplayableDump: the objects a dump carries', () => {
   it('puts back an index and the guard trigger shapes', () => {
     const shapes = [ONE_LEAD, NO_UPDATE, NO_DELETE, NO_MOVE, MAIN];
-    expect(assertReplayableDump(dump(...shapes))).toEqual({ replay: shapes.map((o) => ({ ...o, table: 'ledger' })), skipped: [], carried: 5 });
+    expect(assertReplayableDump(dump(...shapes))).toEqual({ replay: shapes.map((o) => ({ ...o, table: 'ledger' })), skipped: [], carried: 5, viewsKnown: false });
   });
 
   it('reads a dump written before objects were carried as not carrying them', () => {
     const legacy = dump().map((t) => ({ ...t, objects: undefined }));
-    expect(assertReplayableDump(legacy)).toEqual({ replay: [], skipped: [], carried: null });
+    expect(assertReplayableDump(legacy)).toEqual({ replay: [], skipped: [], carried: null, viewsKnown: false });
   });
 
   // Left out and named, never refused: a restore stays possible whatever a module wrote.
   const skipped: [string, ScopeDumpObject][] = [
     ['a trigger that writes', trigger('t1', "CREATE TRIGGER t1 AFTER INSERT ON ledger BEGIN UPDATE other SET id = 'x'; END")],
-    ['a kind this reader does not know', { type: 'view', name: 't1', ddl: 'CREATE VIEW t1 AS SELECT * FROM ledger' }],
+    ['a kind this reader does not know', { type: 'module', name: 't1', ddl: 'CREATE VIRTUAL TABLE t1 USING fts5(who)' } as unknown as ScopeDumpObject],
     ['a RAISE(IGNORE), which would let the write pass silently', guard('t1', 'SELECT RAISE(IGNORE);')],
     ['a guard whose WHEN reads other rows', guard('t1', "SELECT RAISE(ABORT, 'no');", ' WHEN (SELECT COUNT(*) FROM other) > 0')],
     ['a guard whose body reads other rows', guard('t1', "SELECT RAISE(ABORT, 'no') WHERE EXISTS (SELECT 1 FROM other);")],

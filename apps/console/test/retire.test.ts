@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
-import type { RetirePlan } from '@substrat-run/control-plane-api/browser';
-import { retireScope } from '../src/lib/retire';
+import { ControlPlaneError, type RetirePlan } from '@substrat-run/control-plane-api/browser';
+import { bulkRetireApart, mayDeleteWithoutCopy, retireOutcomeOf, retireOutcomeWords, retireScope, type RetireOutcome } from '../src/lib/retire';
 import { afterWrite } from '../src/lib/write-cycle';
 
 /** #4696: every console retirement is held to the plan the person confirmed. */
@@ -11,7 +11,7 @@ describe('retireScope', () => {
   const primary = { id: 'S', tenantId: 'T', forkedFrom: null } as unknown as Scope;
   const fork = { ...primary, forkedFrom: 'P' } as unknown as Scope;
 
-  function plane(o: { archiveAnswer?: object; refuseArchive?: boolean; current?: RetirePlan } = {}) {
+  function plane(o: { archiveAnswer?: object; refuseArchive?: boolean } = {}) {
     const calls: unknown[] = [];
     const p = {
       archiveScope: async (_t: string, _s: string, opts?: unknown) => {
@@ -21,8 +21,7 @@ describe('retireScope', () => {
       },
       unbindHostname: async (h: string) => void calls.push(['unbind', h]),
       reapScope: async (_t: string, _s: string, opts?: unknown) => void calls.push(['reap', opts]),
-      deleteScope: async () => void calls.push(['delete']),
-      retirePlan: async () => o.current ?? planOf('p1', ['a']),
+      deleteScopeAfterCopy: async (_t: string, _s: string, opts?: unknown) => void calls.push(['delete', opts]),
     } as unknown as Parameters<typeof retireScope>[0];
     return { p, calls };
   }
@@ -48,13 +47,25 @@ describe('retireScope', () => {
     expect(silent.calls).toHaveLength(1);
   });
 
-  it('a fork releases the names the plan reads now and is deleted, and a moved plan refuses before any', async () => {
-    const same = plane();
-    await retireScope(same.p, fork, { archived: false, plan: planOf('p1', ['a']) });
-    expect(same.calls).toEqual([['unbind', 'a'], ['delete']]);
-    const moved = plane({ current: planOf('p9', ['a', 'b']) });
-    await expect(retireScope(moved.p, fork, { archived: false, plan: planOf('p1', ['a']) })).rejects.toThrow(/changed after the plan was confirmed/);
-    expect(moved.calls).toEqual([]);
+  it('a fork is deleted in one call, on the route that copies it, under the plan; the console releases no name itself', async () => {
+    const { p, calls } = plane();
+    await retireScope(p, fork, { archived: false, plan: planOf('p1', ['a']) });
+    expect(calls).toEqual([['delete', { plan: planOf('p1', ['a']) }]]);
+  });
+
+  it('deleting without a copy is offered only for a fork whose copy was refused', () => {
+    const refused = new ControlPlaneError(409, 'x', undefined, { body: { status: 409, copyRefused: true } });
+    const moved = new ControlPlaneError(409, 'x', undefined, { body: { status: 409, reason: 'plan_changed' } });
+    expect(mayDeleteWithoutCopy(fork, refused)).toBe('refused');
+    expect(mayDeleteWithoutCopy(fork, new ControlPlaneError(0, 'x'))).toBe('unanswered');
+    expect(mayDeleteWithoutCopy(primary, refused)).toBeNull();
+    expect(mayDeleteWithoutCopy(fork, moved)).toBeNull();
+  });
+
+  it('a fork deleted without a copy, after a refused one, asks for none and carries the reason', async () => {
+    const { p, calls } = plane();
+    await retireScope(p, fork, { archived: false, plan: planOf('p1'), withoutCopy: { reason: 'too large' } });
+    expect(calls).toEqual([['delete', { withoutCopy: { reason: 'too large' }, plan: planOf('p1') }]]);
   });
 
   it('a retire that failed after its archive is retried from the scopes read again, so it is not archived twice', async () => {
@@ -73,7 +84,7 @@ describe('retireScope', () => {
         calls.push('reap');
         if (reapDown) throw new Error('503');
       },
-      deleteScope: async () => undefined,
+      deleteScopeAfterCopy: async () => undefined,
       retirePlan: async () => planOf('p2'),
     } as unknown as Parameters<typeof retireScope>[0];
     let shown = { id: 'S', tenantId: 'T', forkedFrom: null, status };
@@ -83,5 +94,46 @@ describe('retireScope', () => {
     reapDown = false;
     expect(await retire()).toMatchObject({ ok: true });
     expect(calls).toEqual(['archive', 'reap', 'reap']);
+  });
+});
+
+/** #5537: storage the plane could not reach or wipe, and an answer it did not confirm, are never a plain success. */
+describe('what a retirement left', () => {
+  const planOf = (plan: string): RetirePlan => ({ plan, family: [], hostnames: [] }) as unknown as RetirePlan;
+
+  it('reads the reap and the fork delete answers: done, stranded storage, or not confirmed', () => {
+    const cases: [unknown, 'reaped' | 'deleted', RetireOutcome][] = [
+      [{ status: 'reaped' }, 'reaped', 'done'],
+      [{ status: 'reaped', storageStranded: true }, 'reaped', 'stranded'],
+      [{ status: 'archived' }, 'reaped', 'unconfirmed'],
+      [undefined, 'reaped', 'unconfirmed'],
+      [{ deleted: 'S' }, 'deleted', 'done'],
+      [{ deleted: 'S', storageStranded: true }, 'deleted', 'stranded'],
+      [{ deleted: 'X' }, 'deleted', 'unconfirmed'],
+    ];
+    for (const [answer, expect_, outcome] of cases) expect(retireOutcomeOf(answer, 'S', expect_), JSON.stringify(answer)).toBe(outcome);
+    expect(retireOutcomeWords('done', 's')).toBeNull();
+    expect(retireOutcomeWords('stranded', 's')).toMatchObject({ title: 'Retired, storage stranded', detail: expect.stringContaining('Failures, scope.reap · storage-stranded') });
+    expect(retireOutcomeWords('unconfirmed', 's')).toMatchObject({ title: 'Retirement not confirmed' });
+  });
+
+  it('retireScope answers what the reap left, and a bulk run names failures, stranded and unconfirmed apart', async () => {
+    const p = {
+      archiveScope: async () => ({ plan: planOf('p2') }),
+      unbindHostname: async () => undefined,
+      reapScope: async () => ({ status: 'reaped', storageStranded: true }),
+      deleteScopeAfterCopy: async () => ({ deleted: 'S' }),
+      retirePlan: async () => planOf('p1'),
+    } as unknown as Parameters<typeof retireScope>[0];
+    const primary = { id: 'S', tenantId: 'T', forkedFrom: null } as unknown as Scope;
+    expect(await retireScope(p, primary, { archived: true, plan: planOf('p1') })).toBe('stranded');
+    expect(await retireScope(p, { ...primary, forkedFrom: 'P' } as unknown as Scope, { archived: false, plan: planOf('p1') })).toBe('done');
+    expect(bulkRetireApart({ failed: 0, stranded: 0, unconfirmed: 0 })).toBeNull();
+    expect(bulkRetireApart({ failed: 1, stranded: 2, unconfirmed: 1 })).toBe(
+      '1 failed · 2 retired with storage stranded (see Failures, scope.reap · storage-stranded) · 1 not confirmed (reload and check)',
+    );
+    expect(bulkRetireApart({ failed: 0, stranded: 0, unconfirmed: 0, uncopied: 1 })).toBe(
+      '1 snapshot fork kept, no copy could be made (retire each on its own to see why and choose)',
+    );
   });
 });

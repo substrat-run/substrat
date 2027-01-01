@@ -10,7 +10,8 @@ import {
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { recordedIssuerOf, scopeIssuerOf } from './studio-sign-in.js';
+import { changeClients, deliverSettings, followBinding, whileNotMoving, type ScopeMark, type ScopeMarks } from './sign-in-record.js';
+import { recordedIssuerOf, scopeIssuerOf, type ScopeIssuer } from './studio-sign-in.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -47,9 +48,11 @@ import type { VerticalClient } from './vertical-client.js';
 export interface AppMachineClientDeps {
   admin: Pick<
     ScopeHost['admin'],
-    'getTenant' | 'listVerticals' | 'resolveHostname' | 'getScopeRecord' | 'scopeSignIn' | 'verticalServing' | 'versionManifest'
+    'getTenant' | 'listVerticals' | 'resolveHostname' | 'getScopeRecord' | 'scopeSignIn' | 'verticalServing' | 'versionManifest' | ScopeMarks
   >;
   actor: PlatformActorId;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   /** The deployment serving a scope, or undefined when none is bound. */
   resolveVerticalForScope: (scope: Scope) => Promise<VerticalClient | undefined>;
 }
@@ -134,7 +137,7 @@ export async function settleAppMachineClient(
 
   if (declared.length === 0) {
     if (opts.rotate) throw new ControlPlaneError(409, `scope ${appScopeId} declares no issuer scopes, so it has no machine client to rotate`);
-    const { removed } = await at.client.removeMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId });
+    const { removed } = await atIssuer(deps, at, (issuer) => issuer.removeMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId }));
     if (removed) await clearDelivery(deps, app);
     return { status: 'removed', issuerScopeId: at.scopeId, clientId: removed };
   }
@@ -143,29 +146,51 @@ export async function settleAppMachineClient(
   const appClient = await deps.resolveVerticalForScope(app);
   if (!appClient) throw new ControlPlaneError(503, `scope ${appScopeId} has no deployment bound, so its machine client could not be delivered`);
 
-  const ensured = await at.client.ensureMachineClient({
-    tenantId: at.tenantId,
-    scopeId: at.scopeId,
-    appScopeId,
-    clientName: app.name,
-    scopes: declared,
-    ...(opts.rotate ? { rotate: true } : {}),
-  });
+  // A rotation always ends in a delivery, and the old secret is gone once the issuer has answered: so the app is
+  // marked first, and one being moved is refused with nothing changed. Any other settle mostly delivers nothing.
+  return opts.rotate
+    ? whileNotMoving(deps, tenantId, appScopeId, (mark) => ensureAndDeliver({ ...deps, under: mark }, app, appClient, at, declared, true))
+    : ensureAndDeliver(deps, app, appClient, at, declared, false);
+}
+
+/** One change to the clients of the auth-server the app signs in at. */
+const atIssuer = <T>(deps: AppMachineClientDeps, at: ScopeIssuer, change: (issuer: VerticalClient) => Promise<T>): Promise<T> =>
+  changeClients(deps, at.tenantId, at.scopeId, at.clientAt, change);
+
+/** Register the client, or re-scope or rotate it, and deliver a new secret to the app. */
+async function ensureAndDeliver(
+  deps: AppMachineClientDeps & { under?: ScopeMark | null },
+  app: Scope,
+  appClient: VerticalClient,
+  at: ScopeIssuer,
+  declared: string[],
+  rotate: boolean,
+): Promise<AppMachineClientOutcome> {
+  const { tenantId, id: appScopeId } = app;
+  const ensured = await atIssuer(deps, at, (issuer) =>
+    issuer.ensureMachineClient({
+      tenantId: at.tenantId,
+      scopeId: at.scopeId,
+      appScopeId,
+      clientName: app.name,
+      scopes: declared,
+      ...(rotate ? { rotate: true } : {}),
+    }));
   const answer = { status: 'ensured' as const, issuerScopeId: at.scopeId, clientId: ensured.clientId, scopes: ensured.scopes, withheld: ensured.withheld };
   if (!ensured.clientSecret) {
-    if (opts.rotate) throw new ControlPlaneError(502, `the auth server answered a rotation of scope ${appScopeId}'s machine client with no secret`);
+    if (rotate) throw new ControlPlaneError(502, `the auth server answered a rotation of scope ${appScopeId}'s machine client with no secret`);
     return { ...answer, delivered: false };
   }
 
   const delivery: MachineClientDelivery = { issuer: at.issuer, clientId: ensured.clientId, clientSecret: ensured.clientSecret, scopes: ensured.scopes };
   try {
-    await appClient.configureInstance({ tenantId, scopeId: appScopeId, entries: [{ key: MACHINE_CLIENT_CONFIG_KEY, value: JSON.stringify(delivery) }] });
+    await deliverMachineClient(deps, app, appClient, JSON.stringify(delivery));
   } catch (e) {
-    if (opts.rotate) {
+    if (rotate) {
       throw new ControlPlaneError(502, `the machine client of scope ${appScopeId} was given a new secret that did not reach the app (${refusalOf(e)}); its old secret no longer works — rotate again`);
     }
     // Registered by this call and never held by anyone: take it back, so the next settle registers anew.
-    const undone = await at.client.removeMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId }).then(() => true, () => false);
+    const undone = await atIssuer(deps, at, (issuer) => issuer.removeMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId })).then(() => true, () => false);
     throw new ControlPlaneError(502, undone
       ? `the machine client of scope ${appScopeId} could not be delivered to the app (${refusalOf(e)}); it was removed again, so settling it again registers a new one`
       : `the machine client of scope ${appScopeId} could not be delivered to the app (${refusalOf(e)}), nor removed again; rotate it to deliver a secret`);
@@ -197,7 +222,8 @@ export async function removeAppMachineClient(
   }
   const client = await deps.resolveVerticalForScope(issuer);
   if (!client) throw new ControlPlaneError(503, `the auth-server scope ${issuerScopeId} has no deployment bound`);
-  const { removed } = await client.removeMachineClient({ tenantId, scopeId: issuerScopeId, appScopeId });
+  const { removed } = await changeClients(deps, tenantId, issuerScopeId, followBinding(deps, issuer, client, deps.resolveVerticalForScope), (now) =>
+    now.removeMachineClient({ tenantId, scopeId: issuerScopeId, appScopeId }));
   if (removed && app.status === 'active') await clearDelivery(deps, app);
   return { removed };
 }
@@ -208,9 +234,15 @@ export async function removeAppMachineClient(
  */
 async function clearDelivery(deps: AppMachineClientDeps, app: Scope): Promise<void> {
   const client = await deps.resolveVerticalForScope(app).catch(() => undefined);
-  await client
-    ?.configureInstance({ tenantId: app.tenantId, scopeId: app.id, entries: [{ key: MACHINE_CLIENT_CONFIG_KEY, value: '' }] })
-    .catch(() => undefined);
+  if (client) await deliverMachineClient(deps, app, client, '').catch(() => undefined);
+}
+
+/** Deliver the app's `substrat:machine` entry, where the app runs now. */
+function deliverMachineClient(deps: AppMachineClientDeps & { under?: ScopeMark | null }, app: Scope, client: VerticalClient, value: string): Promise<void> {
+  const at = followBinding(deps, app, client, deps.resolveVerticalForScope);
+  const entries = [{ key: MACHINE_CLIENT_CONFIG_KEY, value }];
+  return deliverSettings(deps, app.tenantId, app.id, entries, async (deadlineMs, mark) =>
+    (await at(mark)).configureInstance({ tenantId: app.tenantId, scopeId: app.id, entries }, { deadlineMs: deadlineMs() }));
 }
 
 /**
@@ -271,7 +303,7 @@ export async function pauseAppMachineClient(
     }
     throw e;
   }
-  const { clientId } = await at.client.pauseMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId, paused });
+  const { clientId } = await atIssuer(deps, at, (issuer) => issuer.pauseMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId, paused }));
   return { issuerScopeId: at.scopeId, clientId };
 }
 

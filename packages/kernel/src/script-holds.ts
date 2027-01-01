@@ -48,7 +48,7 @@ export interface ScriptHolds {
    */
   scopes: ScriptHoldScope[];
   /** Every copy-ledger entry, in any state and any tenant, that names one of the scripts. */
-  copies: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
+  copies: Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'moveId' | 'state'>[];
   /** Each of the names some app environment, in any tenant, serves from or records as an earlier major's. */
   environmentRefs: string[];
 }
@@ -79,9 +79,9 @@ export function scriptHoldsIn(sql: ScriptHoldsSql, input: { refs: readonly strin
     return rows;
   };
 
-  const copies = page<{ tenant_id: string; scope_id: string; script_ref: string; state: ScopeScriptCopy['state'] }>(
+  const copies = page<{ tenant_id: string; scope_id: string; script_ref: string; move_id: string; state: ScopeScriptCopy['state'] }>(
     'copy-ledger entries naming the scripts',
-    `SELECT tenant_id, scope_id, script_ref, state FROM scope_script_copies WHERE script_ref IN (${marks})`, ...refs,
+    `SELECT tenant_id, scope_id, script_ref, move_id, state FROM scope_script_copies WHERE script_ref IN (${marks})`, ...refs,
   );
   const scopes = new Map<string, ScopeHoldRow>();
   const add = (rows: ScopeHoldRow[]) => { for (const r of rows) scopes.set(`${r.tenant_id}/${r.scope_id}`, r); };
@@ -124,7 +124,7 @@ export function scriptHoldsIn(sql: ScriptHoldsSql, input: { refs: readonly strin
     scopes: [...scopes.values()].map((r) => ({
       id: r.scope_id as ScopeId, tenantId: r.tenant_id as TenantId, status: r.status, servingRef: r.serving_ref, vertical: r.vertical,
     })),
-    copies: copies.map((c) => ({ tenantId: c.tenant_id as TenantId, scopeId: c.scope_id as ScopeId, scriptRef: c.script_ref, state: c.state })),
+    copies: copies.map((c) => ({ tenantId: c.tenant_id as TenantId, scopeId: c.scope_id as ScopeId, scriptRef: c.script_ref, moveId: c.move_id, state: c.state })),
     environmentRefs: [...environmentRefs],
   };
 }

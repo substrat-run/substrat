@@ -128,6 +128,13 @@ describe('<sub-auth-gate>', () => {
     expect(hrefs(gate)).toEqual(['/request-access', '/api/auth/login?prompt=select_account&returnTo=%2F', '/api/auth/logout']);
   });
 
+  it('on an owner seat reserved for another address, says so without naming it', async () => {
+    const read = answering({ status: 'no-access', principal: null, display: 'Ann', email: 'ann@example.com', ownerSeatUnclaimed: true, ownerAddressReserved: true });
+    const { gate } = await mount({}, read);
+    expect(gate.phase).toBe('no-access');
+    expect(text(gate)).toContain('reserved for the address it was installed with');
+  });
+
   it('says so right after signing out, and signs in again past the issuer’s session', async () => {
     document.cookie = 'sb_signed_out=1; path=/';
     const { gate, signIns } = await mount();

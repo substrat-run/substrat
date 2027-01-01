@@ -697,7 +697,23 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
       '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
       '  copied install s2 before the release: snapshot f2, kept until 2027-01-10',
     ]);
+    const backup = { kind: 'backup' as const, scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' };
+    expect(safetyCopyLines({ safetyCopies: [{ ...backup, leftOut: ['notes_upper'] }, { ...backup, leftOut: [] }, { ...backup, leftOut: 'not known' }] }).map((l) => l.split('2027-01-10')[1])).toEqual([
+      '. A restore of it does not put back: notes_upper',
+      '',
+      '. It does not say which indexes, triggers and views the app has, so a restore puts none back',
+    ]);
     expect(safetyCopyLines({})).toEqual([]);
+  });
+
+  it('a release says in numbers what it copied in other teams and which it did not copy', () => {
+    expect(safetyCopyLines({ otherTeamsCopied: { installs: 3, teams: 2 }, heldInstalls: { suspended: 1, archived: 4, otherTeams: 2 } })).toEqual([
+      '  copied 3 install(s) in 2 other team(s) before the release',
+      '  7 installs are suspended or archived and were not copied by this release (1 suspended, 4 archived, 2 in other teams). Each is copied before it is ' +
+        'made active again. If the app is built with @substrat-run/adapter-cloudflare older than 0.308.0, it may be migrated before that, without a copy',
+    ]);
+    expect(safetyCopyLines({ heldInstalls: { suspended: 0, archived: 1, otherTeams: 0 } })[0]).toMatch(/^ {2}1 install is suspended or archived and was not copied by this release \(1 archived\)\. It is copied/);
+    expect(safetyCopyLines({ heldInstalls: { suspended: 0, archived: 0, otherTeams: 1 } })[0]).toContain('(1 in other teams)');
   });
 
   it('an install both uncopied and not moved is not said to run the migration', () => {
@@ -718,7 +734,7 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
         'which holds none of its data. The migration runs on it without a copy',
       '  did NOT move install s3 onto the new version: the copy its script serves was moved into the scope\'s facet and holds only that mark; ' +
         'its data is not lost, it is held where it went. The release is live, and the installs that could move did. ' +
-        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is',
+        'It keeps running on the version it had. Platform staff see it on an ops row (promote.serve, adopt-skipped)',
     ]);
   });
 });

@@ -4,7 +4,7 @@
  * refusals the supervisor answers with.
  */
 import { env } from 'cloudflare:test';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, tenantId, type ScopeDumpTable, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
@@ -54,6 +54,15 @@ export async function signed(t: string, s: string, call: Call, change: Change = 
 export const exportCall = (s: string): Call => ({ method: 'GET', target: `/internal/export?scopeId=${s}` });
 export const deleteCall = (t: string, s: string): Call => ({ method: 'POST', target: '/internal/delete-scope', body: JSON.stringify({ scopeId: s, tenantId: t }) });
 export const post = (target: string, body: unknown): Call => ({ method: 'POST', target, body: JSON.stringify(body) });
+
+/** A table holding each cell JSON has no form for, which a signed body carries tagged (`jsonTables`). */
+export const CELLS: ScopeDumpTable = {
+  name: 'fixture_cells',
+  ddl: 'CREATE TABLE fixture_cells (id TEXT PRIMARY KEY, v)',
+  columns: ['id', 'v'],
+  rows: [['bytes', new Uint8Array([0, 1, 255])], ['infinite', Infinity], ['integer', 9007199254740993n], ['text', 'plain']],
+  objects: [],
+};
 
 /** A provisioned scope, pinned by the platform's own call (its first invoke) unless `pinned` is false. */
 export async function freshScope(pinned = true): Promise<{ t: TenantId; s: ScopeId }> {

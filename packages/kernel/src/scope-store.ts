@@ -1,6 +1,7 @@
 import {
   errorCodeOf,
   isPlatformStoreCode,
+  jsonTables,
   mergeDumpPages,
   PLATFORM_STORE_CODE,
   RESERVED_STORE_OPERATIONS,
@@ -23,6 +24,8 @@ import {
   storeStagePageInput,
   storeStagePageResult,
   storeWipeResult,
+  strayCell,
+  strayCellMessage,
   substratError,
   type CheckSubject,
   type PlatformActorId,
@@ -36,6 +39,7 @@ import {
   type StoreRequest,
   type StoreResponse,
   type TenantId,
+  type z,
 } from '@substrat-run/contracts';
 import { currentStoreCallSink, type StoreCallLine } from './invocation-line.js';
 import type { HostAdmin } from './scope-host.js';
@@ -398,6 +402,15 @@ function reservedInput(operation: ReservedStoreOperation, input: unknown): unkno
 }
 
 /**
+ * Refuse a store's tables that hold a value no database column can, which a store would keep as text. A page is
+ * judged as it is staged; a host that loads a scope's tables before its stores judges them all ahead of both.
+ */
+export function refuseStrayStoreCells(tables: readonly ScopeDumpTable[], binding?: string): void {
+  const cell = strayCell(tables);
+  if (cell) throw substratError('conflict', `${binding === undefined ? '' : `scope store '${binding}': `}${strayCellMessage(cell)}`);
+}
+
+/**
  * The platform's caller (#2207). A name that is not reserved is refused before
  * `send`, the mirror of {@link callScopeStore}. The result is parsed against the
  * operation's schema, so a store that answers the wrong shape fails here, and the
@@ -411,11 +424,20 @@ export async function callReservedStoreOperation<O extends ReservedStoreOperatio
   if (!reservedNames.includes(operation)) {
     throw substratError('forbidden', `store operation '${operation}' is not reserved for the platform`);
   }
-  const request = storeRequest.parse({ operation, input: reservedInput(operation, input) });
+  const parsedInput = reservedInput(operation, input);
+  if (operation === 'substrat.stage-page') refuseStrayStoreCells((parsedInput as z.output<typeof storeStagePageInput>).tables);
+  const request = storeRequest.parse({
+    operation,
+    // A page crosses as JSON where the store is a script of its own, so its bytes go tagged; the driver's own parse reads them back.
+    input: operation === 'substrat.stage-page' ? { ...(parsedInput as z.output<typeof storeStagePageInput>), tables: jsonTables((parsedInput as z.output<typeof storeStagePageInput>).tables) } : parsedInput,
+  });
   const result = RESERVED_RESULT[operation].safeParse(storeResult(await send(request), 'store'));
   if (!result.success) {
     throw new StoreError({ code: PLATFORM_STORE_CODE.badEnvelope, status: 502, body: result.error.issues });
   }
+  // A driver that answers bytes untagged has already lost them to JSON: the page is refused, never kept.
+  const stray = operation === 'substrat.export-page' ? strayCell((result.data as StoreExportPageResult).tables) : null;
+  if (stray) throw driverFault(`substrat.export-page answered a value no database column can hold, in table "${stray.table}", column "${stray.column}"`);
   return result.data as ReservedStoreResult<O>;
 }
 
@@ -493,14 +515,18 @@ export function storeDumpPages(tables: readonly ScopeDumpTable[], maxBytes: numb
     page = [];
     used = PAGE_FRAME_BYTES;
   };
-  for (const table of tables) {
-    const heading = bytesOf({ ...table, rows: [] }) + 1;
+  // Weighed as JSON carries them: bytes are longer tagged than `JSON.stringify` alone would count.
+  for (const [at, json] of jsonTables(tables).entries()) {
+    const table = tables[at]!;
+    const written = json.rows as unknown[][] | { tagged: unknown[][] };
+    const heading = bytesOf({ ...table, rows: Array.isArray(written) ? [] : { tagged: [] } }) + 1;
     if (page.length > 0 && used + heading > maxBytes) close();
     let fragment: ScopeDumpTable = { ...table, rows: [] };
     page.push(fragment);
     used += heading;
-    for (const row of table.rows) {
-      const size = bytesOf(row) + 1;
+    for (const [n, asJson] of (Array.isArray(written) ? written : written.tagged).entries()) {
+      const row = table.rows[n]!;
+      const size = bytesOf(asJson) + 1;
       if ((page.length > 1 || fragment.rows.length > 0) && used + size > maxBytes) {
         close();
         fragment = { ...table, rows: [] };

@@ -210,6 +210,45 @@ export const PROBLEM_EXTENSIONS = {
  */
 export const SCOPE_GATE_REASONS = { notActive: 'scope_not_active', unrecorded: 'scope_unrecorded' } as const;
 
+/**
+ * The reason a copy of a scope that is no longer the one served refuses a request with (`conflict`): its data
+ * was carried to another script. Checked before any migration or module code runs, so nothing of the request ran.
+ * Where the platform knows the request was one call into the store, the answer also carries `SCOPE_MOVED_HEADER`,
+ * which the router reads to send the request to where the scope is served now.
+ */
+export const SCOPE_MOVED_REASON = 'scope_moved';
+
+/** Whether `err` is the refusal of a copy of a scope that is no longer the one served (`SCOPE_MOVED_REASON`). */
+export function isScopeMovedRefusal(err: unknown): boolean {
+  const e = err as SubstratError | null;
+  return errorCodeOf(e) === 'conflict' && e?.extensions?.reason === SCOPE_MOVED_REASON;
+}
+
+/**
+ * The reason a scope's store refuses a write with (`unavailable`, 503) while a move of the scope changes its route:
+ * nothing of it was written, reads are answered as before, and the same request is taken again within a minute, by the
+ * store the scope is served from then.
+ */
+export const SCOPE_MOVING_REASON = 'scope_moving';
+
+const SCOPE_MOVING_REFUSAL =
+  'this scope is being moved to another deployment and takes no write for a moment; nothing was written — send it again';
+
+export function scopeMovingRefusal(): Error {
+  return substratError('unavailable', SCOPE_MOVING_REFUSAL, { reason: SCOPE_MOVING_REASON });
+}
+
+/** That refusal rebuilt from an error that crossed a plain RPC, which keeps the sentence alone; null when it is another. */
+export function scopeMovingOf(err: unknown): Error | null {
+  return err instanceof Error && err.message.endsWith(SCOPE_MOVING_REFUSAL) ? scopeMovingRefusal() : null;
+}
+
+/** Whether `err` is that refusal (`SCOPE_MOVING_REASON`). */
+export function isScopeMovingRefusal(err: unknown): boolean {
+  const e = err as SubstratError | null;
+  return errorCodeOf(e) === 'unavailable' && e?.extensions?.reason === SCOPE_MOVING_REASON;
+}
+
 /** What the router answers, with a 404, for a hostname with no serving scope behind it. */
 export const NO_APPLICATION_DETAIL = 'No application is configured for this hostname.';
 

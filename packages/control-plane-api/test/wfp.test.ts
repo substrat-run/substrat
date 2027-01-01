@@ -25,8 +25,9 @@ import {
 } from '@substrat-run/contracts';
 import { createHash } from 'node:crypto';
 import { scopeWorkBindings } from '../src/deploy.js';
-import { CONTENT_READ_WAIT_MS, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
+import { CONTENT_READ_WAIT_MS, ScriptMissingError, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
+import { SUPERVISOR_SIGNED_PEER_HELD, type SupervisorSignedApps, type SupervisorSignedEnvironment } from '../src/supervisor-signed-setting.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
 /**
@@ -64,12 +65,12 @@ async function metadataOf(
     egressGate?: { service: string };
     platformHostBuilds?: readonly PlatformHostBuild[];
     storeCallPersonApps?: ReadonlySet<string>;
-    intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
     executorFirstDueApps?: ReadonlySet<string> | 'all';
     sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
     scopeFacetMoveApps?: ReadonlySet<string> | 'all';
     facetEgressApps?: ReadonlySet<string> | 'all';
+    supervisorSigned?: { apps: SupervisorSignedApps; environment: SupervisorSignedEnvironment };
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -100,12 +101,12 @@ async function metadataOf(
     ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
     ...(extra.platformHostBuilds ? { platformHostBuilds: extra.platformHostBuilds } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
-    ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
     ...(extra.executorFirstDueApps !== undefined ? { executorFirstDueApps: extra.executorFirstDueApps } : {}),
     ...(extra.sweepNet !== undefined ? { sweepNet: extra.sweepNet } : {}),
     ...(extra.scopeFacetMoveApps !== undefined ? { scopeFacetMoveApps: extra.scopeFacetMoveApps } : {}),
     ...(extra.facetEgressApps !== undefined ? { facetEgressApps: extra.facetEgressApps } : {}),
+    ...(extra.supervisorSigned ? { supervisorSigned: extra.supervisorSigned } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -432,29 +433,22 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('acme/todo')).toEqual([]);
   });
 
-  it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
-    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
+  it('binds the intent-caps switch on every app, and never on the issuer-mail app or a script with no app of its own (B18)', async () => {
+    const switched = async (slug: string | undefined) => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
         bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
-        ...(apps ? { intentCapsBrokerApps: apps } : {}),
         issuerMailBroker: { app: 'acme/auth-server', service: 'control-plane' },
       });
       return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_INTENT_CAPS');
     };
-    const selected = new Set(['acme/todo', 'acme/auth-server']);
-    expect(await switched('acme/todo', selected)).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
-    expect(await switched('other/todo', selected)).toEqual([]);
-    expect(await switched(undefined, selected)).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
-    expect(await switched('acme/auth-server', selected)).toEqual([]);
-    // `all` names every app, and still neither the issuer nor a script with no app of its own.
-    expect(await switched('other/todo', 'all')).toHaveLength(1);
-    expect(await switched(undefined, 'all')).toEqual([]);
-    expect(await switched('acme/auth-server', 'all')).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
+    expect(await switched('other/todo')).toHaveLength(1);
+    expect(await switched(undefined)).toEqual([]);
+    expect(await switched('acme/auth-server')).toEqual([]);
   });
 
-  it('binds the read-signals switch only on an app the setting names (#4361 row 6)', async () => {
+  it('binds the read-signals switch on every app by default, and only on an app the setting names when it names some (K-78)', async () => {
     const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
@@ -466,7 +460,9 @@ describe('createWfpUploader — version identity (#1242)', () => {
     const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
     expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
     expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
+    // Unset is every app; the setting `off` reaches the uploader as an empty set.
+    expect(await switched('acme/todo')).toEqual(on);
+    expect(await switched('acme/todo', new Set())).toEqual([]);
     expect(await switched('other/todo', 'all')).toEqual(on);
     expect(await switched(undefined, 'all')).toEqual([]);
   });
@@ -555,6 +551,76 @@ describe('createWfpUploader — version identity (#1242)', () => {
       // The same release of an app the setting does not name uploads as before.
       expect(await facetEgress(undefined, shape)).toEqual([]);
     }
+  });
+
+  describe('#3466: the signed calls a scope supervisor verifies itself', () => {
+    const VERIFIES = "Symbol.for('substrat.supervisor-verifies-signed')";
+    const HANDS = "Symbol.for('substrat.door-hands-signed')";
+    // What `wireNonceStoreOf` reads: a registered host, its claim, and the table a claim spends in.
+    const NONCES = "Symbol.for('substrat.scope-sweep-host'); class H { claimWireNonceLocal(a, b) { return 1; } } 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonce_ledger (n)'";
+    const WIRE = ['SUBSTRAT_WIRE_ROUTER_KEYS', 'SUBSTRAT_WIRE_PLATFORM_KEYS', 'SUBSTRAT_WIRE_AUDIENCE'].map((name) => ({ type: 'plain_text', name, text: 'given' }));
+    const BOTH_CLASSES = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: 'SupervisedScopeDO' } as (typeof bundle.bindings)[number];
+    const ALL: SupervisorSignedApps = { relay: 'all', peer: 'all', platform: 'all' };
+    const RELAY = 'SUBSTRAT_SUPERVISOR_SIGNED_RELAY';
+    const PLATFORM = 'SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM';
+
+    const uploaded = async (
+      supervisorSigned: SupervisorSignedApps | undefined,
+      { text = [VERIFIES, HANDS, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true, environment = { environmentRelays: false, platformSigns: true } } = {},
+    ) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const meta = await metadataOf({}, {
+          bundle: {
+            ...bundle,
+            modules: [{ name: 'worker.js', content: new TextEncoder().encode(text), contentType: 'application/javascript+module' }],
+            bindings: [...bundle.bindings, ...scopeWorkBindings('acme/todo', 'live'), ...wire, ...(both ? [BOTH_CLASSES] : [])],
+            ...(facet ? { supplyScopeFacet: true } : {}),
+            ...(broker ? { supplyBroker: true } : {}),
+          },
+          ...(supervisorSigned ? { supervisorSigned: { apps: supervisorSigned, environment } } : {}),
+        });
+        const on = (meta['bindings'] as { type: string; name: string; text?: string }[]).filter((b) => b.name.startsWith('SUBSTRAT_SUPERVISOR_SIGNED_'));
+        expect(on.every((b) => b.type === 'plain_text' && b.text === 'on')).toBe(true);
+        const refused = warn.mock.calls
+          .map(([line]) => JSON.parse(String(line)) as { substrat: string; setting: string; vertical: string; reason: string })
+          .filter((line) => line.substrat === 'supervisor-signed-refused');
+        return { on: on.map((b) => b.name), refused: Object.fromEntries(refused.map((line) => [line.setting, line.reason])) };
+      } finally {
+        warn.mockRestore();
+      }
+    };
+
+    it('switches the relay and the control plane\'s calls for a named app, each by its own setting, and none by default', async () => {
+      const named = new Set(['acme/todo']);
+      expect(await uploaded(undefined)).toEqual({ on: [], refused: {} });
+      expect(await uploaded({ relay: named })).toEqual({ on: [RELAY], refused: {} });
+      expect(await uploaded({ platform: named })).toEqual({ on: [PLATFORM], refused: {} });
+      expect(await uploaded({ relay: new Set(['other/todo']), platform: new Set(['other/todo']) })).toEqual({ on: [], refused: {} });
+    });
+
+    it('never switches the peer call while the supervisor refuses the control plane\'s queued one', async () => {
+      expect(await uploaded(ALL)).toEqual({ on: [RELAY, PLATFORM], refused: { SUPERVISOR_SIGNED_PEER_APPS: SUPERVISOR_SIGNED_PEER_HELD } });
+    });
+
+    it.each([
+      ['an adapter from before the switch', { text: [HANDS, NONCES].join(';') }, [], /adapter-cloudflare predates/],
+      ['a door from before the switch', { text: [VERIFIES, NONCES].join(';') }, [], /vertical-host predates/],
+      ['no scope supervisor', { facet: false }, [], /no scope supervisor/],
+      ['no key list', { wire: WIRE.slice(1) }, [], /no keys to verify/],
+      ['a blank audience', { wire: WIRE.map((b, i) => (i === 2 ? { ...b, text: ' ' } : b)) }, [], /no keys to verify/],
+      ['both scope classes', { both: true }, [PLATFORM], /both scope classes/],
+      ['no platform broker', { broker: false }, [PLATFORM], /no broker of the platform's/],
+      ['a control plane whose environments relay to each other', { environment: { environmentRelays: true, platformSigns: true } }, [PLATFORM], /ENVIRONMENT_BROKER_RELAY is on/],
+      ['a control plane that does not sign', { environment: { environmentRelays: false, platformSigns: false } }, [RELAY], /WIRE_SIGN is not on/],
+      ['no nonce store', { text: [VERIFIES, HANDS].join(';') }, [RELAY], /keeps no nonces/],
+    ] as const)('leaves a path off whole with %s, uploads the release, and logs why', async (_what, shape, on, why) => {
+      const answer = await uploaded({ relay: 'all', platform: 'all' }, shape);
+      expect(answer.on).toEqual(on);
+      const reasons = Object.values(answer.refused);
+      expect(reasons).toHaveLength(2 - on.length);
+      for (const reason of reasons) expect(reason).toMatch(why);
+    });
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {
@@ -709,8 +775,9 @@ describe('createWfpModulesFetcher', () => {
     // Missing for good: read again until the default window is waited, then the failure it always was.
     const gone = recorded();
     vi.stubGlobal('fetch', vi.fn(async () => missing()));
-    await expect(createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: gone.sleep })('callout-01k'))
-      .rejects.toThrow(/WfP content read failed \(404\) for 'callout-01k'/);
+    const failed: unknown = await createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: gone.sleep })('callout-01k').catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(ScriptMissingError);
+    expect((failed as Error).message).toMatch(/WfP content read failed \(404\) for 'callout-01k'/);
     expect(gone.waits).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000]);
     expect(gone.waits.reduce((a, b) => a + b, 0)).toBe(CONTENT_READ_WAIT_MS);
   });

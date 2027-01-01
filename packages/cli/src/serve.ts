@@ -69,9 +69,10 @@
  * `substrat.entry.broker: "supervised"` exports the broker's supervisor (`DeliveryBrokerDO`), and a
  * local run binds it as `SUBSTRAT_DELIVERY_BROKER`, its facet the packaged broker (`bundleBrokerFacet`)
  * as the `SUBSTRAT_BROKER_FACET` var. Refused early given alone, since it rides on the supervised
- * scopes, and refused by every push. With neither opt-in, or scopes alone, no broker is bound locally,
- * as before. A local run has no control plane, so no kick confirms a scope's broker environment:
- * with the broker opt-in, serve sets its own marker (`SUBSTRAT_LOCAL_SERVE`, refused when a project
+ * scopes, of either spelling; a push carries it only to a plane that ships the broker's facet. With
+ * neither opt-in, or scopes alone, no broker is bound locally, as before. A local run has no control
+ * plane, so no kick confirms a scope's broker environment: with the broker opt-in, serve sets its own
+ * marker (`SUBSTRAT_LOCAL_SERVE`, refused when a project
  * sets it), and a scope supervisor on the dev node's tenant and scope reads that marker as a
  * standalone script's. A scope then hands off to the local broker only when
  * `SUBSTRAT_DELIVERY_HANDOFF` is `always`. The broker's receivers find no control plane to ask either:
@@ -1160,9 +1161,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       // 25d A: the app's routes in their facet, which the entry loads itself in a local run.
       const routesFacet = facet !== undefined && servesRoutesFacet(s.project) ? await bundleRoutesFacet(s.project) : undefined;
       if (routesFacet !== undefined) process.stdout.write(`${s.slug}: routes run in their facet, packaged once\n`);
-      // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
-      const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
-      if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
+      // K-78: the signal socket is on, as the uploader binds it on a hosted app by default; `SUBSTRAT_READ_SIGNALS=off`
+      // turns it off for this run. Pages poll either way, as the floor.
+      const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'off' ? {} : { SUBSTRAT_READ_SIGNALS: 'on' };
+      if (!('SUBSTRAT_READ_SIGNALS' in signals)) process.stdout.write(`${s.slug}: signals for reads are off\n`);
       writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet, routesFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,

@@ -6,11 +6,21 @@ AI editor needs.
 ```sh
 npm create substrat <dir>
 npm create substrat .        # scaffold into the current directory
+npm create substrat <dir> -- --template blank   # the same project without the sample app
 ```
 
 [Getting started](/guide/getting-started) builds the smallest real thing by hand, package by
 package, to show what the pieces are. This is the other entry point: the full project shape in
 one command, for when you want to build an actual app rather than learn the layers.
+
+## A blank start
+
+`--template blank` writes the project with no sample app: one module named after the app, one
+permission (`app:use`), one role (`owner`), one entity (`note`) with its table, two operations
+and a scenario, composing no published module. It passes the same three gates and the same `substrat surface
+--check` and `substrat entry --check` as the default. The rules and the build flow it carries
+are the default's, and still speak of its bike shop as the worked example, which a blank project
+does not have; `demos/todo` in the repository is the smallest one to read.
 
 ## What it writes
 
