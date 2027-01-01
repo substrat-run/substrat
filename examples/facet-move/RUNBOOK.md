@@ -36,11 +36,34 @@ standing() { cp_call "$CP/tenants/$T/scopes/${1:-$S}/facet-move"; }   # `standin
 
 Write down `notes`, `fingerprint`, `beats` and `release` from the app's page at every step called "read".
 
-## 1. Check the switch that lets TEST take version b
+## 1. Look at the switch that lets TEST take version b
 
-**SWITCH** `SCOPE_FACETS=on`, on the control plane and on the builder. It has been on in TEST since December
-2026, so there is normally nothing to do. Without it, the push in step 5 is refused and says so. Leave it on
-afterwards: other work in TEST uses it. Local: no.
+**SWITCH** `SCOPE_FACETS`, in two places. A push sends this source, the builder builds it, and the control plane
+takes the result, so both have to allow it.
+
+- On the **control plane** it says which apps may ship a facet: `on` is every app, a comma-separated list of
+  registry ids is those apps, and unset or `off` is none.
+- On the **builder** it is `on` or off, for every build.
+
+Read what the control plane's settings say (this is a read, and it shows no secret):
+
+```sh
+cp_call "$CP/old-build-paths?only=switches"     # the row with "setting":"SCOPE_FACETS"
+```
+
+Set `CP`, `TOKEN` and `cp_call` from above first. Write down what you find:
+
+- `"apps":"all"`: open to every app. Nothing to do on the control plane.
+- `opens` names apps: this app's id has to be added. The id is known after step 2, so step 4 does it. Keep the
+  list as it is now: it is the way back.
+- `"state":"off"`: step 4 as well, with a list that holds this app only.
+- `"state":"unrecognised"`: the value is misspelt and opens no app. Stop, and ask whoever set it what it should be.
+- **No such row**: this control plane is older than the list. There only `on` opens it, for every app, so ask
+  whoever runs TEST before you go on.
+
+The builder's value cannot be read this way. If it is off, the push in step 5 is refused, and says that the
+platform's build service is not set up to build this form of release. The value counts for every build, so ask
+whoever runs TEST to change it, and note what it was. Local: no.
 
 ## 2. Install on a
 
@@ -71,25 +94,36 @@ one note in it. Wait three minutes, then read both.
   it. Find out why before you move anything.
 - Local: yes, except that the suite makes the child itself, as the platform would.
 
-## 4. Allow this one app to move
+## 4. Allow this one app
 
-**SWITCH** `SCOPE_FACET_MOVE_APPS` on the TEST control plane. Value: the app's registry id from step 2
-(`<workspace>/facet-move`), nothing else. Never `all`. It is set in no environment, so check first that nobody
-else is using it: setting it replaces the value that is there.
+`wrangler secret put` **replaces** a value and cannot show the old one. So read the settings as in step 1 right
+before you write, and when you add to a list, type the whole list: every id that was there, and this one.
+
+**SWITCH** `SCOPE_FACET_MOVE_APPS` on the TEST control plane: the apps whose scopes may move. Value: this app's
+registry id from step 2 (`<workspace>/facet-move`). Never `all`. Unset means no app.
+
+**SWITCH** `SCOPE_FACETS` on the TEST control plane, **only if step 1 did not find it open to every app**. Value:
+the list from step 1 with this app's registry id added.
 
 ```sh
+cp_call "$CP/old-build-paths?only=switches"
 cd ../../apps/control-plane
-npx wrangler secret list --env test                         # is SCOPE_FACET_MOVE_APPS there already?
 npx wrangler secret put SCOPE_FACET_MOVE_APPS --env test    # type the registry id
+npx wrangler secret put SCOPE_FACETS --env test             # only for a list: type the whole list
 cd ../../examples/facet-move
+cp_call "$CP/old-build-paths?only=switches"
 ```
 
-- **Good**: wrangler reports success. Do this **before** step 5: the app's script learns of it when it is
-  uploaded.
-- **Bad**: the setting was there already: stop, and ask whose trial it is.
-- **Way back**: `npx wrangler secret delete SCOPE_FACET_MOVE_APPS --env test`. The app's script follows at its
-  next promote. Reading, withdrawing and rolling back work without the setting, so taking it away never
-  shuts the way back.
+- **Good**: the second read shows `SCOPE_FACET_MOVE_APPS` with one app. Where you changed `SCOPE_FACETS`, its
+  `opens` holds every id from before and this one. Do this **before** step 5: the app's script learns of the move
+  setting when it is uploaded.
+- **Bad**: the first read shows apps in `SCOPE_FACET_MOVE_APPS` already: stop, and ask whose trial it is.
+- **Bad**: an id that was in `opens` is gone: put the whole list back at once.
+- **Way back** for `SCOPE_FACET_MOVE_APPS`: `npx wrangler secret delete SCOPE_FACET_MOVE_APPS --env test`. The
+  app's script follows at its next promote. Reading, withdrawing and rolling back work without the setting, so
+  taking it away never shuts the way back.
+- **Way back** for `SCOPE_FACETS`: put the list from step 1 back, without this app. If it was off, delete it. Do it
+  only after "Afterwards" 2, when no scope of this app is in a facet.
 - Local: no. The suite binds what the uploader would bind.
 
 ## 5. Promote b
@@ -105,8 +139,10 @@ standing
 - **Good**: the review shows one new class, `SupervisedScopeDO`, and no change to the app's tables.
   `standing` answers `"class":"object","registration":null`. Read: everything as in step 3, `release` is `b`.
   **Nothing has moved yet.**
-- **Bad**: the push is refused over supervised scopes: step 1. The promote is refused over a copy that could
-  not be taken: find out why, and do not pass `--without-copy`.
+- **Bad**: the push is refused over supervised scopes: the control plane does not open this app, step 1 and step 4.
+  It is refused over the platform's build service: the builder's value, step 1.
+- **Bad**: the promote is refused over a copy that could not be taken: find out why, and do not pass
+  `--without-copy`.
 - **Way back**: promote `a` again, while `standing` says `object` and no move is registered. The new class
   stays on the script, empty, and harms nothing.
 - Local: partly (the app under `b`, not the review, the copy or the upload).
@@ -327,7 +363,8 @@ npx substrat promote facet-move --version <id> --ack-migrations --review <token>
    `object`. While either is in a facet, the next promote is refused.
 2. Promote `c` once more. Now it goes through, and both answer with `release` `c` and all their notes.
    This is the way to leave facets for good. Local: yes, apart from the control plane's half.
-3. Take the setting away (step 4, way back).
+3. Take both settings back (step 4, the two ways back): `SCOPE_FACET_MOVE_APPS`, and this app's id in
+   `SCOPE_FACETS` if you added it. If the builder's value was changed for this, put that back too.
 4. Remove the install in the dashboard, and delete the pulled files. **CANNOT BE UNDONE**.
 5. `pnpm pick a`, and check that `git status` is clean.
 
