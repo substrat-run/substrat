@@ -1970,7 +1970,7 @@ export async function assertPlaneShipsRoutesFacet(
  * release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged broker as a
  * Text module, and its entry hands the platform's broker class the supervisor to forward to: a plane
  * that does not publish the text would deploy a script whose every broker call fails. A plane says so
- * with `PLATFORM_FEATURE_BROKER_FACET`, listed behind the same switch as the scope facet. Silence is a
+ * with `PLATFORM_FEATURE_BROKER_FACET`, listed for the app behind a setting of its own. Silence is a
  * refusal, before anything is uploaded.
  */
 export async function assertPlaneShipsBrokerFacet(
@@ -1984,9 +1984,9 @@ export async function assertPlaneShipsBrokerFacet(
   if (planeSupplies(res.headers, PLATFORM_FEATURE_BROKER_FACET)) return;
   throw new Error(
     `substrat.entry.broker asks for a supervised broker, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
-      `supervised broker's facet (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      `supervised broker's facet for '${opts.slug}' (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every message after commit would fail to reach its broker (scope-facets.md §8).\n\n' +
-      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or ask the platform\'s operator to open it for this app (BROKER_FACETS).',
   );
 }
 
@@ -1995,8 +1995,8 @@ export async function assertPlaneShipsBrokerFacet(
  * declares `substrat.entry.scopes: "supervised"` carries its facet as a Text module, and only a plane
  * that binds the Worker Loader beside it and hands the text to the supervisor can serve one: anything
  * else would deploy a script whose every scope call fails. A plane says so with
- * `PLATFORM_FEATURE_SCOPE_FACET`, which it lists only behind a switch it is deployed with, off by
- * default. Silence is a refusal, before anything is uploaded, as for the sweeper (#1902).
+ * `PLATFORM_FEATURE_SCOPE_FACET`, which it lists only where a setting opens it for the app asked about, off by
+ * default, or the app already runs one. Silence is a refusal, before anything is uploaded, as for the sweeper (#1902).
  */
 export async function assertPlaneShipsScopeFacets(
   /** `dir`: the project, so the refusal names the declaration it made. */
@@ -2014,9 +2014,13 @@ export async function assertPlaneShipsScopeFacets(
   if (planeSupplies(res.headers, feature)) return;
   throw new Error(
     `${key} asks for supervised scopes, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
-      `supervised scope's facet${byHand ? ' for an entry written by hand' : ''} (no '${feature}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      `supervised scope's facet for '${opts.slug}'${byHand ? ', whose entry is written by hand' : ''} (no '${feature}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every call on a scope would fail (scope-facets.md §7).\n\n' +
-      `  Remove ${byHand ? 'substrat.handWrittenEntry' : 'substrat.entry.scopes, run `substrat entry`'}, commit the result and push again, or push to a platform that ships it.`,
+      `  Remove ${byHand ? 'substrat.handWrittenEntry' : 'substrat.entry.scopes, run `substrat entry`'}, commit the result and push again, or ` +
+      // Facets open to the app, and this form not known: no setting helps, only a newer platform.
+      (byHand && planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_FACET)
+        ? 'push again once the platform is updated: it ships facets for this app, and predates this declaration.'
+        : "ask the platform's operator to open it for this app (SCOPE_FACETS)."),
   );
 }
 

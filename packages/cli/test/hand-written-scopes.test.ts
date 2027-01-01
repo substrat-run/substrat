@@ -223,7 +223,9 @@ describe('the declaration, before anything is built or uploaded', () => {
         globalThis.fetch = (async () => new Response('[]', { headers: { [PLATFORM_FEATURES_HEADER]: features } })) as typeof fetch;
       };
       plane(PLATFORM_FEATURE_SCOPE_FACET);
-      await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(/for an entry written by hand \(no 'hand-written-scopes'[^]*Remove substrat\.handWrittenEntry, commit/);
+      await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(/for 'helpdesk', whose entry is written by hand \(no 'hand-written-scopes'[^]*Remove substrat\.handWrittenEntry, commit[^]*once the platform is updated/);
+      plane('scope-sweeper');
+      await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(/operator to open it for this app \(SCOPE_FACETS\)/);
       plane(`${PLATFORM_FEATURE_SCOPE_FACET},${PLATFORM_FEATURE_HAND_WRITTEN_SCOPES}`);
       await expect(assertPlaneShipsScopeFacets(opts)).resolves.toBeUndefined();
     });
