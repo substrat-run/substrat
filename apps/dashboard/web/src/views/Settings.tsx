@@ -1,3 +1,4 @@
+import { TeamDeleteReleases, useTeamDeleteForecast } from '../components/KeptAddressForecast';
 import { useState } from 'react';
 import { Button, Dialog, Input, Tabs } from '@substrat-run/ui/wa';
 import { Page } from '../components/layout';
@@ -104,6 +105,7 @@ function DeleteOrgCard({ org, teamId }: { org: string; teamId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const forecast = useTeamDeleteForecast(teamId, open);
   const doDelete = async () => {
     setBusy(true);
     setError(null);
@@ -132,7 +134,7 @@ function DeleteOrgCard({ org, teamId }: { org: string; teamId: string }) {
         title={`Delete ${org}?`}
         danger
         confirmLabel={busy ? 'Deleting…' : 'Delete organization'}
-        confirmDisabled={busy || confirm.trim().toLowerCase() !== org.trim().toLowerCase()}
+        confirmDisabled={busy || forecast.state === 'loading' || confirm.trim().toLowerCase() !== org.trim().toLowerCase()}
         onConfirm={doDelete}
         onCancel={() => setOpen(false)}
       >
@@ -140,6 +142,7 @@ function DeleteOrgCard({ org, teamId }: { org: string; teamId: string }) {
           <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
             You cannot undo this. When you confirm:
             <div>→ every app goes offline and its addresses stop working</div>
+            <TeamDeleteReleases forecast={forecast} />
             <div>→ every member loses access, and open invitations are withdrawn</div>
             <div>→ nobody can publish to this organization any more</div>
             <div style={{ marginTop: 8 }}>

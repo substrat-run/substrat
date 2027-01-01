@@ -168,6 +168,12 @@ export interface ConnectorSweepAnswer {
   failed: readonly { scopeId: string; error: string; said?: string; whole?: true; waitsForPerson?: ConnectorPersonWait }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
   /**
+   * What a reader of an `ok` row should know although everything worked, in the connector's own words,
+   * since the connection's tenant reads it: a standing condition at the provider, say. Written as that
+   * row's detail; a sweep that did not end `ok` leaves it out.
+   */
+  notes?: readonly { scopeId: string; said: string }[];
+  /**
    * How often the connection asks to be swept, as the app's own connector declares it: the shortest over
    * its bindings. Absent where one of them declares none, or has more to read now.
    */
@@ -208,7 +214,7 @@ const waitsForPersonOf = (value: unknown): { waitsForPerson?: ConnectorPersonWai
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
 export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | null {
   if (typeof result !== 'object' || result === null) return null;
-  const { found, failed, unsupported, sweepEveryMinutes } = result as { found?: unknown; failed?: unknown; unsupported?: unknown; sweepEveryMinutes?: unknown };
+  const { found, failed, unsupported, notes, sweepEveryMinutes } = result as { found?: unknown; failed?: unknown; unsupported?: unknown; notes?: unknown; sweepEveryMinutes?: unknown };
   if (typeof found !== 'number' || !Array.isArray(failed)) return null;
   return {
     found,
@@ -225,6 +231,13 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
         ...(f.whole === true ? { whole: true as const } : {}),
         ...waitsForPersonOf(f.waitsForPerson),
       })),
+    ...(Array.isArray(notes)
+      ? {
+          notes: notes
+            .filter((n): n is { scopeId: unknown; said: string } => typeof n === 'object' && n !== null && typeof n.said === 'string' && n.said !== '')
+            .map((n) => ({ scopeId: String(n.scopeId), said: n.said.slice(0, SAID_LIMIT) })),
+        }
+      : {}),
     ...(typeof sweepEveryMinutes === 'number' ? { sweepEveryMinutes } : {}),
   };
 }
@@ -503,6 +516,15 @@ export interface PlatformSweepOptions {
    * the reason is `platformRequestNetFellBack`.
    */
   platformRequestsLeftToNet?: (scope: Scope) => boolean;
+  /**
+   * K-69 (#3540): when the canary may take each left scope, of those `platformRequestsLeftToNet` leaves.
+   * `window`: this pass falls in the scope's one window of the day, judged due an hour early
+   * ({@link NET_CANARY_EARLY_MS}), so one read in its window yesterday is due in any pass of it today, whatever
+   * minute the earlier read fell in. The control plane names a scope's own outbox prune hour where the lake's
+   * net visits only then, so the canary's drain and the gauge's reading ride that one wake. `any`: any pass,
+   * at `maxAgeMs`, as without the option. `false`: not this pass. Unset: every left scope is `any`.
+   */
+  platformRequestsCanaryWhen?: (scope: Scope) => 'window' | 'any' | false;
   /**
    * Re-run one scope's provision in the vertical's own deployment (#1172).
    *
@@ -957,6 +979,12 @@ export interface PlatformSweepReport {
   platformRequestNetDrainedAfterSchedules?: number;
   /** K-69 (#3540): scopes the filter would have left, drained this pass as the daily canary. Absent when no filter applied. */
   platformRequestNetCanary?: number;
+  /**
+   * K-69 (#3540): window scopes (`platformRequestsCanaryWhen`) due in their window this pass and not taken, the
+   * batch being full. Each waits for its window tomorrow, so a count that stays above 0 is a window over capacity.
+   * Absent when none.
+   */
+  platformRequestNetCanaryWindowLeft?: number;
   /**
    * K-69 (#3540): canary scopes whose drain reached no deployment, threw or was not held. The storage gauge records a
    * declined attempt for each, so none is the stalest again on the next pass. Absent when none.
@@ -2402,6 +2430,7 @@ async function runPlatformSweepPass(
         gaugeTried = canary.tried;
         report.platformRequestNetLeft = 0;
         report.platformRequestNetCanary = canary.due.size;
+        if (canary.windowLeft > 0) report.platformRequestNetCanaryWindowLeft = canary.windowLeft;
         for (const s of scopes) if (canary.due.has(s.id)) canaryScopes.set(s.id, s);
         const filter = leftToNet;
         leftToNet = (s) => filter(s) && !canary.due.has(s.id);
@@ -2448,7 +2477,9 @@ async function runPlatformSweepPass(
     // gauge never reads an unreached active scope, so no reading is lost.
     const unreached = [...canaryScopes.values()].filter((s) => !reachedThisPass.has(s.id));
     if (unreached.length > 0) report.platformRequestNetCanaryUnreached = unreached.length;
-    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried, unreached);
+    report.storage = await sweepStorageGauge(
+      host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried, unreached, new Set(canaryScopes.keys()),
+    );
   }
 
   // -- provision reconcile (#1172, #1653) -------------------------------------
@@ -4169,17 +4200,23 @@ const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
  * scope keeps its last sample and waits a day like any other.
  */
 
+/**
+ * K-69 (#3540): how much earlier than the gauge's `maxAgeMs` a canary scope named by
+ * `platformRequestsCanaryWhen` is due: one hour, the width of the window it is named in.
+ */
+export const NET_CANARY_EARLY_MS = 3_600_000;
+
 /** When the storage gauge last tried each scope: the one read a pass makes of its attempts. */
 async function storageAttemptsOf(admin: HostAdmin, actor: PlatformActorId): Promise<ReadonlyMap<string, string>> {
   return new Map((await admin.listScopeStorageAttempts!(actor)).map((a) => [a.scopeId as string, a.attemptedAt]));
 }
 
 /** The gauge's due scopes among `candidates`: never tried first (by id), then the longest since their last attempt. */
-function gaugeDue(candidates: readonly Scope[], tried: ReadonlyMap<string, string>, staleBefore: string): Scope[] {
+function gaugeDue(candidates: readonly Scope[], tried: ReadonlyMap<string, string>, staleBefore: string, judgedDue?: ReadonlySet<string>): Scope[] {
   return candidates
     .filter((s) => {
       const at = tried.get(s.id);
-      return at === undefined || at <= staleBefore;
+      return at === undefined || at <= staleBefore || judgedDue?.has(s.id) === true;
     })
     .sort((a, b) => cmp(tried.get(a.id) ?? '', tried.get(b.id) ?? '') || cmp(a.id, b.id));
 }
@@ -4193,7 +4230,7 @@ async function netCanaryOf(
   admin: HostAdmin,
   options: PlatformSweepOptions,
   left: readonly Scope[],
-): Promise<{ due: ReadonlySet<string>; tried: ReadonlyMap<string, string> } | { fellBack: 'no-canary' | 'attempts-unread' }> {
+): Promise<{ due: ReadonlySet<string>; tried: ReadonlyMap<string, string>; windowLeft: number } | { fellBack: 'no-canary' | 'attempts-unread' }> {
   const gauge = options.storageGauge;
   const batch = gauge?.batch ?? STORAGE_SAMPLE_BATCH;
   if (!gauge || typeof admin.listScopeStorageAttempts !== 'function' || typeof admin.recordScopeStorage !== 'function' ||
@@ -4207,8 +4244,27 @@ async function netCanaryOf(
     return { fellBack: 'attempts-unread' };
   }
   const nowAt = Date.parse((gauge.now ?? (() => new Date().toISOString()))());
-  const staleBefore = new Date(nowAt - (gauge.maxAgeMs ?? STORAGE_SAMPLE_MAX_AGE_MS)).toISOString();
-  return { due: new Set(gaugeDue(left, tried, staleBefore).slice(0, batch).map((s) => s.id as string)), tried };
+  const when = options.platformRequestsCanaryWhen ?? (() => 'any' as const);
+  const maxAgeMs = gauge.maxAgeMs ?? STORAGE_SAMPLE_MAX_AGE_MS;
+  const staleBefore = new Date(nowAt - maxAgeMs).toISOString();
+  const windowStaleBefore = new Date(nowAt - Math.max(0, maxAgeMs - NET_CANARY_EARLY_MS)).toISOString();
+  // A window scope due an hour early is judged due; the rest at `maxAgeMs`, in one order, stalest first.
+  const inWindow = new Set<string>();
+  const pool: Scope[] = [];
+  for (const s of left) {
+    const at = when(s);
+    if (at === false) continue;
+    pool.push(s);
+    if (at === 'window') {
+      const tried_ = tried.get(s.id);
+      if (tried_ !== undefined && tried_ <= windowStaleBefore) inWindow.add(s.id);
+    }
+  }
+  const due = new Set(gaugeDue(pool, tried, staleBefore, inWindow).slice(0, batch).map((s) => s.id as string));
+  // A window scope is due in a window only if never read or read a day ago; one never read sorts first anyway.
+  let windowLeft = 0;
+  for (const s of pool) if (when(s) === 'window' && !due.has(s.id) && (inWindow.has(s.id) || !tried.has(s.id))) windowLeft += 1;
+  return { due, tried, windowLeft };
 }
 
 async function sweepStorageGauge(
@@ -4222,6 +4278,8 @@ async function sweepStorageGauge(
   triedRead?: ReadonlyMap<string, string>,
   /** The canary's scopes its drain did not reach: each gets a declined attempt, so it waits its day. */
   canaryUnreached: readonly Scope[] = [],
+  /** The canary's scopes, judged due by it (an hour early where `platformRequestsCanaryWhen` named them). */
+  canaryDue?: ReadonlySet<string>,
 ): Promise<StorageGaugeSweepReport> {
   const out: StorageGaugeSweepReport = {
     reached: reachedThisPass.size,
@@ -4248,7 +4306,7 @@ async function sweepStorageGauge(
       out.resting = resting.length;
       const candidates = [...reachedThisPass.values(), ...resting.filter((s) => !reachedThisPass.has(s.id))];
       const tried = triedRead ?? (await storageAttemptsOf(admin, options.actor));
-      const due = gaugeDue(candidates, tried, new Date(Date.parse(now()) - maxAgeMs).toISOString());
+      const due = gaugeDue(candidates, tried, new Date(Date.parse(now()) - maxAgeMs).toISOString(), canaryDue);
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;
@@ -5679,7 +5737,9 @@ async function sweepConnections(
       // nothing granted or bound, and not the first sweep after one that died, whose row is what ends
       // that run of crashes for the readers of attempt rows. The adapter judges the rest.
       const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
-      const row = { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
+      // One sentence once, however many scopes say it: the scopes of a connection share its account.
+      const detail = [...(unsupportedDetail ? [unsupportedDetail] : []), ...new Set((answer?.notes ?? []).map((n) => n.said))].join('; ');
+      const row = { ...(detail ? { error: detail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
       await record('ok', row);
       // It works again, whether or not this sweep had to call the provider to know.
       if (personWait) await host.admin.recordConnectionUse(c.id, { ok: true }, { tenantId: c.tenantId }).catch(() => undefined);

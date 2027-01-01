@@ -245,6 +245,8 @@ export interface RetireOutcome {
    * `storageStranded` and recorded it (#5537). Each is also in `retired`. Absent when there are none.
    */
   dataLeft?: string[];
+  /** The team's kept addresses its limit made these archives release (#5796), also where the run then stopped. Absent when none. */
+  releasedAddresses?: string[];
   /** Set when nothing was retired because a plugin is among the chosen and its export was not confirmed (D-84). */
   needsExport?: { scopeId: string; name: string; /** False when the install has no app page here, so this dashboard cannot export it. Absent: an older answer, read as true. */ canExport?: boolean }[];
 }
@@ -312,13 +314,14 @@ export async function retireBoundScopes(
   }
   const retired: string[] = [];
   const dataLeft: string[] = [];
+  const released: string[] = [];
   const answer = (failure: RetireOutcome['failure']): RetireOutcome =>
-    ({ retired, failure, ...(dataLeft.length > 0 ? { dataLeft } : {}) });
+    ({ retired, failure, ...(dataLeft.length > 0 ? { dataLeft } : {}), ...(released.length > 0 ? { releasedAddresses: released } : {}) });
   for (const s of chosen) {
     const id = s.id as ScopeId;
     let offline = false;
     try {
-      if (!s.fork && s.status !== 'archived') await cp.archiveScope(id, { backup: true });
+      if (!s.fork && s.status !== 'archived') released.push(...(await cp.archiveScope(id, { backup: true })).released);
       // Names before the wipe: the plane refuses to reap a scope that still resolves one, and a
       // still-serving install must never be wiped by accident. A fork's are the plane's to release.
       if (!s.fork) {
