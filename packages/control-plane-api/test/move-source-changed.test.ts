@@ -1667,7 +1667,7 @@ describe('a move whose source changes after its copy was read', () => {
       w.fill(w.earlier);
       for (const v of [w.v2, w.next]) {
         const res = await go(w, v);
-        expect(res.status, await res.clone().text()).toBe(409);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
         await asItWas(w);
       }
       expect((await w.adopt()).status).toBe(409);

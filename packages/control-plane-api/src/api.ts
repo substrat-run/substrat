@@ -8655,11 +8655,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * adoption (`withinApp`), so it is not refused for this.
    *
    * One still provisioning, a preview and a fork go on as their app resolves by slug: refused while that store holds
-   * data (`holdsData`), and while it cannot be asked, since nothing names it once the scope runs on `to`. An install's rows
-   * may be in an earlier major's script as well, which is asked first (`refuseDataInEarlierMajor`).
+   * data (`holdsData`), and while it cannot be asked, since nothing names it once the scope runs on `to`. Any
+   * install's rows may be in an earlier major's script, which is asked first (`refuseDataInEarlierMajor`).
    */
   const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string, withinApp = false): Promise<void> => {
     if ((await routeOf(c, scope)) !== null) return;
+    // First, so that the answer says where the rows are: an adopt, which the next refusal names, is refused for them too.
+    if (scope.vertical && isPrimaryScope(scope)) {
+      const slug = await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical);
+      const serving = await servingIfAny(c.var.admin, c.get('actor'), slug);
+      if (serving) await refuseDataInEarlierMajor(c, scope, slug, serving, to);
+    }
     if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
       throw new ControlPlaneError(
         409,
@@ -8670,11 +8676,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             : 'platform staff do it for an '}` +
           `install of a promoted app with \`substrat scope adopt-serving ${scope.id}\` (POST /tenants/${scope.tenantId}/scopes/${scope.id}/adopt-serving). Then send this again`,
       );
-    }
-    if (scope.vertical && isPrimaryScope(scope)) {
-      const slug = await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical);
-      const serving = await servingIfAny(c.var.admin, c.get('actor'), slug);
-      if (serving) await refuseDataInEarlierMajor(c, scope, slug, serving, to);
     }
     let held: boolean;
     try {
