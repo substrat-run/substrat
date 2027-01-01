@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { erasureMod } from '@substrat-run/contract-tests';
-import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
+import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, ulidFloor, ulidTime, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
   erasureRemainderNotes,
@@ -585,15 +585,24 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
+  /**
+   * A millisecond after the tenant's newest admin row, and never before now. Two rows of one millisecond are in no order
+   * a test can count on: a status reads the log back by id, and takes a row of the receipt's own millisecond as no later.
+   */
+  const afterNewest = (db: InstanceType<typeof Database>, tenant: string): number => {
+    const { id } = db.prepare('SELECT max(id) AS id FROM _substrat_admin_log WHERE tenant_id = ?').get(tenant) as { id: string | null };
+    return Math.max(Date.now(), id === null ? 0 : ulidTime(id) + 1);
+  };
   /** `count` admin rows for other people, newer than anything before, in one batch: as a busy tenant's later erasures leave them. */
   const plantOthers = (count: number, row: { action: string; tenant: string; scope?: ScopeId }) => {
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
+      const at = afterNewest(db, row.tenant);
       db.prepare(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
          INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at)
          SELECT ? || printf('%012d', i), ?, ?, ?, ?, json_object('subjectId', 'other-' || i, 'dependents', json_array()), ? FROM n`,
-      ).run(count, `${ulid().slice(0, 10)}Z${ulid().slice(-3)}`, staff, row.action, row.tenant, row.scope ?? null, new Date().toISOString());
+      ).run(count, `${ulidFloor(at).slice(0, 10)}Z${ulid().slice(-3)}`, staff, row.action, row.tenant, row.scope ?? null, new Date(at).toISOString());
     } finally {
       db.close();
     }
@@ -653,13 +662,14 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
-  /** One admin row, written now unless `at` is given. */
+  /** One admin row, newer than anything before unless `at` is given. */
   const plantRow = (row: { action: string; tenant: string; scope?: ScopeId; after: unknown; at?: string }) => {
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
+      const at = row.at ?? new Date(afterNewest(db, row.tenant)).toISOString();
       db.prepare('INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         // The id follows the row's time, as a real row's does (`ulid` itself never goes back): the status reads the log back by id.
-        .run(row.at ? ulidFloor(Date.parse(row.at)).slice(0, 10) + ulid().slice(10) : ulid(), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), row.at ?? new Date().toISOString());
+        .run(ulidFloor(Date.parse(at)).slice(0, 10) + ulid().slice(10), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), at);
     } finally {
       db.close();
     }
