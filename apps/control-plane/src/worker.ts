@@ -2759,11 +2759,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   GATED_FENCE?: string;
   /**
    * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
-   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * signed call themselves: a relay, a peer call, and the control plane's own calls. Unset ⇒ none. An app whose
    * release cannot take the path is refused, with the reason in the log, and so is every app where this
    * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
-   * upload or serve. The peer one selects no app yet, whatever it
-   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   * upload or serve.
    */
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
