@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { retryOwedDependentErasures, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, tenantId, type DependentNotReached, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
+import { dataSubjectId, platformActorId, scopeId, substratError, tenantId, type DependentNotReached, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
   createControlPlaneApi,
@@ -293,8 +293,9 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
 
   // K-63: every scope a link leads to, live or past, is either reached or named in notReached, whatever the order the
   // scopes are listed in. The master is todo. `notes@?` is a notes install whose running version cannot be read, judged by
-  // every version notes ever declared; `@reaped` an uninstalled one, judged by its last version.
-  type Node = { id: string; vertical: string; master?: string; kind?: 'unreadable' | 'reaped' };
+  // every version notes ever declared; `@reaped` an uninstalled one, judged by its last version; `@gone` an uninstalled one
+  // whose version is gone.
+  type Node = { id: string; vertical: string; master?: string; kind?: 'unreadable' | 'reaped' | 'gone' };
   const graphs: { name: string; nodes: Node[]; notesVersions?: string[]; reached: string[]; notReached: string[] }[] = [
     {
       name: 'an uninstalled link a live install contradicts: the app behind it is named',
@@ -336,6 +337,26 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
       nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'R', vertical: 'notes', master: 'tock', kind: 'reaped' }, { id: 'L1', vertical: 'notes', master: 'tock' }, { id: 'L2', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
       reached: ['A', 'L1', 'X'], notReached: [],
     },
+    {
+      name: 'an uninstalled link whose version is gone: each app behind it is named, and the other dependents are reached',
+      nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'R', vertical: 'notes', kind: 'gone' }, { id: 'X', vertical: 'board', master: 'notes' }, { id: 'Y', vertical: 'ticket0', master: 'board' }],
+      reached: ['A'], notReached: ['X', 'Y'],
+    },
+    {
+      name: 'an uninstalled link whose version is gone and that no live app names: nothing to say',
+      nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'R', vertical: 'notes', kind: 'gone' }, { id: 'X', vertical: 'board', master: 'zed' }],
+      reached: ['A'], notReached: [],
+    },
+    {
+      name: 'a version gone, and a live install of an app by the same name taking its people from the master: the app behind is reached',
+      nodes: [{ id: 'R', vertical: 'notes', kind: 'gone' }, { id: 'L', vertical: 'notes', master: 'todo' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      reached: ['L', 'X'], notReached: [],
+    },
+    {
+      name: 'a version gone, and a live install of an app by the same name taking its people from elsewhere: the app behind is named',
+      nodes: [{ id: 'R', vertical: 'notes', kind: 'gone' }, { id: 'L', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      reached: [], notReached: ['X'],
+    },
   ];
   const orders = <T,>(items: T[]): T[][] =>
     items.length <= 1 ? [items] : items.flatMap((item, i) => orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
@@ -344,7 +365,7 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
     const scopes = nodes.map((n) => scope({
       id: ids.get(n.id), vertical: n.vertical,
       ...(n.kind === 'unreadable' ? { servingRef: `${n.vertical}-old`, verticalVersionId: null } : { servingRef: null, verticalVersionId: `v-${n.id}` }),
-      ...(n.kind === 'reaped' ? { status: 'reaped' } : {}),
+      ...(n.kind === 'reaped' || n.kind === 'gone' ? { status: 'reaped' } : {}),
     }));
     const masterOf = new Map<string, string | undefined>(nodes.map((n) => [`v-${n.id}`, n.master]));
     (notesVersions ?? []).forEach((m, i) => masterOf.set(`p-${i}`, m));
@@ -353,7 +374,10 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
       getTenant: async () => undefined,
       verticalServing: async (_a: unknown, vertical: string) => ({ ref: `${vertical}-new`, versionId: 'none', doClasses: [], migrationTag: null }),
       listVersions: async (_a: unknown, vertical: string) => (vertical === 'notes' ? (notesVersions ?? []).map((_m, i) => ({ id: `p-${i}` })) : []),
-      versionManifest: async (_a: unknown, _s: string, id: string) => JSON.stringify(masterOf.get(id) ? { people: { master: masterOf.get(id) } } : {}),
+      versionManifest: async (_a: unknown, _s: string, id: string) => {
+        if (nodes.some((n) => n.kind === 'gone' && id === `v-${n.id}`)) throw substratError('not_found', `unknown version ${id}`);
+        return JSON.stringify(masterOf.get(id) ? { people: { master: masterOf.get(id) } } : {});
+      },
     }) as never;
     const name = (id: string) => [...ids].find(([, v]) => v === id)![0];
     for (const listed of orders(scopes)) {
@@ -362,6 +386,18 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
       expect(found.map((d) => name(d.scopeId)).sort()).toEqual([...reached].sort());
       expect(out.map((d) => name(d.scopeId)).sort()).toEqual([...named].sort());
     }
+  });
+
+  it.each([
+    ["an uninstalled install's version that could not be read for another reason", 'reaped', 'unavailable'],
+    ["a live install's version that is gone: the install may hold the person", 'active', 'not_found'],
+  ] as const)('still refuses whole on %s', async (_name, status, code) => {
+    const directory = {
+      listScopes: async () => [scope({ status, servingRef: null, verticalVersionId: 'v' })],
+      getTenant: async () => undefined,
+      versionManifest: async () => { throw substratError(code, 'the read failed'); },
+    } as never;
+    await expect(dependentsOf(directory, staff, master, [])).rejects.toMatchObject({ code });
   });
 
   it('names, in each reason, the install whose past link the chain reaches it only through', async () => {
