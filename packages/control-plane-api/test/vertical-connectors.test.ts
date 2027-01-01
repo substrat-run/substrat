@@ -906,10 +906,16 @@ describe('vertical-defined connectors — the platform side', () => {
 
   it('says a state name is too long, in the tenant\'s words and without the name, where the whole answer could not be read', async () => {
     await bind(a);
-    const path = `seen:/clients/${'deep/'.repeat(50)}contract.pdf`;
+    // A name over the 200 characters it used to be, and within the 1,024 bytes an object key may have, is kept.
+    const kept = `seen:/clients/${'deep/'.repeat(120)}contract.pdf`;
+    answer = async () => ok({ result: { landed: 0, more: false }, state: [{ key: kept, value: 1 }] });
+    expect((await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).failed).toEqual([]);
+    expect(await stateAt(a, kept)).toBe(1);
+
+    const path = `seen:/clients/${'deep/'.repeat(210)}contract.pdf`;
     answer = async () => ok({ result: { landed: 0, more: false }, state: [{ key: path, value: 1 }] });
     const swept = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
-    const line = `the app's connector stopped: it sent a state name of ${path.length} characters for one app it is bound to, over the 200 a name may have. Nothing it sent was kept; the app's maker has to make the connector use shorter names.`;
+    const line = `the app's connector stopped: it sent a state name of ${path.length.toLocaleString('en-US')} bytes for one app it is bound to, over the 1,024 a name may have. Nothing it sent was kept; the app's maker has to make the connector use shorter names.`;
     expect(swept.failed).toEqual([expect.objectContaining({ scopeId: a, error: line })]);
     expect(await lastErrorOf(row.id)).toBe(line);
     expect(JSON.stringify(swept)).not.toContain('contract.pdf');

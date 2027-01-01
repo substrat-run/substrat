@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CONNECTOR_CALL_STATE_MAX_BYTES, CONNECTOR_CALL_STATE_MAX_KEYS, CONNECTOR_STATE_KEY_MAX } from './vertical-connector.js';
+import { CONNECTOR_CALL_STATE_MAX_BYTES, CONNECTOR_CALL_STATE_MAX_KEYS, CONNECTOR_STATE_KEY_MAX_BYTES, connectorStateKeyBytes } from './vertical-connector.js';
 
 /**
  * Which of an app connector's state limits a state breaks, in the tenant's own words (§6.2): the
@@ -13,7 +13,7 @@ export type ConnectorStateLimit = 'key-length' | 'keys' | 'bytes';
 /** Whose state it is: the connection's own, or the state it keeps for one app it is bound to. */
 export type ConnectorStateOwner = 'connection' | 'app';
 
-/** A limit broken, with the number that breaks it: the longest name's length, the count, or the serialised size in bytes. */
+/** A limit broken, with the number that breaks it: the longest name's UTF-8 length, the count, or the serialised size in bytes. */
 export type ConnectorStateOver =
   | { limit: 'key-length'; longest: number }
   | { limit: 'keys'; keys: number }
@@ -23,8 +23,8 @@ const bytesOf = (entries: readonly { key: string; value: unknown }[]) => new Tex
 
 /** The limit `entries` breaks, or null when it keeps to all three: a name's length first (one is enough), then the count, then the size. */
 export function connectorStateOverOf(entries: readonly { key: string; value: unknown }[]): ConnectorStateOver | null {
-  const longest = entries.reduce((n, e) => Math.max(n, e.key.length), 0);
-  if (longest > CONNECTOR_STATE_KEY_MAX) return { limit: 'key-length', longest };
+  const longest = entries.reduce((n, e) => Math.max(n, connectorStateKeyBytes(e.key)), 0);
+  if (longest > CONNECTOR_STATE_KEY_MAX_BYTES) return { limit: 'key-length', longest };
   if (entries.length > CONNECTOR_CALL_STATE_MAX_KEYS) return { limit: 'keys', keys: entries.length };
   const bytes = bytesOf(entries);
   return bytes > CONNECTOR_CALL_STATE_MAX_BYTES ? { limit: 'bytes', bytes } : null;
@@ -44,7 +44,7 @@ export function connectorStateFullLine(over: ConnectorStateOver, owner: Connecto
   if (over.limit === 'key-length') {
     const verb = what === 'kept' ? 'would keep' : 'sent';
     return (
-      `the app's connector stopped: it ${verb} a state name of ${count(over.longest)} characters ${whose}, over the ${CONNECTOR_STATE_KEY_MAX} a name may have. ` +
+      `the app's connector stopped: it ${verb} a state name of ${count(over.longest)} bytes ${whose}, over the ${count(CONNECTOR_STATE_KEY_MAX_BYTES)} a name may have. ` +
       `Nothing it sent was kept; the app's maker has to make the connector use shorter names.`
     );
   }

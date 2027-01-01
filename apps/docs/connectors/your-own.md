@@ -263,7 +263,7 @@ credential to the request outside your code, so a connector can use a credential
 
 State comes in with each call and goes back with the answer. It is written **only when the call
 succeeds**, so a cursor never moves past work that did not land. It is capped at 512 KiB and 2,000
-keys, on each call's writes and on the total kept, and a key is at most 200 characters. A call that
+keys, on each call's writes and on the total kept, and a key is at most 1,024 bytes in UTF-8, what an object key may have, so a provider's path can be the key. A call that
 would cross a cap writes no state, lands nothing it answered, and fails, so delete keys you no
 longer need. A document box of a few hundred items fits; a whole drive does not.
 

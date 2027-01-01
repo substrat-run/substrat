@@ -4,7 +4,10 @@ import { connectorStateFullLine, connectorStateNoticeOf, connectorStateOverOf, c
 describe('connector state limits in the tenant\'s words', () => {
   it('judges one long name first, then the count, then the size, and carries the number that breaks it', () => {
     const many = Array.from({ length: 2001 }, (_, i) => ({ key: `seen:${i}`, value: 1 }));
-    expect(connectorStateOverOf([...many, { key: 'x'.repeat(240), value: 1 }])).toEqual({ limit: 'key-length', longest: 240 });
+    expect(connectorStateOverOf([...many, { key: 'x'.repeat(1025), value: 1 }])).toEqual({ limit: 'key-length', longest: 1025 });
+    // Counted in UTF-8 bytes, not characters: 342 three-byte letters are 1,026 bytes; 341 and 1,024 one-byte ones fit.
+    expect(connectorStateOverOf([{ key: '\u8a9e'.repeat(342), value: 1 }])).toEqual({ limit: 'key-length', longest: 1026 });
+    expect(connectorStateOverOf([{ key: '\u8a9e'.repeat(341), value: 1 }, { key: 'x'.repeat(1024), value: 1 }])).toBeNull();
     expect(connectorStateOverOf(many)).toEqual({ limit: 'keys', keys: 2001 });
     expect(connectorStateOverOf([{ key: 'token', value: 't' }, { key: 'blob:1', value: 'x'.repeat(520 * 1024) }])).toMatchObject({ limit: 'bytes', bytes: expect.any(Number) });
     expect(connectorStateOverOf(many.slice(0, 2000))).toBeNull();
@@ -20,7 +23,7 @@ describe('connector state limits in the tenant\'s words', () => {
       `the app's connector stopped: it sent 2,100 state changes for this connection in one answer, over the 2,000 one answer may carry. Nothing it sent was kept; the app's maker has to make the connector send fewer at once.`,
     );
     expect(connectorStateFullLine({ limit: 'bytes', bytes: 600 * 1024 }, 'connection')).toContain('it would keep 600 KiB of state for this connection, over the 512 KiB it may keep.');
-    expect(connectorStateFullLine({ limit: 'key-length', longest: 240 }, 'app')).toContain('a state name of 240 characters for one app it is bound to, over the 200 a name may have.');
+    expect(connectorStateFullLine({ limit: 'key-length', longest: 1100 }, 'app')).toContain('a state name of 1,100 bytes for one app it is bound to, over the 1,024 a name may have.');
   });
 
   it('says how full a state is by the fuller of its two limits, and which state of a connection is fullest', () => {
