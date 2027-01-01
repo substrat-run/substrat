@@ -22,8 +22,10 @@ import {
 import {
   CloudflareScopeHost,
   defineScopeDO,
+  defineScopeSupervisorDO,
   defineScopeSweeperDO,
   SCOPE_SWEEPER_NAME,
+  scopeFacetCodeFrom,
   type ScopeSweeperDo,
 } from '@substrat-run/adapter-cloudflare';
 import type { ScopeStub } from '@substrat-run/kernel';
@@ -48,6 +50,14 @@ import { mountRoutes } from './entry-routes.js';
 /** The scope class: the kernel, the published modules and this app, on one database per scope. */
 export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
 
+/**
+ * The same scope class behind the platform's supervisor (#3466, Track B), where a scope this deployment
+ * does not hold yet starts: the supervisor takes every call, holds the alarm and the live-read sockets,
+ * and runs the class above as its facet, loaded from the bundle `SCOPE_FACET` carries with no network
+ * and an empty env. A scope `ScopeDO` holds stays there (docs/architecture/scope-facets.md).
+ */
+export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'start' });
+
 /** The tenant's identity directory. Re-exported: workerd reads a class from the entry's exports. */
 export { IdentityDO };
 
@@ -63,6 +73,12 @@ export interface Env {
   /** Injected at deploy (#1242); absent locally. */
   SUBSTRAT_VERSION_ID?: string;
   SCOPE: DurableObjectNamespace;
+  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push. */
+  SCOPE_SUPERVISED: DurableObjectNamespace;
+  /** The Worker Loader the supervisor loads the scope's facet through (#3466). */
+  SCOPE_LOADER: WorkerLoader;
+  /** The facet bundle as text: the scope class over this app's modules, never imported here. */
+  SCOPE_FACET?: string;
   SWEEPER: DurableObjectNamespace;
   AUTH: DurableObjectNamespace<IdentityDO>;
   /** Local `wrangler dev` only: fall back to DEV_NODE when no router asserted a node. */
@@ -116,6 +132,8 @@ export function hostFor(env: Env): CloudflareScopeHost {
     scope: env.SCOPE,
     attachmentExtractors: defaultAttachmentExtractors(),
     permissions,
+    supervisedScope: env.SCOPE_SUPERVISED,
+    newScopes: 'supervised',
     // The service accounts the door minted, so a reconcile does not count them as people (#1896).
     servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),
   });
