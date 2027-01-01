@@ -8,8 +8,14 @@ import {
   injectsAnyField,
   connectorCallConnection,
   connectorCallResponse,
-  CONNECTOR_CALL_STATE_MAX_BYTES,
-  CONNECTOR_CALL_STATE_MAX_KEYS,
+  connectorStateFullLine,
+  isConnectionLevelConnectorRole,
+  connectorStateOverOf,
+  connectorStateUsageOf,
+  connectorStateUsageRow,
+  CONNECTOR_STATE_NOTICE_PERCENT,
+  CONNECTOR_STATE_USAGE_KEY,
+  type ConnectorStateUsageRow,
   CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS,
   connectorCallState,
   connectorConnectionSweepResult,
@@ -367,11 +373,30 @@ export async function stateOf(host: ScopeHost, connection: OwnedConnection, scop
     rows.filter((r) => r.value !== null).map((r) => ({ key: r.key.slice(prefix.length), value: r.value })),
   );
   if (!parsed.success) {
+    const over = connectorStateOverOf(rows.filter((r) => r.value !== null).map((r) => ({ key: r.key.slice(prefix.length), value: r.value })));
+    if (over) {
+      // Stored over a limit, so no call can carry it: said on the connection, where the tenant reads it.
+      const line = connectorStateFullLine(over, scopeId === null ? 'connection' : 'app');
+      await recordStateFull(host, connection, line);
+      throw new StateFull(line);
+    }
     throw new Error(
       `the connector state of ${scopeId === null ? 'the connection' : `scope ${scopeId}`} does not fit one call: ${parsed.error.issues[0]?.message ?? 'invalid'}`,
     );
   }
   return parsed.data;
+}
+
+/** Stored state over a limit, whose line {@link stateOf} has already recorded on the connection. */
+export class StateFull extends Error {}
+
+/**
+ * A state limit's line, recorded as a failed use of the connection (§6.2), so its last error, which the
+ * Integrations page shows, says which limit and where. Recorded after the call's own uses: a use that
+ * worked clears the last error.
+ */
+export async function recordStateFull(host: ScopeHost, connection: OwnedConnection, line: string): Promise<void> {
+  await host.admin.recordConnectionUse(connection.id, { ok: false, error: line.slice(0, USE_ERROR_MAX) }, { tenantId: connection.tenantId });
 }
 
 /**
@@ -395,9 +420,11 @@ async function applyConnectorCall(
   const { response, recordUses } = answered;
   // The cap holds the TOTAL a later call carries, not only this call's writes: state that grew
   // past it would refuse every later call, and the connector could never run to delete keys.
-  const over = response.state.length > 0 ? await stateCapAfter(deps.host, connection, scopeId, response.state) : null;
+  const after = response.state.length > 0 ? await stateAfter(deps.host, connection, scopeId, response.state) : null;
+  const over = after?.over ?? null;
   if (over) {
     await recordUses();
+    await recordStateFull(deps.host, connection, over);
     return { ok: false, refused: false, error: over };
   }
   const writes = response.state.map((w) => ({ key: verticalConnectorStateKey(scopeId, w.key), value: w.value === undefined ? null : w.value }));
@@ -412,6 +439,7 @@ async function applyConnectorCall(
   } else {
     for (const w of writes) await deps.host.admin.putConnectorState(connection.id, w.key, w.value, { tenantId: connection.tenantId });
   }
+  if (after) await noteStateUsage(deps.host, connection, scopeId, after.usage);
   await recordUses();
   return { ok: true, result: response.result };
 }
@@ -449,7 +477,12 @@ async function answerOf(
   }
   if (answer.status !== 200) return unanswered(`the app's connector answered HTTP ${answer.status}`, answer.status);
   const parsed = connectorCallResponse.safeParse(answer.body);
-  if (!parsed.success) return unanswered("the app's connector answered something that is not a connector-call response");
+  if (!parsed.success) {
+    // An answer over a state limit reads as no answer at all; it says which limit, not that it is unreadable.
+    const over = stateOverInAnswer(answer.body);
+    if (over) return unanswered(connectorStateFullLine(over, isConnectionLevelConnectorRole(request.role) ? 'connection' : 'app', 'sent'));
+    return unanswered("the app's connector answered something that is not a connector-call response");
+  }
   const response = parsed.data;
   // The uses happened whatever becomes of the state, so every outcome records them.
   const recordUses = async () => {
@@ -472,19 +505,96 @@ export async function stateCapAfter(
   scopeId: string | null,
   writes: readonly { key: string; value: unknown }[],
 ): Promise<string | null> {
+  return (await stateAfter(host, connection, scopeId, writes)).over;
+}
+
+/** What `writes` would leave of the stored state of `scopeId`: the limit's line if over one, and how full it is. */
+export async function stateAfter(
+  host: ScopeHost,
+  connection: OwnedConnection,
+  scopeId: string | null,
+  writes: readonly { key: string; value: unknown }[],
+): Promise<StateAfter> {
   const prefix = verticalConnectorStatePrefix(scopeId);
+  const stored = (await host.admin.listConnectorState(connection.id, prefix, { tenantId: connection.tenantId }))
+    .filter((r) => r.value !== null)
+    .map((r) => ({ key: r.key.slice(prefix.length), value: r.value as unknown }));
+  return stateOver(stored, writes, scopeId === null ? 'connection' : 'app');
+}
+
+interface StateAfter {
+  /** The line of the limit it would break, or null when it fits. */
+  over: string | null;
+  usage: ReturnType<typeof connectorStateUsageOf>;
+}
+
+/** {@link stateAfter} over state already in hand. */
+function stateOver(
+  stored: readonly { key: string; value: unknown }[],
+  writes: readonly { key: string; value: unknown }[],
+  owner: 'connection' | 'app',
+): StateAfter {
   const merged = new Map<string, unknown>();
-  for (const r of await host.admin.listConnectorState(connection.id, prefix, { tenantId: connection.tenantId })) if (r.value !== null) merged.set(r.key.slice(prefix.length), r.value);
+  for (const r of stored) merged.set(r.key, r.value);
   for (const w of writes) {
     if (w.value === null || w.value === undefined) merged.delete(w.key);
     else merged.set(w.key, w.value);
   }
-  const fits = connectorCallState.safeParse([...merged].map(([key, value]) => ({ key, value })));
-  if (fits.success) return null;
-  return (
-    `connector state would exceed what one call carries (${CONNECTOR_CALL_STATE_MAX_KEYS} keys, ${CONNECTOR_CALL_STATE_MAX_BYTES} bytes ` +
-    `serialised) with ${merged.size} keys: nothing was written; the connector must delete keys`
-  );
+  const entries = [...merged].map(([key, value]) => ({ key, value }));
+  const over = connectorStateOverOf(entries);
+  return { over: over ? connectorStateFullLine(over, owner) : null, usage: connectorStateUsageOf(entries) };
+}
+
+/**
+ * Keep the connection's notice row ({@link CONNECTOR_STATE_USAGE_KEY}) in step with the state just
+ * written: an entry for it at or over {@link CONNECTOR_STATE_NOTICE_PERCENT}, none below. The row is
+ * read, and written only when its entry is new, moved or gone, so a healthy connection costs one read
+ * and no write. By compare-and-set, so a sweep and a dispatch noting two states at once both stay.
+ * A notice that cannot be written is logged and the call it follows stands.
+ */
+export async function noteStateUsage(host: ScopeHost, connection: OwnedConnection, scopeId: string | null, usage: StateAfter['usage']): Promise<void> {
+  const owner = scopeId ?? '-';
+  const of = { tenantId: connection.tenantId };
+  try {
+    for (let round = 0; round < 3; round += 1) {
+      const stored = await host.admin.getConnectorState(connection.id, CONNECTOR_STATE_USAGE_KEY, of);
+      const read = connectorStateUsageRow.safeParse(stored ?? {});
+      const row: ConnectorStateUsageRow = read.success ? read.data : {};
+      const had = row[owner];
+      let next: ConnectorStateUsageRow | null;
+      if (usage.percent >= CONNECTOR_STATE_NOTICE_PERCENT) {
+        if (had && had.limit === usage.limit && had.percent === usage.percent) return;
+        next = { ...row, [owner]: { limit: usage.limit, percent: usage.percent } };
+      } else {
+        if (!had) return;
+        const { [owner]: _gone, ...rest } = row;
+        next = Object.keys(rest).length > 0 ? rest : null;
+      }
+      if (await host.admin.swapConnectorState(connection.id, CONNECTOR_STATE_USAGE_KEY, stored, next, of)) return;
+    }
+  } catch (e) {
+    console.warn(JSON.stringify({ event: 'connector-state-usage.not-noted', connectionId: connection.id, error: message(e) }));
+  }
+}
+
+/**
+ * The state limit a connector's answer breaks, read from the body before it is parsed: its own `state`
+ * writes, and a whole-connection result's per-scope writes (the connection's state). Null when neither is
+ * over, or the body is not shaped enough to tell.
+ */
+function stateOverInAnswer(body: unknown): ReturnType<typeof connectorStateOverOf> {
+  const entries = (v: unknown) =>
+    Array.isArray(v) ? v.filter((e): e is { key: string; value: unknown } => typeof e === 'object' && e !== null && typeof (e as { key?: unknown }).key === 'string') : [];
+  if (typeof body !== 'object' || body === null) return null;
+  const b = body as { state?: unknown; result?: { scopes?: unknown } | null };
+  const own = connectorStateOverOf(entries(b.state));
+  if (own) return own;
+  const scopes = Array.isArray(b.result?.scopes) ? (b.result.scopes as unknown[]) : [];
+  for (const scope of scopes) {
+    const over = typeof scope === 'object' && scope !== null ? connectorStateOverOf(entries((scope as { state?: unknown }).state)) : null;
+    if (over) return over;
+  }
+  return null;
 }
 
 /** The bindings the platform holds for a connection, tombstones and unreadable rows left out. */
@@ -785,10 +895,28 @@ async function sweepWholeConnection(
     const result = connectorConnectionSweepResult.safeParse(answered.response.result);
     if (!result.success) {
       await answered.recordUses();
-      failAll('the connector answered a sweep-connection result that does not read as one');
+      const over = stateOverInAnswer({ result: answered.response.result });
+      const line = over ? connectorStateFullLine(over, 'connection', 'sent') : null;
+      if (line) await recordStateFull(deps.host, connection, line);
+      failAll(line ?? 'the connector answered a sweep-connection result that does not read as one');
       return { found, failed, landed, rest };
     }
     const byScope = new Map(carried.map((b) => [b.scopeId, b]));
+    // Judged before anything lands, on every write the answer carries, as if each scope landed: a
+    // refused state after the landings would leave the cursor where it was, and the next tick would
+    // land the same inputs again. The check after the landings stays, for a scope whose landing
+    // failed and whose deletes are then left out.
+    const everyWrite = [
+      ...answered.response.state,
+      ...result.data.scopes.filter((a) => byScope.has(a.scopeId)).flatMap((a) => a.state),
+    ].map((w) => ({ key: w.key, value: w.value ?? null }));
+    const full = everyWrite.length > 0 ? stateOver(state, everyWrite, 'connection').over : null;
+    if (full) {
+      await answered.recordUses();
+      await recordStateFull(deps.host, connection, full);
+      failAll(full);
+      return { found, failed, landed, rest };
+    }
     const writes = new Map<string, unknown>();
     for (const w of answered.response.state) writes.set(w.key, w.value ?? null);
     for (const answer of result.data.scopes) {
@@ -811,9 +939,13 @@ async function sweepWholeConnection(
         failed.push({ scopeId: answer.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}`, ...(landed === before ? { whole: true as const } : {}) });
       }
     }
+    let fullAfter: string | null = null;
     if (writes.size > 0) {
       const batch = [...writes].map(([key, value]) => ({ key, value }));
-      const over = await stateCapAfter(deps.host, connection, null, batch);
+      // The stored state, read again: a call outside this lease (a probe, Test connection) may have
+      // written the connection's state while this one was out, and the copy in hand would not see it.
+      const after = await stateAfter(deps.host, connection, null, batch);
+      const over = after.over;
       const fence = { key: `${SWEEP_LEASE_PREFIX}${CONNECTION_LEASE}`, expected: held.mine };
       const error = over
         ?? ((await deps.host.admin.putConnectorStateFenced(connection.id, fence, batch.map((w) => ({ key: verticalConnectorStateKey(null, w.key), value: w.value })), { tenantId: connection.tenantId }))
@@ -821,8 +953,12 @@ async function sweepWholeConnection(
           : "the connection's state lease was lost before the answer's state was written; nothing was written");
       // What landed stays landed; its cursor did not move, so the next tick lands it again.
       if (error) failed.push({ scopeId: '*', error });
+      else await noteStateUsage(deps.host, connection, null, after.usage);
+      fullAfter = over;
     }
     await answered.recordUses();
+    // After the call's own uses, which would clear it: the tenant reads which limit stopped the connection.
+    if (fullAfter) await recordStateFull(deps.host, connection, fullAfter);
     return { found, failed, landed, every: [result.data.more ? null : (level.declaration.sweepEveryMinutes ?? null)], rest };
   } catch (e) {
     failAll(message(e));
@@ -1355,6 +1491,8 @@ function unbindVerticalBinding(deps: VerticalConnectorDeps) {
       );
     }
     await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+    // Nothing calls an unbound scope again, so no call would take its notice away.
+    await noteStateUsage(host, connection, scopeId, { limit: 'keys', percent: 0 });
   };
 }
 
