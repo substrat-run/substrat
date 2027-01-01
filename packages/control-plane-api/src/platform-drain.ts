@@ -1328,8 +1328,6 @@ export interface ProvisionSiblingInput {
   slug: string;
   name: string;
   owner: string;
-  /** The id was minted by this call, so no scope had it before and nothing is asked. */
-  minted?: boolean;
   /** Who asked: a route's credential, or a platform pass. Decides what a scope already in use gets. */
   asker: ProvisionAsker;
 }
@@ -1413,7 +1411,7 @@ async function provisionScopeBeside(
     ...(child ? { parentScopeId: input.parentScopeId } : {}),
   };
   // A scope is never made beside or under itself.
-  if (!input.minted && (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named)))) {
+  if (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named))) {
     return {
       ok: false,
       status: 409,
@@ -1422,6 +1420,13 @@ async function provisionScopeBeside(
       reason: SCOPE_ID_USED_REASON,
     };
   }
+  // A request run again may find that the scope it made was suspended or archived since: it is not set up again. Only a
+  // scope that was active is ever suspended, so there the request had done all it asks.
+  const standing = input.asker.kind === 'pass' ? (await admin.getScopeRecord(actor, input.tenantId, input.scopeId))?.status : undefined;
+  if (standing === 'archived' || standing === 'reaped') {
+    return { ok: false, status: 409, error: `scope ${input.scopeId} was made for this request and is archived`, refusal: SCOPE_ID_USED_FAILURE };
+  }
+  if (standing === 'suspended') return { ok: true, scopeId: input.scopeId, note: 'the scope was made before and is suspended, so it was not provisioned again' };
   try {
     await host.provisionScope(actor, {
       tenantId: input.tenantId,
@@ -1511,11 +1516,25 @@ async function provisionScopeBeside(
   return { ok: true, scopeId: input.scopeId };
 }
 
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/**
+ * The id of the scope a `provision-sibling` or `provision-child` request makes: the same one however often
+ * the request is run, whether or not an earlier run was recorded. So a request run again finds the scope it
+ * made. Taken from the request and the scope that asked, since a fork carries its source's requests and makes
+ * scopes of its own. The time in it is the request's, so ids still sort by when a scope was asked for.
+ */
+async function requestedScopeId(ctx: { tenantId: TenantId; scopeId: ScopeId }, request: PlatformRequest): Promise<ScopeId> {
+  const named = new TextEncoder().encode(`requested-scope:${ctx.tenantId}:${ctx.scopeId}:${request.id}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', named));
+  return scopeIdSchema.parse(request.id.slice(0, 10) + Array.from(digest.subarray(0, 16), (b) => ULID_ALPHABET[b & 31]).join(''));
+}
+
 /**
  * The `provision-sibling` platform-request handler — reuses `provisionSiblingScope` with the drained
- * scope as the parent. Two-phase idempotency: a scope id minted on an earlier pass (recorded in the
- * intent's `result`) is reused, so a retry targets the same sibling and provisioning is a no-op
- * (K-31). A `ControlPlaneError` from the vertical is transient (`pending`, retried); a structural
+ * scope as the parent. Two-phase idempotency: the sibling's id follows from the request
+ * (`requestedScopeId`), or is the one an earlier pass recorded in its `result`, so a retry targets the
+ * same sibling and provisioning is a no-op (K-31). A `ControlPlaneError` from the vertical is transient (`pending`, retried); a structural
  * failure (missing parent, unbound deployment) is terminal (`failed`).
  */
 export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformRequestHandler {
@@ -1524,11 +1543,11 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     if (!parsed.success) return malformedPayload('provision-sibling', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
-    let minted = false;
+    const derived = await requestedScopeId(ctx, request);
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
+      const scopeId = provisionedScopeIdOf(prior, () => derived);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1542,7 +1561,6 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
         slug: payload.slug,
         name: payload.name,
         owner: payload.owner,
-        minted,
         asker: { kind: 'pass' },
       });
       return r.ok
@@ -1562,8 +1580,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
  * The `provision-child` platform-request handler (#2995): provisions a child of the drained scope,
  * which is the parent, of the type the payload names. The parent and the tenant come from the scope
  * the intent was drained from and never from the payload, so a vertical provisions children under its
- * own scope only. Idempotent as `provision-sibling` is: the child's id is minted once and recorded in
- * the intent's `result`. The host's refusal of the link settles `failed` at once; a vertical's
+ * own scope only. Idempotent as `provision-sibling` is: the child's id follows from the request. The host's refusal of the link settles `failed` at once; a vertical's
  * refusal stays `pending`, as a sibling's does.
  */
 export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformRequestHandler {
@@ -1572,9 +1589,9 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     if (!parsed.success) return malformedPayload('provision-child', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
-    let minted = false;
+    const derived = await requestedScopeId(ctx, request);
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
+      const scopeId = provisionedScopeIdOf(prior, () => derived);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1608,7 +1625,6 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         name: payload.name,
         owner: payload.owner,
         scopeType: payload.scopeType,
-        minted,
         asker: { kind: 'pass' },
       });
       if (r.ok) return { status: 'done', result: { scopeId, ...(r.note ? { note: r.note } : {}), ...deliveryPathOf(ctx) } };

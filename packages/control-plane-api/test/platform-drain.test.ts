@@ -1245,21 +1245,30 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
-    const held = { holds: async () => true };
-    const slug = `used-${ulid().toLowerCase()}`;
-    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
-    const run = (result: PlatformRequest['result']) =>
-      handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, intent('provision-sibling', { payload: { slug, name: 'Used', owner }, result }));
-    const used = ulid();
+  it('makes one scope of a request however often it runs, and none again once that scope is gone', async () => {
+    let held = false;
+    const slug = `once-${ulid().toLowerCase()}`;
+    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: { holds: async () => held } });
+    const request = intent('provision-sibling', { payload: { slug, name: 'Once', owner } });
+    const run = (over: Partial<PlatformRequest> = {}) => handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, { ...request, ...over });
+    const made = async () => (await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.slug === slug).map((x) => x.id);
 
-    expect(await run({ scopeId: used })).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
-    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(used))).toBeUndefined();
+    // The first run's answer never reached the request, so the second starts with none.
+    const first = await run();
+    expect([first, await run()]).toEqual([first, { status: 'done', result: first.result }]);
+    const { scopeId: id } = first.result as { scopeId: string };
+    expect([await made(), id.slice(0, 10)]).toEqual([[id], request.id.slice(0, 10)]);
 
-    // A first pass mints its id, and a retry finds its row: both are done, whatever the store holds.
-    const first = await run(null);
-    expect(first).toMatchObject({ status: 'done' });
-    expect(await run(first.result as PlatformRequest['result'])).toMatchObject({ status: 'done' });
+    // An id an earlier release recorded is kept, and refused where its scope was removed.
+    const recorded = ulid();
+    held = true;
+    expect(await run({ result: { scopeId: recorded } })).toMatchObject({ status: 'failed', result: { scopeId: recorded }, failure: { code: 'conflict' } });
+
+    await host.admin.suspendScope(staff, t, scopeId.parse(id));
+    expect(await run()).toMatchObject({ status: 'done', result: { scopeId: id, note: expect.stringMatching(/is suspended/) } });
+    await host.admin.archiveScope(staff, t, scopeId.parse(id));
+    expect(await run()).toMatchObject({ status: 'failed', result: { scopeId: id }, error: expect.stringMatching(/is archived/), failure: { code: 'conflict' } });
+    expect(await made()).toEqual([id]);
   });
 
   it.each(['provisioning', 'active'] as const)("refuses the id of another app's scope (%s), and changes nothing", async (status) => {
@@ -1275,6 +1284,20 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     expect(await handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, req)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
     expect(resolveVerticalForScope).not.toHaveBeenCalled();
     expect(await host.admin.getScopeRecord(staff, t, taken)).toEqual(before);
+  });
+
+  it('makes a scope of its own for a fork that carries the same request', async () => {
+    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical });
+    const fork = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: fork, vertical: 'demo-vert', forkedFrom: parent });
+    await host.admin.activateScope(staff, t, fork);
+    const request = intent('provision-sibling', { payload: { name: 'Fork', owner } });
+    const ids = [];
+    for (const [i, asker] of [parent, fork].entries()) {
+      const payload = { ...(request.payload as object), slug: `fork-${i}-${ulid().toLowerCase()}` };
+      ids.push(((await handler({ tenantId: t, scopeId: asker, vertical: 'demo-vert' }, { ...request, payload })).result as { scopeId: string }).scopeId);
+    }
+    expect(new Set(ids).size).toBe(2);
   });
 
   it('provisions + activates the sibling under the parent tenant, seating the owner', async () => {
@@ -1446,21 +1469,30 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     expect(fromChild.settled[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/provisioned by its parent, through provision-child/) });
   });
 
-  it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
-    const held = { holds: async () => true };
-    const slug = `used-${ulid().toLowerCase()}`;
-    const handler = provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
-    const run = (result: PlatformRequest['result']) =>
-      handler(drainCtx(), intent('provision-child', { payload: { scopeType: 'record', slug, name: 'Used', owner }, result }));
-    const used = ulid();
+  it('makes one scope of a request however often it runs, and none again once that scope is gone', async () => {
+    let held = false;
+    const slug = `once-${ulid().toLowerCase()}`;
+    const handler = provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: { holds: async () => held } });
+    const request = intent('provision-child', { payload: { scopeType: 'record', slug, name: 'Once', owner } });
+    const run = (over: Partial<PlatformRequest> = {}) => handler(drainCtx(), { ...request, ...over });
+    const made = async () => (await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.slug === slug).map((x) => x.id);
 
-    expect(await run({ scopeId: used })).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
-    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(used))).toBeUndefined();
+    // The first run's answer never reached the request, so the second starts with none.
+    const first = await run();
+    expect([first, await run()]).toEqual([first, { status: 'done', result: first.result }]);
+    const { scopeId: id } = first.result as { scopeId: string };
+    expect([await made(), id.slice(0, 10)]).toEqual([[id], request.id.slice(0, 10)]);
 
-    // A first pass mints its id, and a retry finds its row: both are done, whatever the store holds.
-    const first = await run(null);
-    expect(first).toMatchObject({ status: 'done' });
-    expect(await run(first.result as PlatformRequest['result'])).toMatchObject({ status: 'done' });
+    // An id an earlier release recorded is kept, and refused where its scope was removed.
+    const recorded = ulid();
+    held = true;
+    expect(await run({ result: { scopeId: recorded } })).toMatchObject({ status: 'failed', result: { scopeId: recorded }, failure: { code: 'conflict' } });
+
+    await host.admin.suspendScope(staff, t, scopeId.parse(id));
+    expect(await run()).toMatchObject({ status: 'done', result: { scopeId: id, note: expect.stringMatching(/is suspended/) } });
+    await host.admin.archiveScope(staff, t, scopeId.parse(id));
+    expect(await run()).toMatchObject({ status: 'failed', result: { scopeId: id }, error: expect.stringMatching(/is archived/), failure: { code: 'conflict' } });
+    expect(await made()).toEqual([id]);
   });
 
   it.each([
