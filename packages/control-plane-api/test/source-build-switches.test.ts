@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PLATFORM_SWITCHES_HEADER } from '@substrat-run/contracts';
 import { facetApps, sourceBuildService } from '../src/index.js';
+import { facetsRunBy, type FacetsRunAdmin } from '../src/scope-facets-setting.js';
 
 /** The header the build service was sent with a build request, for a control plane set as `env`. */
 async function sentWith(env: Record<string, string> | undefined): Promise<string | null> {
@@ -72,5 +73,36 @@ describe('SCOPE_FACETS and BROKER_FACETS name every app, exact apps, or none', (
   ])('%j', (value, want) => {
     const read = facetApps(value);
     expect(read.state === 'selected' ? (read.apps === 'all' ? 'all' : [...read.apps]) : read.state).toEqual(want);
+  });
+});
+
+describe('what an app runs is read without asking every team that installed it', () => {
+  it("reads the owner's environments and those of a team on a script that is not the app's own, and counts what they serve", async () => {
+    const asked: string[] = [];
+    const installs = [
+      ...Array.from({ length: 20 }, (_, i) => ({ tenantId: `team-${i}`, servingRef: 'app' })),
+      { tenantId: 'on-major', servingRef: 'app-m1' },
+      { tenantId: 'pinned', servingRef: null, verticalVersionId: 'plain' },
+    ];
+    const admin = {
+      verticalServing: async () => ({ ref: 'app', versionId: 'plain' }),
+      listScopes: async () => installs,
+      listEnvironments: async (_: unknown, tenantId: string) => {
+        asked.push(tenantId);
+        return tenantId === 'staging-team' ? [{ serving: { ref: 'app-staging', versionId: 'facets' } }] : [];
+      },
+      versionManifest: async (_: unknown, _slug: string, id: string) => JSON.stringify({
+        version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+        platformScopeFacet: id === 'facets', platformBrokerFacet: id === 'facets',
+      }),
+    } as unknown as FacetsRunAdmin;
+    const runs = () => facetsRunBy(admin, 'staff' as never, 'acme/desk', { ownerTenant: 'owner' as never, earlierMajors: [{ ref: 'app-m1', versionId: 'plain' }] }, undefined);
+    expect(await runs()).toEqual({ scope: false, broker: false });
+    expect(asked).toEqual(['owner']);
+
+    installs.push({ tenantId: 'staging-team', servingRef: 'app-staging' });
+    asked.length = 0;
+    expect(await runs()).toEqual({ scope: true, broker: true });
+    expect(asked).toEqual(['owner', 'staging-team']);
   });
 });

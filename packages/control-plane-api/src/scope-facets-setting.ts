@@ -57,12 +57,16 @@ export type FacetsRunAdmin = Pick<HostAdmin, 'verticalServing' | 'listEnvironmen
  * with both scope classes also says so in its `doClasses`. A version pushed before the record is read
  * from its stored bundle, and only where a script serves it: that script is what the next release goes
  * onto. Throws where such a bundle cannot be read, since the answer is then not known.
+ *
+ * Environments are read for the owner's team, and for another only where it has an install on a script
+ * that is neither the app's own nor an earlier major's. `substrat push` asks this of every app, so it
+ * must not cost a read for each team that installed one.
  */
 export async function facetsRunBy(
   admin: FacetsRunAdmin,
   actor: PlatformActorId,
   slug: string,
-  row: { readonly ownerTenant: TenantId | null; readonly earlierMajors?: readonly { readonly versionId: string }[] } | undefined,
+  row: { readonly ownerTenant: TenantId | null; readonly earlierMajors?: readonly { readonly ref: string; readonly versionId: string }[] } | undefined,
   fetchModules: ((deploymentRef: string) => Promise<readonly { readonly name: string }[]>) | undefined,
 ): Promise<Facets> {
   const runs = { scope: false, broker: false };
@@ -87,11 +91,14 @@ export async function facetsRunBy(
   };
 
   if (!row) return runs;
-  await judge((await admin.verticalServing(actor, slug))?.versionId, true);
+  const serving = await admin.verticalServing(actor, slug);
+  await judge(serving?.versionId, true);
   for (const major of row.earlierMajors ?? []) await judge(major.versionId, true);
   if (runs.scope && runs.broker) return runs;
   const scopes = await admin.listScopes(actor, { vertical: slug, status: SCOPE_STATUSES_WITH_ROWS });
-  for (const tenantId of new Set([...(row.ownerTenant ? [row.ownerTenant] : []), ...scopes.map((s) => s.tenantId)])) {
+  const ownRefs = new Set([serving?.ref, ...(row.earlierMajors ?? []).map((m) => m.ref)]);
+  const elsewhere = scopes.filter((s) => s.servingRef && !ownRefs.has(s.servingRef)).map((s) => s.tenantId);
+  for (const tenantId of new Set([...(row.ownerTenant ? [row.ownerTenant] : []), ...elsewhere])) {
     for (const environment of await admin.listEnvironments(actor, tenantId, slug)) {
       await judge(environment.serving?.versionId, true);
       for (const major of environment.earlierMajors ?? []) await judge(major.versionId, true);
