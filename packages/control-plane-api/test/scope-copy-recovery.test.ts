@@ -162,6 +162,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
   /** The same control plane resolving a vertical by slug too, as the hosted one does: to its
    *  serving script (`resolveVerticalFor`). Set once the serving script exists. */
   let bySlug: ReturnType<typeof createControlPlaneApi>;
+  let bySlugAt: (ref: string) => ReturnType<typeof createControlPlaneApi>;
   const LEASE = 600;
   const cleanup = () => ({ admin: host.admin, actor: staff, resolveRef: async (ref: string) => deployment(ref) });
   const afterLease = () => new Date(Date.now() + SCOPE_COPY_LEASE_MS + 60_000);
@@ -216,6 +217,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     };
     app = createControlPlaneApi(options);
     shortLease = createControlPlaneApi({ ...options, copyLeaseMs: LEASE });
+    bySlugAt = (ref) => createControlPlaneApi({ ...options, resolveVertical: async () => deployment(ref) });
     bySlug = createControlPlaneApi({
       ...options,
       // As the hosted resolver: the vertical's serving script, read live.
@@ -937,12 +939,13 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(storesOf(SERVING).has(snap)).toBe(false);
   });
 
-  // A scope with no script on record has its data where its app resolves by slug. A bind to a script of its own, and a
-  // rebind onto another app, are refused while a store with data is there: they would leave it with nothing naming it.
-  describe('a scope with no script on record is not taken off a store with data', () => {
+  // An install that has come up and has no script on record is not bound to a script of its own, nor rebound onto another app,
+  // whatever the store its app resolves to holds. One still provisioning, and a copy, are judged by that store.
+  describe('a scope with no script on record', () => {
     const post = (sid: ScopeId, path: string, body: object) =>
       bySlug.request(`/tenants/${t}/scopes/${sid}/${path}`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
     const bindV1 = (sid: ScopeId) => post(sid, 'version', { versionId: versions.v1 });
+    const v1Ref = () => refOf.get(versions.v1)!;
     /** Bound to a version with no script of its own: it runs, and has its data, where its app resolves by slug as well. */
     const withoutScript = async (sid: ScopeId) => {
       const id = ulid();
@@ -951,24 +954,35 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       }));
       await host.admin.bindScopeVersion(staff, t, sid, id);
     };
+    /** An install that has not come up yet, with no script on record. */
+    const provisioning = async () => {
+      await servingOnce();
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, null);
+      storesOf(SERVING).set(sid, { tables: notes('unrouted'), loadStamp: ulid(), revision: '1' });
+      return { sid };
+    };
+    const onlyWoke = () => ({ tables: [{ name: '_substrat_meta', ddl: '', columns: ['key', 'value'], rows: [['write_revision', '1']] }], loadStamp: null, revision: '1' });
     const DOORS = [
-      ['a bind of one with no version', () => refOf.get(versions.v1)!, bindV1],
-      ['a bind', () => refOf.get(versions.v1)!, bindV1],
-      ['a bind that snapshots first', () => refOf.get(versions.v1)!, (sid: ScopeId) => post(sid, 'version', { versionId: versions.v1, snapshot: true })],
+      ['a bind of one with no version', v1Ref, bindV1],
+      ['a bind', v1Ref, bindV1],
+      ['a bind that snapshots first', v1Ref, (sid: ScopeId) => post(sid, 'version', { versionId: versions.v1, snapshot: true })],
       ['a rebind onto another app', () => TARGET_SERVING, (sid: ScopeId) => post(sid, 'rebind-vertical', { vertical: TARGET, ackMigrations: true })],
     ] as const;
     /** What a refusal leaves as it was: the record, the stores and the ledger. */
     const stateOf = async (sid: ScopeId, to: string) => ({
       record: await host.admin.getScopeRecord(staff, t, sid), data: storeOf(SERVING, sid), there: storesOf(to).has(sid), ledger: await ledgerByRef(sid),
     });
+    const expectServeFirst = async (res: Response, sid: ScopeId) =>
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(new RegExp(`Nothing was changed\\. Serve it first: .*substrat scope adopt-serving ${sid}`))]);
 
     it.each(DOORS)('%s is refused before anything is written, and goes on once the app serves the scope', async (door, target, call) => {
       const { sid } = await unrouted();
       if (!door.endsWith('no version')) await withoutScript(sid);
       const before = await stateOf(sid, target());
       expect(before).toMatchObject({ there: false, ledger: {} });
-      const res = await call(sid);
-      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/Nothing was changed\. Platform staff look at where the scope's data is before it moves: ask them/)]);
+      await expectServeFirst(await call(sid), sid);
       expect(await stateOf(sid, target())).toEqual(before);
 
       const adopted = await post(sid, 'adopt-serving', {});
@@ -979,22 +993,132 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(storeOf(now.servingRef!, sid).tables).toEqual(notes('unrouted'));
     });
 
-    it('a rebind that leaves the data behind is refused the same way', async () => {
-      await servingOnce();
-      const sid = scopeId.parse(ulid());
-      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+    it('is refused where the store its app resolves to is empty', async () => {
+      const { sid } = await unrouted();
+      storesOf(SERVING).set(sid, onlyWoke());
+      await expectServeFirst(await bindV1(sid), sid);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
+    });
+
+    it('is refused where its app resolves to the very script it would be bound to', async () => {
+      const { sid } = await unrouted();
+      const serving = vi.spyOn(host.admin, 'verticalServing').mockResolvedValue({ ref: v1Ref(), versionId: versions.v1 } as never);
+      await expectServeFirst(await bindV1(sid).finally(() => serving.mockRestore()), sid);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
+    });
+
+    it('one that comes up while its bind is under way is refused', async () => {
+      const { sid } = await provisioning();
+      storesOf(SERVING).set(sid, onlyWoke());
+      // The store is asked between the two reads of the scope's status.
+      hooks.listed = async () => void (await host.admin.activateScope(staff, t, sid));
+      await expectServeFirst(await bindV1(sid), sid);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ status: 'active', verticalVersionId: null });
+    });
+
+    it('one bound and still provisioning takes its data along to the version prod is on by then', async () => {
+      const { sid } = await provisioning();
+      await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
+      storesOf(v1Ref()).set(sid, { tables: notes('seeded'), loadStamp: ulid(), revision: '1' });
+      storesOf(SERVING).delete(sid);
+      const res = await post(sid, 'version', { versionId: versions.v2 });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ status: 'provisioning', verticalVersionId: versions.v2 });
+      expect(storeOf(refOf.get(versions.v2)!, sid).tables).toEqual(notes('seeded'));
+    });
+
+    it('a store that is filled while the bind is under way is not left behind', async () => {
+      const { sid } = await provisioning();
+      storesOf(SERVING).set(sid, onlyWoke());
+      // After the first look has read it, and before the one right ahead of the write.
+      let looks = 0;
+      hooks.listed = async () => { if (++looks === 2) storesOf(SERVING).set(sid, { tables: notes('late'), loadStamp: ulid(), revision: '2' }); };
+      const res = await bindV1(sid);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('has data in the script app')]);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: null });
+    });
+
+    describe('an install that names its app without the team\'s prefix', () => {
+      const BARE = 'own-app';
+      const FULL = `crash-co/${BARE}`;
+      const REF = 'own-app-serving';
+      let versionId: string;
+      const named = async (path: string, body: object, sid: ScopeId) =>
+        bySlugAt(REF).request(`/tenants/${t}/scopes/${sid}/${path}`, { method: 'POST', headers: asStaff, body: JSON.stringify(body) });
+      const bare = async () => {
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: BARE });
+        await host.admin.activateScope(staff, t, sid);
+        storesOf(REF).set(sid, { tables: notes('bare'), loadStamp: ulid(), revision: '1' });
+        return sid;
+      };
+      beforeAll(async () => {
+        versionId = ulid();
+        await host.admin.registerVertical(staff, { slug: FULL, name: 'Own', source: 'cli', ownerTenant: t });
+        await host.admin.publishVersion(staff, await heldVersion({
+          id: versionId, verticalSlug: FULL, version: '1.0.0', manifestDigest: 'm-own', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `crash-co-own-app-${versionId.toLowerCase()}`,
+        }));
+        await host.admin.setVerticalServing(staff, FULL, { ref: REF, versionId, doClasses: [], migrationTag: 't1' });
+      });
+
+      it('is refused by a bind, and served by the way on that answer names', async () => {
+        const sid = await bare();
+        const res = await named('version', { versionId }, sid);
+        const text = await res.clone().text();
+        await expectServeFirst(res, sid);
+        expect(text).not.toContain('a promote of app');
+        const adopted = await named('adopt-serving', {}, sid);
+        expect(adopted.status, await adopted.clone().text()).toBe(200);
+        expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ servingRef: REF, vertical: FULL, verticalVersionId: versionId });
+        expect(storeOf(REF, sid).tables).toEqual(notes('bare'));
+        const again = await named('version', { versionId }, sid);
+        expect(again.status, await again.clone().text()).toBe(200);
+      });
+
+      it('stays as it was while the tenant keeps a store under that name', async () => {
+        const sid = await bare();
+        const kept = vi.spyOn(host.admin, 'listTenantStores').mockImplementation(async (_a, f) => (f?.vertical === BARE ? [{ binding: 'DB' }] : []) as never);
+        const res = await named('adopt-serving', {}, sid).finally(() => kept.mockRestore());
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/the tenant's database DB.*Platform staff decide/)]);
+        expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ vertical: BARE, verticalVersionId: null });
+      });
+    });
+
+    it('a rebind without its data is refused as one in use, which serving it first would not change', async () => {
+      const { sid } = await unrouted();
       await withoutScript(sid);
-      await host.admin.setScopeServingRef(staff, t, sid, null);
-      storesOf(SERVING).set(sid, { tables: notes('unrouted'), loadStamp: ulid(), revision: '1' });
       const before = await stateOf(sid, TARGET_SERVING);
       const res = await post(sid, 'rebind-vertical', { vertical: TARGET, abandonData: true });
-      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/Nothing was changed\. Platform staff look at where the scope's data is before it moves: ask them/)]);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('is in use, so it cannot be moved')]);
       expect(await stateOf(sid, TARGET_SERVING)).toEqual(before);
     });
 
-    it.each(DOORS)('%s is refused while that store cannot be asked, and nothing is written', async (door, target, call) => {
+    it('a rebind within its own app puts the script on record', async () => {
       const { sid } = await unrouted();
-      if (!door.endsWith('no version')) await withoutScript(sid);
+      await withoutScript(sid);
+      const res = await post(sid, 'rebind-vertical', { vertical: slug });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ servingRef: SERVING, vertical: slug });
+      expect(storeOf(SERVING, sid).tables).toEqual(notes('unrouted'));
+    });
+
+    const JUDGED_BY_STORE = [
+      ['a bind of one still provisioning', provisioning, v1Ref, bindV1],
+      ['a rebind without its data of one still provisioning', async () => { const made = await provisioning(); await withoutScript(made.sid); return made; }, () => TARGET_SERVING,
+        (sid: ScopeId) => post(sid, 'rebind-vertical', { vertical: TARGET, abandonData: true })],
+      ['a bind of a fork', () => unrouted({ fork: true }), v1Ref, bindV1],
+    ] as const;
+
+    it.each(JUDGED_BY_STORE)('%s is refused over a store with data, and nothing is written', async (_, make, target, call) => {
+      const { sid } = await make();
+      const before = await stateOf(sid, target());
+      const res = await call(sid);
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/Nothing was changed\. Platform staff look at where the scope's data is before it moves: ask them/)]);
+      expect(await stateOf(sid, target())).toEqual(before);
+    });
+
+    it.each(JUDGED_BY_STORE)('%s is refused while that store cannot be asked, and nothing is written', async (_, make, target, call) => {
+      const { sid } = await make();
       const before = await stateOf(sid, target());
       hooks.listed = async (ref) => { if (ref === SERVING) throw new ControlPlaneError(503, 'app unreachable'); };
       const res = await call(sid);
@@ -1002,28 +1126,43 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect(await stateOf(sid, target())).toEqual(before);
     });
 
-    it.each([
-      ['a store that was never provisioned', async (sid: ScopeId) => { throw new ControlPlaneError(409, scopeNotHeldRefusal(sid)); }],
-      ['a store that only woke', async () => undefined],
-    ])('a new, empty install gets its first version: %s', async (_, listed) => {
-      const { sid } = await unrouted();
-      storesOf(SERVING).set(sid, { tables: [{ name: '_substrat_meta', ddl: '', columns: ['key', 'value'], rows: [['write_revision', '1']] }], loadStamp: null, revision: '1' });
-      hooks.listed = async (_ref, s) => { if (s === sid) await listed(sid); };
+    it.each(JUDGED_BY_STORE)('%s goes on over a store that only woke', async (_, make, __, call) => {
+      const { sid } = await make();
+      storesOf(SERVING).set(sid, onlyWoke());
+      const res = await call(sid);
+      expect(res.status, await res.clone().text()).toBe(200);
+    });
+
+    it('one still provisioning gets its first version over a store that was never provisioned', async () => {
+      const { sid } = await provisioning();
+      hooks.listed = async (_ref, s) => { if (s === sid) throw new ControlPlaneError(409, scopeNotHeldRefusal(sid)); };
       const res = await bindV1(sid);
       expect(res.status, await res.clone().text()).toBe(200);
       expect(await host.admin.getScopeRecord(staff, t, sid)).toMatchObject({ verticalVersionId: versions.v1 });
     });
 
-    it('the ordinary first install: provisioned in the script its first version runs on, and bound to it', async () => {
-      const { sid } = await unrouted();
-      const ref = refOf.get(versions.v1)!;
+    it('one still provisioning is bound to the script it was seeded in', async () => {
+      const { sid } = await provisioning();
       storesOf(SERVING).delete(sid);
-      storesOf(ref).set(sid, { tables: notes('seeded'), loadStamp: null, revision: '1' });
+      storesOf(v1Ref()).set(sid, { tables: notes('seeded'), loadStamp: null, revision: '1' });
       // An app with nothing served in place yet resolves to its prod version's own script.
-      const serving = vi.spyOn(host.admin, 'verticalServing').mockResolvedValue({ ref, versionId: versions.v1 } as never);
+      const serving = vi.spyOn(host.admin, 'verticalServing').mockResolvedValue({ ref: v1Ref(), versionId: versions.v1 } as never);
       const res = await bindV1(sid).finally(() => serving.mockRestore());
       expect(res.status, await res.clone().text()).toBe(200);
-      expect(storeOf(ref, sid).tables).toEqual(notes('seeded'));
+      expect(storeOf(v1Ref(), sid).tables).toEqual(notes('seeded'));
+    });
+
+    it.each(['verticalServing', 'listChannels'] as const)('a snapshot is not taken when %s cannot be read', async (read) => {
+      const { sid } = await unrouted();
+      const spies = [vi.spyOn(host.admin, read).mockRejectedValue(new Error('the directory is unavailable'))];
+      if (read === 'listChannels') spies.push(vi.spyOn(host.admin, 'verticalServing').mockResolvedValue(null) as never);
+      // The app itself still resolves: only the read that names its script fails.
+      const provisioned = vi.spyOn(host, 'provisionScope');
+      const res = await bySlugAt(SERVING).request(`/tenants/${t}/scopes/${sid}/snapshots`, { method: 'POST', headers: asStaff, body: '{}' })
+        .finally(() => spies.forEach((s) => s.mockRestore()));
+      expect(res.status).toBe(500);
+      expect(provisioned).not.toHaveBeenCalled();
+      provisioned.mockRestore();
     });
 
     it('its own store is not taken for the copy of a move that ended on it, once it has left and is asked back', async () => {
@@ -1033,10 +1172,12 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const own = storeOf(SERVING, sid).tables;
       const serve = (ref: string) => host.admin.setVerticalServing(staff, slug, { ref, versionId: versions.v2, doClasses: [], migrationTag: ulid() });
       await serve(`${slug}-next`);
-      expect((await bindV1(sid)).status).toBe(200);
+      // A state from before this refusal.
+      await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
       await serve(SERVING);
       storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('on v1'), loadStamp: ulid(), revision: '1' });
-      expect((await post(sid, 'adopt-serving', {})).status).toBe(409);
+      const res = await post(sid, 'adopt-serving', {});
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('that no move on record left there')]);
       expect(storeOf(SERVING, sid).tables).toEqual(own);
     });
   });

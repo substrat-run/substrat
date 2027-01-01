@@ -1448,6 +1448,32 @@ describe('a move whose source changes after its copy was read', () => {
     });
   });
 
+  it('an install on a version\'s script whose own data is in the serving one gets it back there, through the routes alone', async () => {
+    const { slug, v1, v2 } = await pushed();
+    const sid = scopeId.parse(ulid());
+    const at = `/tenants/${t}/scopes/${sid}`;
+    const ok = async (res: Response | Promise<Response>) => { const r = await res; expect(r.status, await r.clone().text()).toBeLessThan(300); return r; };
+    await ok(post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }));
+    await ok(post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 }));
+    await ok(post(`${at}/version`, { versionId: v1 }));
+    const serving = (await host.admin.verticalServing(staff, slug))!.ref;
+    Object.assign(storeOf(serving, sid), { ids: ['mine'], revision: 7 });
+    hooks.wiping = () => {};
+    await ok(post(`${at}/activate`));
+    expect((await post(`${at}/adopt-serving`)).status).toBe(409);
+
+    const read = async (path: string) => (await ok(app.request(`${at}/kept-copy${path}script=${serving}`, { headers }))).json();
+    const discard = async () => post(`${at}/kept-copy/resolve`, {
+      script: serving, action: 'discard', acknowledge: { discard: true }, expect: ((await read('?')) as { left: { marker: unknown } }).left.marker,
+    });
+    // The copy may be the only one until its data is where the scope is served from.
+    expect((await discard()).status).toBe(409);
+    await ok(post(`${at}/restore`, await read('/export?full=true&')));
+    await ok(discard());
+    await ok(post(`${at}/adopt-serving`));
+    expect([await routed(sid), storeOf(serving, sid).ids]).toEqual([serving, ['mine']]);
+  });
+
   describe('adopting an install with no script on record, of an app that serves an earlier major too', () => {
     const OWN = ['mine-1', 'mine-2'];
     /** Active installs with no script on their record; `earlier` is the first major's script, `current` what the app is served from. */

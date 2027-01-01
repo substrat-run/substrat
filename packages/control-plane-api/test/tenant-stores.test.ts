@@ -613,6 +613,26 @@ describe('backfillDeclaredStores', () => {
       backfillDeclaredStores({ host, actor: platformActorId.parse(ulid()), slug: 'shelf', tenantIds: [], earlierMajor: 1 }),
     ).rejects.toThrow('the version store is unavailable');
   });
+
+  /** An app that serves nothing in place, with a version on prod that declares no store; one read answered by `over`. */
+  const backfillWith = (over: object) => {
+    const admin = {
+      verticalServing: async () => null,
+      listChannels: async () => [{ channel: 'prod', versionId: 'v1' }],
+      versionManifest: async () => null,
+      ...over,
+    };
+    return backfillDeclaredStores({ host: { admin } as unknown as ScopeHost, actor: platformActorId.parse(ulid()), slug: 'shelf', tenantIds: [] });
+  };
+
+  it.each(['verticalServing', 'listChannels', 'versionManifest'])('lets a failed %s read reach its caller', async (read) => {
+    await expect(backfillWith({ [read]: async () => { throw new Error('the directory is unavailable'); } })).rejects.toThrow('the directory is unavailable');
+  });
+
+  it('an app that is not registered declares nothing', async () => {
+    const unregistered = { verticalServing: async () => { throw substratError('not_found', "unknown app 'shelf'"); }, listChannels: async () => [] };
+    expect(await backfillWith(unregistered)).toEqual([]);
+  });
 });
 
 describe('createWfpBindingsPatcher', () => {
