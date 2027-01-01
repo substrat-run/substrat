@@ -217,6 +217,10 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(body.reason).toBe(FACET_SCOPES_NEED_CLASS_REASON);
     expect(body.error).toContain('whether 1 install of this app lives in one could not be read');
     expect(puts.length).toBe(putsBefore);
+    // Staff's progress shows that install as one it could not read, never as one still in its object.
+    const progress = await app.request(`/facet-moves/progress?vertical=${encodeURIComponent(w.slug)}&tenantId=${t}`, { headers: auth });
+    const { scopes } = (await progress.json()) as { scopes: { scopeId: string; standing: string }[] };
+    expect(scopes.find((s) => s.scopeId === w.scopes[1])?.standing).toBe('unreachable');
   });
 
   it('serves no stored version whose SCOPE names the supervisor class, and changes nothing', async () => {
@@ -224,22 +228,33 @@ describe('a version without the supervisor class is refused while scopes live in
     const slug = pushed.verticalSlug;
     // No push stores such a version (the sandbox contract): this one is read back as if it had been.
     const real = host.admin.versionManifest.bind(host.admin);
+    let onlyServed = false;
     const planted = vi.spyOn(host.admin, 'versionManifest').mockImplementation(async (actor, of, versionId) => {
       const stored = await real(actor, of, versionId);
+      if (onlyServed && (await prodOf(slug)) !== pushed.id) return stored;
       return stored && JSON.stringify({ ...(JSON.parse(stored) as object), bindings: [{ ...SUPERVISED, name: 'SCOPE' }] });
     });
     puts.length = 0;
     try {
       const res = await promote(slug, pushed.id);
       expect(res.status, await res.clone().text()).toBe(409);
-      expect(await res.text()).toContain("'SCOPE' names SupervisedScopeDO");
-    } finally {
+      expect(await res.text()).toContain("was not promoted: 'SCOPE' names SupervisedScopeDO");
+    } catch (err) {
       planted.mockRestore();
+      throw err;
     }
     expect(puts).toEqual([]);
     expect(await host.admin.verticalServing(staff, slug)).toBeNull();
     expect(await prodOf(slug)).toBeUndefined();
     expect(asked).toEqual([]);
+    // Read so only once the channel has moved, it is refused where every upload starts, before the uploader is called.
+    onlyServed = true;
+    try {
+      expect(await (await promote(slug, pushed.id)).text()).toMatch(/was not served: 'SCOPE' names SupervisedScopeDO.*Nothing was uploaded/);
+    } finally {
+      planted.mockRestore();
+    }
+    expect(puts).toEqual([]);
     // The same version, its bindings as they were pushed, is served.
     expect((await promote(slug, pushed.id)).status).toBe(200);
     expect(puts).not.toEqual([]);

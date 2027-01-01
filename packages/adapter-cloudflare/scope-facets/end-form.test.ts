@@ -81,6 +81,15 @@ describe('a script whose SCOPE is the supervisor class', () => {
     expect(await count(end, t, s)).toBe(2);
     // Said of an app that runs both classes too, where the scope's own record is followed.
     await expect(routed.provisionScopeLocal({ tenantId: unmoved.t, scopeId: fresh().s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true })).rejects.toMatchObject({ code: 'conflict' });
+    // Nor does one whose new scopes start in a facet put the scope on record there before it refuses.
+    const starts = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, ...supervisedScopesFrom({ SCOPE_SUPERVISED: e.SCOPE }) });
+    for (const m of MODULES) starts.registerModule(m);
+    const lost = fresh();
+    const call = { tenantId: lost.t, scopeId: lost.s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY };
+    await expect(starts.provisionScopeLocal({ ...call, existing: true })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await starts.scopeClassLocal(lost.s)).toBe('object');
+    await starts.provisionScopeLocal(call);
+    expect(await starts.scopeClassLocal(lost.s)).toBe('supervised');
   });
 
   it('still starts a new scope, and loads a restore into an empty one', async () => {
@@ -111,14 +120,17 @@ describe('a script whose SCOPE is the supervisor class', () => {
       expect(await state.storage.getAlarm()).toBeNull();
       expect(kept(state)).toBe(before);
     });
-    // One its object form serves runs its alarm as it did, the binding gone or never there.
-    const own = (await existingScope()).s;
-    await unbound(e.OBJECT_SCOPE, own, async (state) => {
-      await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: ulid(), scopeId: own, marks: {}, retries: 1, due });
-      await state.storage.setAlarm(Date.now() + 60_000);
-    });
-    expect(await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(own)))).toBe(true);
-    await unbound(e.OBJECT_SCOPE, own, async (state) => expect(await state.storage.getAlarm()).not.toBeNull());
+    // One its object form serves runs its alarm as it did, the binding gone or never there, and so does one carried to another script.
+    const [own, carried] = [(await existingScope()).s, (await existingScope()).s];
+    expect(await objectOnly.wipeCarriedLocal(carried, null, { to: 'another-script', at: new Date().toISOString() })).toBe(true);
+    for (const at of [own, carried]) {
+      await unbound(e.OBJECT_SCOPE, at, async (state) => {
+        await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: ulid(), scopeId: at, marks: {}, retries: 1, due });
+        await state.storage.setAlarm(Date.now() + 60_000);
+      });
+      expect(await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(at)))).toBe(true);
+      await unbound(e.OBJECT_SCOPE, at, async (state) => expect(await state.storage.getAlarm()).not.toBeNull());
+    }
   });
 });
 
