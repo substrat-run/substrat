@@ -217,10 +217,12 @@ to bind time rather than disappearing.
    and `TextDecoder('iso-8859-1')` is really windows-1252 — so it carries a mapping table for
    0x80–0xFF. `FortnoxMock` now encodes CP437 the way Fortnox does.
 
-4. **Pick the financial year by OVERLAP, never containment.** A newly-acquired company's first
+4. **Pick a period's financial year by OVERLAP, never containment.** A newly-acquired company's first
    financial year can start mid-month (24 April, say). A search for "the year containing 1 January"
    finds nothing and the sync reports empty books for a company with a full year of bookkeeping.
-   `financialYearFor` does this correctly and is exported for callers that need to ask directly.
+   `financialYearFor` does this correctly and is exported for callers that need to ask directly. A
+   sweep without a period asks another question, which year is the current one: the year containing
+   today, before any later one already opened, and with none the latest that has begun.
 
 5. **Amounts are debit-positive, and this connector does not normalize them.** A cost account
    carries a positive amount for a cost; a revenue account (a credit) carries a negative one. That

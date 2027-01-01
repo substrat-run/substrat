@@ -700,8 +700,8 @@ export const subjectShredReceipt = z.object({
    */
   dependents: z.array(dependentErasure).default([]),
   /**
-   * K-63: apps further down the chain left out because the link to them is in the past (`dependentNotReached`): no
-   * door asked, nothing erased there. Absent when none was.
+   * K-63: apps further down the chain left out because the link to them is in the past or cannot be read
+   * (`dependentNotReached`): no door asked, nothing erased there. Absent when none was.
    */
   notReached: z.array(dependentNotReached).optional(),
   /**
@@ -891,10 +891,10 @@ export const subjectShredStillOwed = z.object({
    */
   unconfirmedApps: z.array(shredUnconfirmedApp).optional(),
   /**
-   * K-63: the apps only a contradicted past link leads to (`dependentNotReached`), which the erasure did not reach and
-   * nothing retries. Judged by the tenant's installs as they stand when the status is read, not when the erasure ran; one
-   * where the person has been erased since (its key a tombstone) is not named. The status is never `done` while one is
-   * named. Absent when there is none.
+   * K-63: the apps only a past link that is contradicted or cannot be read leads to (`dependentNotReached`),
+   * which the erasure did not reach and nothing retries. Judged by the tenant's installs as they stand when the status is
+   * read, not when the erasure ran; one where the person has been erased since (its key a tombstone) is not named. The
+   * status is never `done` while one is named. Absent when there is none.
    */
   notReached: z.array(dependentNotReached).optional(),
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
@@ -1447,7 +1447,7 @@ export const connectionBindingAudit = z.object({
   kind: z.enum(['ledger', 'supplier-invoice']).optional(),
   /** What a Fortnox ledger binding lands: the monthly sums, or the whole SIE file. */
   form: z.enum(['summary', 'sie']).optional(),
-  /** How many years before the current one a Fortnox `form: 'sie'` binding keeps. */
+  /** How many years before the current one a Fortnox ledger binding keeps. */
   years: z.union([z.literal('all'), z.number().int().nonnegative()]).optional(),
   /** How far back a Fortnox invoice binding's first pass reads: days, or `all`. */
   firstPass: z.union([z.literal('all'), z.number().int().positive()]).optional(),
@@ -1645,7 +1645,7 @@ export const ACCESS_LOG_METHODS = [
   'dueDependentErasures', 'dueOwedErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
-  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
+  'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'keptAddresses', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listFleetScopes', 'listSupportGrants',

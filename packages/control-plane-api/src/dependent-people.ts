@@ -9,9 +9,9 @@
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
-import { peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
-import { runningVersionOf } from './platform-scope-stores.js';
+import { RunningVersionNotOnRecord, runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { followBinding, changePeople, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -37,14 +37,19 @@ const VERSION_PAGE = 100;
  * it is still a link: the version it last ran is read, and the apps that take their people from its app are reached
  * through it. An app whose every install is gone from the directory altogether is no link.
  *
+ * An uninstalled install whose last version is gone too is a link that cannot be read: whose people it took is not known,
+ * and no retry will tell. That one `not_found` does not refuse the erasure. What a live app behind it holds is then not
+ * known either, so nothing is erased there on a guess: each scope only such a link leads to is named in `notReached`,
+ * whichever app the person is erased at. Every other failed read refuses the erasure whole, a live install's missing
+ * version included: that install may hold the person.
+ *
  * A link through the past (an uninstalled install's last version, or every version of an app whose running one cannot be
  * read) leads on only while no live install of the same app names a different master: the app's people now come from
  * elsewhere, so the walk does not follow the old one, at any level: a scope judged by its past is not taken through
  * such a link, the master's own dependents included, since the person may be held there under the app it takes its
  * people from now. A scope judged by its past that no live install contradicts is taken, as before. Every scope that
- * only a contradicted link leads to is named in `notReached`
- * (when given), with its reason; a scope any link that holds leads to is reached. The result does not depend on the
- * order the scopes are listed in.
+ * only a contradicted link leads to is named in `notReached` too (when given), with its reason; a scope any link that
+ * holds leads to is reached. The result does not depend on the order the scopes are listed in.
  */
 export async function dependentsOf(
   admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions' | 'getTenant'>,
@@ -88,16 +93,26 @@ export async function dependentsOf(
   const candidates: { scope: Scope; masters: string[]; link: boolean; past: boolean }[] = [];
   /** What the live installs of each app name as their master now, by the version each runs. */
   const liveMasters = new Map<string, string[]>();
+  /** The uninstalled installs whose last version is gone: whose people each took is not known. */
+  const unknown: { scopeId: string; vertical: string }[] = [];
   for (const scope of await admin.listScopes(actor, { tenantId: master.tenantId })) {
     if (scope.id === master.id || !scope.vertical || scope.vertical === masterApp) continue;
     if (scope.status === 'reaped') {
-      const last = scope.verticalVersionId ? await masterOf(scope.vertical, scope.verticalVersionId) : undefined;
+      let last: string | undefined;
+      try {
+        last = scope.verticalVersionId ? await masterOf(scope.vertical, scope.verticalVersionId) : undefined;
+      } catch (err) {
+        if (errorCodeOf(err) !== 'not_found') throw err;
+        unknown.push({ scopeId: scope.id, vertical: scope.vertical });
+      }
       if (last !== undefined) candidates.push({ scope, masters: [last], link: true, past: true });
       continue;
     }
     const { versionId } = await runningVersionOf(admin, actor, scope);
     if (versionId) {
-      const now = await masterOf(scope.vertical, versionId);
+      const now = await masterOf(scope.vertical, versionId).catch((err: unknown) => {
+        throw errorCodeOf(err) === 'not_found' ? new RunningVersionNotOnRecord(scope) : err;
+      });
       if (now === undefined) continue;
       liveMasters.set(scope.vertical, [...(liveMasters.get(scope.vertical) ?? []), now]);
       candidates.push({ scope, masters: [now], link: false, past: false });
@@ -107,17 +122,27 @@ export async function dependentsOf(
     if (masters.length > 0) candidates.push({ scope, masters, link: false, past: true });
   }
 
-  /** The past link a walk that follows contradicted links went through: its scope and app, the app it named, and what a live install names now. */
-  type Block = { scopeId: string; vertical: string; from: string; now: string };
+  /**
+   * The past link a walk that follows links that do not hold went through: its scope and app, and the app it named with
+   * what a live install names now; neither for one whose version is gone (`unknown`).
+   */
+  type Block = { scopeId: string; vertical: string; named?: { from: string; now: string } };
   // The chain, app by app from the master's: each app's dependents, then theirs. An app is walked once. `followPast`
   // also follows a past link a live install contradicts, which finds everything any link leads to, and each scope it
-  // takes carries the first such link on the way to it.
+  // takes carries the first such link on the way to it. Once the chain has ended it goes on from each app of `unknown`
+  // the chain did not meet, as if that one had led there.
   const walk = (followPast: boolean) => {
     const taken: (DependentScope & { block?: Block })[] = [];
     const reached = new Set<string>();
     const apps = [masterApp];
     const blockOf = new Map<string, Block | undefined>([[masterApp, undefined]]);
-    for (let i = 0; i < apps.length; i += 1) {
+    for (let i = 0; ; i += 1) {
+      if (i === apps.length) {
+        const next = followPast ? unknown.find((u) => !apps.includes(u.vertical)) : undefined;
+        if (!next) return taken;
+        apps.push(next.vertical);
+        blockOf.set(next.vertical, next);
+      }
       const app = apps[i]!;
       for (const { scope, masters, link, past } of candidates) {
         if (scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
@@ -125,7 +150,7 @@ export async function dependentsOf(
         // person may be held there under the app it takes its people from now, which nobody asked to erase them.
         const contradicting = past ? (liveMasters.get(scope.vertical!) ?? []).find((m) => !samePeerVertical(app, m, tenantSlug)) : undefined;
         if (contradicting !== undefined && !followPast) continue;
-        const block = blockOf.get(app) ?? (contradicting === undefined ? undefined : { scopeId: scope.id, vertical: scope.vertical!, from: app, now: contradicting });
+        const block = blockOf.get(app) ?? (contradicting === undefined ? undefined : { scopeId: scope.id, vertical: scope.vertical!, named: { from: app, now: contradicting } });
         // Taken once, at the first app that takes it; a scope taken already may still lead on, through a link that holds.
         if (!reached.has(scope.id)) {
           reached.add(scope.id);
@@ -137,12 +162,12 @@ export async function dependentsOf(
         }
       }
     }
-    return taken;
   };
   const dependents = walk(false).map(({ block: _block, ...d }) => d);
-  // What only a contradicted past link leads to is named, never left out in silence; what any link that holds leads
-  // to is reached. An uninstalled link holds nothing itself, so it is named only through the apps behind it. The reason
-  // names the install whose past link it was, and what the live install of that app takes its people from now.
+  // What only a contradicted past link, or one that cannot be read, leads to is named, never left out in silence; what
+  // any link that holds leads to is reached. An uninstalled link holds nothing itself, so it is named only through the
+  // apps behind it. The reason names the install whose past link it was, and, where that link is known, what the live
+  // install of that app takes its people from now.
   if (notReached) {
     const reachedIds = new Set(dependents.map((d) => d.scopeId as string));
     for (const d of walk(true)) {
@@ -153,13 +178,21 @@ export async function dependentsOf(
         vertical: d.vertical,
         scopeId: d.scopeId,
         via,
-        reason: block.scopeId === d.scopeId
-          ? `not reached: its running version cannot be read and only an earlier one took its people from ${block.from}, while a live install of ${block.vertical} takes them from ${block.now}. To erase the person there, erase them at the app it takes its people from now, or at this app itself`
-          : `not reached: it takes its people from ${via}, which this chain reaches only through a past link of ${block.vertical} (scope ${block.scopeId}: an uninstalled install, or a version that cannot be read, that took its people from ${block.from}), while a live install of ${block.vertical} takes them from ${block.now}. To erase the person there, erase them at the app ${via} takes its people from now, or at this app itself`,
+        reason: notReachedReason(d.scopeId, via, block),
       });
     }
   }
   return dependents;
+}
+
+/** Why a scope only a link that does not hold leads to was not reached, and how to erase the person there. */
+function notReachedReason(scopeId: string, via: string, { scopeId: link, vertical, named }: { scopeId: string; vertical: string; named?: { from: string; now: string } }): string {
+  if (!named) {
+    return `not reached: it takes its people from ${via}${via === vertical ? '' : `, which takes them from ${vertical} or through it`}, and the version of ${vertical} that would say whose people it took is gone (scope ${link}, an uninstalled install), so whether this erasure's person is here is not known. To erase the person here, erase them at this app itself`;
+  }
+  return link === scopeId
+    ? `not reached: its running version cannot be read and only an earlier one took its people from ${named.from}, while a live install of ${vertical} takes them from ${named.now}. To erase the person there, erase them at the app it takes its people from now, or at this app itself`
+    : `not reached: it takes its people from ${via}, which this chain reaches only through a past link of ${vertical} (scope ${link}: an uninstalled install, or a version that cannot be read, that took its people from ${named.from}), while a live install of ${vertical} takes them from ${named.now}. To erase the person there, erase them at the app ${via} takes its people from now, or at this app itself`;
 }
 
 /**

@@ -1,5 +1,17 @@
 # @substrat-run/contracts
 
+## 0.299.0
+
+### Minor Changes
+
+- 4355319: A new sweep run kind, `connector-limit`: a notice that a connection's scheduled syncs stopped at a daily limit.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- 768d4c5: A sweep run of a kind this build does not know reads as `unknown`, as an unknown outcome does.
+
 ## 0.298.0
 
 ### Minor Changes

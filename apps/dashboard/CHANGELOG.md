@@ -1,5 +1,32 @@
 # @substrat-run/dashboard
 
+## 0.60.0
+
+### Minor Changes
+
+- d4ebb3a: An app's Settings show and save the team's own list of the outside hosts it may call, and say that the list is not in effect yet.
+
+### Patch Changes
+
+- Updated dependencies [768d4c5]
+- Updated dependencies [4355319]
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [d9d02ec]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/adapter-cloudflare@0.311.0
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/control-plane-api@0.311.0
+  - @substrat-run/kernel@0.311.0
+  - @substrat-run/control-plane-client@0.34.0
+  - @substrat-run/vertical-host@0.311.0
+
 ## 0.59.12
 
 ### Patch Changes
