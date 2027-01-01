@@ -100,7 +100,7 @@ function startOf(node: Node): string | undefined {
  * a braced list whose every specifier is inline `type`. An empty `import {} from` still loads the
  * module, so it is not type-only.
  */
-function isTypeOnly(node: Node): boolean {
+export function isTypeOnly(node: Node): boolean {
   if (node.importKind === 'type' || node.importKind === 'typeof' || node.exportKind === 'type') return true;
   const specifiers = (node.specifiers as Node[] | undefined) ?? [];
   return specifiers.length > 0 && specifiers.every((s) => s.importKind === 'type' || s.importKind === 'typeof' || s.exportKind === 'type');

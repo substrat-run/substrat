@@ -80,6 +80,11 @@ function desk(declared: Declared = OPT_IN, files: Record<string, string> = {}, s
   installFakeWrangler(dir, WRANGLER);
   return dir;
 }
+/** The app's entry, loading `src/jobs.ts` beside the documented host, with this in it. */
+const jobs = (body: string, more: Record<string, string> = {}) => ({
+  ...changed('const hostFor', "import './jobs.js';\nconst hostFor"), 'src/jobs.ts': body, ...more,
+});
+const FROM_ADAPTER = "from '@substrat-run/adapter-cloudflare';";
 /** The app's entry with one part changed. */
 const changed = (from: string, to: string) => {
   expect(WORKER).toContain(from);
@@ -162,7 +167,23 @@ describe('what the entry has to say for both forms to be in the release', () => 
     ['the supervisor loads other code', changed('code: scopeFacetCodeFrom', 'code: () => mine'), /not the platform's supervisor/],
     ['the host is told of one class', changed(', ...supervisedScopesFrom(env)', ''), /CloudflareScopeHost at src\/worker\.ts:7 is not told/],
     ['the host undoes what it is told', changed('...supervisedScopesFrom(env)', '...supervisedScopesFrom(env), supervisedScope: undefined'), /is not told/],
-    ['a second host, in another file, is told of one class', { ...changed('const hostFor', "import './jobs.js';\nconst hostFor"), 'src/jobs.ts': "import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';\nexport const jobs = (env: any) => new CloudflareScopeHost({ scope: env.SCOPE });\n" }, /src\/jobs\.ts:2 is not told/],
+    ['a second host, in another file, is told of one class', jobs(`import { CloudflareScopeHost } ${FROM_ADAPTER}\nexport const jobs = (env: any) => new CloudflareScopeHost({ scope: env.SCOPE });\n`), /src\/jobs\.ts:2 is not told/],
+    ['a host is built through the whole adapter under one name', jobs(`import * as cf ${FROM_ADAPTER}\nexport const jobs = (env: any) => new cf.CloudflareScopeHost({ scope: env.SCOPE });\n`), /src\/jobs\.ts:1 takes all of [^]*under another name/],
+    ['it is taken from the adapter as it runs', jobs("export const jobs = async (env: any) => { const { CloudflareScopeHost } = await import('@substrat-run/adapter-cloudflare'); return new CloudflareScopeHost({ scope: env.SCOPE }); };\n"), /src\/jobs\.ts:1 takes all of/],
+    ['it is extended', jobs(`import { CloudflareScopeHost } ${FROM_ADAPTER}\nexport class Mine extends CloudflareScopeHost {}\n`), /src\/jobs\.ts:2 uses CloudflareScopeHost for something other than/],
+    ['it is given another name', jobs(`import { CloudflareScopeHost } ${FROM_ADAPTER}\nconst Host = CloudflareScopeHost;\nexport const jobs = (env: any) => new Host({ scope: env.SCOPE });\n`), /src\/jobs\.ts:2 uses CloudflareScopeHost for something other than/],
+    ['a file of the app\'s hands on all of the adapter', jobs("import { CloudflareScopeHost } from './cf.js';\nexport const jobs = (env: any) => new CloudflareScopeHost({ scope: env.SCOPE });\n", { 'src/cf.ts': `export * ${FROM_ADAPTER}\n` }), /src\/cf\.ts:1 takes all of [^]*to hand it on/],
+    ['a file of the app\'s hands on the host class', jobs("import * as cf from './cf.js';\nexport const jobs = (env: any) => new cf.Host({ scope: env.SCOPE });\n", { 'src/cf.ts': `export { CloudflareScopeHost as Host } ${FROM_ADAPTER}\n` }), /src\/cf\.ts:1 takes CloudflareScopeHost to hand it on/],
+    ['a file of the app\'s is loaded by a path alias', jobs("export { jobs } from '@/host';\n"), /src\/jobs\.ts:1 imports '@\/host', which is neither[^]*by its relative path/],
+    ['a module is loaded by a name made as it runs', jobs('export const jobs = (name: string) => import(name);\n'), /src\/jobs\.ts:1 loads a module by import\(\) whose name/],
+    ['a file of the app\'s is CommonJS', jobs("import './old.cjs';\n", { 'src/old.cjs': 'module.exports = {};\n' }), /src\/jobs\.ts:1 loads '\.\/old\.cjs' in a form this does not follow/],
+    ['a file does not parse', jobs('const = ;\n'), /src\/jobs\.ts could not be read/],
+    ['the second class is looked for in another object than env', changed('supervisedScopesFrom(env)', 'supervisedScopesFrom({ SCOPE: env.SCOPE })'), /is not told/],
+    ['the two come from different envs', changed('supervisedScopesFrom(env)', 'supervisedScopesFrom(other.env)'), /is not told/],
+    ['the host is given another namespace', changed('scope: env.SCOPE', 'scope: env.OTHER'), /is not told/],
+    ['a later spread can undo what the host is told', changed('...supervisedScopesFrom(env)', '...supervisedScopesFrom(env), ...more'), /is not told/],
+    ['a spread after the namespace can replace it', changed('permissions, ...supervisedScopesFrom(env)', '...more, ...supervisedScopesFrom(env)'), /is not told/],
+    ['the scope class is built by a function of the app\'s with that name', { ...changed('defineScopeDO, ', ''), 'src/worker.ts': WORKER.replace('defineScopeDO, ', '').replace(SCOPE, `const defineScopeDO = (..._: unknown[]) => class {};\n${SCOPE}`) }, /is not `defineScopeDO\(…\)`[^]*itself/],
     ['no host is found', changed(HOST, 'elsewhere(env)'), /build no CloudflareScopeHost/],
     ['the provision module exports no MODULES', { 'src/provision.ts': 'export const permissions = { modules: [] };\n' }, /src\/provision\.ts exports no MODULES/],
   ])('is refused, with the remedy, when %s', (_name, files, message) => {
@@ -170,6 +191,25 @@ describe('what the entry has to say for both forms to be in the release', () => 
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(message);
     expect(problems[0]).toContain('Remedy: ');
+  });
+
+  it('takes an env reached another way, a spread before the two, and the host class as a type', () => {
+    const files = jobs(
+      `import { CloudflareScopeHost, supervisedScopesFrom } ${FROM_ADAPTER}\nimport type { Later } from '@/types';\nimport { AsyncLocalStorage } from 'node:async_hooks';\n` +
+        "import { env as ambient } from 'cloudflare:workers';\nimport { MODULES } from '@substrat-run/engine-x';\n" +
+        'export class Jobs { env: any; host?: CloudflareScopeHost; kind?: typeof CloudflareScopeHost;\n' +
+        '  build(common: object): CloudflareScopeHost { return new CloudflareScopeHost({ ...common, scope: this.env.SCOPE as never, ...supervisedScopesFrom(this.env) }); } }\n' +
+        "export type { CloudflareScopeHost };\nexport const lazy = () => import('./lazy.js');\n",
+      { 'src/lazy.ts': 'export const at = { CloudflareScopeHost: 1 };\n' },
+    );
+    const dir = desk(OPT_IN, files);
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    write(dir, 'package.json', JSON.stringify({ ...pkg, devDependencies: { ...pkg.devDependencies, '@substrat-run/engine-x': '*' } }));
+    expect(handWrittenScopesProblems(dir)).toEqual([]);
+  });
+
+  it('is refused, with the remedy, when the app has no slug to name the isolate by', () => {
+    expect(handWrittenScopesProblems(desk(OPT_IN, {}, { slug: undefined }))).toEqual([expect.stringMatching(/declares no substrat\.slug[^]*Remedy: declare it/)]);
   });
 
   it('and when the deploy config keeps the scope class under another name, or binds the second one itself', () => {

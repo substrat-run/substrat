@@ -882,15 +882,23 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     class's own, a `personProfiles` read, other options, other modules or a subclass would hold in the
     object and not in a facet;
   - `SupervisedScopeDO` is missing, or is not the platform's supervisor over this app's facet;
-  - any `CloudflareScopeHost` is built without `supervisedScopesFrom`: it would address a moved scope's
-    old object, which refuses every call;
+  - any `CloudflareScopeHost` is built without `supervisedScopesFrom(X)` beside `scope: X.SCOPE`, one and
+    the same X, or with a spread after either that could replace it: it would address a moved scope's old
+    object, which refuses every call;
+  - the host class is used for anything but `new` or a type (extended, given another name, handed on by a
+    file of the app's), or the adapter is taken whole (`import *`, `export *`, `import()`): a host could
+    then be built where nothing reads it;
+  - a file loads something that is not followed: a path alias, a name that is not a string written there,
+    CommonJS;
   - the deploy config does not bind `ScopeDO` as `SCOPE`, or binds the second class itself.
 
   The built module must then export both classes. One spelling of each part is taken and relative
-  imports are followed, so a shape this cannot read is refused rather than trusted. Two things it
-  cannot see: a module whose behaviour the entry changes at run time (a setter it calls, a list it adds
-  to), which the facet's own copy never hears of, and a call on `env.SCOPE` made without the host, which
-  the object refuses once its scope has moved.
+  imports are followed, so a shape this cannot read is refused rather than trusted. What it cannot see:
+  a module whose behaviour the entry changes at run time (a setter it calls, a list it adds to), which
+  the facet's own copy never hears of; a call on `env.SCOPE` made without the host, which the object
+  refuses once its scope has moved; a host built inside a declared package, or in a file the app's
+  bundler puts in a declared package's place; and an `env` the app puts together itself without the
+  binding the push adds, which gives a host that knows one class.
 
   No other key is taken. A broker's facet, a routes facet and the platform's host read the generated
   entry's declaration, so this is a bridge: an app generates its entry before its routes move.

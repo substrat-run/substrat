@@ -15,26 +15,29 @@
  *   from other modules, would answer differently in a facet, and nothing would say so.
  * - **The supervisor class is the platform's**, loading that facet, under this app's name.
  * - **Every host the entry builds knows both classes.** One that does not would address a moved scope's
- *   old object, which refuses every call.
+ *   old object, which refuses every call. The host class is therefore imported by name and only ever
+ *   built, in every file the entry reaches: under any other use, a host could be built unseen.
  * - **The built module exports both classes**, whatever the source reads like.
  *
  * Read off the source's syntax and never run, so `substrat push` can refuse before it uploads. One
  * spelling of each part is taken, the one the documentation shows, and anything else is refused with
- * it: a shape this cannot read is not one it can vouch for. Relative imports are followed, packages are
- * not.
+ * it: a shape this cannot read is not one it can vouch for. Relative imports are followed. Declared
+ * packages are not, and an import that is neither is refused.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { isBuiltin } from 'node:module';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { build } from 'esbuild';
 import { supervisedScopesRefusal, type EntryVerdict } from './entry.js';
-import { parseSource, scanOutboundHosts } from './outbound-scan.js';
+import { isTypeOnly, parseSource, scanOutboundHosts } from './outbound-scan.js';
 import { resolveRelative, SOURCE_EXTENSIONS } from './schedule-sweeper.js';
 
 /** Where the declaration is written, as every refusal names it. */
 export const HAND_WRITTEN_SCOPES = 'substrat.handWrittenEntry.scopes';
 const ADAPTER = '@substrat-run/adapter-cloudflare';
+const HOST_CLASS = 'CloudflareScopeHost';
 const SCOPE_CLASS = 'ScopeDO';
 const SCOPE_BINDING = 'SCOPE';
 
@@ -80,6 +83,12 @@ export function handWrittenEntryRefusal(s: Substrat): string | null {
     );
   }
   return null;
+}
+
+/** The packages the app at `dir` declares, by name. */
+function declaredPackages(dir: string): Set<string> {
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, unknown> | undefined>;
+  return new Set(['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((k) => Object.keys(pkg[k] ?? {})));
 }
 
 type Node = Record<string, unknown> & { type: string };
@@ -166,6 +175,14 @@ class Sources {
     return { file, name };
   }
 
+  /** The names `file` imports the adapter's `name` under, as a value. */
+  importedAs(file: string, name: string): Set<string> {
+    const specs = this.body(file).flatMap((node) =>
+      node.type === 'ImportDeclaration' && node.importKind !== 'type' && ((node.source as Node).value as string) === ADAPTER ? (node.specifiers as Node[]) : [],
+    );
+    return new Set(specs.filter((at) => at.type === 'ImportSpecifier' && at.importKind !== 'type' && nameOf(at.imported as Node) === name).map((at) => (at.local as Node).name as string));
+  }
+
   /** Where an expression that is one name comes from; null for any other expression. */
   of(file: string, node: Node | null | undefined): Origin | null {
     const at = bare(node);
@@ -198,6 +215,108 @@ function plainObject(node: Node | null | undefined): Map<string, Node> | null {
 }
 const onlyKeys = (object: Map<string, Node> | null, keys: readonly string[]) =>
   object !== null && object.size === keys.length && keys.every((k) => object.has(k));
+
+/** `env`, `c.env`, `this.env` as written, so two of them can be compared; null for anything else. */
+function pathOf(node: Node | null | undefined): string | null {
+  const at = bare(node);
+  if (at?.type === 'Identifier') return at.name as string;
+  if (at?.type === 'ThisExpression') return 'this';
+  if (at?.type !== 'MemberExpression' || at.computed === true) return null;
+  const object = pathOf(at.object as Node);
+  const property = at.property as Node;
+  return object === null ? null : `${object}.${property.type === 'PrivateName' ? `#${nameOf(property.id as Node)}` : nameOf(property)}`;
+}
+
+/**
+ * Whether a host built with `options` knows both classes: `scope: X.SCOPE` and `...supervisedScopesFrom(X)`
+ * over one and the same X, and nothing after either that could put something else in their place.
+ */
+function knowsBothClasses(options: Node | null, isSupervisedScopesFrom: (callee: Node) => boolean): boolean {
+  if (options?.type !== 'ObjectExpression') return false;
+  let scopeOf: string | null = null;
+  let supervisedOf: string | null = null;
+  for (const prop of options.properties as Node[]) {
+    if (prop.type === 'SpreadElement') {
+      const call = bare(prop.argument as Node);
+      const args = call?.type === 'CallExpression' && isSupervisedScopesFrom(call.callee as Node) ? (call.arguments as Node[]) : null;
+      if (args && supervisedOf === null) supervisedOf = args.length === 1 ? pathOf(args[0]) : null;
+      else if (args || scopeOf !== null || supervisedOf !== null) return false;
+      if (args && supervisedOf === null) return false;
+      continue;
+    }
+    const key = prop.computed === true ? null : nameOf(prop.key as Node);
+    if (key === null || key === 'supervisedScope' || key === 'newScopes') return false;
+    if (key !== 'scope') continue;
+    const given = prop.type === 'ObjectProperty' ? pathOf(prop.value as Node) : null;
+    if (scopeOf !== null || !given?.endsWith(`.${SCOPE_BINDING}`)) return false;
+    scopeOf = given.slice(0, -(SCOPE_BINDING.length + 1));
+  }
+  return scopeOf !== null && scopeOf === supervisedOf;
+}
+
+/** The identifiers directly under `node` that name a type, a key or a member, and not the value of that name. */
+function notValues(node: Node): unknown[] {
+  switch (node.type) {
+    case 'TSTypeReference': return [node.typeName];
+    case 'TSQualifiedName': return [node.left, node.right];
+    case 'TSTypeQuery': return [node.exprName];
+    case 'TSExpressionWithTypeArguments': return [node.expression];
+    case 'ImportSpecifier': return [node.imported, node.local];
+    case 'ExportNamedDeclaration': return node.exportKind === 'type' ? ((node.specifiers as Node[] | undefined) ?? []).map((at) => at.local) : [];
+    case 'ExportSpecifier': return node.exportKind === 'type' ? [node.local, node.exported] : [node.exported];
+    case 'MemberExpression':
+    case 'OptionalMemberExpression': return node.computed === true ? [] : [node.property];
+    default: return node.key !== undefined && node.computed !== true ? [node.key] : [];
+  }
+}
+
+/** A module a statement or a call loads: how, and what from. `spec` is null when it is not a string written there. */
+interface Load {
+  readonly how: 'static' | 'import()' | 'require()';
+  readonly spec: string | null;
+}
+function loadOf(node: Node): Load | null {
+  const text = (at: unknown) => ((at as Node | undefined)?.type === 'StringLiteral' ? ((at as Node).value as string) : null);
+  if (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') {
+    return node.source && !isTypeOnly(node) ? { how: 'static', spec: text(node.source) } : null;
+  }
+  if (node.type === 'TSExternalModuleReference') return { how: 'require()', spec: text(node.expression) };
+  if (node.type !== 'CallExpression') return null;
+  const callee = node.callee as Node;
+  const how = callee.type === 'Import' ? 'import()' : callee.type === 'Identifier' && callee.name === 'require' ? 'require()' : null;
+  return how && { how, spec: text((node.arguments as Node[])[0]) };
+}
+
+/** A file of the app's that a bundler takes for `spec` and the walk does not: CommonJS and plain JSX. */
+function unfollowed(file: string, spec: string): boolean {
+  if (resolveRelative(file, spec)) return /\.(?:c[jt]s|jsx)$/.test(resolveRelative(file, spec)!);
+  const base = resolve(dirname(file), spec);
+  const stem = base.replace(/\.(?:[cm]?js|jsx)$/, '');
+  return ['.jsx', '.cts', '.cjs'].some((ext) => existsSync(stem + ext) || existsSync(join(base, `index${ext}`)));
+}
+
+/** Why what `node` loads in `file` could hold a host nobody reads, with the remedy; null when it could not. */
+function unreadLoad(node: Node, file: string, packages: ReadonlySet<string>): string | null {
+  const load = loadOf(node);
+  if (!load) return null;
+  const { how, spec } = load;
+  if (spec === null) return `loads a module by ${how} whose name is not a string written there, so what it loads is not known. Remedy: write the name there, or import it by name.`;
+  if (spec === ADAPTER) {
+    const specifiers = (node.specifiers as Node[] | undefined) ?? [];
+    const named = how === 'static' && node.type !== 'ExportAllDeclaration' && specifiers.every((at) => at.type === 'ImportSpecifier' || at.type === 'ExportSpecifier');
+    const host = node.type === 'ExportNamedDeclaration' && specifiers.some((at) => at.exportKind !== 'type' && nameOf(at.local as Node) === HOST_CLASS);
+    if (named && !host) return null;
+    return `takes ${host ? HOST_CLASS : `all of ${ADAPTER}`} ${node.type.startsWith('Export') ? 'to hand it on' : 'under another name'}, so a host built from it would not be seen. Remedy: import what each file needs by name, \`import { ${HOST_CLASS} } from '${ADAPTER}'\`, where the host is built.`;
+  }
+  if (spec.startsWith('.')) {
+    return how === 'require()' || unfollowed(file, spec)
+      ? `loads '${spec}' in a form this does not follow, so what it builds is not known. Remedy: keep it a TypeScript or ES module, and import it with \`import\`.`
+      : null;
+  }
+  const name = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+  if (spec.startsWith('cloudflare:') || isBuiltin(spec) || packages.has(name)) return null;
+  return `imports '${spec}', which is neither a relative path nor a package package.json declares, so it is not followed and what it builds is not known. Remedy: import a file of the app's by its relative path, or declare the package.`;
+}
 
 /**
  * Why the entry of the app at `dir` does not carry both scope forms, one sentence for each part that is
@@ -273,26 +392,38 @@ export function handWrittenScopesProblems(dirArg: string, cfg?: Record<string, u
 
   // Every host: one that knows a single class would address a moved scope's old object.
   const hosts: { at: string; routed: boolean }[] = [];
+  const unseen: string[] = [];
+  const packages = declaredPackages(dir);
+  const hostNames = new Map<string, Set<string>>();
+  const settled = new WeakSet<object>();
+  // A node is handed over before what is under it, so a parent settles which of its names are not values.
   const { unread } = scanOutboundHosts(dir, entry, (raw, file) => {
     const node = raw as Node;
     const path = resolve(dir, file);
-    const line = () => `${file}:${(node.loc as { start: { line: number } }).start.line}`;
-    if ((node.type === 'ClassDeclaration' || node.type === 'ClassExpression') && fromAdapter(sources.of(path, node.superClass as Node | null), 'CloudflareScopeHost')) {
-      hosts.push({ at: line(), routed: false });
+    const at = () => `${file}:${(node.loc as { start: { line: number } }).start.line}`;
+    let names = hostNames.get(path);
+    if (!names) hostNames.set(path, (names = sources.importedAs(path, HOST_CLASS)));
+    for (const name of notValues(node)) if (name) settled.add(name as object);
+
+    const load = unreadLoad(node, path, packages);
+    if (load) unseen.push(`${at()} ${load}`);
+    if (node.type === 'NewExpression') {
+      const callee = bare(node.callee as Node);
+      if (callee?.type !== 'Identifier' || !names.has(callee.name as string)) return;
+      settled.add(callee);
+      const routed = knowsBothClasses(bare((node.arguments as Node[])[0]), (from) => fromAdapter(sources.of(path, from), 'supervisedScopesFrom'));
+      hosts.push({ at: at(), routed });
+    } else if (node.type === 'Identifier' && names.has(node.name as string) && !settled.has(node)) {
+      unseen.push(
+        `${at()} uses ${HOST_CLASS} for something other than \`new ${HOST_CLASS}({ … })\`, so a host built from that would not be seen. ` +
+          'Remedy: build the host where the class is imported, and hand on the host.',
+      );
     }
-    if (node.type !== 'NewExpression' || !fromAdapter(sources.of(path, node.callee as Node), 'CloudflareScopeHost')) return;
-    const options = bare((node.arguments as Node[])[0]);
-    const props = options?.type === 'ObjectExpression' ? (options.properties as Node[]) : [];
-    const spread = props.some((p) => {
-      const call = p.type === 'SpreadElement' ? bare(p.argument as Node) : null;
-      return call?.type === 'CallExpression' && fromAdapter(sources.of(path, call.callee as Node), 'supervisedScopesFrom');
-    });
-    const overridden = props.some((p) => p.type !== 'SpreadElement' && ['supervisedScope', 'newScopes'].includes(nameOf(p.key as Node)));
-    hosts.push({ at: line(), routed: spread && !overridden });
   });
-  const hostShape = `Remedy: write \`new CloudflareScopeHost({ scope: env.${SCOPE_BINDING}, permissions, ...supervisedScopesFrom(env) })\`, with supervisedScopesFrom imported from ${ADAPTER}.`;
+  problems.push(...unseen);
+  const hostShape = `Remedy: write \`new CloudflareScopeHost({ scope: env.${SCOPE_BINDING}, permissions, ...supervisedScopesFrom(env) })\`, with supervisedScopesFrom imported from ${ADAPTER}, the same env in both places, and any other spread before them.`;
   for (const file of unread) problems.push(`${file} could not be read, so what it builds is not known. Remedy: make it parse.`);
-  if (hosts.length === 0) {
+  if (hosts.length === 0 && unseen.length === 0 && unread.length === 0) {
     problems.push(`${entry}, and the files it imports by a relative path, build no CloudflareScopeHost, so nothing here says the app would find a scope in its facet. ${hostShape}`);
   }
   for (const host of hosts.filter((h) => !h.routed)) {

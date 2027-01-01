@@ -249,6 +249,10 @@ export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeF
 new CloudflareScopeHost({ scope: env.SCOPE, permissions, ...supervisedScopesFrom(env) });
 ```
 
+Import `CloudflareScopeHost` by name in the file that builds the host, and use it only in `new` or as a
+type. Give `supervisedScopesFrom` the same `env` that `scope` is read from, and put any other spread
+before the two. Import your own files by relative paths: one behind a path alias is not read, and is refused.
+
 `app` is your `substrat.slug`. Do not declare the second class as a store: the push binds it. Your own
 Durable Object classes stay as they are. `push` and `serve` read the entry and stop, naming the line
 and what to write, when a part is missing or would behave differently in a facet. A push is also refused
