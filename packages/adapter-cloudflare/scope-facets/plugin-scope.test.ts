@@ -127,6 +127,16 @@ describe('a plugin inside its host app (#3535)', () => {
     expect(await app.forPlugin('bins@2').facetMoveStateLocal(s)).toEqual({ class: 'none', registration: null });
   });
 
+  it('has one form: a move, a rollback and a rollback by its own wakes are refused, asked for or withdrawn', async () => {
+    // A host that has both forms, so what refuses is the plugin's scope and not a missing class.
+    const app = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, supervisedScope: e.OBJECT_SCOPE, pluginScope: e.PLUGIN_SCOPE });
+    const { host, s } = await pluginScope(e.PLUGIN_SCOPE, app);
+    for (const call of ['moveScopeIntoFacetLocal', 'rollbackScopeFromFacetLocal', 'requestFacetMoveLocal', 'withdrawFacetMoveLocal', 'requestFacetRollbackLocal', 'withdrawFacetRollbackLocal'] as const) {
+      await expect(host[call](s), call).rejects.toThrow(/has one form; nothing was asked of the app's own class/);
+    }
+    expect(await host.facetMoveStateLocal(s)).toEqual({ class: 'plugin', registration: null });
+  });
+
   it('is never made afresh under a name the caller says exists', async () => {
     const { host, t, s } = await pluginScope();
     const again = (scope: ScopeId) => host.provisionScopeLocal({ tenantId: t, scopeId: scope, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true });
