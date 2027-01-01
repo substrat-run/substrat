@@ -29,56 +29,91 @@ export async function firstServedAt(admin: Pick<HostAdmin, 'auditLog'>, actor: P
 /** A version's own script, and the last move of prod to that version. */
 export interface OwnScript { ref: string; move: string }
 
-const ASKED_TO = /^(\d{3}: )asked to ([0-9A-Z]+); /;
+/** Where a next try goes on, as an owed erasure's reason keeps it. */
+export interface AskedSoFar {
+  /** The move of the last script passed: every one up to it has answered, but for `again`. Null before the first. */
+  to: string | null;
+  /** The move of the first script that did not answer. Once the last is passed, it and all after it are asked again. */
+  again: string | null;
+}
 
-/** How far an owed erasure's reason says the scripts of earlier versions were asked. Null where it says nothing of it. */
-export const askedTo = (reason: string): string | null => ASKED_TO.exec(reason)?.[2] ?? null;
+const ASKED = /^(\d{3}: )asked to ([0-9A-Z]+|none)(?:, again from ([0-9A-Z]+))?; /;
+
+/** How far an owed erasure's reason says the scripts of earlier versions were asked. */
+export function askedSoFar(reason: string): AskedSoFar {
+  const [, , to, again] = ASKED.exec(reason) ?? [];
+  return { to: to && to !== 'none' ? to : null, again: again ?? null };
+}
+
+/** An owed erasure's reason without how far the scripts were asked. */
+export const unplaced = (reason: string): string => reason.replace(ASKED, '$1');
 
 /**
  * One try's part of the scripts of earlier versions, the longest unused first. A version prod moves to again comes after
- * all the others, so a try that goes on where the last one stopped asks it again.
+ * all the others, so a try that goes on where the last one stopped asks it again. A script that does not answer holds
+ * none after it up: each try gets further, and the last one starts over from the first that did not.
  */
 export class ScriptsInParts {
-  /** The move of the last script that has answered, this try or an earlier one. */
-  reached: string | null;
   /** Those this try leaves for the next. */
   left = 0;
+  private to: string | null;
+  private again: string | null;
   private parted: boolean;
-  private last: string | null = null;
+  private all: string[] = [];
+  private last: string | null;
   private readonly moves = new Map<string, string>();
 
-  constructor(private readonly after: string | null, private readonly most: number) {
-    this.reached = after;
-    this.parted = after !== null;
+  constructor(private readonly before: AskedSoFar, private readonly most: number) {
+    this.to = this.last = before.to;
+    this.again = before.again;
+    this.parted = before.to !== null || before.again !== null;
   }
 
   take(own: readonly OwnScript[]): string[] {
-    const due = own.filter((o) => this.after === null || o.move > this.after).sort((a, b) => (a.move < b.move ? -1 : 1));
+    const sorted = [...own].sort((a, b) => (a.move < b.move ? -1 : 1));
+    this.all = sorted.map((o) => o.move);
+    const { to, again } = this.before;
+    const due = sorted.filter((o) => to === null || o.move > to);
     const now = due.slice(0, Math.max(0, this.most));
     this.left = due.length - now.length;
     this.parted ||= this.left > 0;
-    this.last = now.at(-1)?.move ?? null;
+    this.last = now.at(-1)?.move ?? to;
+    // Asked again from there on: one that is still silent says so below.
+    if (again !== null && (to === null || to < again) && now.length > 0) this.again = null;
     for (const { ref, move } of now) this.moves.set(ref, move);
     return now.map((o) => o.ref);
   }
 
-  /** Whether `ref` is one of a list too long for one try: what it does not answer is asked again before any after it. */
-  holdsUp(ref: string): boolean {
+  /** Whether `ref` is one of a list too long for one try. */
+  isPart(ref: string): boolean {
     return this.parted && this.moves.has(ref);
   }
 
-  answered(ref: string): void {
-    this.reached = this.moves.get(ref) ?? this.reached;
+  silent(ref: string): void {
+    const move = this.moves.get(ref);
+    if (move !== undefined && (this.again === null || move < this.again)) this.again = move;
   }
 
-  /** Every script of the part has answered, those passed over among them. */
-  done(): void {
-    this.reached = this.last ?? this.reached;
+  /** Whether staff were told of `ref`, or are to be once it is the first that is silent: of each once, in turn. */
+  told(ref: string): boolean {
+    const move = this.moves.get(ref);
+    return this.parted && move !== undefined && (move === this.before.again || move !== this.again);
+  }
+
+  /** The try has passed every script of its part. Where none is left and one was silent, the next starts over from it. */
+  passed(): void {
+    this.to = this.last;
+    if (this.left > 0 || this.again === null) return;
+    const from = this.again;
+    this.to = this.all.filter((move) => move < from).at(-1) ?? null;
+    this.left = this.all.filter((move) => move >= from).length;
+    if (this.left === 0) this.again = null;
   }
 
   /** `reason`, saying where the next try goes on. In front, since a long reason is cut at its end. */
   says(reason: string): string {
-    return this.parted && this.reached !== null ? reason.replace(/^(\d{3}: )/, `$1asked to ${this.reached}; `) : reason;
+    if (!this.parted || (this.to === null && this.again === null)) return reason;
+    return reason.replace(/^(\d{3}: )/, `$1asked to ${this.to ?? 'none'}${this.again === null ? '' : `, again from ${this.again}`}; `);
   }
 }
 

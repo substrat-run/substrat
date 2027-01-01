@@ -3,6 +3,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
+import { unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, dropPeopleLeft, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { ListNamespaceScriptsFn } from './pruned-marks.js';
@@ -439,15 +440,20 @@ export function wipedByLedger(copies: readonly ScopeScriptCopy[], ref: string): 
   return last?.role === 'source' && last.state === 'done';
 }
 
+/** Whether the ledger says a move landed the scope's data in script `ref`, and no later one that it was wiped there. */
+export const landedByLedger = (copies: readonly ScopeScriptCopy[], ref: string): boolean =>
+  !wipedByLedger(copies, ref) && copies.some((c) => c.scriptRef === ref && c.role === 'destination' && c.state === 'done');
+
 /**
  * Whether a scope may be from before its app was served in place, when it ran wherever the app's name led. One made since
  * is pinned to the serving script when it is made, and no move ever brought it from anywhere else. A fork holds what it
- * was copied from, in the script its first entry names.
+ * was copied from, in the script its first entry names. One made before moves were recorded may have been brought with no
+ * entry to say so.
  */
 export const mayPredateServing = (
-  scope: Pick<Scope, 'forkedFrom' | 'servingRef'>, copies: readonly ScopeScriptCopy[], serving: string | null | undefined,
+  scope: Pick<Scope, 'forkedFrom' | 'servingRef' | 'createdAt'>, copies: readonly ScopeScriptCopy[], serving: string | null | undefined,
 ): boolean =>
-  !scope.forkedFrom && (!scope.servingRef || copies.some((c) => c.scriptRef !== serving
+  !scope.forkedFrom && (!scope.servingRef || unrecordedMovesRefusal(scope.createdAt) !== null || copies.some((c) => c.scriptRef !== serving
     || (c.role === 'destination' && !copies.some((from) => from.moveId === c.moveId && from.role === 'source'))));
 
 /**
