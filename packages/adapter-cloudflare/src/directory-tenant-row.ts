@@ -9,10 +9,14 @@
  * covers, and which scopes a binding may join, are judged by the directory on its copy, brought level in
  * the same exclusive step, and handed in.
  */
-import type { PeerInstanceResolution, ScopeId, ScopeStatus, TenantId, TenantStatus, VerticalResolution } from '@substrat-run/contracts';
+import { substratError } from '@substrat-run/contracts';
+import type { EgressPolicyAnswer, EgressTenantPolicy, PeerInstanceResolution, ScopeId, ScopeStatus, TenantId, TenantStatus, VerticalResolution } from '@substrat-run/contracts';
 import {
   scopeContractBindingsIn,
   contractListOf,
+  egressPolicyIn,
+  egressPolicyWrite,
+  type EgressPolicyWrite,
   contractsColumnAfter,
   peopleColumnAfter,
   environmentPeerResolutionIn,
@@ -61,6 +65,31 @@ export const writeBackgroundPauseIn = (store: TouchStore, tenantId: string, unti
 
 export const writeServingNoticeIn = (store: TouchStore, payer: string, notice: string): boolean =>
   writeRow(store, payer, 'serving_notice = ?', ' AND serving_notice IS NOT ?', notice, payer, notice);
+
+/** D-91: whether the tenant's policy for one app changed, and what it was. */
+export interface EgressPolicySet {
+  changed: boolean;
+  before: EgressPolicyAnswer;
+}
+
+/** The write of a tenant's egress policy judged on the tenant's row: a reaped tenant takes no new one, and one it still holds can go. */
+export function judgeEgressPolicy(
+  row: { status?: string | null; egress_policies?: string | null } | null | undefined,
+  tenantId: string, vertical: string, policy: EgressTenantPolicy | null,
+): EgressPolicyWrite {
+  if (policy !== null && row?.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and keeps no list of outside hosts`);
+  return egressPolicyWrite(row?.egress_policies ?? null, vertical, policy);
+}
+
+/** The tenant's own egress policy for `vertical`, judged on the row and written to it, with its admin row when it changed. */
+export function setEgressPolicyIn(store: TenantRowStore, tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: CutoverAdminEntry | null): EgressPolicySet {
+  const row = store.sql.exec('SELECT egress_policies, status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { egress_policies: string | null; status: string } | undefined;
+  const { changed, before, column } = judgeEgressPolicy(row, tenantId, vertical, policy);
+  if (!changed) return { changed, before };
+  writeRow(store, tenantId, 'egress_policies = ?', '', column, tenantId);
+  if (audit) store.admin({ ...audit, before: { policy: before }, after: { vertical, policy: egressPolicyIn(column, vertical) } });
+  return { changed, before };
+}
 
 export interface ServingCheck {
   notice: string | null;
@@ -120,11 +149,13 @@ export type TenantRowOp =
   | { kind: 'hold'; until: string | null; audit: CutoverAdminEntry | null }
   /** D-88's background pause, as `hold`. */
   | { kind: 'pause'; until: string | null; audit: CutoverAdminEntry | null }
+  /** D-91: the tenant's own egress policy for one app. */
+  | { kind: 'egress'; vertical: string; policy: EgressTenantPolicy | null; audit: CutoverAdminEntry | null }
   | { kind: 'check'; at: string; notBefore: string }
   | { kind: 'notice'; notice: string }
   | { kind: 'peer'; write: PeerBindingWrite };
 
-export type TenantRowOpResult = { row: boolean | ServingCheck | null };
+export type TenantRowOpResult = { row: boolean | ServingCheck | EgressPolicySet | null };
 
 /** Run one op in the caller's transaction. */
 export function runTenantRowOp(store: TenantRowStore, tenantId: string, op: TenantRowOp): TenantRowOpResult {
@@ -144,6 +175,8 @@ export function runTenantRowOp(store: TenantRowStore, tenantId: string, op: Tena
       if (op.audit) store.admin(op.audit);
       return { row: written };
     }
+    case 'egress':
+      return { row: setEgressPolicyIn(store, tenantId, op.vertical, op.policy, op.audit) };
     case 'check':
       return { row: claimServingCheckIn(store, tenantId, op.at, op.notBefore) };
     case 'notice':
