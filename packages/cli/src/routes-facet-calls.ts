@@ -3,7 +3,7 @@
  *
  * A routes facet has no network and no `CONTROL_PLANE_URL`: its env holds the door handle and the live
  * handle, and nothing else. The helpers `@substrat-run/vertical-host` offers for the platform's relay
- * (`listBindings`, `mailInAddress`, `mountSourceUpload` and the rest) each make one `fetch` to a route of
+ * (`listBindings`, `mailInAddress`, `uploadSourceItem` and the rest) each make one `fetch` to a route of
  * the platform's, so in a routes facet they fail at the first request. This reads the bundle `substrat push`
  * packs as the facet, and refuses the build naming the helper instead.
  *
@@ -33,8 +33,6 @@ export interface RoutesFacetCall {
 /** The routes' own way to a call: the door hands it to the platform, as the routes' door calls do. */
 const viaDoor = (call: string) => `In routes that run in their facet, ask it through the routes' door instead: ${call}.`;
 
-const NOT_YET = 'There is no way yet for routes that run in their facet. Remove the call, or run the app without substrat.entry.routesFacet.';
-
 export const ROUTES_FACET_CALLS: readonly RoutesFacetCall[] = [
   { path: '/internal/connections/bindings', helpers: ['listBindings', 'listOwnConnections'], use: viaDoor('door.platform.listBindings(c) or door.platform.listOwnConnections(c)') },
   { path: '/internal/connections/sync', helpers: ['syncConnections'], use: viaDoor('door.platform.syncConnections(c, { provider })') },
@@ -45,9 +43,9 @@ export const ROUTES_FACET_CALLS: readonly RoutesFacetCall[] = [
     helpers: ['mailInAddress'],
     use: 'Request a new address, rotate it or give it up in an operation with requestMailInAddressChange; its outcome never names the address. Read the address back through the routes\' door with door.platform.mailInAddress(c).',
   },
-  { path: SOURCE_ITEM_PRESIGN_PATH, helpers: ['presignSourceItem', 'mountSourceItemOpen'], use: NOT_YET },
-  { path: SOURCE_ITEM_PROCESS_PATH, helpers: ['processSourceItem'], use: NOT_YET },
-  { path: SOURCE_UPLOAD_RELAY_PREFIX, helpers: ['uploadSourceItem', 'mountSourceUpload'], use: NOT_YET },
+  { path: SOURCE_ITEM_PRESIGN_PATH, helpers: ['presignSourceItem'], use: viaDoor('door.platform.presignSourceItem(c, request), or mountSourceItemOpen(app, { …, relay: (c, request) => door.platform.presignSourceItem(c, request) })') },
+  { path: SOURCE_ITEM_PROCESS_PATH, helpers: ['processSourceItem'], use: viaDoor('door.platform.processSourceItem(c, request)') },
+  { path: SOURCE_UPLOAD_RELAY_PREFIX, helpers: ['uploadSourceItem'], use: viaDoor('door.platform.uploadSourceItem(c, step, request), or mountSourceUpload(app, { …, relay: door.platform.uploadSourceItem })') },
   {
     path: '/internal/connections/bind-entity',
     helpers: ['bindConnectionOnEntity'],
