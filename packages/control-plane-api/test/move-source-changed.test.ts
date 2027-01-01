@@ -1222,13 +1222,14 @@ describe('a move whose source changes after its copy was read', () => {
       let finish = () => {};
       const script = deployment(from);
       const keep = app;
-      app = createControlPlaneApi({ ...options, moveMarkWaitMs: 40, verticals: { [slug]: {
+      const slow = {
         ...script,
         provisionInstance: async (body: Parameters<VerticalClient['provisionInstance']>[0]) => {
           await new Promise<void>((resolve) => { finish = resolve; });
           return script.provisionInstance(body);
         },
-      } as unknown as VerticalClient } });
+      } as unknown as VerticalClient;
+      app = createControlPlaneApi({ ...options, moveMarkWaitMs: 40, resolveVerticalRef: async (ref: string) => (ref === from ? slow : deployment(ref)) });
       try {
         const installed = post(`/verticals/${encodeURIComponent(slug)}/instances`, { tenantId: t, scopeId: sid, owner: 'owner', slug: 'desk', name: 'Desk' }) as Promise<Response>;
         await vi.waitFor(() => expect(of(sid, 'settings:')).toHaveLength(1));

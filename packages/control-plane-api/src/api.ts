@@ -19234,17 +19234,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A first install has no deployment of its own yet, so it goes to the app's: static binding first
     // (milestone-one shape), then the dispatch resolver. A scope already in use goes to the one it runs
     // on, which on an earlier version or in a named environment is another script with its own records. So does a
-    // first install sent again after it was bound: its store is in the script on its record, whatever prod is now.
-    const vertical = row.status === 'provisioning'
-      // For no scope: provisioning is the one call made through it, and names its own.
-      ? options.verticals?.[slug] ?? ((await routeOf(c, row)) !== null
-        ? await verticalForScope(c, row)
-        : await options.resolveVertical?.(slug, c.get('actor'), null))
-      : await verticalForScope(c, row);
+    // first install sent again after it was bound: its store is in the script on its record, whatever prod is now,
+    // and no other client stands in where that script resolves to none, since the receipt names the recorded version.
+    const recorded = row.status === 'provisioning' ? await routeOf(c, row) : null;
+    const vertical = row.status !== 'provisioning' || (recorded !== null && !options.resolveVerticalRef)
+      ? await verticalForScope(c, row)
+      : recorded !== null
+        ? await options.resolveVerticalRef?.(recorded, row)
+        // For no scope: provisioning is the one call made through it, and names its own.
+        : options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null));
     if (!vertical) {
-      return refuseStatus(c, 501, row.status === 'provisioning'
-        ? `no deployment is bound for app '${slug}'`
-        : await diagnoseUnboundScope(c.var.admin, c.get('actor'), row));
+      return refuseStatus(c, 501, row.status !== 'provisioning'
+        ? await diagnoseUnboundScope(c.var.admin, c.get('actor'), row)
+        : recorded !== null
+          ? `no deployment resolves for the script '${recorded}' on the record of scope ${input.scopeId}`
+          : `no deployment is bound for app '${slug}'`);
     }
     // A scope already in use is provisioned again only over its owner of record. A first install, and a
     // retry of one, asks nothing.
