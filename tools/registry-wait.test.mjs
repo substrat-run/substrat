@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installClosure, needsBefore, publishWaves, unservedReason, waitUntilServed } from './registry-wait.mjs';
+import { fileURLToPath } from 'node:url';
+import { TEMPLATES, packageJson } from '../packages/create-substrat/project-files.js';
+import { WAIT_MS, checkoutMembers, installClosure, needsBefore, publishWaves, scaffoldPins, unservedReason, waitUntilServed } from './registry-wait.mjs';
 import { REGISTRY, fakeRegistry, membersOf } from './registry-fake.test-helper.mjs';
 
 // The shape of the real graph: contracts under kernel under the CLI, a private app beside them.
@@ -23,11 +25,43 @@ test('waves put every public package after the workspace packages it installs', 
   assert.deepEqual(installClosure(['@s/cli', '@s/app'], MEMBERS).map((t) => t.name), ['@s/cli', '@s/contracts', '@s/kernel']);
 });
 
-test('the scaffold goes out alone and last, once every other public package is served', () => {
-  const members = new Map([['create-substrat', membersOf({ 'create-substrat': ['0.2.0'] }).get('create-substrat')], ...MEMBERS]);
+const WITH_SCAFFOLD = new Map([...MEMBERS, ...membersOf({ 'create-substrat': ['0.2.0'] })]);
+
+test('the scaffold goes out once what its pins install is served, not after every other package', () => {
+  // `@s/cli` reaches kernel and contracts; `@s/engine` and `@s/pinned` are no part of a new project.
+  const waves = publishWaves(WITH_SCAFFOLD, ['@s/kernel']);
+  assert.deepEqual(waves, [['@s/contracts', '@s/pinned'], ['@s/kernel'], ['@s/cli', '@s/engine', 'create-substrat']]);
+  assert.deepEqual(needsBefore(['create-substrat'], WITH_SCAFFOLD, ['@s/cli']).map((t) => t.name), ['@s/cli', '@s/contracts', '@s/kernel']);
+});
+
+test('a scaffold pin naming no public member stops the release instead of going unwaited', () => {
+  assert.throws(() => publishWaves(WITH_SCAFFOLD, ['@s/kernel', '@s/app', '@s/gone']), /does not publish: @s\/app, @s\/gone$/);
+});
+
+test('in this checkout the scaffold follows every package either template installs', () => {
+  const members = checkoutMembers(fileURLToPath(new URL('..', import.meta.url)));
+  const pins = scaffoldPins();
+  for (const template of Object.keys(TEMPLATES)) {
+    const { dependencies, devDependencies } = JSON.parse(packageJson('x', template));
+    const own = Object.keys({ ...dependencies, ...devDependencies }).filter((name) => name.startsWith('@substrat-run/'));
+    assert.deepEqual(own.filter((name) => !pins.includes(name)), [], template);
+  }
   const waves = publishWaves(members);
-  assert.deepEqual(waves, [...publishWaves(MEMBERS), ['create-substrat']]);
-  assert.deepEqual(needsBefore(waves.at(-1), members).map((t) => t.name), ['@s/cli', '@s/contracts', '@s/engine', '@s/kernel', '@s/pinned']);
+  const waveOf = (name) => waves.findIndex((wave) => wave.includes(name));
+  const needs = needsBefore(['create-substrat'], members).map((t) => t.name);
+  assert.deepEqual(needs, installClosure(pins, members).map((t) => t.name));
+  for (const name of needs) assert.ok(waveOf(name) < waveOf('create-substrat'), name);
+  // #3260's guarantee without the last wait: nothing a new project never installs holds the scaffold.
+  assert.ok(!needs.includes('@substrat-run/platform-host'));
+  assert.ok(waveOf('create-substrat') <= waveOf('@substrat-run/platform-host'));
+});
+
+test('a wait that names no bound gives up after twenty minutes', async () => {
+  assert.equal(WAIT_MS, 20 * 60_000);
+  const npm = fakeRegistry();
+  const missing = await waitUntilServed([{ name: '@s/never', version: '1.0.0' }], { registry: REGISTRY, fetch: npm.fetch, sleep: npm.sleep, now: npm.now, log: () => {} });
+  assert.equal(missing.length, 1);
+  assert.equal(npm.now(), WAIT_MS);
 });
 
 test('a runtime cycle has no wave order, and names its members', () => {
