@@ -1,5 +1,0 @@
----
-'@substrat-run/adapter-sqlite': minor
----
-
-An archive releases the team's longest kept platform address when the team is at its limit, in the same transaction, and logs it.
