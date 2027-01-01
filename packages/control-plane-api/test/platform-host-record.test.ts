@@ -49,7 +49,7 @@ describe('the platform host a capability record names follows the code a serving
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      scopeFacets: true,
+      scopeFacetApps: 'all', brokerFacetApps: 'all',
       routesFacets: true,
       platformHost: true,
       deployVertical: async (ref: string, bundle: VerticalBundle) => {

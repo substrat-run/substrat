@@ -137,8 +137,8 @@ pnpm add @substrat-run/adapter-cloudflare
   `substrat.entry.scopes: "supervised"`, and with `substrat.entry.broker: "supervised"` for the broker.
   Registered with `keepObjectBrokers`, a broker object that already holds rows stays an object and every
   other runs through the supervisor (`chooseBrokerForm`). It is shown
-  in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`
-  switch is on (TEST), and production's refuses a push that declares either.
+  in local workerd; an upload carries the scope's facet only for an app the platform has opened it for, and the
+  broker's only where that is opened too; `substrat push` asks first and says no before it uploads.
 - **An app's routes in an isolate of their own** — `loadRoutesFacet` loads an app's routes per
   (release, tenant, app) with no network and two handles alone, each pinned to the tenant the router
   asserted: `defineRoutesLiveDoor` for a live read and `defineRoutesDoor` for the rest of the door. The

@@ -118,6 +118,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, ConnectionId, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
+import { facetUploadOptions } from './facet-settings.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
@@ -1660,11 +1661,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   MIGRATION_LOADER?: WorkerLoader;
   /**
-   * #3466 (Track B): `on` ships a supervised scope's facet: a push whose bundle carries one is uploaded
-   * with the Worker Loader its supervisor loads it through, and the plane lists `scope-facet`. Unset,
-   * or anything else, refuses such a push. Set in no environment.
+   * #3466 (Track B): the apps whose pushes may carry a supervised scope's facet: `on` for every app, or
+   * exact registry app IDs, comma-separated (`facetApps`). Such a push is uploaded with the Worker Loader
+   * its supervisor loads it through, and the plane lists `scope-facet` to that app's `substrat push`. Any
+   * other app's is refused, unless the app already runs one. Unset, `off` or unreadable: none.
    */
   SCOPE_FACETS?: string;
+  /**
+   * scope-facets.md §8: the same, in the same forms, for a supervised broker's facet, beside
+   * `SCOPE_FACETS` and never opened by it: a script that has run one takes no version without it again.
+   */
+  BROKER_FACETS?: string;
   /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
@@ -8521,7 +8528,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...withTenantStudioEnd(env),
     serviceActor: SERVICE_ACTOR,
     askStudioBuilder: askStudioBuilder(env),
-    ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+    ...facetUploadOptions(env),
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),

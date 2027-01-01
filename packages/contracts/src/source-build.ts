@@ -481,7 +481,8 @@ export type PlatformSwitch = (typeof PLATFORM_SWITCHES)[number];
 
 /**
  * Sent by the control plane with every request to the build service: which of `PLATFORM_SWITCHES` are
- * `on` in the control plane's own environment, comma-separated, empty when none is. The build service
+ * on in the control plane's own environment for the app the request builds, comma-separated, empty when none
+ * is (`SCOPE_FACETS` may name apps there). The build service
  * refuses a request whose switches it does not share before anything is built, naming the setting
  * (`platformSwitchesDisagreement`). Absent, a control plane from before it, nothing is compared.
  */
