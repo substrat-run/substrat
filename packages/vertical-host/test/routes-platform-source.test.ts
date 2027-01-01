@@ -95,6 +95,33 @@ describe('the source calls through the door handle (25d A)', () => {
     expect(text).not.toContain('q3.pdf');
   });
 
+  it('a source refusal crosses the handle as its code and reason in fixed words, before any mount answers it', async () => {
+    answer = () => problem(404, 'not_found', 'source_item_gone');
+    const refused = await raw('presignSourceItem', { proof: READ_PROOF, connectionId: 'c', itemId: 'inbox/q3.pdf' });
+    expect(refused).toEqual({ code: 'not_found', message: 'The platform refused the call.', extensions: { reason: 'source_item_gone' } });
+  });
+
+  it('with relay, neither mount asks for access', async () => {
+    let asked = 0;
+    const access = () => {
+      asked += 1;
+      return { controlPlaneUrl: 'https://cp.example' };
+    };
+    const person = async () => ({
+      tenantId: tenant,
+      scopeId: scope,
+      sessionId: 'session-1',
+      invoke: async <O,>() => ({ proof: PROOF, sessionId: 'S1', connectionId: 'conn-1', itemId: 'i' }) as O,
+    });
+    const app = new Hono();
+    mountSourceUpload(app, { path: '/u/:step', operations: OPS, person, access, relay: (async () => ({})) as never });
+    mountSourceItemOpen(app, { path: '/o/:entityId', operation: 'o', person, access, relay: (async () => ({ url: 'https://files.example/signed' })) as never });
+    const headers = { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+    expect((await app.request('/u/status', { method: 'POST', headers, body: '{"sessionId":"S1"}' })).status).toBe(200);
+    expect((await app.request('/o/D1', { headers })).status).toBe(302);
+    expect(asked).toBe(0);
+  });
+
   it('a refused upload step keeps its reason and Retry-After as the direct call does', async () => {
     answer = () => new Response(JSON.stringify({ status: 429, code: 'rate_limited', reason: 'source_upload_rate_limited', detail: 'x' }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '30' } });
     const res = await ask('/upload/start', { method: 'POST', body: '{}' });
@@ -106,12 +133,18 @@ describe('the source calls through the door handle (25d A)', () => {
     sent = [];
     const presign = { proof: READ_PROOF, connectionId: 'c', itemId: 'i' };
     const upload = { proof: PROOF, connectionId: 'c', sessionId: 'S1' };
+    const process = { ...presign, task: 'read-text' };
     for (const naming of [{ tenantId: ulid() }, { scopeId: otherScope }]) {
       expect((await raw('presignSourceItem', { ...presign, ...naming })).code).toBe('validation_failed');
       expect((await raw('uploadSourceItem', 'status', { ...upload, ...naming })).code).toBe('validation_failed');
-      expect((await raw('processSourceItem', { ...presign, ...naming })).code).toBe('validation_failed');
+      expect((await raw('processSourceItem', { ...process, ...naming })).code).toBe('validation_failed');
     }
     expect(sent).toEqual([]);
+    // The same process call naming neither is sent, once: what was refused above is the name, not the body.
+    answer = () => new Response(JSON.stringify({ landed: 1 }), { status: 200 });
+    expect(await raw('processSourceItem', process)).toEqual({ ok: { landed: 1 } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toMatchObject({ tenantId: tenant, scopeId: scope, task: 'read-text' });
   });
 
   it('only the five steps are answered, and an upload step past the bound is refused as too large, with every other check passed', async () => {
@@ -128,6 +161,9 @@ describe('the source calls through the door handle (25d A)', () => {
     const under = await raw('uploadSourceItem', 'complete', { ...upload, etags: etags(3_500, 256) });
     expect(under).toMatchObject({ ok: { itemId: 'item-1' } });
     expect(sent).toHaveLength(1);
+    // The step is the call's own argument: one written into the request does not change it.
+    await raw('uploadSourceItem', 'status', { ...upload, step: 'abort' });
+    expect(sent[1]!.path).toBe('/internal/connections/upload/status');
   });
 
   it('a completion carries the folder the proof named through the handle', async () => {
