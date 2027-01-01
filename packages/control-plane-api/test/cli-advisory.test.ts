@@ -8,6 +8,7 @@ import {
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   platformActorId,
 } from '@substrat-run/contracts';
@@ -129,6 +130,6 @@ describe('the platform features header (#1902)', () => {
   it('lists the scope facet and the broker facet only where their switch is on (#3466)', async () => {
     const app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), scopeFacets: true });
     const r = await app.request('/verticals/nope/versions?limit=1');
-    expect(r.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).toEqual(expect.arrayContaining([PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET]));
+    expect(r.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).toEqual(expect.arrayContaining([PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_HAND_WRITTEN_SCOPES, PLATFORM_FEATURE_BROKER_FACET]));
   });
 });

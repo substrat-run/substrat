@@ -225,7 +225,35 @@ anything, so a project that declares `substrat.entry` cannot ship or serve an en
 missing or behind its declarations: they stop and tell you to run `substrat entry`. The platform's
 build makes it again on the revision it builds, with the model-emit your project pins, and refuses
 the release the same way. A project that declares no `substrat.entry` keeps its own hand-written
-entry, and none of them judges it.
+entry, and none of them judges it, with one exception.
+
+**Both scope forms from a hand-written entry.** A scope runs either as one Durable Object or in an
+isolate of its own, a facet. A release that carries both forms lets the platform move your scopes from
+the first to the second and back. If you keep your own `src/worker.ts`, declare it beside your other
+settings, never together with `substrat.entry`:
+
+```json
+"substrat": {
+  "handWrittenEntry": { "scopes": "new-supervised" }
+}
+```
+
+and write these three parts in the entry, with `MODULES` and `permissions` imported from the file
+`substrat.permissions` names and the rest from `@substrat-run/adapter-cloudflare`:
+
+```ts
+export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
+export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'helpdesk' });
+
+// in every host you build
+new CloudflareScopeHost({ scope: env.SCOPE, permissions, ...supervisedScopesFrom(env) });
+```
+
+`app` is your `substrat.slug`. Do not declare the second class as a store: the push binds it. Your own
+Durable Object classes stay as they are. `push` and `serve` read the entry and stop, naming the line
+and what to write, when a part is missing or would behave differently in a facet. A push is also refused
+by a platform that does not ship facets, and `push --check`, which asks no platform, always refuses
+this declaration once the entry itself is right. `scopes` is the only key it takes.
 
 ### `client`
 

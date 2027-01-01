@@ -21,7 +21,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
-import { parse } from '@babel/parser';
+import { parse, type ParseResult } from '@babel/parser';
 import { matchesOutboundHost, outboundHost } from '@substrat-run/contracts';
 import { resolveRelative, SOURCE_EXTENSIONS } from './schedule-sweeper.js';
 
@@ -60,7 +60,7 @@ function* nodesOf(node: unknown): Generator<Record<string, unknown>> {
   }
 }
 
-function parseSource(source: string, file: string) {
+export function parseSource(source: string, file: string): ParseResult {
   return parse(source, {
     sourceType: 'module',
     plugins: file.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],

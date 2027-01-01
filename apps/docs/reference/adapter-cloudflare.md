@@ -135,6 +135,9 @@ pnpm add @substrat-run/adapter-cloudflare
   surface; `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet` do the same for the
   delivery broker, whose queued peer calls the supervisor makes for it. A generated entry opts in with
   `substrat.entry.scopes: "supervised"`, and with `substrat.entry.broker: "supervised"` for the broker.
+  An entry written by hand can carry the supervisor beside its own scope class
+  ([`substrat.handWrittenEntry`](/reference/cli#entry)): `supervisedScopesFrom(env)`, spread into every
+  `CloudflareScopeHost`, hands the host the second class where the push bound one and nothing where it did not.
   Registered with `keepObjectBrokers`, a broker object that already holds rows stays an object and every
   other runs through the supervisor (`chooseBrokerForm`). It is shown
   in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`

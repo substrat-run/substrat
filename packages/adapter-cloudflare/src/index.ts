@@ -31,8 +31,8 @@ export type {
 } from './host.js';
 export { defineScopeDO, defineScopeFacet } from './scope-do.js';
 export type { ScopePersonProfiles } from './scope-do.js';
-// Track B (#3466): the scope supervisor and its facet, switched — only an entry generated with
-// `substrat.entry.scopes: "supervised"` exports them, and no deployed vertical declares it.
+// Track B (#3466): the scope supervisor and its facet, switched — only an entry whose app declares
+// `scopes` (`substrat.entry`, or `substrat.handWrittenEntry`) exports them, and no deployed vertical does.
 export {
   defineScopeSupervisorDO,
   facetEntrySource,
@@ -53,6 +53,7 @@ export {
   LIVE_RESUME_HEADER,
   SUPERVISOR_MARKER_TABLE,
 } from './scope-facets.js';
+export { supervisedScopesFrom } from './supervised-scopes-from.js';
 // Track B: an existing scope moved into a facet and back, behind switches set in no environment.
 export {
   copyAndSeal,

@@ -242,6 +242,7 @@ import {
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
@@ -4571,7 +4572,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
       // #3466: a supervised broker's facet rides the same switch as the scope's.
-      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET] : []),
+      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_HAND_WRITTEN_SCOPES, PLATFORM_FEATURE_BROKER_FACET] : []),
       // 25d A: a routes facet, behind its own switch.
       ...(options.routesFacets ? [PLATFORM_FEATURE_ROUTES_FACET] : []),
       // RFC §6.4: the platform's own host as a release's main module, behind its own switch.
