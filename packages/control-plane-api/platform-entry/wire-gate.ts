@@ -516,11 +516,12 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
  * signed target carries is handed on as the header its reader reads (contracts'
  * `wireSignedTargetHeadersOf`): the queued mark of K-81, which a header alone never proves (#4732).
  *
- * A call keeps its envelope and signature, exactly as verified (#3466), whichever signed it: they
- * assert nothing a reader does not verify for itself, and a scope's supervisor verifies them again,
- * since the app's own code runs in this isolate. Without them a supervisor that holds a path to its
- * signature (the control plane's calls, a relay, a peer call) would refuse every one the envelope alone
- * admitted. A route keeps neither: nothing further down verifies one.
+ * The control plane's call keeps its envelope and signature, exactly as verified (#3466, Track B row
+ * 25): they assert nothing a reader does not verify for itself, and a scope's supervisor verifies them
+ * again, since the app's own code runs in this isolate. Without them a supervisor that holds the control
+ * plane's calls to their signature would refuse every one the envelope alone admitted. A router's call
+ * keeps them only on a path whose own switch is on (a peer call, a relay), for the same reason;
+ * with it off nothing further down verifies one, so it carries none.
  */
 function provenAs<Env>(
   request: Request,
@@ -534,15 +535,16 @@ function provenAs<Env>(
   for (const [name, value] of wireUnsignedHeadersOf(claims.kind, request.headers)) headers.set(name, value);
   for (const [name, value] of bound) headers.set(name, value);
   for (const [name, value] of wireSignedTargetHeadersOf(claims, request.url)) headers.set(name, value);
-  if (claims.kind === 'call') {
-    for (const name of [WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER]) {
-      const value = request.headers.get(name);
-      if (value !== null) headers.set(name, value);
-    }
-  }
   const put = (name: string, value: string | null | undefined) => {
     if (value) headers.set(name, value);
   };
+  // The actor `app` is a router's call at two paths alone, the relay and the peer door (`CALLER_NAMING_PATHS`), never a route.
+  // The switches are contracts' `SUPERVISOR_SIGNED_RELAY_VAR` and `SUPERVISOR_SIGNED_PEER_VAR`, spelled here.
+  const held = new URL(request.url).pathname === '/internal/broker-relay' ? 'RELAY' : 'PEER';
+  const on = textOf((env as Record<string, unknown>)[`SUBSTRAT_SUPERVISOR_SIGNED_${held}`]).trim() === 'on';
+  if (claims.iss === 'platform' || (on && claims.actor === 'app')) {
+    for (const name of [WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER]) put(name, request.headers.get(name));
+  }
   if (claims.kind === 'route') {
     put(TENANT, claims.tenantId);
     put(SCOPE, claims.scopeId);

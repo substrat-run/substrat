@@ -5,12 +5,15 @@ import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
+  BROKER_RELAY_PATH,
   PEER_CALL_QUEUED,
   PEER_CALL_QUEUED_HEADER,
   PEER_CALL_QUEUED_QUERY,
   principalId,
   problemForStatus,
   PROBLEM_CONTENT_TYPE,
+  SUPERVISOR_SIGNED_PEER_VAR,
+  SUPERVISOR_SIGNED_RELAY_VAR,
 } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
@@ -862,9 +865,8 @@ describe('the router’s prefix, as the vertical sees it', () => {
       const headers = new Headers({ ...envelope, 'X-Substrat-Parent-Request-Id': PARENT, 'x-substrat-field-coverage': COVERAGE });
       expect((await g.fetch(new Request(INVOKE, { method: 'POST', headers, body }), envOf('signed-only'))).status).toBe(200);
       expect(g.seen[0]!.headers.get('x-substrat-parent-request-id')).toBe(PARENT);
-      // The router's envelope goes on as sent, for the scope's supervisor to verify again (#3466).
-      expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', 'x-substrat-wire-envelope', 'x-substrat-wire-signature', PLATFORM_SECRET_HEADER, 'x-substrat-vertical'].sort());
-      for (const [name, value] of new Headers(envelope)) expect(g.seen[0]!.headers.get(name)).toBe(value);
+      // With its path's switch off, a router's call carries no envelope on (#3466).
+      expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', PLATFORM_SECRET_HEADER, 'x-substrat-vertical'].sort());
 
       const twin = gated(stored);
       const bad = new Headers({ ...envelope, 'x-substrat-parent-request-id': `${PARENT},${PARENT}` });
@@ -1455,6 +1457,74 @@ describe('a queued call’s mark, bound in the target the envelope signs (#4732)
     const res = await g.fetch(call(MARKED, { ...envelope, ...spoofed }), envOf('signed-only'));
     expect(res.status).toBe(200);
     expect(g.seen[0]!.headers.has(PEER_CALL_QUEUED_HEADER)).toBe(false);
+  });
+});
+
+/**
+ * #3466: the two wire headers of a router's call, handed on for a scope's supervisor to verify again only
+ * while that path's switch is on; and the same two sent by a caller itself, which prove nothing.
+ */
+describe('the wire headers the entry hands on for a scope supervisor (#3466)', () => {
+  const PATHS = [
+    ['/internal/vertical-invoke', SUPERVISOR_SIGNED_PEER_VAR, SUPERVISOR_SIGNED_RELAY_VAR],
+    [BROKER_RELAY_PATH, SUPERVISOR_SIGNED_RELAY_VAR, SUPERVISOR_SIGNED_PEER_VAR],
+  ] as const;
+  const stored = { nonceCache: () => ({ claim: () => true }) };
+  const body = '{"operation":"x"}';
+  const WIRE = [WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER];
+  const prefixed = (r: Request) => [...r.headers.keys()].filter((name) => name.startsWith('x-substrat-')).sort();
+  const wireOf = (request: Request) => WIRE.map((name) => request.headers.get(name));
+  const ids = { tenantId: TENANT, scopeId: SCOPE };
+
+  it.each(PATHS)('%s: a router call admitted on its envelope alone carries them on with its own switch on, and not otherwise', async (path, own, other) => {
+    const url = `https://vertical${path}`;
+    for (const state of ['dual', 'signed-only']) {
+      for (const [extra, handed] of [[{}, false], [{ [own]: 'off' }, false], [{ [other]: 'on' }, false], [{ [own]: 'on' }, true]] as const) {
+        const g = gated(stored);
+        const headers = await sign(router, { iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url, vertical: VERTICAL, ...ids });
+        expect((await g.fetch(new Request(url, { method: 'POST', headers, body }), envOf(state, extra))).status).toBe(200);
+        expect(wireOf(g.seen[0]!), JSON.stringify([state, extra])).toEqual(handed ? WIRE.map((name) => headers[name as keyof typeof headers]) : [null, null]);
+      }
+    }
+  });
+
+  it.each([['off', {}], ['on', { [SUPERVISOR_SIGNED_PEER_VAR]: 'on', [SUPERVISOR_SIGNED_RELAY_VAR]: 'on' }]] as const)('switches %s: a caller that sends them itself is refused before the app, or by the app\'s own check, and is never admitted on them', async (_, extra) => {
+    for (const path of ['/internal/vertical-invoke', BROKER_RELAY_PATH, '/api/things']) {
+      const call = path.startsWith('/internal/');
+      const url = `https://vertical${path}`;
+      const forged = await sign(stranger, call
+        ? { iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url, vertical: VERTICAL, ...ids }
+        : { iss: 'router', kind: 'route', aud: AUD, method: 'POST', url, surface: 'app', vertical: VERTICAL, ...ids });
+      for (const headers of [forged, { [WIRE_ENVELOPE_HEADER]: 'made-up', [WIRE_SIGNATURE_HEADER]: 'made-up' }]) {
+        const send = () => new Request(url, { method: 'POST', headers, body });
+        const strict = gated(stored);
+        expect((await strict.fetch(send(), envOf('signed-only', extra))).status, path).toBe(401);
+        expect(strict.seen).toHaveLength(0);
+        // dual refuses nothing new: the request goes on as it came, with no credential and no identity added.
+        const dual = gated(stored);
+        const request = send();
+        const answer = await dual.fetch(request, envOf('dual', extra));
+        expect(dual.seen[0]).toBe(request);
+        expect(prefixed(dual.seen[0]!)).toEqual([...WIRE].sort());
+        expect(wireVerifiedCallerOf(dual.seen[0]!)).toBeNull();
+        if (call) expect(answer.status, path).toBe(403);
+        else expect(((await answer.json()) as { node: unknown }).node).toBeNull();
+      }
+    }
+  });
+
+  it('switches off: a request with no envelope reaches the app as the very request that came, in every state that serves it', async () => {
+    for (const url of ['https://vertical/internal/vertical-invoke', `https://vertical${BROKER_RELAY_PATH}`, 'https://vertical/api/things']) {
+      for (const env of [legacyEnv(), envOf('dual')]) {
+        const g = gated(stored);
+        const request = new Request(url, { method: 'POST', headers: { [PLATFORM_SECRET_HEADER]: CALL_VALUE }, body });
+        await g.fetch(request, env);
+        expect(g.seen[0]).toBe(request);
+      }
+      const strict = gated(stored);
+      expect((await strict.fetch(new Request(url, { method: 'POST', body }), envOf('signed-only'))).status).toBe(401);
+      expect(strict.seen).toHaveLength(0);
+    }
   });
 });
 

@@ -1056,8 +1056,9 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   the method and the target (`SignedPlatformProof`) to the host (`withPlatformProof`), which makes a
   held method through `serveSigned` on whichever class serves the scope, never under a moved hint, so
   a proof reaches a supervisor once. A call with no envelope is held too, and refused there. The
-  platform entry hands a `call`'s envelope and signature on as it verified them, the control plane's and
-  the router's alike, in every gate state, so the door has them however the call was admitted. The supervisor verifies it
+  platform entry hands the control plane's `call` envelope and signature on as it verified them, in
+  every gate state, so the door has them however the call was admitted. A router's call the envelope
+  alone admits carries them past it only on a path whose own switch is on (a peer call, a relay). The supervisor verifies it
   before the facet is called (`admitSignedPlatform`), with the platform's keys
   (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and the deployment's audience from its own env: only a version 2
   `call` the platform signed as itself, naming its pinned tenant (any before a pin, since a restore
