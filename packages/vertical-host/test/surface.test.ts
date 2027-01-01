@@ -950,6 +950,9 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
       facetMoveStateLocal: async () => ({ class: 'object', registration: moving, progress: { phase: 'loading', try: 1, copy: 2, pages: 40, loadSteps: 3, lastEventAt: '2026-12-16T00:00:01.000Z' } }),
       withdrawFacetMoveLocal: async () => ({ refused: 'in-flight' }),
       rollbackScopeFromFacetLocal: async (_s, opts) => ({ class: 'object', attempt: opts?.tenantId === tenant ? 1 : 0, pages: 2, batches: 1, check: {} } as never),
+      // The scope's own record also names the move it undoes, which stays here.
+      requestFacetRollbackLocal: async () => ({ registered: { ...moving, move: { since: 'x' } } }) as never,
+      withdrawFacetRollbackLocal: async () => ({ refused: 'sealed' }),
     });
     const post = (app: ReturnType<typeof appWith>, path: string, body: unknown) =>
       app.request(path, { method: 'POST', headers: { ...authed(), 'content-type': 'application/json' }, body: JSON.stringify(body) }, ENV);
@@ -965,6 +968,13 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     });
     expect(await (await post(app, '/internal/facet-move/withdraw', { scopeId: SCOPE })).json()).toEqual({ refused: 'in-flight' });
     expect(await (await post(app, '/internal/facet-rollback', { scopeId: SCOPE, tenantId: tenant })).json()).toEqual({ class: 'object', attempt: 1, pages: 2, batches: 1 });
+    expect(await (await post(app, '/internal/facet-rollback/request', { scopeId: SCOPE })).json()).toEqual({ registered: moving });
+    expect(await (await post(app, '/internal/facet-rollback/withdraw', { scopeId: SCOPE })).json()).toEqual({ refused: 'sealed' });
+    // A host that rolls back in the call and no other way never takes a request for one as that.
+    const { requestFacetRollbackLocal: _r, withdrawFacetRollbackLocal: _w, ...before } = host;
+    for (const path of ['request', 'withdraw']) {
+      expect((await post(appWith(before as typeof host), `/internal/facet-rollback/${path}`, { scopeId: SCOPE })).status).toBe(501);
+    }
     expect((await app.request('/internal/facet-move', { method: 'POST', body: JSON.stringify({ scopeId: SCOPE }) }, ENV)).status).toBe(403);
     expect((await post(appWith(fakeHost()), '/internal/facet-move', { scopeId: SCOPE })).status).toBe(501);
     const odd = fakeHost({ facetMoveStateLocal: async () => ({ class: 'elsewhere' }) as never });

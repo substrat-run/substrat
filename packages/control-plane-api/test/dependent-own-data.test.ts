@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { erasureMod } from '@substrat-run/contract-tests';
-import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
+import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, ulidFloor, ulidTime, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
   erasureRemainderNotes,
@@ -15,6 +15,7 @@ import {
   scopeId,
   SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
+  substratError,
   tenantId,
   type ErasureRemainder,
   type OwedErasureList,
@@ -24,6 +25,7 @@ import {
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { ownDataRoundReason, ownDataSeenAt, ownDataWaitReason } from '../src/dependent-people.js';
+import { expectOwed } from './helpers/owed.js';
 
 describe("a dependent's own data on the receipt (K-63)", () => {
   it("is never 'not-found' where the app's erasure removed store records, intents or job runs under the id", () => {
@@ -495,6 +497,63 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
+  it("goes on past an uninstalled app whose versions are gone: each app behind it is named on the receipt and in the status, by a request and by the pass", async () => {
+    // No version of shelf is left, so whose people it took is not known. ticket0 takes its people from it, and board from
+    // ticket0; tock takes them from todo.
+    const { tn, at, post, read, owed } = await tenantOfItsOwn('gone-link');
+    await host.admin.registerVertical(staff, { slug: 'shelf', name: 'shelf', source: 'cli' });
+    const m = await at('todo');
+    const gone = await at('shelf', { master: 'todo' });
+    const reached = await at('tock', { master: 'todo' });
+    const behind = await at('ticket0', { master: 'shelf' });
+    const last = await at('board', { master: 'ticket0' });
+    await host.admin.archiveScope(staff, tn, gone);
+    await host.admin.reapScope(staff, tn, gone, { force: true });
+    const deleted = await app.request('/verticals/shelf', { method: 'DELETE', headers: auth });
+    expect(deleted.status, await deleted.clone().text()).toBe(200);
+    const named = [
+      { vertical: 'ticket0', scopeId: behind, via: 'shelf', reason: expect.stringContaining(`the version of shelf that would say whose people it took is gone (scope ${gone},`) },
+      { vertical: 'board', scopeId: last, via: 'ticket0', reason: expect.stringContaining('the version of shelf that would say') },
+    ];
+
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    const receipt = await post(m, subject);
+    expect(receipt.dependents).toMatchObject([{ vertical: 'tock', scopeId: reached, outcome: 'erased' }]);
+    expect(receipt.notReached).toEqual(named);
+    expect(calls.filter((c) => c.endsWith(behind) || c.endsWith(last))).toEqual([]);
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { dependents: [], notReached: named } });
+    // Asked by hand, as the reason says: there the walk goes on to board, so nothing is left out.
+    expect((await post(behind, subject)).notReached).toBeUndefined();
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+
+    // The pass answers as the request does: an erasure owed because the directory could not be read is finished by it.
+    const waiting = dataSubjectId.parse(ulid());
+    const versionManifest = host.admin.versionManifest;
+    host.admin.versionManifest = async () => { throw new ControlPlaneError(503, 'the directory did not answer'); };
+    try {
+      await expectOwed(await app.request(`/tenants/${tn}/scopes/${m}/subjects/${waiting}/shred`, { method: 'POST', headers: auth }), 503);
+    } finally {
+      host.admin.versionManifest = versionManifest;
+    }
+    expect(await owed(waiting)).toEqual([m]);
+    // A live install's running version not on record still refuses whole, and the owed row says which install it is.
+    host.admin.versionManifest = async (actor, vertical, id) => {
+      if (vertical === 'tock') throw substratError('not_found', `unknown version ${id}`);
+      return versionManifest(actor, vertical, id);
+    };
+    try {
+      await pass(waiting);
+      expect((await host.admin.owedErasures!(staff, tn)).erasures.find((o) => o.subjectId === waiting)?.reason)
+        .toBe(`404: the running version of the install ${reached} of tock is not on record, so whether it holds the person is not known`);
+    } finally {
+      host.admin.versionManifest = versionManifest;
+    }
+    await pass(waiting);
+    expect(await owed(waiting)).toEqual([]);
+    expect(await read(m, waiting)).toMatchObject({ state: 'done-here', stillOwed: { dependents: [], notReached: named } });
+  });
+
   it('follows people.master to the end of the chain: the app behind a refusing one is erased and named with via, and the pass asks nothing twice', async () => {
     const subject = dataSubjectId.parse(ulid());
     calls.length = 0;
@@ -585,15 +644,24 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
+  /**
+   * A millisecond after the tenant's newest admin row, and never before now. Two rows of one millisecond are in no order
+   * a test can count on: a status reads the log back by id, and takes a row of the receipt's own millisecond as no later.
+   */
+  const afterNewest = (db: InstanceType<typeof Database>, tenant: string): number => {
+    const { id } = db.prepare('SELECT max(id) AS id FROM _substrat_admin_log WHERE tenant_id = ?').get(tenant) as { id: string | null };
+    return Math.max(Date.now(), id === null ? 0 : ulidTime(id) + 1);
+  };
   /** `count` admin rows for other people, newer than anything before, in one batch: as a busy tenant's later erasures leave them. */
   const plantOthers = (count: number, row: { action: string; tenant: string; scope?: ScopeId }) => {
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
+      const at = afterNewest(db, row.tenant);
       db.prepare(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
          INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at)
          SELECT ? || printf('%012d', i), ?, ?, ?, ?, json_object('subjectId', 'other-' || i, 'dependents', json_array()), ? FROM n`,
-      ).run(count, `${ulid().slice(0, 10)}Z${ulid().slice(-3)}`, staff, row.action, row.tenant, row.scope ?? null, new Date().toISOString());
+      ).run(count, `${ulidFloor(at).slice(0, 10)}Z${ulid().slice(-3)}`, staff, row.action, row.tenant, row.scope ?? null, new Date(at).toISOString());
     } finally {
       db.close();
     }
@@ -653,13 +721,14 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
-  /** One admin row, written now unless `at` is given. */
+  /** One admin row, newer than anything before unless `at` is given. */
   const plantRow = (row: { action: string; tenant: string; scope?: ScopeId; after: unknown; at?: string }) => {
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
+      const at = row.at ?? new Date(afterNewest(db, row.tenant)).toISOString();
       db.prepare('INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         // The id follows the row's time, as a real row's does (`ulid` itself never goes back): the status reads the log back by id.
-        .run(row.at ? ulidFloor(Date.parse(row.at)).slice(0, 10) + ulid().slice(10) : ulid(), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), row.at ?? new Date().toISOString());
+        .run(ulidFloor(Date.parse(at)).slice(0, 10) + ulid().slice(10), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), at);
     } finally {
       db.close();
     }

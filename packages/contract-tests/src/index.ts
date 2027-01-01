@@ -8,6 +8,7 @@ export { accessSummaryContractSuite, type AccessSummaryFixture } from './access-
 export { egressPolicyContractSuite, type EgressPolicyFixture } from './egress-policy-suite.js';
 export { appEnvironmentsContractSuite, type AppEnvironmentsFixture } from './app-environments-suite.js';
 export { heldHostnamesContractSuite, type HeldHostnamesFixture } from './held-hostnames-suite.js';
+export { keptAddressLimitContractSuite, type KeptAddressLimitFixture } from './kept-address-limit-suite.js';
 export { homeScopeContractSuite } from './home-scope-suite.js';
 export { derivedDigestOf, heldMigrations, heldVersion } from './held-migrations.js';
 export type { ScopeHostFixture, ScopeHostSuiteOptions } from './scope-host-suite.js';

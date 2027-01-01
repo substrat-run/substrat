@@ -22,6 +22,8 @@ import {
 
 const DAY = 86_400_000;
 const drivers = [{ driver: 'graph' }];
+/** The one class a store script is uploaded with. */
+const STORE_OBJECT = { type: 'durable_object_namespace', name: 'SUBSTRAT_STORE', class_name: 'SubstratStoreObject' };
 
 describe('storeScriptOwner', () => {
   it('reads the (driver, app) back from an app store script, a tenant-owned slug included', () => {
@@ -101,7 +103,7 @@ describe('the retention over the pure host', () => {
     return { deleted: true };
   });
   const deps = (now: number, extra: Partial<Parameters<typeof pruneStoreScripts>[0]> = {}) => ({
-    admin: host.admin, actor: staff, drivers, listScripts: async () => namespace, deleteScript, backups: noBackups, now, ...extra,
+    admin: host.admin, actor: staff, drivers, listScripts: async () => namespace, deleteScript, readBindings: async () => [STORE_OBJECT], backups: noBackups, now, ...extra,
   });
   const quiet = (scriptName: string) => host.admin.storeScriptQuiet(staff, { scriptName });
 
@@ -119,6 +121,22 @@ describe('the retention over the pure host', () => {
     namespace = [script, scopeStoreCanaryScriptName('graph'), scopeStoreLoadedCanaryScriptName('graph')];
     const pass = await pruneStoreScripts(deps(later()), { mode: 'report', rotation: 0 });
     expect([pass.scripts, pass.quiet, pass.candidates, await quiet(script)]).toEqual([1, [{ script, since: null }], [], null]);
+    expect(deleteScript).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Promise<readonly unknown[]>, string]>([
+    ['holds another class', async () => [STORE_OBJECT, { ...STORE_OBJECT, name: 'NOTES', class_name: 'NotesDO' }], '(NotesDO)'],
+    ['answers no binding', async () => [], 'could not be read'],
+    ['answers without the store object', async () => [{ type: 'plain_text', name: 'A' }], 'could not be read'],
+    ['cannot be read', async () => { throw new Error('upstream 503'); }, 'could not be read'],
+  ])('keeps one past its window that %s, in either mode, and says why', async (_what, readBindings, reason) => {
+    const script = scopeStoreScriptName(`gone-${ulid().toLowerCase()}`, 'graph');
+    namespace = [script];
+    await pruneStoreScripts(deps(Date.now()), { mode: 'delete', rotation: 0 });
+    for (const mode of ['report', 'delete'] as const) {
+      const pass = await pruneStoreScripts(deps(later(), { readBindings }), { mode, rotation: 0 });
+      expect([pass.candidates, pass.deleted, pass.kept]).toEqual([[], [], [{ script, reason: expect.stringContaining(reason) }]]);
+    }
     expect(deleteScript).not.toHaveBeenCalled();
   });
 

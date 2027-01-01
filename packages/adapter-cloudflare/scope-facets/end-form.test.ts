@@ -42,8 +42,9 @@ const unbound = (ns: DurableObjectNamespace, s: ScopeId, work: (state: DurableOb
 describe('a script whose SCOPE is the supervisor class', () => {
   it('says which scopes a facet serves, and that it holds nothing of any other', async () => {
     const { s } = await moved();
-    for (const opts of [{}, { wakeRoute: true }]) {
-      expect(facetMoveState.parse(await facetOnly.facetMoveStateLocal(s, opts))).toEqual({ class: 'supervised', registration: null });
+    for (const opts of [{}, { wakeRoute: true }] as { wakeRoute?: boolean }[]) {
+      // The staff read says too that no rollback by wakes is registered: with no object form there can be none.
+      expect(facetMoveState.parse(await facetOnly.facetMoveStateLocal(s, opts))).toEqual({ class: 'supervised', registration: null, ...(opts.wakeRoute ? { rollback: null } : {}) });
     }
     // One its object form still serves, one nothing ever provisioned, and one rolled back out of its facet.
     expect(facetMoveState.parse(await facetOnly.facetMoveStateLocal((await existingScope()).s))).toEqual(noneHere);
@@ -81,6 +82,15 @@ describe('a script whose SCOPE is the supervisor class', () => {
     expect(await count(end, t, s)).toBe(2);
     // Said of an app that runs both classes too, where the scope's own record is followed.
     await expect(routed.provisionScopeLocal({ tenantId: unmoved.t, scopeId: fresh().s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true })).rejects.toMatchObject({ code: 'conflict' });
+    // Nor does one whose new scopes start in a facet put the scope on record there before it refuses.
+    const starts = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, ...supervisedScopesFrom({ SCOPE_SUPERVISED: e.SCOPE }) });
+    for (const m of MODULES) starts.registerModule(m);
+    const lost = fresh();
+    const call = { tenantId: lost.t, scopeId: lost.s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY };
+    await expect(starts.provisionScopeLocal({ ...call, existing: true })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await starts.scopeClassLocal(lost.s)).toBe('object');
+    await starts.provisionScopeLocal(call);
+    expect(await starts.scopeClassLocal(lost.s)).toBe('supervised');
   });
 
   it('still starts a new scope, and loads a restore into an empty one', async () => {
@@ -111,14 +121,20 @@ describe('a script whose SCOPE is the supervisor class', () => {
       expect(await state.storage.getAlarm()).toBeNull();
       expect(kept(state)).toBe(before);
     });
-    // One its object form serves runs its alarm as it did, the binding gone or never there.
-    const own = (await existingScope()).s;
-    await unbound(e.OBJECT_SCOPE, own, async (state) => {
-      await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: ulid(), scopeId: own, marks: {}, retries: 1, due });
-      await state.storage.setAlarm(Date.now() + 60_000);
-    });
-    expect(await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(own)))).toBe(true);
-    await unbound(e.OBJECT_SCOPE, own, async (state) => expect(await state.storage.getAlarm()).not.toBeNull());
+    // One its object form serves runs its alarm as it did, the binding gone or never there. One carried to another script runs it
+    // too, and forgets the retry it was armed for, as it does in every script (#1722).
+    const [own, carried] = [(await existingScope()).s, (await existingScope()).s];
+    expect(await objectOnly.wipeCarriedLocal(carried, null, { to: 'another-script', at: new Date().toISOString() })).toBe(true);
+    for (const at of [own, carried]) {
+      await unbound(e.OBJECT_SCOPE, at, async (state) => {
+        await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: ulid(), scopeId: at, marks: {}, retries: 1, due });
+        await state.storage.setAlarm(Date.now() + 60_000);
+      });
+      expect(await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(at)))).toBe(true);
+      await unbound(e.OBJECT_SCOPE, at, async (state) => {
+        expect({ alarm: (await state.storage.getAlarm()) !== null, retry: (await state.storage.get<{ due?: number }>(DELIVERY_HANDOFF_KEY))?.due !== undefined }).toEqual({ alarm: at === own, retry: at === own });
+      });
+    }
   });
 });
 

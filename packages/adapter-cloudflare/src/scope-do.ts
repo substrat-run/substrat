@@ -1,5 +1,5 @@
 import { scopeMovedRefusal } from './scope-moved.js';
-import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, RoleDefinition, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, RoleDefinition, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -570,6 +570,7 @@ import {
   facetMoveSizeRefusal,
   facetMoveOverrunDetail,
   facetMoveTriesDetail,
+  facetRollbackTriesDetail,
   facetMoveProgressOf,
   type FacetMoveStopped,
   type FacetMoveDroppedObject,
@@ -7811,6 +7812,12 @@ function scopeClass(
             console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
             await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
           }
+          // A copy carried away and wiped (#1722) has no work left: its tables are gone, and every step below would fail
+          // on its migration and ask again. A store whose migration failed is not this one, and keeps asking.
+          if (this.carriedAwayCopy) {
+            this.forgetWipedWork();
+            return;
+          }
           // A kept copy (#1722) does none of the scope's work: the scope runs where it was carried. What this copy
           // was armed for stays recorded, and `releaseKeptCopy` arms the alarm again if it turns out to be the live
           // store. What still runs here is an owed erasure (above) and closing a live socket whose time is up.
@@ -7835,6 +7842,29 @@ function scopeClass(
       }
     }
 
+    /**
+     * Drop what a wiped copy's alarm was armed for (#1722). The scope's work is where it was carried, so nothing here
+     * is due again, whenever the copy was wiped. The handoff keeps its marks, which say what the broker acknowledged,
+     * and loses its retry. Deletes only what is there, in one step, so no load lands between.
+     */
+    private forgetWipedWork(): void {
+      const { storage } = this.ctx;
+      storage.transactionSync(() => {
+        for (const key of [PURGE_ALARM_KEY, SCOPE_WAKE_KEY]) {
+          if (storage.kv.get(key) !== undefined) storage.kv.delete(key);
+        }
+        // What the alarm's prune deleted and no visit has acknowledged stays, behind the marker a plain visit leaves.
+        if (liveOutboxPruneState(storage.kv.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY))) {
+          if (storage.kv.get(OUTBOX_PRUNE_REPORT_KEY) === undefined) storage.kv.delete(OUTBOX_PRUNE_ALARM_KEY);
+          else storage.kv.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: 0, stopped: true } satisfies OutboxPruneAlarmState);
+        }
+        const handoff = storage.kv.get<HandoffState>(DELIVERY_HANDOFF_KEY);
+        if (handoff?.due === undefined) return;
+        const { due: _due, retries: _retries, ...kept } = handoff;
+        storage.kv.put(DELIVERY_HANDOFF_KEY, kept satisfies HandoffState);
+      });
+    }
+
     // -- Track B: the facet's doors for its supervisor (`defineScopeFacet`) ---------------
 
     /** A facet-only door refuses on the scope as an object: there, nothing supervises it. */
@@ -7842,6 +7872,12 @@ function scopeClass(
       if (runtime !== 'facet') {
         throw new Error(`scope: '${door}' is a facet's door for its supervisor, and this scope runs as an object`);
       }
+    }
+
+    /** Track B: whether a rollback has sealed this facet toward the scope's object form. Reads a row only on a tombstone. */
+    private sealedForObjectFormHere(): boolean {
+      const away = this.carriedAwayCopy ? this.metaValue(CARRIED_AWAY_KEY) : null;
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('object');
     }
 
     /** Track B: the tenant this facet's scope was provisioned for, read once it is known. */
@@ -7874,8 +7910,10 @@ function scopeClass(
       // the route moved here was admitted under a later token, whether or not the route came back.
       if (routedUnder !== undefined && routedUnder !== this.admittedTransitionFence()) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       // A caller sent here by the object form's record (`upTo`, the last token it had issued then): a load
-      // under a token issued since, a later move's into this facet wiped since, answers that it moved.
-      if (upTo !== undefined && this.admittedTransitionFence() > upTo) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
+      // under a token issued since, a later move's into this facet wiped since, answers that it moved. So does
+      // a seal toward the object form under a token that word already covered: the rollback that held this call
+      // at the supervisor's door has sealed the facet meanwhile, and a call run here would meet its tombstone.
+      if (upTo !== undefined && (this.admittedTransitionFence() > upTo || this.sealedForObjectFormHere())) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       // A read the supervisor did not arm for, reaching a facet that has just started: nothing runs, and
       // the supervisor arms and asks again.
       if (unarmed === true && !this.#facetServed) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), cold: true };
@@ -18603,7 +18641,7 @@ function scopeClass(
         const lastError = err instanceof Error ? err.message : String(err);
         const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
         const stopped: FacetMoveStopped | undefined = stop
-          ? await this.facetRollbackStopped(facet, facetMoveTriesDetail(copiedTries, lastError))
+          ? await this.facetRollbackStopped(facet, facetRollbackTriesDetail(copiedTries, lastError))
           : undefined;
         const recorded = storage.transactionSync(() => {
           if (!this.rollbackWakeHolds(claim, request)) return false;
@@ -19389,41 +19427,56 @@ function scopeClass(
      * last touch and the newest outbox id, each kept by the move or the scope anyway.
      */
     async facetMoveState(
-      /** `wakeRoute`: also the route's last move by the scope's own wake (`lastWakeRoute`), for the staff read. */
+      /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake (`lastWakeRoute`), and the
+       *  rollback by wakes (`rollback`, null where none is registered). */
       opts: { wakeRoute?: boolean } = {},
-    ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+    ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
       // Asked of a facet, its supervisor's class is the scope class (`SCOPE` binds it) and no record of a move
       // exists beside it: it says only whether the scope is here. Nothing held, a store handed on (to the object
       // form or to another script) and a load not finished are all `none`, so an object that merely answers to a
       // scope's name is never taken for its facet.
       if (runtime === 'facet') {
-        return { class: !this.loadInPieces && (await this.holdsScope()) ? 'supervised' : 'none', registration: null };
+        return { class: !this.loadInPieces && (await this.holdsScope()) ? 'supervised' : 'none', registration: null, ...(opts.wakeRoute ? { rollback: null } : {}) };
       }
       const registration = (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null;
       const progress = registration ? facetMoveProgressOf(registration, this.facetMoveProgressFacts(registration)) : null;
       const cls = await this.scopeClassHere();
-      const routeBack = cls === 'supervised' ? await this.routeBackHeld() : null;
+      const sealed = cls === 'supervised' ? await this.facetSealedHere() : null;
+      const refused = sealed ? this.routeBackRefusal(sealed.carriedAwayLoaded) : null;
+      const routeBack: FacetRouteBackHeld | null = refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
       const lastWakeRoute = opts.wakeRoute ? this.ctx.storage.kv.get<FacetRouteByWake>(FACET_ROUTE_BY_WAKE_KEY) : undefined;
-      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}), ...(lastWakeRoute ? { lastWakeRoute } : {}) };
+      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}), ...(lastWakeRoute ? { lastWakeRoute } : {}), ...(opts.wakeRoute ? { rollback: cls === 'supervised' ? await this.facetRollbackState(sealed !== null) : null } : {}) };
+    }
+
+    /** Where the rollback by this scope's wakes stands, or null: none registered, or one whose move is not the one routed now. */
+    private async facetRollbackState(sealed: boolean): Promise<FacetRollbackStateWire | null> {
+      const { storage } = this.ctx;
+      const request = storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+      if (!request || !this.rollbackRequestCurrent(request, await storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))) return null;
+      const { move: _move, ...registration } = request;
+      const copy = storage.kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY)?.copy;
+      const held = storage.kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      const run = !held || held.until <= Date.now() ? 'idle' : held.to === 'object' && held.wake ? 'running' : 'held';
+      const progress = facetMoveProgressOf({ ...registration, ...(copy ? { copy } : {}) }, { sealed, sourceReadAt: null, lastEventAt: null, run });
+      return { registration, ...(progress ? { progress } : {}) };
     }
 
     /**
-     * A rollback's route the object form refuses after the facet's seal, read live: only where a rollback's
+     * The facet's seal toward this object, read live, for the route the object form may refuse after it
+     * (`routeBack`) and a rollback's progress. Null where it is not sealed: asked only where a rollback's
      * copy is marked here and the facet answers that it is sealed toward this object. Nothing else pays the
      * facet's read. For the staff read only: nothing routes, wipes or retries by it. A facet that does not
-     * answer (a failed call, or an error reply) leaves it unknown, and the read shows no reason rather than
+     * answer (a failed call, or an error reply) leaves it unknown, null too, and the read shows no reason rather than
      * failing; so an absent `routeBack` says no refusal is known, never that the route is not held.
      */
-    private async routeBackHeld(): Promise<FacetRouteBackHeld | null> {
+    private async facetSealedHere(): Promise<FacetMoveCheck | null> {
       const scopeId = this.ctx.storage.kv.get<string>(OBJECT_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return null;
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
       // Unknown, not "nothing held": a facet that cannot answer now says nothing about the route.
       const sealed = await facet.moveCheck().then(unwrapReply).catch(() => null);
-      if (sealed?.carriedAwayTo !== classMoveTarget('object')) return null;
-      const refused = this.routeBackRefusal(sealed.carriedAwayLoaded);
-      return refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
+      return sealed?.carriedAwayTo === classMoveTarget('object') ? sealed : null;
     }
 
     /** What the state read knows of a move under way besides its registration, read and never written. */
@@ -19443,8 +19496,9 @@ function scopeClass(
         // An id that is not a ULID tells no time: the read leaves it out.
       }
       const held = this.ctx.storage.kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
-      const claim = held && held.until > Date.now() ? held.to : null;
-      return { sealed: this.sealedForFacetHere(), sourceReadAt: touched === undefined ? null : Number(touched), lastEventAt, claim };
+      // A wake's move points at the facet; a rollback's claim, at this object, is one the move waits for.
+      const run = !held || held.until <= Date.now() ? 'idle' : held.to === 'supervised' ? 'running' : 'held';
+      return { sealed: this.sealedForFacetHere(), sourceReadAt: touched === undefined ? null : Number(touched), lastEventAt, run };
     }
 
     /** The supervisor class a wake moves this scope into, or null while the switch is off. */
