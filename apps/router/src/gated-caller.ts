@@ -1,4 +1,5 @@
 import type { GatedCallerAnswer } from '@substrat-run/adapter-cloudflare';
+import { egressPolicyAnswerOf } from '@substrat-run/contracts';
 
 /**
  * D-91 (broker RFC §6.4, §8.1): the directory's word on the caller a platform exit named on a call through
@@ -8,7 +9,7 @@ import type { GatedCallerAnswer } from '@substrat-run/adapter-cloudflare';
  *
  * The router decides nothing here. It checks the ask is three names and hands it to the directory
  * (`ControlPlaneDO.gatedCaller`), which answers from the scope's row: that tenant's, that app's, active,
- * and whether it is the install. An ask that is not three names is `unknown`, and the directory is not asked.
+ * whether it is the install, and the tenant's own egress policy for the app. An ask that is not three names is `unknown`, and the directory is not asked.
  */
 
 interface GatedCallerReader {
@@ -27,8 +28,11 @@ export async function handleGatedCaller(controlPlane: DurableObjectNamespace, as
   // Per call, never held: a stub belongs to the request that created it.
   const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as GatedCallerReader;
   const answer = await cp.gatedCaller(tenantId, scopeId, app);
-  // Only the two fields, and only well-formed: anything else is no answer.
-  if (answer?.state === 'ok' && typeof answer.primary === 'boolean') return { state: 'ok', primary: answer.primary };
+  // Only these fields, and only well-formed: anything else is no answer. A policy that is not one, or is
+  // absent (a directory from before it), is `'unreadable'`, which the gate refuses: never read as none.
+  if (answer?.state === 'ok' && typeof answer.primary === 'boolean') {
+    return { state: 'ok', primary: answer.primary, egressPolicy: egressPolicyAnswerOf(answer.egressPolicy) };
+  }
   if (answer?.state === 'inactive') return { state: 'inactive', primary: false };
   return UNKNOWN;
 }

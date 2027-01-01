@@ -55,7 +55,7 @@ it('signs the module and manifest before creating either pointer and stops on a 
   let fail = true;
   const send: typeof fetch = async (url, init) => {
     const headers = new Headers(init?.headers);
-    expect(init?.redirect).toBe('error');
+    expect(init?.redirect).toBe('manual');
     expect(headers.get('authorization')).toContain('/eu-1/s3/aws4_request');
     expect(String(url)).toMatch(/^https:\/\/storage\.example\.test\/fleet-west\/deploy\//);
     puts.push({ path: new URL(String(url)).pathname, match: headers.get('if-none-match'), body: String(init?.body) });
@@ -73,6 +73,28 @@ it('signs the module and manifest before creating either pointer and stops on a 
   ]);
   expect(puts.slice(2).map(p => p.match)).toEqual(['*', '*']);
   expect(JSON.parse(puts[3]!.body)).toEqual({ script_name: 'substrat-region', version, prefix, rollout: { percent: 100 } });
+});
+
+it('takes a redirect from storage as a failure and asks nowhere else', async () => {
+  const asked: string[] = [];
+  const send: typeof fetch = async (url) => {
+    asked.push(String(url));
+    return new Response(null, { status: 307, headers: { location: 'https://elsewhere.example.test' } });
+  };
+  expect((await deployRegion(region, bindings, await request(null), send)).status).toBe(502);
+  expect(asked).toEqual([expect.stringMatching(/^https:\/\/storage\.example\.test\//)]);
+});
+
+it('says a storage request it cannot build was not sent', async () => {
+  // A trailing space passes the endpoint's own parse and makes no URL once the object's path follows it.
+  const endpoint = region.endpoint + ' ';
+  const auth = JSON.parse(bindings[region.bucketKeyRef] as string);
+  let asked = false;
+  const response = await deployRegion({ ...region, endpoint }, { ...bindings, [region.bucketKeyRef]: JSON.stringify({ ...auth, endpoint }) },
+    await request(null), async () => { asked = true; return new Response(); });
+  expect(response.status).toBe(500);
+  expect(await response.json()).toMatchObject({ detail: expect.stringContaining('not sent') });
+  expect(asked).toBe(false);
 });
 
 it('compares the signed predecessor and refuses a concurrent fleet pointer update', async () => {

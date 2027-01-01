@@ -107,6 +107,7 @@ export * from './connector-webhook.js';
 export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
+export * from './egress-policy.js';
 export * from './egress-deny.js';
 export * from './typed-host.js';
 export * from './outbound-refusal.js';

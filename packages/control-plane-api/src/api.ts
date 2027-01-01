@@ -1,6 +1,7 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
+import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
@@ -496,6 +497,7 @@ import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { readUnboundInstalls } from './unbound-installs.js';
+import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -1385,6 +1387,14 @@ export interface ControlPlaneApiOptions {
    * refused, and nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   platformHost?: boolean;
+  /**
+   * D-91: this environment's egress fence is on (`GATED_FENCE`, set alike on the egress worker), for the apps
+   * whose scopes reach the network through the gate (`FACET_EGRESS_APPS`). With it, a team is told its own
+   * list of outside hosts is in effect for such an app while every script its installs run on was uploaded
+   * on a host build this plane trusts. `builds` is a test's table. Absent ⇒ off: no list is said to be in
+   * effect, and nothing is read to say so.
+   */
+  gatedFence?: { apps: ReadonlySet<string> | 'all'; builds?: readonly PlatformHostBuild[] };
   /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
    * into a facet: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
@@ -4006,6 +4016,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-bindings$/, pin: 'path' },
+  // D-91: the tenant's own egress policy for one app, which narrows what the app's version declares.
+  { method: 'GET', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/egress-policy$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/egress-policy$/, pin: 'path' },
   // K-63: the install binding a dependent to its master, the tenant's own as the PUT above.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/people-master$/, pin: 'path' },
   // D-84, D-89: the install binding each contract the app uses, written as the same peer binding.
@@ -18396,6 +18409,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         script: z.string().min(1),
         action: z.literal('discard'),
         acknowledge: z.object({ discard: z.literal(true) }).strict(),
+        /** The marker the person was shown (`left.marker`). A copy no move on record left goes only with the whole of it. */
+        expect: z.object({ loadStamp: z.string().nullable(), revision: z.string().nullable(), signInRecords: z.string().nullable().optional() }).strict().optional(),
       })
       .strict(),
     z
@@ -18451,9 +18466,111 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { script } = keptScriptQuery.parse(c.req.query());
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const { kept } = await keptCopyIn(script, scope, scopeId);
-    return c.json({ scopeId, script, kept, routesTo: await routeOf(c, scope) });
+    const { holder, kept } = await keptCopyIn(script, scope, scopeId);
+    const routesTo = await routeOf(c, scope);
+    if (kept && !(await keptOutsideAMove({ admin: c.var.admin, actor: c.get('actor') }, scope, script, holder))) {
+      return c.json({ scopeId, script, kept, routesTo, signInRecords: await signInIn(holder, scope) });
+    }
+    // What a move onto this script is refused for, if that is there (`leftCopyIn`).
+    const { left, refusal, signInRecords } = await leftCopy(c, scope, script, routesTo, holder);
+    return c.json({ scopeId, script, kept, routesTo, left, refusal, signInRecords });
   });
+
+  /** Whether sign-in records of the scope are in this script: a discard of the copy there takes them too. */
+  const signInIn = async (holder: VerticalClient, scope: Scope): Promise<'go-with-the-copy' | 'none' | 'not-known'> => {
+    try {
+      const held = await signInRecordsIn(holder, scope.tenantId, scope.id);
+      return held && !held.empty ? 'go-with-the-copy' : 'none';
+    } catch {
+      return 'not-known';
+    }
+  };
+
+  const leftCopy = (c: ReqCtx, scope: Scope, script: string, route: string | null, holder: VerticalClient) =>
+    leftCopyIn({ admin: c.var.admin, actor: c.get('actor'), retry: retryTransient }, scope, script, route, holder, () => keptHolder(route!, scope));
+
+  /**
+   * Staff let a copy go that a move onto its script is refused for (`leftCopyIn`), at the marker they were shown: its
+   * data, its sign-in records, or both. Under the scope's move mark, so no move changes its route meanwhile: one under
+   * way refuses this, and this one it. `kept`: its store marked it as kept, so it is let go by that store's own verb.
+   */
+  const discardLeftCopy = async (
+    c: ReqCtx, { tenantId, id: scopeId }: Scope, script: string, holder: VerticalClient, kept: boolean, expect: Partial<LeftMarker> | undefined,
+  ) => {
+    const actor = c.get('actor');
+    const admin = c.var.admin;
+    const refused = (status: 409 | 412, why: string) => new ControlPlaneError(status, `${why}. Nothing was discarded`);
+    const { mark } = await markMove({ admin, actor }, tenantId, scopeId, ulid(), moveMarkWaitMs);
+    if (mark === null) throw refused(409, `scope ${scopeId} is being moved or changed by the platform; try again in a moment`);
+    // No call starts that could go on past the mark (`UNDER_MARK_MS`): a rebind may then have put the scope on this script.
+    const deadline = { deadlineMs: LEFT_COPY_CALL_DEADLINE_MS };
+    const noTime = () => !!mark && Date.now() + LEFT_COPY_CALL_DEADLINE_MS > mark.until;
+    let unanswered = false;
+    try {
+      const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!scope) throw refused(409, `scope ${scopeId} is gone`);
+      const route = await routeOf(c, scope);
+      const { left, refusal, records } = await leftCopy(c, scope, script, route, holder);
+      if (!left || refusal) throw refused(409, refusal!);
+      const marker = left.marker!;
+      if (expect?.loadStamp === undefined || expect.revision === undefined || expect.signInRecords === undefined) {
+        throw refused(409, `send back what you were shown of the copy in '${script}': expect, as left.marker of GET …/kept-copy answers it`);
+      }
+      const changed = () => refused(412, `the copy of scope ${scopeId} in '${script}' changed since you were shown it; read it again`);
+      if (expect.loadStamp !== marker.loadStamp || expect.revision !== marker.revision || expect.signInRecords !== marker.signInRecords) throw changed();
+      const { loadStamp, revision } = marker;
+      await tellOfSilentSource({ admin, actor, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) }, scope, route, records?.marks.arrived?.moveId);
+      const data = left.discards.includes('data');
+      // Before anything goes, so that one whose answer is lost is on record: it then stands as `started`.
+      const record = (outcome: 'started' | 'discarded' | 'not-discarded') => admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
+        action: 'discard', outcome, script, liveScript: route, keptAt: null, revisionBefore: revision, revisionAfter: null,
+        tables: data ? left.tables : [], ...(records ? { signInRecords: Object.values(records.rows).reduce((n, of) => n + of.length, 0) } : {}),
+      });
+      if (noTime()) throw refused(409, `looking at both copies of scope ${scopeId} took too long; try again`);
+      await record('started');
+      if (data) {
+        const lineage = copyLineageOf(scope);
+        const wipe = { scopeId, carriedTo: route!, at: new Date().toISOString(), ...(lineage ? { markCopy: lineage } : {}) };
+        unanswered = true;
+        const answer = kept
+          ? await holder.discardKeptCopy({ ...wipe, revision, loadStamp }, deadline)
+          : await holder.wipeCarriedCopy({ ...wipe, expectLoadStamp: loadStamp, expectRevision: revision }, deadline);
+        unanswered = false;
+        if (answer === 'unfenced' || !('discarded' in answer || ('wiped' in answer && answer.wiped))) {
+          await record('not-discarded');
+          throw changed();
+        }
+      }
+      let signInRecords: 'removed' | 'none' | 'still-there' = records ? 'removed' : 'none';
+      try {
+        if (records) {
+          if (data && noTime()) throw new ControlPlaneError(504, 'no time was left to remove them');
+          unanswered = true;
+          await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: records.digest } }, deadline);
+          unanswered = false;
+        }
+      } catch (e) {
+        const stands = e instanceof SignInRecordsRefused && (e.why === 'changed' || e.why === 'unexpected');
+        if (stands) unanswered = false;
+        if (!data) {
+          if (!stands) throw e;
+          await record('not-discarded');
+          throw changed();
+        }
+        // Shown again as what a move is refused for, and let go by the same call.
+        signInRecords = 'still-there';
+        recordFailure({
+          actor, operation: 'scope.carry', stage: 'sign-in-copy-left', tenantId: null, scopeId, status: mapError(e).status,
+          message: `scope ${scopeId}'s copy in '${script}' was discarded, and its sign-in records there are still there. GET …/kept-copy shows them, and its discard lets them go`,
+        }, e);
+      }
+      await record('discarded');
+      return { scopeId, script, action: 'discard' as const, revisionBefore: revision, tables: data ? left.tables : [], signInRecords };
+    } finally {
+      // A call that gave no answer may still run: the mark then ends by itself.
+      if (!unanswered) await mark?.release();
+    }
+  };
 
   // The kept copy's own dump, for reconciling by hand before a discard: the governed export's
   // rules exactly (`GET …/export` above). Refused outside `global` residency, masked unless
@@ -18479,7 +18596,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       );
     }
     const { holder, kept } = await keptCopyIn(script, { tenantId, id: scopeId }, scopeId);
-    if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
+    // Or one a move onto this script is refused for: never the store the scope is served from.
+    if (!kept && !(await leftCopy(c, scope, script, await routeOf(c, scope), holder)).left?.discards.includes('data')) {
+      return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
+    }
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
     const read = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
     const tables = viewedDumpTables(read, full === 'true');
@@ -18504,6 +18624,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         action: 'release', script: body.script, liveScript: null, keptAt: null, revisionBefore: revision, revisionAfter: revision,
       });
       return c.json({ scopeId, script: body.script, action: 'release', revisionBefore: revision });
+    }
+    if (body.action === 'discard' && (!kept || (await keptOutsideAMove({ admin: c.var.admin, actor }, scope, body.script, holder)))) {
+      return c.json(await discardLeftCopy(c, scope, body.script, holder, !!kept, body.expect));
     }
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${body.script}'`);
     const route = await routeOf(c, scope);
@@ -18532,6 +18655,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // has replaced since this read (a kept copy refuses every load but its own resolution, so this
     // is the same fence stated where the act is, not a new one).
     const stampFence = before === 'unfenced' ? {} : { loadStamp: before.loadStamp };
+    if (body.action === 'discard' && body.expect && (before === 'unfenced' || before.loadStamp !== body.expect.loadStamp || before.revision !== body.expect.revision)) {
+      return refuse(c, 'precondition_failed', `the kept copy of scope ${scopeId} changed since it was read; nothing was discarded`);
+    }
     // #2005 (Codex #2008 r10): whatever the resolution leaves in that store, it is a copy when
     // the directory says the scope is not primary, marker or no marker.
     const lineage = copyLineageOf(scope);
@@ -18597,17 +18723,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await tellOfSilentSource({ admin: c.var.admin, actor, resolveRef: async (ref) => options.resolveVerticalRef?.(ref, scope) }, scope, route, records.marks.arrived?.moveId);
     };
     /** Once the scope's own copy is gone: its sign-in records go too, and only then is the ledger's entry settled. */
-    const endKeptSignIn = async (records: Awaited<ReturnType<typeof keptSignIn>>, how: string): Promise<void> => {
+    const endKeptSignIn = async (records: Awaited<ReturnType<typeof keptSignIn>>, how: string): Promise<'removed' | 'none' | 'still-there'> => {
       try {
         if (records instanceof SignInRecordsRefused) throw records;
         if (records && !records.empty) await holder.signInRecords('clear', tenantId, scopeId, { expect: { kind: 'digest', digest: records.digest } });
         await settleLedger();
+        return records && !records.empty ? 'removed' : 'none';
       } catch (e) {
         // The ledger goes on naming the script, for a reap and an erasure.
         recordFailure({
           actor, operation: 'scope.carry', stage: 'sign-in-copy-left', tenantId: null, scopeId, status: mapError(e).status,
           message: `scope ${scopeId}'s kept copy in '${body.script}' was ${how}, and its sign-in records there are still there`,
         }, e);
+        return 'still-there';
       }
     };
 
@@ -18620,8 +18748,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const revisionAfter = await revisionOf(holder);
       await record('discard', revisionAfter);
-      await endKeptSignIn(records, 'discarded');
-      return c.json({ scopeId, script: body.script, action: 'discard', revisionBefore, revisionAfter });
+      const signInRecords = await endKeptSignIn(records, 'discarded');
+      return c.json({ scopeId, script: body.script, action: 'discard', revisionBefore, revisionAfter, signInRecords });
     }
 
     // restore-forward: the acknowledgement names what is replaced, as the marker says it.
@@ -20121,7 +20249,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
     const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
-    await admin.deleteVertical(actor, slug);
+    // Staff read which team a refusal waits for; the app's owner reads that one does.
+    await admin.deleteVertical(actor, slug, { nameTenant: confinedTenant(c.get('principal')) === null });
     if (!before || !options.deleteVerticalScript) return c.json({ slug, deleted: true });
     const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript: options.deleteVerticalScript }, before);
     console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));
@@ -27965,6 +28094,75 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     }
     return auditedAnswer(c, done, 'the peer binding', (result, audit) => c.json({ ...result, ...audit }));
+  });
+  // D-91's answer 4: which outside hosts one app may call for this tenant, a list that narrows what the
+  // app's version declares. The dashboard asks its own permission; this route confines the tenant. The app is
+  // one the tenant has a scope of, or one it already keeps a policy for, so a removed app's can be read and
+  // cleared and no other name is ever stored.
+  const egressPolicyApp = async (c: Context<{ Variables: Vars }>, tenantId: TenantId) => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    if (!admin.egressPolicyOf || !admin.setEgressPolicy) return refuseStatus(c, 501, 'this control plane keeps no egress policy');
+    const slug = verticalSlug.parse(c.req.param('slug'));
+    const installs = await admin.listScopes(actor, { tenantId, vertical: slug });
+    const answer = await admin.egressPolicyOf(actor, tenantId, slug);
+    if (installs.length === 0 && answer === null) return refuse(c, 'not_found', 'app not found');
+    return { slug, installs, answer };
+  };
+  /** For which of `scripts`, one for each running install (null: one the fence sends nothing for), the fence holds the calls: one directory read for each distinct one, and none while the fence is off. */
+  const egressListsHold = async (c: Context<{ Variables: Vars }>, slug: string, scripts: readonly (string | null)[]): Promise<EgressPolicyView['inEffect']> => {
+    const fence = options.gatedFence;
+    const { admin } = c.var;
+    if (!fence || !(fence.apps === 'all' || fence.apps.has(slug)) || !admin.listWireAuth) return 'none';
+    const refs = [...new Set(scripts)];
+    const held = await Promise.all(refs.map(async (deploymentRef) => {
+      if (deploymentRef === null) return false;
+      const [stored] = await admin.listWireAuth!(c.get('actor'), { reach: { fleet: true }, verticalSlug: slug, deploymentRef, limit: 1 });
+      return platformHostBuildState(stored?.record.platformHost?.digest, fence.builds) === 'trusted';
+    }));
+    return !held.includes(true) ? 'none' : held.includes(false) ? 'some' : 'all';
+  };
+  const egressPolicyAnswer = async (c: Context<{ Variables: Vars }>, slug: string, installs: readonly Scope[], answer: EgressPolicyAnswer): Promise<Response> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const running: { ref: string | null; versionId: string | null }[] = [];
+    for (const scope of installs) {
+      if (scope.status !== 'active' || !isPrimaryScope(scope)) continue;
+      const { versionId } = await runningVersionOf(admin, actor, scope);
+      running.push({ ref: scope.servingRef ?? null, versionId: versionId ?? null });
+    }
+    const versions = new Map(await Promise.all([...new Set(running.flatMap((r) => (r.versionId ? [r.versionId] : [])))].map(async (id) => [id, await admin.getVersion(actor, id)] as const)));
+    const hosts = [...versions.values()].flatMap((v) => (v?.outbound ? [v.outbound] : []));
+    // Each install's script, and whether its version declares its hosts: the fence sends nothing for one that does not.
+    const scripts = running.map((r) => {
+      const version = r.versionId ? versions.get(r.versionId) : undefined;
+      return version?.outbound ? (r.ref ?? version.deploymentRef ?? null) : null;
+    });
+    return c.json({
+      vertical: slug,
+      policy: answer === 'unreadable' || answer === null ? null : egressTenantPolicySchema.parse(answer),
+      unreadable: answer === 'unreadable',
+      declared: hosts.length === 0 ? null : [...new Set(hosts.flat())].sort(),
+      inEffect: await egressListsHold(c, slug, scripts),
+    } satisfies EgressPolicyView);
+  };
+  const egressPolicyBody = z.object({ policy: egressTenantPolicySchema.nullable() }).strict();
+  app.get('/tenants/:tenantId/verticals/:slug/egress-policy', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const pin = confinedTenant(c.get('principal'));
+    if (pin !== null && pin !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const found = await egressPolicyApp(c, tenantId);
+    return found instanceof Response ? found : egressPolicyAnswer(c, found.slug, found.installs, found.answer);
+  });
+  app.put('/tenants/:tenantId/verticals/:slug/egress-policy', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    // The tenant's own choice: staff read it and never make it.
+    if (confinedTenant(c.get('principal')) !== tenantId) return refuse(c, 'forbidden', 'forbidden');
+    const { policy } = egressPolicyBody.parse(await c.req.json());
+    const found = await egressPolicyApp(c, tenantId);
+    if (found instanceof Response) return found;
+    await c.var.admin.setEgressPolicy!(c.get('actor'), tenantId, found.slug, policy);
+    return egressPolicyAnswer(c, found.slug, found.installs, await c.var.admin.egressPolicyOf!(c.get('actor'), tenantId, found.slug));
   });
   // K-63 (target §4): an install binds a dependent to its master, as the dependent scope's peer
   // binding for the master's app (`people-binding.ts` says why that is the record). The dashboard's
