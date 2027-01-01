@@ -104,6 +104,7 @@ import {
   findingStatus,
   findingStatusInput,
   listPageQuery,
+  LIST_PAGE_MAX,
   matchesOutboundHost,
   pageOf,
   platformRequestFilter,
@@ -4011,6 +4012,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
   // The installs bound to this one by a contract: what an archive of it is refused for.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
+  // #5796: how many platform addresses the tenant's archived apps keep, and what an archive would release.
+  { method: 'GET', re: /\/tenants\/[^/]+\/kept-addresses$/, pin: 'path' },
   // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
   { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
   // D-89 (row 14): the installs bound to this one for contracts, which a delegation through a contract reaches.
@@ -13248,6 +13251,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ installs, refusal: installBoundRefusal(installs) });
   });
 
+  // #5796: how many platform addresses the tenant's archived apps keep, its limit, and which of them
+  // archiving `?archiving=<scope>,…` would release, for a dialog to name before the person confirms.
+  app.get('/tenants/:tenantId/kept-addresses', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const archiving = z.array(scopeIdSchema).max(LIST_PAGE_MAX).parse((c.req.query('archiving') ?? '').split(',').filter(Boolean));
+    return c.json(await c.var.admin.keptAddresses(c.get('actor'), tenantId, { archiving }));
+  });
+
   // #4696: the plan a retirement of this scope is confirmed against: its family, each member's state, every
   // name bound to them, and the digest the archive and the reap compare with what the directory holds then.
   app.get('/tenants/:tenantId/scopes/:scopeId/retire-plan', async (c) => {
@@ -13471,8 +13482,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
+      // #5796: the kept addresses this archive really released, whatever a dialog was told before.
+      let released: string[] = [];
       if (!finishing) {
-        if (action === 'archive') await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings });
+        if (action === 'archive') ({ released } = await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings }));
         else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
       }
       if (machine) {
@@ -13506,9 +13519,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           );
         }
       }
-      const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const after = record && released.length > 0 ? { ...record, releasedAddresses: released } : record;
       // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
-      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), after) });
+      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), record!) });
       return c.json(copy ? { ...after, copy } : after);
     });
   }

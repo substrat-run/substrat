@@ -13882,8 +13882,8 @@ export class SqliteScopeHost implements ScopeHost {
         return outcome;
       },
       keptAddresses: async (actor, tenantId, opts) => {
-        const answer = keptAddressesIn(switchSqlOf(this.directory), tenantId, opts?.archiving ?? null, this.clock());
-        this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving ?? null }, null, answer.kept);
+        const answer = keptAddressesIn(switchSqlOf(this.directory), tenantId, opts?.archiving ?? [], this.clock());
+        this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving?.length === 1 ? opts.archiving[0]! : null }, null, answer.kept);
         return answer;
       },
       listHostnames: async (actor, filter) => {

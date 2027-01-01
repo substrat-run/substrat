@@ -241,8 +241,8 @@ export function releaseKeptOverLimitIn(store: HostnameStore, tenantId: string, a
   return rows.map((row) => row.hostname);
 }
 
-/** What the tenant keeps, its limit, and what archiving `archiving` now would release. */
-export const readKeptAddressesIn = (sql: SqlStorage, tenantId: string, archiving: string | null): KeptAddresses =>
+/** What the tenant keeps, its limit, and what archiving each of `archiving` now would release. */
+export const readKeptAddressesIn = (sql: SqlStorage, tenantId: string, archiving: readonly string[]): KeptAddresses =>
   keptAddressesIn(kernelSqlOf(sql), tenantId, archiving, new Date().toISOString());
 
 /** A removed scope's bindings, each released (`deleteScopeIn`, for a tenant whose hostnames are its object's). */
@@ -303,7 +303,7 @@ export type HostnameRead =
   /** K-68 step 3f: the tenant's row of one name, or null: whether it holds the name, and with which scope. */
   | { kind: 'hostname'; hostname: string }
   /** #5796: what the tenant keeps and its limit. */
-  | { kind: 'kept'; archiving: string | null };
+  | { kind: 'kept'; archiving: readonly string[] };
 
 export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] | HostnameRow | KeptAddresses | null {
   switch (q.kind) {

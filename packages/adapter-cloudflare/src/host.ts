@@ -1409,7 +1409,7 @@ export interface ControlPlaneStub {
     audit?: AdminEntry,
   ): Promise<boolean>;
   deleteHostname(hostname: string, owner?: { tenantId: string; scopeId: string }, audit?: AdminEntry, free?: boolean): Promise<{ tenant_id: string; scope_id: string; status: string } | { kept: true } | null>;
-  keptAddresses(tenantId: string, archiving: string | null): Promise<KeptAddresses>;
+  keptAddresses(tenantId: string, archiving: readonly string[]): Promise<KeptAddresses>;
   listHostnames(
     filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string; held?: 'include' | 'only' } & ListPage,
   ): Promise<HostnameRow[]>;
@@ -11917,8 +11917,8 @@ export class CloudflareScopeHost implements ScopeHost {
         return answer === null ? 'absent' : answer.kept ? 'kept' : 'removed';
       },
       keptAddresses: async (actor, tenantId, opts) => {
-        const answer = await this.cp.keptAddresses(tenantId, opts?.archiving ?? null);
-        await this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving ?? null }, null, answer.kept);
+        const answer = await this.cp.keptAddresses(tenantId, opts?.archiving ?? []);
+        await this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving?.length === 1 ? opts.archiving[0]! : null }, null, answer.kept);
         return answer;
       },
       listHostnames: async (actor, filter) => {

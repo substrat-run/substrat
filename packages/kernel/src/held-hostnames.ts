@@ -71,7 +71,7 @@ export function hostnameHoldLapsed(tenantStatus: string | undefined, archivedAt:
 /** How many addresses one team keeps, unless staff raised it (`KEPT_ADDRESSES_ENTITLEMENT`'s quota). */
 export const KEPT_ADDRESS_LIMIT = 20;
 
-/** What a team keeps and may keep, and what archiving one of its apps now would release. */
+/** What a team keeps and may keep, and what archiving the named apps now would release. */
 export interface KeptAddresses {
   kept: number;
   limit: number;
@@ -145,22 +145,34 @@ export function heldHostnamesToRelease(
 export const keptLimitRelease = (limit: number, archivedScopeId: string) =>
   ({ freed: true, reason: 'kept-address-limit', limit, archivedScopeId });
 
-/** What `tenantId` keeps and, with `archiving`, what archiving that scope (and its children) would release now. */
-export function keptAddressesIn(sql: SwitchSql, tenantId: string, archiving: string | null, now: string): KeptAddresses {
+/**
+ * What `tenantId` keeps and what archiving each of `archiving` (and its children), one after the other in
+ * that order, would release now. Several at once matter: each alone may fit where together they do not.
+ */
+export function keptAddressesIn(sql: SwitchSql, tenantId: string, archiving: readonly string[], now: string): KeptAddresses {
   const limit = keptAddressLimitOf(sql, tenantId, now);
-  const held = heldRowsOf(sql, tenantId);
-  if (archiving === null) return { kept: held.length, limit, releases: [] };
-  const family = sql.all(
-    `SELECT scope_id, forked_from FROM scopes
-      WHERE tenant_id = ? AND status IN ${ARCHIVABLE} AND (scope_id = ?
-        OR (parent_scope_id = ? AND EXISTS (SELECT 1 FROM scopes p WHERE p.scope_id = ? AND p.tenant_id = ? AND p.status IN ${ARCHIVABLE})))`,
-    tenantId, archiving, archiving, archiving, tenantId,
-  ) as { scope_id: string; forked_from: string | null }[];
-  let added = 0;
-  for (const scope of family) {
-    const names = sql.all('SELECT hostname, status, custom_hostname_id FROM hostnames WHERE scope_id = ?', scope.scope_id) as
-      { hostname: string; status: string; custom_hostname_id: string | null }[];
-    added += names.filter((name) => hostnameIsHeld(name, { status: 'archived', forked_from: scope.forked_from })).length;
+  const held = heldRowsOf(sql, tenantId).map((row) => row.hostname);
+  const kept = held.length;
+  const releases: string[] = [];
+  const seen = new Set<string>();
+  for (const target of archiving) {
+    const family = (sql.all(
+      `SELECT scope_id, forked_from FROM scopes
+        WHERE tenant_id = ? AND status IN ${ARCHIVABLE} AND (scope_id = ?
+          OR (parent_scope_id = ? AND EXISTS (SELECT 1 FROM scopes p WHERE p.scope_id = ? AND p.tenant_id = ? AND p.status IN ${ARCHIVABLE})))`,
+      tenantId, target, target, target, tenantId,
+    ) as { scope_id: string; forked_from: string | null }[]).filter((scope) => !seen.has(scope.scope_id));
+    const added: string[] = [];
+    for (const scope of family) {
+      seen.add(scope.scope_id);
+      const names = sql.all('SELECT hostname, status, custom_hostname_id FROM hostnames WHERE scope_id = ? ORDER BY hostname', scope.scope_id) as
+        { hostname: string; status: string; custom_hostname_id: string | null }[];
+      added.push(...names.filter((name) => hostnameIsHeld(name, { status: 'archived', forked_from: scope.forked_from })).map((name) => name.hostname));
+    }
+    const out = oldestOver(held, added.length, limit);
+    releases.push(...out);
+    held.splice(0, out.length);
+    held.push(...added.sort());
   }
-  return { kept: held.length, limit, releases: oldestOver(held, added, limit).map((row) => row.hostname) };
+  return { kept, limit, releases };
 }

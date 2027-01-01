@@ -4045,9 +4045,9 @@ export interface HostAdmin {
   ): Promise<HostnameUnbindOutcome>;
   /**
    * How many platform addresses the tenant's archived apps keep, and its limit (#5796). With `archiving`,
-   * also which kept addresses archiving that scope now would release. A forecast: the archive judges again.
+   * also which kept addresses archiving those scopes in that order would release. A forecast: the archive judges again.
    */
-  keptAddresses(actor: PlatformActorId, tenantId: TenantId, opts?: { archiving?: ScopeId }): Promise<KeptAddresses>;
+  keptAddresses(actor: PlatformActorId, tenantId: TenantId, opts?: { archiving?: readonly ScopeId[] }): Promise<KeptAddresses>;
   /**
    * Ordered by hostname; the cursor is a hostname.
    *

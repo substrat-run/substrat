@@ -55,7 +55,7 @@ export function keptAddressLimitContractSuite(adapterName: string, makeFixture: 
     };
     const keeps = async (tenant: TenantId): Promise<string[]> =>
       (await host.admin.listHostnames(staff, { tenantId: tenant, held: 'only' })).map((h) => h.hostname).sort();
-    const forecast = (tenant: TenantId, archiving?: ScopeId) => host.admin.keptAddresses(staff, tenant, archiving ? { archiving } : undefined);
+    const forecast = (tenant: TenantId, ...archiving: ScopeId[]) => host.admin.keptAddresses(staff, tenant, { archiving });
 
     // A fixture each: moving a team compares its whole directory, so one test's teams would slow the next one's move.
     beforeEach(async () => {
@@ -111,6 +111,9 @@ export function keptAddressLimitContractSuite(adapterName: string, makeFixture: 
       const { tenant, kept } = await teamKeeping(KEPT_ADDRESS_LIMIT - 1);
       const apps = [await app(tenant), await app(tenant)];
       for (const s of apps) await serve(tenant, s);
+      // Nor does a forecast of them: each alone fits, both do not.
+      expect((await forecast(tenant, apps[0]!)).releases).toEqual([]);
+      expect((await forecast(tenant, ...apps)).releases).toEqual([kept[0]]);
       const answers = await Promise.all(apps.map((s) => host.admin.archiveScope(staff, tenant, s)));
       expect(answers.flatMap((a) => a.released)).toEqual([kept[0]]);
       expect((await forecast(tenant)).kept).toBe(KEPT_ADDRESS_LIMIT);

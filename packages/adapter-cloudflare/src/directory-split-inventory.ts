@@ -80,7 +80,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('advanceStoreDriverRebuild', DRIVERS, 'registry'),
 
   row('transitionScopeOrRefusal', TENANT, 'tenant', 'none', 'Read-decide-write on the scope and its tenant’s status: both in D.'),
-  row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995): one tenant’s rows, so one object.'),
+  row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995), and the kept addresses the team’s limit releases with them (#5796): one tenant’s rows, so one object.'),
   row('defineRoleOrRefusal', TENANT, 'tenant'),
   row('assignTenantRole', TENANT, 'tenant'),
   row('deleteScopeDirectory', TENANT, 'tenant'),

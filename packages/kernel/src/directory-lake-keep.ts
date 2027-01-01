@@ -181,7 +181,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.
   bindHostname: after('tenantId', 'scopeId', 'surface', 'region', 'canonical'),
-  unbindHostname: both(['status'], ['freed', 'reason', 'limit', 'archivedScopeId']),
+  unbindHostname: both(['status'], ['freed', 'limit', 'archivedScopeId']),
   setHostnameStatus: both(['status'], ['status']),
   setHostnameIssuance: both(['status'], ['status']),
   // The registry: a vertical's slug is the platform's name for it; never its display name, its

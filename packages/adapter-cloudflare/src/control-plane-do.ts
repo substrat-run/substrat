@@ -6706,8 +6706,8 @@ export class ControlPlaneDO extends DurableObject {
     if (this.keptReleases.has(write.audit.id)) this.keptReleases.set(write.audit.id, released);
   }
 
-  /** #5796: what the tenant's archived apps keep, its limit, and what archiving `archiving` now would release. */
-  keptAddresses(tenantId: string, archiving: string | null): KeptAddresses | Promise<KeptAddresses> {
+  /** #5796: what the tenant's archived apps keep, its limit, and what archiving each of `archiving` now would release. */
+  keptAddresses(tenantId: string, archiving: readonly string[]): KeptAddresses | Promise<KeptAddresses> {
     if (this.hostnamesCutOver(tenantId)) return this.directoryCutover!.tupleRead<KeptAddresses>(tenantId, { kind: 'hostnameRead', q: { kind: 'kept', archiving } });
     return readKeptAddressesIn(this.sql, tenantId, archiving);
   }
