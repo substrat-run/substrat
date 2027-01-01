@@ -19,7 +19,8 @@
  * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
  * whose storage the fence test fills before it constructs the generated scope class over it. Beside it
  * runs the same declaration with `scopes: "new-supervised"`, the entry of an app that runs both scope
- * classes: its own two classes under bindings of their own, reached as `https://both.test`. And the
+ * classes: its own two classes under bindings of their own, reached as `https://both.test`, and as
+ * `https://end.test` with its supervisor class as `SCOPE` and no second binding. And the
  * declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as `https://routes.test`:
  * an entry that imports no routes, whose routes run in the facet `bundleRoutesFacet` packages (bound
  * as `ROUTES_FACET`), loaded through the same loader, as a local run loads it. With every scope in its
@@ -197,6 +198,8 @@ export default {
   fetch: (request: Request, env: any, ctx: ExecutionContext) => {
     const host = new URL(request.url).hostname;
     if (host === 'both.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx);
+    // The same script after \`SCOPE\` is the supervisor class and nothing binds the second name (scope-facets.md §7).
+    if (host === 'end.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SUPERVISED }, ctx);
     if (host === 'routes.test') return routes.fetch(request, env, ctx);
     if (host === 'host.test') return platformHost.app.fetch(request, env, ctx);
     return supervised.fetch(request, env, ctx);
