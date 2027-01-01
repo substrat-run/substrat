@@ -692,6 +692,79 @@ describe('a move whose source changes after its copy was read', () => {
       expect([await record(sid), await ledger(sid)]).toEqual(before);
     });
 
+    describe('a move without its data onto a script an earlier move was to load', () => {
+      const TAKEN = /earlier move of this app took its data to .*Nothing was moved.*with its data/;
+      const settingUp = async (more: Record<string, unknown> = {}) => {
+        const [from, to] = [await legacy(), await legacy()];
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: from.slug, ...more } as never);
+        await host.admin.setScopeServingRef(staff, t, sid, null);
+        await host.admin.bindScopeVersion(staff, t, sid, from.v2);
+        storeOf(await refOf(from.slug, from.v2), sid).ids = ['first'];
+        const rebind = (abandonData: boolean) => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical: to.slug, ...(abandonData ? { abandonData } : { ackMigrations: true }) });
+        hooks.scope = sid;
+        /** A move with its data there, whose load ends with `status`, or whose bind is refused once it has loaded. */
+        const fail = async (status?: number) => {
+          const bind = status === undefined ? vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new ControlPlaneError(412, 'the bind was refused')) : undefined;
+          if (status !== undefined) hooks.beforeLoad = () => { throw new ControlPlaneError(status, 'from the app'); };
+          expect((await rebind(false).finally(() => bind?.mockRestore())).status).toBeGreaterThanOrEqual(400);
+          delete hooks.beforeLoad;
+        };
+        return { sid, to: stableDeploymentRefFor(to.slug), rebind, fail };
+      };
+
+      it.each([['failed after its load', undefined], ['got no answer to it', 503]] as const)('is refused where that one %s, and with its data it goes through', async (_, status) => {
+        const { sid, to, rebind, fail } = await settingUp();
+        await fail(status);
+        const target = (await ledger(sid)).find((c) => c.scriptRef === to)!;
+        expect([target.state, target.loadStamp]).toEqual([status ? 'pending' : 'retained', expect.any(String)]);
+        const before = [await record(sid), await ledger(sid), [...stores].filter(([key]) => key.endsWith(` ${sid}`)).map(([key, s]) => [key, { ...s }])];
+        const res = await rebind(true);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(TAKEN)]);
+        expect([await record(sid), await ledger(sid), [...stores].filter(([key]) => key.endsWith(` ${sid}`))]).toEqual(before);
+        await ok(rebind(false));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is refused too where that one came and went as this one began', async () => {
+        const { sid, to, rebind, fail } = await settingUp();
+        const from = await routed(sid);
+        const recorded = host.admin.recordScopeScriptCopy.bind(host.admin);
+        const spy = vi.spyOn(host.admin, 'recordScopeScriptCopy').mockImplementationOnce(async (...args) => {
+          await fail();
+          return recorded(...args);
+        });
+        const res = await rebind(true).finally(() => spy.mockRestore());
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(TAKEN)]);
+        expect([await routed(sid), (await ledger(sid)).filter((c) => c.scriptRef === to && c.state === 'pending')]).toEqual([from, []]);
+      });
+
+      it('is made again after one without data that failed', async () => {
+        const { sid, to, rebind } = await settingUp();
+        const spy = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new ControlPlaneError(412, 'the bind was refused'));
+        expect((await rebind(true).finally(() => spy.mockRestore())).status).toBe(412);
+        await ok(rebind(true));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is not refused for the copy a move left there', async () => {
+        const { sid, to, rebind } = await settingUp();
+        app = createControlPlaneApi({ ...options, movesOneWay: false }); // the other refusal, which is for that copy
+        const moveId = ulid();
+        await host.admin.recordScopeScriptCopy(staff, t, sid, to, moveId, { role: 'source' });
+        await host.admin.settleScopeScriptCopy(staff, t, sid, to, moveId, 'eligible', { loadStamp: ulid(), revision: '1' });
+        await ok(rebind(true));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is not refused to a preview', async () => {
+        const { sid, to, rebind, fail } = await settingUp({ kind: 'preview', slug: `copy-${ulid().toLowerCase()}` });
+        await fail();
+        await ok(rebind(true));
+        expect(await routed(sid)).toBe(to);
+      });
+    });
+
     it.each(Object.keys(COPIES) as (keyof typeof COPIES)[])('%s is moved while another move of it is open, and back again', async (what) => {
       const { sid, v1, v2, one } = await world(what);
       await another(sid, one, 60 * 60_000);

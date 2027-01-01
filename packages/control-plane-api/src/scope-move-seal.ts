@@ -172,6 +172,25 @@ export async function refuseMoveBack({ admin, actor }: { admin: HostAdmin; actor
 }
 
 /**
+ * Refuse to move an install without its data onto a script an earlier move of it was given to load, however that move
+ * ended: what it loaded may be there, and may still be on its way or about to be emptied. A move with the data loads over
+ * it and is fenced on what it finds, so it is not held to this. The move without data writes an entry of its own that
+ * names no load, so one that failed can be made again. This stays whichever way an install may be moved.
+ */
+export async function refuseOntoEarlierLoad(
+  { admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string,
+): Promise<void> {
+  if (!isPrimaryScope(scope)) return;
+  const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
+  if (!copies.some((c) => c.scriptRef === script && c.role === 'destination' && c.loadStamp !== null)) return;
+  throw new ControlPlaneError(
+    409,
+    `An earlier move of this app took its data to '${script}', so it cannot be moved there without its data. Nothing was moved. ` +
+      'Move it there with its data instead: send this again without `abandonData`',
+  );
+}
+
+/**
  * A move onto a script the scope was moved off before loads over the copy left there, so that copy has to be what the
  * earlier move read. One that was written to since is kept for staff, as its clean-up keeps it, and the move refused.
  *

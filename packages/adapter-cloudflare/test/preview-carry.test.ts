@@ -2420,6 +2420,24 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       : api.request(`/tenants/${t}/scopes/${sid}/rebind-vertical`, {
         method: 'POST', headers: auth, body: JSON.stringify({ vertical: target }),
       });
+    it('an install still being set up is not moved without its data onto a script an earlier move loaded, and is with it', async () => {
+      const { target, targetServing } = await servingSetup();
+      const sid = scopeId.parse(ulid());
+      await dir.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await dir.admin.bindScopeVersion(staff, t, sid, version.v1);
+      await dir.admin.setScopeServingRef(staff, t, sid, null);
+      await hostFor('v1').restoreScopeLocal(sid, notes('kept'));
+      const refused = vi.spyOn(dir.admin, 'bindScopeVersion').mockRejectedValueOnce(new ControlPlaneError(412, 'the bind was refused'));
+      const first = await moveScope('rebind', sid, target);
+      refused.mockRestore();
+      expect(first.status, await first.clone().text()).toBe(412);
+      const without = await api.request(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { method: 'POST', headers: auth, body: JSON.stringify({ vertical: target, abandonData: true }) });
+      expect([without.status, await without.text()]).toEqual([409, expect.stringContaining('took its data to')]);
+      expect((await dir.admin.getScopeRecord(staff, t, sid))!.servingRef ?? null).toBeNull();
+      const moved = await moveScope('rebind', sid, target);
+      expect(moved.status, await moved.clone().text()).toBe(200);
+      expect(bodiesIn(await hostOf.get(targetServing)!.exportScopeLocal(sid))).toEqual(['kept']);
+    });
     for (const move of ['adopt', 'rebind'] as const) {
       it(`a confirmed ${move} leaves the old copy eligible, and the sweep wipes it under the fence`, async () => {
         const { stable, target, targetServing } = await servingSetup();
