@@ -237,6 +237,30 @@ function directory(count: number, manifest: string) {
   return { admin, rows, walk };
 }
 
+describe('the version a scope runs', () => {
+  const scope = (servingRef: string, status = 'active') => ({ id: ulid(), tenantId: 't', vertical: 'shop', status, servingRef, verticalVersionId: 'v-bound' });
+  const earlier = (ref: string, versionId: string) => [{ major: 1, ref, versionId }];
+  const world = (scopes: ReturnType<typeof scope>[]) => ({
+    listVerticals: async () => [{ slug: 'shop', servingRef: 'shop-serving', servingVersionId: 'v-now', earlierMajors: earlier('shop_m1', 'v-major') }],
+    listScopes: async () => scopes,
+    listEnvironments: async () => [{ name: 'staging', serving: { ref: 'shop_e1', versionId: 'v-staging' }, earlierMajors: earlier('shop_e1_m1', 'v-staging-major') }],
+    versionManifest: async () => JSON.stringify({ platformScopeFacet: false, platformBrokerFacet: false }),
+  }) as unknown as FacetUsageAdmin;
+  it.each([
+    ['the script of an earlier major', scope('shop_m1'), { 'v-major': 1 }, 1],
+    ['the script of an environment', scope('shop_e1'), { 'v-staging': 1 }, 1],
+    ['the script an environment left for a newer major', scope('shop_e1_m1'), { 'v-staging-major': 1 }, 1],
+    ['a script nothing names', scope('gone'), { null: 1 }, 1],
+    ['a reaped scope, which counts nowhere', scope('shop-serving', 'reaped'), {}, 0],
+  ])('%s', async (_, one, running, bound) => {
+    const { apps } = await readFacetUsage(world([one]), staff, { limit: 100 });
+    const versions = apps[0]!.versions;
+    const total = (v: FacetUsageVersion, how: 'running' | 'bound') => v.active[how] + v.inactive[how];
+    expect(Object.fromEntries(versions.filter((v) => total(v, 'running')).map((v) => [String(v.versionId), total(v, 'running')]))).toEqual(running);
+    expect(versions.reduce((n, v) => n + total(v, 'bound'), 0)).toBe(bound);
+  });
+});
+
 describe('the rows one page and one walk read', () => {
   const recorded = JSON.stringify({ doClasses: [], platformScopeFacet: false, platformBrokerFacet: false });
   it.each([

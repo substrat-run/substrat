@@ -833,11 +833,11 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   version from before the record its stored bundle is read, and where that fails the push is answered
   503 and nothing is uploaded. Staff read which apps the two settings open at
   `GET /api/old-build-paths?only=switches`, and which apps need to be in them at `GET /facet-usage`
-  (`facet-usage.ts`): per app, the form of each version that its scripts serve or an install is on
-  (object, `supervised`, `new-supervised`; the broker in a facet or not) and the scopes on each. It reads
+  (`facet-usage.ts`): per app, the form of each version that its own script or an earlier major's serves,
+  or a scope is on (object, `supervised`, `new-supervised`; the broker in a facet or not) and the scopes on each. It reads
   the directory alone, so a version pushed after 3 December 2026 (for the broker, 16 December) and before
   the record is `unknown`, never a no, and it does not say which scopes stand in a facet, which only each
-  scope's own object records (§6). The answer is whole once its cursor is null. A deployed var holds
+  scope's own object records (§6). A named environment is seen only through a scope on its script. The answer is whole once its cursor is null. A deployed var holds
   5 KB and a facet carries the kernel, so the upload does not use `SCOPE_FACET`: `substrat push`
   adds the facet to the release as a Text module, `substrat-scope-facet.txt`, inside the bundle
   digest, and the uploader adds a `worker_loader` binding named `SCOPE_LOADER` and has the platform

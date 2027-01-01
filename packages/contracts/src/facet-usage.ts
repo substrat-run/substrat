@@ -17,6 +17,8 @@ import { scopeId, verticalSlug } from './ids.js';
  *   (`GET /tenants/:tenantId/scopes/:scopeId/facet-move`, and `GET /facet-moves/progress` for one app). On a
  *   `supervised` version the supervisor serves no scope anywhere else; on a `new-supervised` one a scope may be
  *   in either form, and this read does not guess which.
+ * - A named environment no scope stands on. Its version is here only through a scope on its script, so one that
+ *   serves a facet and has no scope left is not in the answer.
  * - Anything of a version only pushed, which nothing serves and no install is on.
  */
 export const FACET_USAGE_PAGE_MAX = 100;
