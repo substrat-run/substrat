@@ -54,6 +54,18 @@ export function financialYearFor(
 }
 
 /**
+ * The financial year a standing sync reads on `today` (`YYYY-MM-DD`): the one that contains it,
+ * whatever later year is opened already. With none, the latest that has begun, so a company that has
+ * not opened its new year yet goes on being read in the old one. Before its first year has begun,
+ * the one {@link financialYearFor} finds in this calendar year.
+ */
+export function currentFinancialYear(years: readonly FortnoxFinancialYear[], today: string): FortnoxFinancialYear | null {
+  const begun = years.filter((y) => y.FromDate <= today).sort((a, b) => (a.FromDate < b.FromDate ? 1 : -1));
+  const year = today.slice(0, 4);
+  return begun.find((y) => y.ToDate >= today) ?? begun[0] ?? financialYearFor(years, { from: `${year}-01-01`, to: `${year}-12-31` });
+}
+
+/**
  * Sum a parsed ledger per (account, cost centre, month).
  *
  * Exact decimal arithmetic throughout (`addDecimal` over micro-units), never floats:
