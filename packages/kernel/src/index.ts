@@ -1190,6 +1190,7 @@ export type {
   ResumeTarget,
   WaitRecord,
 } from './broker-relay.js';
+export { keepIntentOutcomes, keptIntentOutcomes, type KeptIntentOutcome } from './restored-intents.js';
 export { CLEAN_ROOM_COPY_SQL, COPY_ORIGIN_DDL, capabilitiesForLoad, clearCopyMarker, emittedHere, isCopyLoad, IS_COPY_SQL, loadDropsRowsOf, markCopyOrigin, settleCopiedWork } from './scope-copy.js';
 // RFC wire-signing §4: the nonce store a signed call that changes state spends its nonce in.
 export {
