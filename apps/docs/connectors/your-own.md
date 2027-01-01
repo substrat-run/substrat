@@ -143,7 +143,10 @@ Your request names the field in the header below, and its body holds `credential
 `'base64'`) from `@substrat-run/contracts` at that member. The platform puts the password there and leaves
 every other byte as you wrote it. The body is `application/json`, not compressed, and at most 64 KiB. The
 answer comes back to you, unless it repeats the password or is over 1 MiB: then you get a `403` that says
-the request was sent. The session token the answer carries is yours to keep and to send, so your app still
+the request was sent. The marker stands in the body once, or nothing is sent. A
+password shorter than 8 characters is looked for only where no letter or digit touches it. A withheld answer
+tells you that the provider repeated the password, so it can also confirm a guess your own code put in
+another member. The session token the answer carries is yours to keep and to send, so your app still
 holds that.
 
 Keep that session sealed, never as readable text. Declare `sessionKey: true` on the connector, and every call but

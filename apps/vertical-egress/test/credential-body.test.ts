@@ -69,6 +69,9 @@ describe('a credential placed in a JSON body', () => {
     ['a body with no marker', JSON.stringify({ login: { user: 'u', password: 'x' } }), {}],
     ['a marker in another member', JSON.stringify({ login: { user: PLAIN, password: 'x' } }), {}],
     ['a marker twice', body({ note: PLAIN }), {}],
+    ['a marker under a name written twice, which parsing drops', `{"login":{"user":"${PLAIN}","user":"bob","password":"${PLAIN}"}}`, {}],
+    ['a marker in an object a second name replaces', `{"x":{"user":"${PLAIN}"},"x":1,"login":{"password":"${PLAIN}"}}`, {}],
+    ['one marker under a name written twice, beside an escaped one', `{"x":"${PLAIN}","x":1,"login":{"password":"substrat-credential\\u003aplain"}}`, {}],
     ['a marker spelled as a name, beside an escaped one', `{"${PLAIN}":1,"login":{"password":"substrat-credential\\u003aplain"}}`, {}],
     ['a body that is not JSON', `login.password=${PLAIN}`, {}],
     ['another content type', body(), { 'content-type': 'text/plain' }],
@@ -80,6 +83,12 @@ describe('a credential placed in a JSON body', () => {
     expect(res.status).toBe(400);
     expect(s.sent).toEqual([]);
     expect(`${await res.text()}${JSON.stringify(s.warn.mock.calls)}`).not.toMatch(/9f8e7d/);
+  });
+
+  it('refuses a stored value that is not valid text, before anything is sent', async () => {
+    const s = setup(undefined, { value: 'long enough \ud800' });
+    expect((await s.post(body())).status).toBe(400);
+    expect(s.sent).toEqual([]);
   });
 
   it('refuses an encoding the field does not declare', async () => {
@@ -105,6 +114,9 @@ describe('a credential placed in a JSON body', () => {
     ['as it is', () => new Response(`sent: ${SECRET}`)],
     ['as base64', () => Response.json({ echo: SECRET_64 })],
     ['behind JSON escapes', () => new Response(`{"error":"bad p\\u0022w \\u00f6+/9f8e7d"}`, { status: 401 })],
+    ['in HTML, with entities', () => new Response('<p>Wrong: p&quot;w &#xF6;&#43;/9f8e7d</p>', { status: 401 })],
+    ['in a link, with lower-case percent escapes', () => new Response('<a href="/retry?p=p%22w+%c3%b6%2b%2f9f8e7d">')],
+    ['under a JSON name written twice, escaped', () => new Response(`{"e":"p\\u0022w \\u00f6+/9f8e7d","e":1}`)],
     ['in a header', () => new Response('{}', { headers: { 'x-echo': encodeURIComponent(SECRET) } })],
     ['or is too long to look through', () => new Response('x'.repeat(CREDENTIAL_ANSWER_MAX_BYTES + 1))],
   ])('withholds an answer that repeats the credential %s', async (_name, answer) => {
@@ -117,10 +129,12 @@ describe('a credential placed in a JSON body', () => {
     expect(text).not.toMatch(/9f8e7d/);
   });
 
-  it('looks for a short credential as a whole value only, so a token that holds it by chance passes', async () => {
+  it('looks for a short credential where no letter or digit touches it, so a token or a header that holds it by chance passes', async () => {
     const short = { value: '1234' };
-    const passed = await setup(() => Response.json({ token: 'a1234b' }, { status: 201, headers: { 'x-trace': 'r1' } }), short).post(body());
-    expect([passed.status, passed.headers.get('x-trace'), await passed.json()]).toEqual([201, 'r1', { token: 'a1234b' }]);
-    expect((await setup(() => Response.json({ echo: '1234' }), short).post(body())).status).toBe(403);
+    const passed = await setup(() => Response.json({ token: 'a1234-1234b' }, { status: 201, headers: { 'x-trace': 'max-age=1234' } }), short).post(body());
+    expect([passed.status, passed.headers.get('x-trace'), await passed.json()]).toEqual([201, 'max-age=1234', { token: 'a1234-1234b' }]);
+    for (const answer of [Response.json({ echo: '1234' }), Response.json({ e: 'wrong password 1234 for bob' }), new Response('a1234b, then (1234)'), new Response('{}', { headers: { 'x-echo': '1234' } })]) {
+      expect((await setup(() => answer, short).post(body())).status).toBe(403);
+    }
   });
 });

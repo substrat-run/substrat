@@ -4,8 +4,9 @@
  * one member its connector declares; the fence puts the credential in the marker's place.
  *
  * The body is not written anew: only the marker's own characters are replaced, so every other byte is
- * the app's. What comes of it is parsed again and compared with what was meant, so a marker spelled
- * somewhere else in the body is refused, never filled.
+ * the app's. The marker stands in the body once, or the request is refused: a second one could sit under a
+ * name written twice, which parsing drops and the provider may read. What comes of it is parsed again and
+ * compared with what was meant, so the one that was filled is the declared member's.
  *
  * A sign-in's answer could repeat what it was sent, and the app would then read the credential. So the
  * answer is read here first, and withheld when it holds the credential.
@@ -14,7 +15,7 @@ import { CREDENTIAL_BODY_MAX_BYTES, credentialBodyMarker, type CredentialBodyEnc
 
 /** The most of an answer that is read to look for the credential. A sign-in's is a few kilobytes; a longer one is withheld. */
 export const CREDENTIAL_ANSWER_MAX_BYTES = 1024 * 1024;
-/** A shorter credential is looked for only as a whole value: inside other text it would be found by chance. */
+/** A shorter credential would be found by chance inside other text ({@link answerWithoutCredential}). */
 const CONTAINED_MIN_LENGTH = 8;
 
 const base64Of = (value: string): string => {
@@ -48,6 +49,16 @@ async function readAtMost(body: ReadableStream<Uint8Array>, max: number): Promis
   return out;
 }
 
+const WORD_BEFORE = /[\p{L}\p{N}]$/u;
+const WORD_AFTER = /^[\p{L}\p{N}]/u;
+/** Whether `part` stands in `text` with no letter or digit on either side. */
+function standsAlone(text: string, part: string): boolean {
+  for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + 1)) {
+    if (!WORD_BEFORE.test(text.slice(Math.max(0, at - 2), at)) && !WORD_AFTER.test(text.slice(at + part.length, at + part.length + 2))) return true;
+  }
+  return false;
+}
+
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -63,6 +74,8 @@ export type FilledBody = { ok: true; body: string } | { ok: false; detail: strin
 /** The request's body with the credential where the marker stood, or why not, naming no value. */
 export async function fillCredentialBody(request: Request, scheme: CredentialJsonScheme, value: string): Promise<FilledBody> {
   const refuse = (detail: string): FilledBody => ({ ok: false, detail });
+  // No JSON and no form can carry it whole, and the provider would be sent something else.
+  if (/\p{Surrogate}/u.test(value)) return refuse('the stored value is not valid text; type the credential in again');
   const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
   if (type !== 'application/json' || request.headers.has('content-encoding')) return refuse('it goes into an application/json body that is not compressed');
   const bytes = request.body === null ? new Uint8Array() : await readAtMost(request.body, CREDENTIAL_BODY_MAX_BYTES);
@@ -81,9 +94,10 @@ export async function fillCredentialBody(request: Request, scheme: CredentialJso
   const encoding = scheme.encodings.find((e) => holder?.[last] === credentialBodyMarker(e));
   if (!holder || encoding === undefined) return refuse(`the body's member '${where}' does not hold the marker of an encoding the field declares (${scheme.encodings.join(', ')})`);
   const marker = JSON.stringify(credentialBodyMarker(encoding));
-  const body = text.split(marker).join(JSON.stringify(written(value, encoding)));
+  const parts = text.split(marker);
+  const body = parts.join(JSON.stringify(written(value, encoding)));
   holder[last] = written(value, encoding);
-  if (JSON.stringify(JSON.parse(body)) !== JSON.stringify(meant)) return refuse(`the marker stands somewhere else than in '${where}', or is not written as it is given`);
+  if (parts.length !== 2 || JSON.stringify(JSON.parse(body)) !== JSON.stringify(meant)) return refuse(`the marker stands somewhere else than in '${where}', or is not written as it is given`);
   return { ok: true, body };
 }
 
@@ -95,25 +109,52 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
   return out;
 }
 
+const utf8 = new TextDecoder();
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const withoutEntities = (text: string): string =>
+  text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|lt|gt|quot|apos));/gi, (whole, dec, hex, name) => {
+    if (name) return ENTITIES[name.toLowerCase()]!;
+    const code = dec ? Number(dec) : parseInt(hex, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+const withoutPercents = (text: string): string =>
+  text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => utf8.decode(Uint8Array.from(run.slice(1).split('%'), (h) => parseInt(h, 16))));
+const SHORT_ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+const withoutJsonEscapes = (text: string): string =>
+  text.replace(/\\(?:u([0-9a-f]{4})|(["\\/bfnrt]))/gi, (_, hex, c) => (hex ? String.fromCharCode(parseInt(hex, 16)) : (SHORT_ESCAPES[c] ?? c)));
+
+/** A text as it stands, and with each way an answer may have escaped it undone once. */
+const readings = (text: string): string[] => {
+  const html = withoutEntities(text);
+  return [text, html, withoutPercents(text), withoutPercents(html), withoutJsonEscapes(text)];
+};
+
 /**
  * The answer, read whole, or null when it must be withheld: it holds the credential, or is too long to
- * be looked through. As text in any spelling an answer commonly uses, in its headers too; a JSON answer
- * also by its decoded strings, so an escape does not hide it.
+ * be looked through. The credential is looked for as it is and in base64, in the body, the headers and a
+ * JSON answer's decoded strings, each also with its HTML, percent and JSON escapes undone.
+ *
+ * A short credential is looked for in the body only where no letter or digit touches it, and in a header
+ * only as the whole value: a PIN is found by chance inside a token, a date or an age.
  */
 export async function answerWithoutCredential(response: Response, value: string): Promise<Response | null> {
   const bytes = response.body === null ? null : await readAtMost(response.body, CREDENTIAL_ANSWER_MAX_BYTES);
   if (response.body !== null && bytes === null) return null;
-  const text = bytes === null ? '' : new TextDecoder().decode(bytes);
-  const values = [...response.headers.values()];
+  const text = bytes === null ? '' : utf8.decode(bytes);
+  let strings: string[];
   try {
-    stringsIn(JSON.parse(text), values);
+    strings = stringsIn(JSON.parse(text));
   } catch {
-    values.push(text.trim());
+    strings = [text];
   }
-  const uri = encodeURIComponent(value);
+  const inHeaders = [...response.headers.values()];
   const base64 = base64Of(value);
-  const spellings = [value, uri, uri.replace(/%20/g, '+'), JSON.stringify(value).slice(1, -1), base64.replace(/=+$/, ''), base64, base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')];
-  const holds = value.length < CONTAINED_MIN_LENGTH ? values.some((v) => spellings.includes(v)) : [text, ...values].some((v) => spellings.some((s) => v.includes(s)));
+  const bare = base64.replace(/=+$/, '');
+  const spellings = [value, value.replace(/ /g, '+'), base64, bare, bare.replace(/\+/g, '-').replace(/\//g, '_')];
+  const holds =
+    value.length < CONTAINED_MIN_LENGTH
+      ? strings.flatMap(readings).some((t) => spellings.some((s) => standsAlone(t, s))) || inHeaders.flatMap(readings).some((t) => spellings.includes(t))
+      : [text, ...strings, ...inHeaders].flatMap(readings).some((t) => spellings.some((s) => t.includes(s)));
   if (holds) return null;
   // The runtime has decoded the body and counts it again.
   const headers = new Headers(response.headers);
