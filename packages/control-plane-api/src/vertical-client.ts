@@ -630,6 +630,10 @@ async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSign
   }
 }
 
+/** {@link withDeadline} where the caller has one. */
+const withinDeadline = <T>(verb: string, ms: number | undefined, run: (signal?: AbortSignal) => Promise<T>): Promise<T> =>
+  ms === undefined ? run() : withDeadline(verb, ms, run);
+
 /** #4737: a response body read as text, refused (502) the moment it passes `maxBytes`. */
 async function boundedText(res: Response, maxBytes: number, verb: string): Promise<string> {
   const tooLarge = () => new ControlPlaneError(502, `the app's answer to ${verb} is larger than ${maxBytes} bytes, so it was withheld`);
@@ -3191,16 +3195,17 @@ export class VerticalClient {
     /** #2005: the directory's classification, sent when the scope is not primary, so a copy
      *  made before the marker leaves the wipe marked, tombstoned or kept. */
     markCopy?: ScopeLineage;
-  }): Promise<{ wiped: boolean } | 'unfenced'> {
+  }, opts: { deadlineMs?: number } = {}): Promise<{ wiped: boolean } | 'unfenced'> {
     const verb = 'wipe-carried';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const answer = await this.routeAnswer(verb, FENCED, () =>
+    const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/wipe-carried`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
-    );
+    ));
     if (answer === PREDATES) return 'unfenced';
     const wiped = (answer as { wiped?: unknown } | null)?.wiped;
     if (typeof wiped !== 'boolean') {
@@ -3217,11 +3222,11 @@ export class VerticalClient {
    * so the call is signed for this scope: the script answers no other.
    */
   async signInRecords<O extends SignInRecordsOp>(
-    op: O, tenantId: TenantId, scopeId: ScopeId, input: SignInRecordsCalls[O],
+    op: O, tenantId: TenantId, scopeId: ScopeId, input: SignInRecordsCalls[O], opts: { deadlineMs?: number } = {},
   ): Promise<SignInRecordsAnswer<O>> {
     const verb = `sign-in-records ${op}`;
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, async (signal) =>
+    return withDeadline(verb, opts.deadlineMs ?? AUDITED_CALL_DEADLINE_MS, async (signal) =>
       signInRecordsAnswer(op, await this.reach(verb, () =>
         this.options.fetch(`${base}${SIGN_IN_RECORDS_PATH}${op}`, {
           method: 'POST',
@@ -3341,16 +3346,17 @@ export class VerticalClient {
     markCopy?: ScopeLineage;
     /** #1722 (Codex #2008 r13): the load stamp read with `revision`. */
     loadStamp?: string | null;
-  }): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }> {
+  }, opts: { deadlineMs?: number } = {}): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }> {
     const verb = 'kept-copy-discard';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const answer = await this.routeAnswer(verb, FENCED, () =>
+    const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/kept-copy/discard`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
         body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       }),
-    );
+    ));
     if (answer === PREDATES) {
       throw new ControlPlaneError(501, `the deployment holding scope ${input.scopeId} keeps no copies (#1722)`);
     }

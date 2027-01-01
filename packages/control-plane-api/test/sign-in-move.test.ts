@@ -743,6 +743,82 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('kept');
     });
 
+    describe('that no move on record left, let go by staff', () => {
+      const leftIn = async (what: { data: boolean }) => {
+        const move = await adopt();
+        const { sid, to } = move;
+        signIn.fill(to, t, sid);
+        if (what.data) Object.assign(storeOf(to, sid), { ids: ['theirs'], loadStamp: ulid(), revision: 3 });
+        const at = `/tenants/${t}/scopes/${sid}/kept-copy`;
+        const shown = async () => (await (await app.request(`${at}?script=${to}`, { headers })).json()) as Record<string, any>;
+        return {
+          ...move, shown,
+          letGo: async (expect?: unknown) => post(`${at}/resolve`, { script: to, action: 'discard', acknowledge: { discard: true }, expect: expect ?? (await shown())['left']?.marker ?? undefined }),
+          there: async () => [storeOf(to, sid).ids, (await signIn.held(to, t, sid)).people],
+        };
+      };
+      const outcomes = async (sid: ScopeId) => (await host.admin.auditLog(staff, { scopeId: sid, action: 'resolveKeptCopy' })).map((e) => (e.after as { outcome?: string }).outcome);
+
+      it('data and records, of which the records stay once, can be let go again, and then the move lands', async () => {
+        const { sid, to, go, shown, letGo, there } = await leftIn({ data: true });
+        let fails = true;
+        signIn.before = (_ref, op) => { if (op === 'clear' && fails) { fails = false; throw new ControlPlaneError(503, 'app unreachable'); } };
+        expect((await letGo()).body).toMatchObject({ signInRecords: 'still-there' });
+        expect([await there(), (await go()).status]).toEqual([[[], ['member', 'owner']], 409]);
+        expect(await shown()).toMatchObject({ refusal: null, signInRecords: 'go-with-the-copy', left: { discards: ['sign-in-records'] } });
+        expect((await letGo()).body).toMatchObject({ signInRecords: 'removed', tables: [] });
+        expect(await there()).toEqual([[], []]);
+        const moved = await go();
+        expect([moved.status, await routed(sid), await there()], JSON.stringify(moved.body)).toEqual([200, to, [['first'], ['member', 'owner']]]);
+      });
+
+      it.each([true, false])('is not let go while its script does not say whether records are there, with data %s', async (data) => {
+        const { sid, to, go, shown, letGo, there } = await leftIn({ data });
+        const before = await there();
+        signIn.without.set(to, () => new Response('not found', { status: 404 }));
+        expect(await shown()).toMatchObject({ signInRecords: 'not-known', refusal: expect.stringMatching(/does not say.*push the app again/) });
+        const res = await letGo({ loadStamp: storeOf(to, sid).loadStamp, revision: String(storeOf(to, sid).revision), signInRecords: null });
+        expect([res.status, res.body.detail]).toEqual([409, expect.stringMatching(/does not say.*push the app again/)]);
+        signIn.without.clear();
+        expect([await there(), await outcomes(sid)]).toEqual([before, []]);
+        expect((await letGo()).status).toBe(200);
+        expect([await there(), (await go()).status]).toEqual([[[], []], 200]);
+      });
+
+      it('records alone are shown and let go at what was seen, with nothing wiped, and then the move lands', async () => {
+        const { sid, to, go, shown, letGo, there } = await leftIn({ data: false });
+        expect((await go()).body.detail).toMatch(/platform staff have to look at them first/);
+        const seen = (await shown())['left'].marker;
+        const { signInRecords: _left, ...without } = seen;
+        expect((await letGo(without)).status).toBe(409);
+        signIn.set(to, t, sid, 'GREETING', 'since');
+        expect((await letGo(seen)).status).toBe(412);
+        // Changed between the look and the removal: the store's own answer.
+        signIn.before = (_ref, op) => { if (op === 'clear') signIn.set(to, t, sid, 'GREETING', 'just now'); };
+        expect([(await letGo()).status, await outcomes(sid)]).toEqual([412, ['started', 'not-discarded']]);
+        signIn.before = undefined;
+        expect((await there())[1]).toEqual(['member', 'owner']);
+        const { ids, loadStamp, revision } = storeOf(to, sid);
+        expect((await letGo()).body).toMatchObject({ signInRecords: 'removed', tables: [] });
+        expect([storeOf(to, sid), await there()]).toEqual([{ ids, loadStamp, revision }, [[], []]]);
+        expect((await go()).status).toBe(200);
+      });
+
+      it.each<[string, RegExp, (move: Move) => void]>([
+        ["has no rows of the app's own", /holds no rows of the app's own/, ({ from, sid }) => void (storeOf(from, sid).ids = [])],
+        ['names nobody who signs in', /holds no sign-in records of the people/, ({ from, to, sid }) => {
+          for (const ref of [from, to]) signIn.run(ref, t, 'DELETE FROM identity WHERE scope_id = ?', sid);
+        }],
+        ['does not say which records it has', /could not say which sign-in records/, ({ from }) => void signIn.without.set(from, () => new Response('not found', { status: 404 }))],
+      ])('records alone stay where the script the scope runs on %s', async (_what, why, make) => {
+        const move = await leftIn({ data: false });
+        make(move);
+        const before = await move.there();
+        const res = await move.letGo();
+        expect([res.status, res.body.detail, await move.there(), await outcomes(move.sid)]).toEqual([409, expect.stringMatching(why), before, []]);
+      });
+    });
+
     it('discarded while its sign-in records cannot be read stays named, and staff are told', async () => {
       const { sid, from, to, go } = await adopt();
       beforeBind(sid, () => { for (const ref of [from, to]) signIn.set(ref, t, sid, 'GREETING', `too late, ${ref}`); });

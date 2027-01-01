@@ -1,5 +1,7 @@
 import { knowingMoves } from './scope-moved.js';
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type {
+  EgressTenantPolicy,
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -8,6 +10,7 @@ import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
 import { connectorRoutePayload, EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
+  egressTenantPolicySchema,
   delegatedReadParams,
   operationSeriesCount,
   fromWireFailure,
@@ -1078,6 +1081,9 @@ export interface ControlPlaneStub {
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
+  /** D-91: the tenant's own egress policy for one app; called through `reply`. */
+  setEgressPolicy(tenantId: string, vertical: string, policy: EgressTenantPolicy | null, audit: AdminEntry): Promise<{ changed: boolean; before: EgressPolicyAnswer }>;
+  egressPolicyOf(tenantId: string, vertical: string): Promise<EgressPolicyAnswer>;
   backgroundHoldOf(tenantId: string): Promise<string | null>;
   tenantStatusOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
@@ -1422,7 +1428,7 @@ export interface ControlPlaneStub {
   updateVerticalTenantProvisioner(slug: string, granted: number, audit: AdminEntry): Promise<void>;
   updateVerticalEmailSender(slug: string, granted: number, audit: AdminEntry): Promise<void>;
   updateVerticalTraceSampling(slug: string, serving: number, previews: number, audit: AdminEntry): Promise<void>;
-  deleteVertical(slug: string, audit: AdminEntry, until?: string): Promise<void>;
+  deleteVertical(slug: string, audit: AdminEntry, until?: string, nameTenant?: boolean): Promise<void>;
   listVerticals(page?: ListPage): Promise<VerticalRow[]>;
   readVersion(id: string): Promise<VersionRow | undefined>;
   insertVersion(v: {
@@ -12235,13 +12241,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('updateVerticalTraceSampling', slug, rates.serving, rates.previews,
           this.adminEntry(actor, 'setVerticalTraceSampling', { tenantId: null }, null, rates));
       },
-      deleteVertical: async (actor, slug: string) => {
+      deleteVertical: async (actor, slug: string, opts?: { nameTenant?: boolean }) => {
         // Refused while any restorable scope is bound (the DO counts them in the delete's unit).
         // `reaped` is terminal history and never blocks. Deployed dispatch scripts are NOT reaped
         // here — they become orphans for the cleanup script (#248). #2501: the period's `until`
         // is read here, on the clock its `since` was.
         await this.directory('deleteVertical', slug,
-          this.adminEntry(actor, 'deleteVertical', { tenantId: null }, null, null), verticalOwnerNow());
+          this.adminEntry(actor, 'deleteVertical', { tenantId: null }, null, null), verticalOwnerNow(), opts?.nameTenant === true);
       },
       listVerticalOwners: async (actor, slug: string) => {
         const periods = (await this.cp.listVerticalOwners(slug)).map((p) => verticalOwnerPeriod.parse(p));
@@ -12903,8 +12909,8 @@ export class CloudflareScopeHost implements ScopeHost {
           actor,
           'resolveKeptCopy',
           { tenantId, scopeId },
-          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore },
-          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter },
+          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore, ...(r.tables ? { tables: r.tables } : {}), ...(r.signInRecords ? { signInRecords: r.signInRecords } : {}) },
+          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter, ...(r.outcome ? { outcome: r.outcome } : {}) },
         );
       },
       setScopeExpiresAt: async (actor, tenantId, scopeId, expiresAt) => {
@@ -13185,6 +13191,11 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const changed of paused.changed ?? paused.tenants) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
+      setEgressPolicy: async (actor, tenantId, vertical: string, policy: EgressTenantPolicy | null) =>
+        // Judged on the stored policies and audited in the DO's one write; it fills `before` and `after`.
+        this.directory('setEgressPolicy', tenantId, verticalSlug.parse(vertical), policy === null ? null : egressTenantPolicySchema.parse(policy),
+          this.adminEntry(actor, 'setEgressPolicy', { tenantId, vertical }, null, null)),
+      egressPolicyOf: async (_actor, tenantId, vertical: string) => this.cp.egressPolicyOf(tenantId, vertical),
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
       tenantStatusOf: async (_actor, tenantId) => {
