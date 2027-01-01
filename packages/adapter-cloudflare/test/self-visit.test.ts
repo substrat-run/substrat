@@ -186,8 +186,30 @@ describe('a scope no sweeper visits (K-69)', () => {
     expect(await ticks(s)).toBe(2);
   });
 
+  it('with its alarm lost, and its retries never handed over, has both back at the next daily size reading', async () => {
+    const s = await settled();
+    await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - DAY).toISOString());
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      // As a sweeper left it: the schedules are the alarm's, the retries and first attempts its own.
+      const { retries: _r, firstAttempts: _f, notBefore: _n, ...rest } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
+      await state.storage.deleteAlarm();
+    });
+    expect(await host.databaseSizeLocal(s)).toBeGreaterThan(0);
+    await soon(async () => expect(await ticks(s)).toBe(2));
+    await soon(async () => expect(await held(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } }));
+  });
+
   it('runs nothing until the platform notes it', async () => {
     const s = await provisioned(false);
+    // The daily reading is not that word, and does not pass it by in silence.
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await host.databaseSizeLocal(s);
+      await soon(() => expect(warned).toHaveBeenCalledWith(expect.stringContaining(`"scope-not-noted","scopeId":"${s}"`)));
+    } finally {
+      warned.mockRestore();
+    }
     await runInDurableObject(scopeDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
     await runDurableObjectAlarm(scopeDo(s));
     expect(await ticks(s)).toBe(0);

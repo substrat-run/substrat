@@ -183,6 +183,14 @@ describe('a facet no sweeper visits (K-69)', () => {
       expect(deliveredTimes(lost)).toBe(1);
       expect(await held(s)).toMatchObject({ retries: true });
       expect(await ticks()).toHaveLength(2);
+      // And its supervisor's alarm lost, with the first attempts never handed over: the next daily size reading has both back.
+      await settled(s);
+      const later = await lose(s, 2 * GRACE);
+      const { retries: _r, firstAttempts: _f, ...rest } = (await held(s))!;
+      await facet(s).fixturePut(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
+      await unarm(s);
+      expect(await host.databaseSizeLocal(s)).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(deliveredTimes(later)).toBe(1), { timeout: 5_000, interval: 50 });
     } finally {
       slot[key] = hostFor;
     }

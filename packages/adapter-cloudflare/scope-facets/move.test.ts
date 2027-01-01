@@ -320,6 +320,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       handoff: { tenantId: t, scopeId: s, marks: { event }, retries: 2, due },
       wake: null,
       dueAlarm: null,
+      selfVisit: due,
     });
     const [first, second] = [Date.now() + 3_600_000, Date.now() + 7_200_000];
     await object.takeScopeWorkState(owing('01A', first));

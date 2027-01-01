@@ -544,7 +544,10 @@ host, does all of its recurring work from its own alarm, and no due switch is re
 the work with. What only a pass did, the scope does for itself (`scope-self-visit.ts`): once the platform notes
 it (a provision, a seat, a reconcile, so after each promote), its alarm visits it once and takes over the
 executor retries, the first attempts and the freshness checks of the version noted. A module switched back on
-asks for the same visit, and work that was held or refused is asked for again within the hour. A facet's
+asks for the same visit, and work that was held or refused is asked for again within the hour. So does the
+platform's daily size reading of the scope (`databaseSizeIfHeld`): an idle scope commits nothing, so a lost alarm
+has no other way back. A scope the platform routes to and never noted runs nothing, and each reading then logs
+`scope-not-noted` with its ids. A facet's
 supervisor makes the visit and the runs, with the app's host, where it asked the sweeper. The scope files no
 pulse, so the dashboard judges such a version's schedules by their own runs and never calls its sweeper silent.
 A sweeper's `startJobs` hook has no counterpart. An app built on a release before this, pushed without a
@@ -555,8 +558,8 @@ bundle says (`PLATFORM_SELF_VISIT_MARK`).
 still have to be pushed again to lose it. `VERTICAL_SWEEP_NET=retired:` with `all` or app IDs says it instead,
 at the app's next push or serve: `SUBSTRAT_SWEEP_NET=retired` on a script whose scope class can visit itself
 and whose host is registered is the case above, though `SWEEPER` is bound. The sweeper's alarm then visits
-nothing and sets no next one; its roster stays. Reconcile the app's scopes after it, so each is noted and makes
-its first visit. A build from before reads the value as unbound and its sweeper passes as before, so the
+nothing and sets no next one; its roster stays. Reconcile the app's scopes after it, so each makes its first
+visit at once; one left out makes it at its next daily size reading, and until then its alarm runs what it held. A build from before reads the value as unbound and its sweeper passes as before, so the
 setting may name an app too early: nothing stops. Nor is anything done twice while both run, since a pass
 asks the scope before it runs what the alarm holds. *Which apps can take it* is the `self-visit` row of the
 control plane's old-build list (`GET /api/old-build-paths`): it names the scopes whose served version was not

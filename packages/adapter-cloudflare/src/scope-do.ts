@@ -4438,9 +4438,14 @@ function scopeClass(
      * #2541: this scope's database size, or null when the deployment does not hold it. The held
      * check and the read are ONE call: a reap or wipe cannot land between them, so a scope that
      * stopped being held is answered "not held", never with a number.
+     *
+     * The platform reads it once a day per scope, so the same call is where a scope no sweeper visits is
+     * made to visit itself (`askDailyVisit`).
      */
     async databaseSizeIfHeld(): Promise<number | null> {
-      return (await this.holdsScope()) ? this.databaseSize() : null;
+      if (!(await this.holdsScope())) return null;
+      await this.askDailyVisit();
+      return this.databaseSize();
     }
 
     /** #2541: this scope's attachment bytes, or null when the deployment does not hold it; one call, as the size is. */
@@ -8706,6 +8711,20 @@ function scopeClass(
     }
 
     /**
+     * K-69: what a sweeper's pass repaired and a scope's own alarm cannot: the alarm itself, lost with work still
+     * due, and a version that serves the scope although nothing noted it here. An idle scope commits nothing that
+     * would arm it again, so once a day the platform's size reading does. Nothing where a sweeper visits the
+     * scope. Never fails the reading.
+     */
+    private async askDailyVisit(): Promise<void> {
+      try {
+        await this.askSelfVisit(Date.now());
+      } catch (err) {
+        console.error('substrat: the scope could not ask for its daily visit to itself', { scopeId: this.ctx.id.name, err });
+      }
+    }
+
+    /**
      * K-69: the scope's visit to itself, where no sweeper makes one (`scope-self-visit.ts`): it takes its due
      * work onto its alarm as a pass's words would, and its host then hands it the retries, the first
      * attempts and the freshness checks. Owed when something asked (`askSelfVisit`), and whenever the
@@ -8730,6 +8749,10 @@ function scopeClass(
         const scope = scopeIdOf.safeParse(this.ctx.id.name);
         const tenant = this.hasTable('_substrat_meta') ? this.provisionedFor() : null;
         if (!scope.success || tenant === null || this.isCopyRead() || this.ownPathHeld()) {
+          // The one of these that is a fault: the platform routes here and never said so, and nothing recurring runs.
+          if (scope.success && tenant !== null && !this.isCopyRead() && this.servedNoteMissing()) {
+            console.warn(JSON.stringify({ message: 'scope-not-noted', scopeId: scope.data, tenantId: tenant }));
+          }
           if (asked !== undefined) kv.delete(SELF_VISIT_KEY);
           return;
         }
@@ -18889,6 +18912,7 @@ function scopeClass(
         handoff: (await storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null,
         wake: (await storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null,
         dueAlarm: (await storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null,
+        selfVisit: storage.kv.get<number>(SELF_VISIT_KEY) ?? null,
       };
     }
 
@@ -18913,6 +18937,8 @@ function scopeClass(
         [DELIVERY_HANDOFF_KEY, state.handoff],
         [SCOPE_WAKE_KEY, state.wake],
         [PURGE_ALARM_KEY, state.dueAlarm],
+        // Absent from a side built before it was carried.
+        [SELF_VISIT_KEY, state.selfVisit ?? null],
       ];
       storage.transactionSync(() => {
         for (const [key, value] of entries) {

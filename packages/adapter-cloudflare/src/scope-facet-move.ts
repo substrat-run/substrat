@@ -917,6 +917,8 @@ export interface ScopeWorkState {
   handoff: HandoffState | null;
   wake: ScopeWakeState | null;
   dueAlarm: PurgeAlarmState | null;
+  /** When the scope owes itself a visit (`SELF_VISIT_KEY`). Absent from a side built before it was carried. */
+  selfVisit?: number | null;
 }
 
 /**
