@@ -13,19 +13,24 @@ tracking: ["#3466"]
 
 > **Decided by the owner, 2027-01-01**: one form at the end, a first app in production once TEST has passed,
 > the owner asks the other teams, and an app may move without its entry being rewritten first. It follows the
-> owner's word of 2026-12-25: few concepts, and moving data is cheap now. What is built is in
-> [target-architecture.md](../target-architecture.md) §7, and only there.
+> owner's word of 2026-12-25: few concepts, and moving data is cheap now. It answers what
+> [target-architecture.md](../target-architecture.md) §17 asked as Q5, Q6 and Q7. What is built is in §7
+> there, and only there.
 
 **On the hosted platform, the code that handles a scope's data runs as a facet.** The platform's supervisor
 receives every call and holds the alarm and the sockets. The app's modules and the scope's data are in the
 facet, in an isolate named per (release, tenant, app), with an empty environment and no network of its own.
 
 **At the end a scope has one form.** The object form, where the app's scope class is the Durable Object itself,
-is there for the transition only. An app drops it once none of its scopes needs it. No app is exempt.
+is there for the transition only. No app is exempt. Two things come first: none of the app's scopes needs the
+object form, and nothing needs the record kept in it, which says for every scope, a new one too, which form
+serves it. The second is not built. Deleting the old class is a step after that, and has no way back.
 
 **Existing data moves, app by app.** An app first ships a release that carries both forms, and from then on its
-new scopes start in a facet. Its existing scopes move after that, once the same move and the way back have been
-tried in TEST. A backup is taken right before a move. A moved scope can be moved back for as long as the app's
+new scopes start in a facet. Its existing scopes move after that. The order is: the trial in TEST, there and
+back; one of the owner's own apps in production, new installs only; after a quiet day, that app's existing
+install. Only when that has been seen do any other app's existing scopes move. A person takes a backup right
+before each move. A moved scope can be moved back for as long as the app's
 release carries both forms. **Each step in production is asked on its own**: the release with both forms, the
 move, and the release that drops the object form. Another team's app moves only when that team has said yes.
 
@@ -36,8 +41,9 @@ or it is deleted by someone who may delete it. While one has no answer, the app 
 Removing the form never decides it. A stored backup belongs to no form: it can be restored into a new scope in
 a facet, before the removal and after it.
 
-**An app with a hand-written entry moves without being rewritten.** It declares that its entry carries both forms
-(#5836) and keeps its entry and its own data classes. Once no scope needs the object form, that same entry drops
+**An app with a hand-written entry moves without a generated one**, with the two additions #5836 asks for: it exports
+the second scope class, and tells every host it builds about both. Its scope class has to be the plain one, with
+nothing added to it. Its own data classes stay. Once no scope needs the object form, that same entry drops
 it. A generated entry
 ([D-76](./D-076-a-generator-writes-typed-typescript-and-the-platform-refuses-a-release-whose-re-emitted-surface-differs-by-a-byte.md))
 is needed for what is read from its declaration: routes in a facet, and the platform's own host.
@@ -47,6 +53,9 @@ is needed for what is read from its declaration: routes in a facet, and the plat
 The host's release has to carry the facet form. The host's existing scopes do not have to move first.
 
 ## Why
+
+**The primary goal is to turn off the old way of doing things**, with facets, the broker and the gate in place.
+This record is the part about facets.
 
 **Scope code in the object form has the network, and the platform can only observe it**
 ([D-58](./D-058-d-46-s-durable-object-limit-is-enforcement-only-do-originat.md),
