@@ -9,6 +9,7 @@ import { settle as settled } from './settle';
 
 // The team client the view reaches through `teamApi(teamId)`; the wire is the worker suite's.
 const client = vi.hoisted(() => ({
+  getKeptAddressLimit: vi.fn(),
   listDomains: vi.fn(),
   listApps: vi.fn(),
   verifyDomain: vi.fn(),

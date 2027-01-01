@@ -1871,6 +1871,8 @@ export function connectionBindersFor(env: ConnectorEnv): Record<string, Connecti
             const next = {
               kind: parsed.kind,
               form,
+              // For a summary, `years` left out is none, whatever the binding holds: an app rolled back to a
+              // version that never asked for older years must not go on receiving them.
               years: parsed.years ?? (form === 'sie' ? held?.years : undefined),
               firstPass: parsed.firstPass ?? (ledger ? undefined : held?.firstPass),
               writeback: parsed.writeback ?? (ledger ? undefined : held?.writeback),

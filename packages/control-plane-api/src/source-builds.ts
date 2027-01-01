@@ -1,5 +1,8 @@
 import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PLATFORM_SWITCHES_HEADER, platformSwitchesHeaderValue, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { facetApps, selectsApp } from './scope-facets-setting.js';
+
+type PlatformSwitchValues = Parameters<typeof platformSwitchesHeaderValue>[0];
 
 /**
  * The largest submitted snapshot a build is accepted for when the request is read whole, counted as
@@ -105,15 +108,24 @@ export class SourceBuildInterrupted extends ControlPlaneError {
   }
 }
 
+/**
+ * The switches as a build of `app` meets them: `SCOPE_FACETS` may name apps (`facetApps`), and is on for a
+ * build only where it names the app built, or every app. A request that builds none is told the latter.
+ */
+function switchesFor(switches: PlatformSwitchValues, app: string | undefined): PlatformSwitchValues {
+  const scopes = facetApps(switches.SCOPE_FACETS);
+  return { ...switches, SCOPE_FACETS: scopes.state === 'selected' && selectsApp(scopes.apps, app) ? 'on' : undefined };
+}
+
 /** Private service transport. An absent binding fails closed; it never accepts local bundles. */
 export function sourceBuildService(
   service: { fetch(request: Request): Promise<Response> } | undefined,
   token: string | undefined,
   // The control plane's own environment: which of the platform's switches are on is sent with every request,
   // so the build service can refuse one it is not set for before it builds (PLATFORM_SWITCHES_HEADER).
-  switches?: Parameters<typeof platformSwitchesHeaderValue>[0],
+  switches?: PlatformSwitchValues,
 ): SourceBuildService {
-  const request = async (tenantId: string, path: string, init?: RequestInit, builtForScope?: string): Promise<Response> => {
+  const request = async (tenantId: string, path: string, init?: RequestInit, builtForScope?: string, app?: string): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'platform source builds are not configured');
     return service.fetch(new Request(`https://builder/internal/${path}`, {
       ...init,
@@ -121,7 +133,7 @@ export function sourceBuildService(
         ...Object.fromEntries(new Headers(init?.headers)),
         'x-service-token': token,
         'x-substrat-tenant': tenantId,
-        ...(switches ? { [PLATFORM_SWITCHES_HEADER]: platformSwitchesHeaderValue(switches) } : {}),
+        ...(switches ? { [PLATFORM_SWITCHES_HEADER]: platformSwitchesHeaderValue(switchesFor(switches, app)) } : {}),
         ...(builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: builtForScope } : {}),
       },
     }));
@@ -208,7 +220,7 @@ export function sourceBuildService(
       const body = received === undefined
         ? JSON.stringify({ slug, request: input })
         : new Blob([`{"slug":${JSON.stringify(slug)},"request":`, received, '}']);
-      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json', ...keepsPlace(builtForScope) }, body }, builtForScope);
+      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json', ...keepsPlace(builtForScope) }, body }, builtForScope, slug);
       return release(tenantId, sent, input.revision);
     },
     // The request streams through inside the envelope, the scalars this control plane judged the
@@ -229,7 +241,7 @@ export function sourceBuildService(
         method: 'POST', headers: { 'content-type': 'application/json', ...keepsPlace(builtForScope) }, body: enveloped,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
-      } as RequestInit, builtForScope);
+      } as RequestInit, builtForScope, slug);
       return release(tenantId, sent, undefined);
     },
     async over(tenantId, buildId, builtForScope) {
@@ -242,7 +254,7 @@ export function sourceBuildService(
     accept(tenantId, slug, input, push) {
       return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
         method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor, ...(push.buildId ? { [BUILD_ID_HEADER]: push.buildId } : {}) }, body: JSON.stringify({ slug, request: input, ...(push.login ? { login: push.login } : {}) }),
-      }, push.builtForScope));
+      }, push.builtForScope, slug));
     },
     // The snapshot streams through between a line naming the build and the byte that says it came
     // whole, which is written only once `snapshot` ends: one its caller refused midway never reads
@@ -260,7 +272,7 @@ export function sourceBuildService(
         method: 'POST', headers: { 'content-type': SOURCE_STREAM_TYPE, [PUSHED_BY_HEADER]: push.actor }, body: framed,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
-      } as RequestInit, push.builtForScope));
+      } as RequestInit, push.builtForScope, slug));
     },
     async record(tenantId, buildId, builtForScope) {
       const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`, undefined, builtForScope);

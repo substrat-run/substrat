@@ -1,5 +1,21 @@
 # @substrat-run/router
 
+## 0.11.37
+
+### Patch Changes
+
+- d4ebb3a: The directory's answer about a gated caller carries the tenant's own egress policy for the app, and the egress gate judges a call by it; one that cannot be read refuses the call.
+- Updated dependencies [768d4c5]
+- Updated dependencies [4355319]
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/adapter-cloudflare@0.311.0
+  - @substrat-run/contracts@0.299.0
+
 ## 0.11.36
 
 ### Patch Changes

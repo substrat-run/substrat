@@ -356,7 +356,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, { table: 't' }], 'listScopeTables', 'readScopeTable', 'readTombstoneTable', 'queryScope', 'listDenials', 'summarizeDenials',
       'listCapabilities', 'exportScope', 'exportScopeStamped', 'estimateScopeCopy', 'loadMarker', 'keptCopy', 'eventCause',
       'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow', 'operationSeries', 'entityHistory', 'appliedMigrations', 'databaseSize',
-      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks', 'facetMoveState', 'requestFacetMove', 'withdrawFacetMove'),
+      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks', 'facetMoveState', 'requestFacetMove', 'withdrawFacetMove', 'requestFacetRollback', 'withdrawFacetRollback'),
     ...each([S, X], 'redactSubject', 'readSubject', 'discardStagedScope', 'endScopeCapture', 'rewindScope'),
     ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
@@ -775,6 +775,8 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         facetMoveStateLocal: async (s: string) => (calls.push(`state ${s}`), { class: 'object', registration: null }),
         withdrawFacetMoveLocal: async (s: string) => (calls.push(`withdraw ${s}`), { withdrawn: true, class: 'object' }),
         rollbackScopeFromFacetLocal: async (s: string) => (calls.push(`rollback ${s}`), { class: 'object', attempt: 1, pages: 3, batches: 1 }),
+        requestFacetRollbackLocal: async (s: string) => (calls.push(`request rollback ${s}`), { registered: registration(s) }),
+        withdrawFacetRollbackLocal: async (s: string) => (calls.push(`withdraw rollback ${s}`), { withdrawn: true }),
         importEventsLocal: async (_t: string, s: string) => (calls.push(`import ${s}`), { delivered: 0, deadLettered: 0, duplicates: 0, withheld: 0, cursor: null, stale: false, paused: null }),
       } as unknown as VerticalScopeHost;
       const app = new Hono<{ Bindings: Env }>();
@@ -797,6 +799,8 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       await c.withdrawFacetMove(S);
       await c.requestFacetMove(S);
       await c.rollbackScopeFromFacet(T, S);
+      await c.requestFacetRollback(S);
+      await c.withdrawFacetRollback(S);
       await c.importEvents({ tenantId: T, scopeId: S, batch } as never);
     };
 
@@ -804,7 +808,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       const d = door(state);
       const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S }), platformSecret: SECRET });
       await wave(client);
-      expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `import ${S}`]);
+      expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `request rollback ${S}`, `withdraw rollback ${S}`, `import ${S}`]);
     });
 
     it('a call that carries the shared value alone is refused at each of them, and reaches no host', async () => {
@@ -815,6 +819,8 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         () => client.requestFacetMove(S),
         () => client.withdrawFacetMove(S),
         () => client.rollbackScopeFromFacet(T, S),
+        () => client.requestFacetRollback(S),
+        () => client.withdrawFacetRollback(S),
         () => client.importEvents({ tenantId: T, scopeId: S, batch } as never),
       ]) {
         expect(await call().then(() => 200, (e: unknown) => (e as ControlPlaneError).status), String(call)).toBe(403);

@@ -142,6 +142,13 @@ export async function runningVersionOf(
   };
 }
 
+/** A live install whose running version is not on record: the erasure is refused whole, in words staff can act on. */
+export class RunningVersionNotOnRecord extends ControlPlaneError {
+  constructor(scope: Pick<Scope, 'id' | 'vertical'>) {
+    super(404, `the running version of the install ${scope.id} of ${scope.vertical} is not on record, so whether it holds the person is not known`);
+  }
+}
+
 /** A name met while releasing a retirement's names that the confirmed plan does not hold (#4696). */
 export class NameNotConfirmed extends ControlPlaneError {
   constructor(

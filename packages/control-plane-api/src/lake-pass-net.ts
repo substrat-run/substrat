@@ -90,9 +90,10 @@ export interface LakePassNetVisit {
   alarm?: OutboxPruneAlarmAnswer | 'unreadable';
   /**
    * (c), under `on`: `skipped`, outside its hour with the push mark, so no call; `unmarked`, its version
-   * carries no push mark, so it was compared instead; or its answer to the hand-over, null where the call failed.
+   * carries no push mark, so it was compared instead; `hour-taken`, in its hour after an earlier pass of that
+   * hour took its hand-over, so no call; or its answer to the hand-over, null where the call failed.
    */
-  on?: 'skipped' | 'unmarked' | { behind: LakeBehindVisit } | OutboxPruneHandOffAnswer | null;
+  on?: 'skipped' | 'hour-taken' | 'unmarked' | { behind: LakeBehindVisit } | OutboxPruneHandOffAnswer | null;
 }
 
 /**
@@ -153,6 +154,8 @@ export class LakePassNetTally {
     /** (c): under `on`, what the hand-over did. */
     on: {
       skipped: 0,
+      /** Marked scopes in their hour that an earlier pass of the hour already handed their prune: no call. */
+      hourTaken: 0,
       unmarked: 0,
       taken: 0,
       refused: 0,
@@ -188,6 +191,7 @@ export class LakePassNetTally {
     if (lakePassWouldSkip(v)) line.wouldSkip += 1;
     const on = v.on;
     if (on === 'skipped') line.on.skipped += 1;
+    else if (on === 'hour-taken') line.on.hourTaken += 1;
     else if (on === 'unmarked') line.on.unmarked += 1;
     else if (on !== null && on !== undefined && 'behind' in on) line.on.visitedBehind[on.behind] += 1;
     else if (on === null) line.on.failed += 1;
@@ -203,7 +207,7 @@ export class LakePassNetTally {
       this.#late(v.scopeId, on.lateDays, on.lapDays, on.undrainedHours);
     }
     // A hand-over's answer says nothing of the alarm; an unmarked or behind scope was compared.
-    if (on === 'skipped' || on === null || (on !== undefined && on !== 'unmarked' && !('behind' in on))) return;
+    if (on === 'skipped' || on === 'hour-taken' || on === null || (on !== undefined && on !== 'unmarked' && !('behind' in on))) return;
     const a = v.alarm;
     if (a === undefined) line.alarm.noAnswer += 1;
     else if (a === 'unreadable') line.alarm.unreadable += 1;
