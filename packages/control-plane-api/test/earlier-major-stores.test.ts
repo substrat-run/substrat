@@ -47,6 +47,19 @@ describe('an install with no script on record, of an app with more scripts than 
   const slow = new Map<string, number>();
   /** A script that takes a call and never answers it. */
   const hanging = new Set<string>();
+  /**
+   * The deadline the tests with one give, which no script that answers can meet on any machine. It is armed just before
+   * a call is made, so a hanging script ends the one of its own call at once.
+   */
+  const HANG_MS = 20_000;
+  let deadline: (() => void) | undefined;
+  beforeEach(() => {
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => {
+      if (ms === HANG_MS) deadline = run;
+      return real(run, ms, ...(args as []));
+    }) as typeof setTimeout);
+  });
   /** The only table with a row in a script, of the platform's own. */
   const onlyIn = new Map<string, string>();
   /** Whether Cloudflare refuses an upload. */
@@ -68,6 +81,8 @@ describe('an install with no script on record, of an app with more scripts than 
       calls.push(`${ref} ${what}`);
       if (hanging.has(ref)) {
         passes(200);
+        const ends = deadline;
+        queueMicrotask(() => ends?.());
         return new Promise(() => undefined);
       }
       const error = failing.get(ref);
@@ -496,7 +511,7 @@ describe('an install with no script on record, of an app with more scripts than 
       const who = personIn(scripts[2]!, sid);
       for (const ref of scripts.slice(0, 2)) stores.set(`${ref} ${sid}`, [who, 'another']);
       hanging.add(scripts[0]!);
-      const { owed } = await expectOwed(await api({ otherScriptDeadlineMs: 20, provisionRetryDelaysMs: [60_000] }).request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers }), 504);
+      const { owed } = await expectOwed(await api({ otherScriptDeadlineMs: HANG_MS, provisionRetryDelaysMs: [60_000] }).request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers }), 504);
       expect(owed.reason).toBe(`504: script '${scripts[0]}' gave no answer in time`);
       // Not asked anything more once it has hung.
       expect(calls.filter((call) => call.startsWith(`${scripts[0]} `))).toEqual([`${scripts[0]} sign-in read`]);
@@ -515,7 +530,7 @@ describe('an install with no script on record, of an app with more scripts than 
       const other = personIn(behind.scripts[0]!, behind.sid);
       calls.length = 0;
       stopClock();
-      const timed = api({ otherScriptDeadlineMs: 20, otherScriptsTryMs: 350, otherScriptsRunMs: 350 });
+      const timed = api({ otherScriptDeadlineMs: HANG_MS, otherScriptsTryMs: 350, otherScriptsRunMs: 350 });
       const { owed } = await expectOwed(await timed.request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers }), 504);
       expect(owed.reason).toMatch(new RegExp(`^504: asked to [0-9A-Z]+, again from [0-9A-Z]+; script '${refs[0]}' gave no answer in time \\(and 1 more\\)$`));
       expect(refs.filter((ref) => askedOf().has(ref))).toEqual(refs.slice(0, 2));
@@ -577,7 +592,7 @@ describe('an install with no script on record, of an app with more scripts than 
       await expectOwed(await shred(sid, who), 502);
       for (const ref of down) hanging.add(ref);
       stopClock();
-      const timed = api({ otherScriptDeadlineMs: 20, otherScriptsTryMs: 350 });
+      const timed = api({ otherScriptDeadlineMs: HANG_MS, otherScriptsTryMs: 350 });
       const asks = async () => {
         calls.length = 0;
         await timed.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '2999-01-01T00:00:00.000Z', 500)).filter((o) => o.subjectId === who) });
@@ -908,7 +923,7 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       hanging.add(scripts[0]!);
       for (const backup of [true, false]) {
-        const res = await api({ otherScriptDeadlineMs: 20 }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup }) });
+        const res = await api({ otherScriptDeadlineMs: HANG_MS }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup }) });
         expect([res.status, await res.json()]).toEqual([504, expect.objectContaining({ detail: expect.stringContaining(`'${scripts[0]}'`) })]);
       }
       expect(await statusOf(sid)).toBe('archived');
