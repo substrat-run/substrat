@@ -15,6 +15,7 @@ import {
   scopeId,
   SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
+  substratError,
   tenantId,
   type ErasureRemainder,
   type OwedErasureList,
@@ -24,6 +25,7 @@ import {
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { ownDataRoundReason, ownDataSeenAt, ownDataWaitReason } from '../src/dependent-people.js';
+import { expectOwed } from './helpers/owed.js';
 
 describe("a dependent's own data on the receipt (K-63)", () => {
   it("is never 'not-found' where the app's erasure removed store records, intents or job runs under the id", () => {
@@ -493,6 +495,63 @@ describe("an erasure at the master erases each dependent's own data, after its d
     } finally {
       host.admin.listScopes = listScopes;
     }
+  });
+
+  it("goes on past an uninstalled app whose versions are gone: each app behind it is named on the receipt and in the status, by a request and by the pass", async () => {
+    // No version of shelf is left, so whose people it took is not known. ticket0 takes its people from it, and board from
+    // ticket0; tock takes them from todo.
+    const { tn, at, post, read, owed } = await tenantOfItsOwn('gone-link');
+    await host.admin.registerVertical(staff, { slug: 'shelf', name: 'shelf', source: 'cli' });
+    const m = await at('todo');
+    const gone = await at('shelf', { master: 'todo' });
+    const reached = await at('tock', { master: 'todo' });
+    const behind = await at('ticket0', { master: 'shelf' });
+    const last = await at('board', { master: 'ticket0' });
+    await host.admin.archiveScope(staff, tn, gone);
+    await host.admin.reapScope(staff, tn, gone, { force: true });
+    const deleted = await app.request('/verticals/shelf', { method: 'DELETE', headers: auth });
+    expect(deleted.status, await deleted.clone().text()).toBe(200);
+    const named = [
+      { vertical: 'ticket0', scopeId: behind, via: 'shelf', reason: expect.stringContaining(`the version of shelf that would say whose people it took is gone (scope ${gone},`) },
+      { vertical: 'board', scopeId: last, via: 'ticket0', reason: expect.stringContaining('the version of shelf that would say') },
+    ];
+
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    const receipt = await post(m, subject);
+    expect(receipt.dependents).toMatchObject([{ vertical: 'tock', scopeId: reached, outcome: 'erased' }]);
+    expect(receipt.notReached).toEqual(named);
+    expect(calls.filter((c) => c.endsWith(behind) || c.endsWith(last))).toEqual([]);
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { dependents: [], notReached: named } });
+    // Asked by hand, as the reason says: there the walk goes on to board, so nothing is left out.
+    expect((await post(behind, subject)).notReached).toBeUndefined();
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+
+    // The pass answers as the request does: an erasure owed because the directory could not be read is finished by it.
+    const waiting = dataSubjectId.parse(ulid());
+    const versionManifest = host.admin.versionManifest;
+    host.admin.versionManifest = async () => { throw new ControlPlaneError(503, 'the directory did not answer'); };
+    try {
+      await expectOwed(await app.request(`/tenants/${tn}/scopes/${m}/subjects/${waiting}/shred`, { method: 'POST', headers: auth }), 503);
+    } finally {
+      host.admin.versionManifest = versionManifest;
+    }
+    expect(await owed(waiting)).toEqual([m]);
+    // A live install's running version not on record still refuses whole, and the owed row says which install it is.
+    host.admin.versionManifest = async (actor, vertical, id) => {
+      if (vertical === 'tock') throw substratError('not_found', `unknown version ${id}`);
+      return versionManifest(actor, vertical, id);
+    };
+    try {
+      await pass(waiting);
+      expect((await host.admin.owedErasures!(staff, tn)).erasures.find((o) => o.subjectId === waiting)?.reason)
+        .toBe(`404: the running version of the install ${reached} of tock is not on record, so whether it holds the person is not known`);
+    } finally {
+      host.admin.versionManifest = versionManifest;
+    }
+    await pass(waiting);
+    expect(await owed(waiting)).toEqual([]);
+    expect(await read(m, waiting)).toMatchObject({ state: 'done-here', stillOwed: { dependents: [], notReached: named } });
   });
 
   it('follows people.master to the end of the chain: the app behind a refusing one is erased and named with via, and the pass asks nothing twice', async () => {
