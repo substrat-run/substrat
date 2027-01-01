@@ -15520,8 +15520,8 @@ export class SqliteScopeHost implements ScopeHost {
           actor,
           'resolveKeptCopy',
           { tenantId, scopeId },
-          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore },
-          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter },
+          { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore, ...(r.tables ? { tables: r.tables } : {}), ...(r.signInRecords ? { signInRecords: r.signInRecords } : {}) },
+          { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter, ...(r.outcome ? { outcome: r.outcome } : {}) },
         );
       },
       setScopeExpiresAt: async (actor, tenantId, scopeId, expiresAt) => {

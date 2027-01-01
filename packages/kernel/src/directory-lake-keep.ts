@@ -151,7 +151,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),
-  resolveKeptCopy: both(['script', 'keptAt', 'revision'], ['action', 'liveScript', 'revision']),
+  resolveKeptCopy: both(['script', 'keptAt', 'revision', 'signInRecords'], ['action', 'liveScript', 'revision', 'outcome']),
   importScope: after('sourceScopeId', 'tables', 'capturedAt', 'reprojected'),
   restoreScope: after(
     'sourceScopeId', 'tables', 'capturedAt', 'loadedFrom', 'masked', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
