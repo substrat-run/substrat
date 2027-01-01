@@ -27,6 +27,8 @@
  *   meridian   0.261 77 MB, 0.262 (refused) 77 MB (190-200 ms)          -> zod 4.6: 47 MB (100-106 ms)
  *   control plane, TEST deploy refused after 0.262: 96 MB, two zods (210 ms) -> zod 4.6, one zod: 44 MB (95-118 ms)
  *   router     12 MB -> 8 MB
+ *   control plane, 39.5 MB and 16,400 schemas -> 32.5 MB and 9,700 once contracts' build made each schema
+ *              expression it repeats one instance (packages/contracts/scripts/share-schemas.mjs, #4442)
  * The budgets sit between: the bundles that met the limit fail by a wide margin, the fixed ones have room.
  *
  *   pnpm lint:worker-startup
@@ -59,10 +61,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const WORKERS = [
   { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
-  // Held near what it is (38 MB of heap, 6.3 MB of script on a Mac and on CI alike), not at the limit
+  // Held near what it is (32.5 MB of heap, 6.5 MB of script), not at the limit
   // it would be refused at: the rise since #5020 was about 0.6 MB per 100 merges and no single merge,
   // so only a budget a few MB above the value shows it. Raising either takes a line saying what the growth bought.
-  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 42, scriptBudgetMB: 7, countSchemas: true },
+  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 35, scriptBudgetMB: 7, countSchemas: true },
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },

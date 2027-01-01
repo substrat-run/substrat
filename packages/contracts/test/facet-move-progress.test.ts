@@ -16,6 +16,19 @@ describe('facetMoveState reads a move\'s progress leniently', () => {
 });
 
 // A route back held after the facet's seal is read the same way: what staff are shown never fails the read.
+describe('facetMoveState reads a rollback by wakes', () => {
+  const base = { class: 'supervised', registration: null };
+  const registration = { scopeId: 's', requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 };
+  it.each([
+    ['an older version that says nothing of one', undefined, undefined],
+    ['none registered', null, null],
+    ['one with a phase this reader does not know', { registration, progress: { phase: 'later', try: 1 } }, { registration, progress: { phase: 'unknown', try: 1 } }],
+    ['another shape, as not said', { registration: 'x' }, undefined],
+  ])('%s', (_name, rollback, read) => {
+    expect(facetMoveState.parse({ ...base, ...(rollback === undefined ? {} : { rollback }) }).rollback).toEqual(read);
+  });
+});
+
 describe("facetMoveState reads a held route back leniently", () => {
   it.each([
     ['a refusal a later adapter names is kept, with its words', { refused: 'other-shape', state: 'in words' }, { refused: 'other-shape', state: 'in words' }],

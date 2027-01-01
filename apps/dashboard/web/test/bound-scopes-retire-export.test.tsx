@@ -6,6 +6,7 @@ import { BoundScopes } from '../src/views/BoundScopes';
 import { buttons, check, type as typeInto } from './wa';
 
 const client = vi.hoisted(() => ({
+  getKeptAddressLimit: vi.fn(),
   listBoundScopes: vi.fn(),
   reviewScopeMove: vi.fn(),
   moveScopes: vi.fn(),
@@ -40,6 +41,7 @@ describe('Bound scopes — retiring plugins without an export', () => {
     root = createRoot(container);
     for (const fn of [...Object.values(client), download]) fn.mockReset();
     client.listBoundScopes.mockResolvedValue(VIEW);
+    client.getKeptAddressLimit.mockResolvedValue({ kept: 0, limit: 20, releases: [] });
     client.retireScopes.mockResolvedValue({
       retired: [],
       failure: { scopeId: 'S1', message: 'Two plugins would be deleted with their data.' },
@@ -100,6 +102,7 @@ describe('Bound scopes — a fork whose copy was refused', () => {
     const root = createRoot(container);
     client.retireScopes.mockReset();
     client.listBoundScopes.mockResolvedValue(VIEW);
+    client.getKeptAddressLimit.mockResolvedValue({ kept: 0, limit: 20, releases: [] });
     client.retireScopes
       .mockResolvedValueOnce({ retired: [], failure: { scopeId: 'S1', message: 'the delete failed', copyRefused: true, ...extra } })
       .mockResolvedValueOnce({ retired: ['S1'], failure: null });

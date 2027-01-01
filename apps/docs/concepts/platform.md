@@ -129,6 +129,12 @@ transition is validated (an illegal one fails closed) and audited:
   names, and names removed by hand from a live app are not kept. Platform staff can release a kept
   name, which is logged. When a whole team has been deleted, another team can bind the name once
   twelve months have passed since the app was archived.
+- **A team keeps at most 20 such addresses.** Archiving an app is never refused because of it: at
+  the limit, the address kept longest is released, and another team can then take it. An archive
+  releases no more addresses than it adds, and never one of its own. The dialogs that archive or
+  delete an app name what will be released first, and each release is logged. Platform staff can
+  raise the number for one team. An address that becomes active only after its app was archived is
+  kept too, without releasing another, so a team can be one over the limit for each such address.
 - **Reap** is what releases the storage. Only an archived scope can be reaped. Staff reap one by
   hand, which is refused while the scope still holds a hostname (a kept address does not count).
   Reaping a deleted tenant archives and reaps each of its scopes. Those reaps, and the retention

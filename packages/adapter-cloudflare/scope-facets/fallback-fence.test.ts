@@ -61,7 +61,7 @@ async function fencedForRollback() {
   if ('refused' in claim) throw new Error(claim.refused);
   const facet = side(e.SCOPE, s) as FacetMoveSide & { fenceRollback(fence: number): Promise<unknown> };
   expect(await facet.fenceRollback(claim.fence)).toMatchObject({ fenced: true });
-  return { t, s, release: () => objectStub(s).releaseScopeTransition(claimId) };
+  return { t, s, fence: claim.fence, release: () => objectStub(s).releaseScopeTransition(claimId) };
 }
 /** The rollback finishes, and a new move's wake is evicted right after `step`: its claim held, the facet holding an unsealed copy. */
 async function rolledBackThenEvicted(t: TenantId, s: ScopeId, release: () => Promise<unknown>, step: (c: MoveCall) => boolean) {
@@ -141,6 +141,18 @@ describe("a call the object form's record sends to the facet", () => {
     // Nothing was written: the object form serves the scope, whole, and the facet holds its unsealed load.
     expect(await objectNotes(s)).toBe(2);
     expect(await count(servingScopeStub<Invoker>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE)), t, s)).toBe(2);
+  });
+
+  it("is refused as unavailable, with nothing run on the tombstone, when the rollback seals the facet after the object form's second word", async () => {
+    const { t, s, fence, release } = await fencedForRollback();
+    // Sealed under the token that word already covers, as a rollback does that holds the call at the supervisor's door.
+    const race = racing([2], async () => void (await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence })));
+    const refused = await refusal(touch(servingScopeStub<Invoker>(race.ns, s, plain(e.SCOPE)), t, s, 'c'));
+    expect([errorCodeOf(refused), (refused as Error | undefined)?.message]).toEqual(['unavailable', expect.stringMatching(refusedAgain)]);
+    await release();
+    // Made again, it runs once, where the scope is served next.
+    await touch(servingScopeStub<Invoker>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE)), t, s, 'c');
+    expect([await routed.scopeClassLocal(s), await objectNotes(s)]).toEqual(['object', 3]);
   });
 
   // An erasure and a deletion take no remembered route: the object form's first word sends them on, and the
