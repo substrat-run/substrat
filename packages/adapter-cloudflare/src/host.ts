@@ -16370,8 +16370,9 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * #3535, D-84: this host for the scopes of one plugin it holds, `<app>@<major>`. That a scope is a plugin's is a
    * fact the directory holds and the caller names here: nothing is asked of the app's own scope class, and a wrong
-   * name opens nothing. Every call of the view goes to the plugin's class. The view is a host with nothing
-   * registered: what this one's modules declare, its scope types and its executors are the app's. A move between
+   * name opens nothing. Every call the view itself makes on a scope goes to the plugin's class. Its `admin` does not: it
+   * is the app host's own, made once over that host, so a scope call through it reaches the app's class. The view is a
+   * host with nothing registered: what this one's modules declare, its scope types and its executors are the app's. A move between
    * forms is refused.
    */
   forPlugin(plugin: string): this {
@@ -16384,7 +16385,7 @@ export class CloudflareScopeHost implements ScopeHost {
       moduleIds: new Set(), reservedKeys: new Set(), declaredKeys: new Set(), operations: new Set(), queries: new Set(),
       moduleSchedules: new Map(), moduleSystemKeys: new Map(), moduleJobKeys: new Map(), moduleFreshness: new Map(), predicateNames: new Map(),
       moduleOffers: [], peerSources: [], jobDeclarers: [], declaredJobs: new Map(), jobs: new Map(), executors: new Map(),
-      withdrawn: new Map(), operationEntitlement: new Map(), crossVertical: new CrossVerticalRegistry(),
+      withdrawn: new Map(), operationEntitlement: new Map(), crossVertical: new CrossVerticalRegistry(), migrationTotal: 0,
     });
   }
 

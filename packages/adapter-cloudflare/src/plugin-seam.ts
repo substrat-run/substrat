@@ -10,6 +10,9 @@
  */
 import { substratError } from '@substrat-run/contracts';
 
+/** The most characters a `bigint` of an answer may have: SQLite's largest has 20. */
+const BIGINT_CHARS = 64;
+
 type Tagged = { $: string; v?: unknown };
 
 const base64Of = (bytes: Uint8Array): string => {
@@ -18,6 +21,12 @@ const base64Of = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 const bytesOf = (text: unknown): Uint8Array => Uint8Array.from(atob(String(text)), (c) => c.charCodeAt(0));
+
+/** Reading digits takes longer than their number grows, in the object and not in the facet, so how many is bounded first. */
+const bigintOf = (text: string): bigint => {
+  if (text.length > BIGINT_CHARS) throw new TypeError('plugin scope: a bigint too long');
+  return BigInt(text);
+};
 
 /** `value` as the seam's text. Throws on anything that is not data. */
 export function encodeSeam(value: unknown): string {
@@ -46,7 +55,7 @@ export function decodeSeam(text: string): unknown {
     switch (tagged.$) {
       case 'undefined': return undefined;
       case 'number': return Number(tagged.v);
-      case 'bigint': return BigInt(String(tagged.v));
+      case 'bigint': return bigintOf(String(tagged.v));
       case 'buffer': return bytesOf(tagged.v).buffer;
       case 'bytes': return bytesOf(tagged.v);
       case 'date': return new Date(String(tagged.v));
