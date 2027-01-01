@@ -175,7 +175,9 @@ pnpm add @substrat-run/adapter-cloudflare
   and the hosts that version declares taken from the props the loading script sets. A refused call is
   answered 403 with a problem document and nothing is sent; an address literal is refused; and a gate
   whose deployment names no platform domains (`SUBSTRAT_PLATFORM_DOMAINS`) refuses every call. A
-  credential reference passes through unresolved, for the fence to inject or refuse.
+  credential reference passes through unresolved, for the fence to inject or refuse. Given a
+  `tenantPolicy` port, it also holds the call to the tenant's own list for the app, asked only once the
+  app's version admits the host: it narrows, and one that cannot be read refuses the call.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
