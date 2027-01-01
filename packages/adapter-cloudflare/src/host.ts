@@ -1,7 +1,7 @@
 import { knowingMoves } from './scope-moved.js';
 import type {
   EgressTenantPolicy,
-  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -2732,7 +2732,7 @@ interface ScopeStubRpc {
   /** #2350: the licence half of a pass — record what a dry run listed, read it, or take ids out of it. */
   orphanSweepLicenceReply(op: 'record' | 'read' | 'consume', ids: string[], now: string, tenantId: TenantId, vouched?: boolean, expectedVersionId?: string): Promise<DoReply<string[]>>;
   /** #2314: the receipt's tenant (or null) and whether any attachment row is held; read without migrating. */
-  sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean }>;
+  sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean }>;
   /** Track B (`scope-facet-move.ts`): what a move checks on each side. */
   moveCheck(opts?: { objects?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
@@ -2752,7 +2752,7 @@ interface ScopeStubRpc {
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -5063,8 +5063,6 @@ export class CloudflareScopeHost implements ScopeHost {
     /** K-69, K-74: the scope's own alarm is draining (`drainDue`'s `alarmFirstAttempts`). */
     alarmDrain = false,
   ): Promise<ExecutorDrainReport> {
-    // #3535: this host's executors are the app's, and a plugin's event is not theirs to act on.
-    if (this.plugin !== undefined) return { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0, routedToPlatform: 0 };
     const report: ExecutorDrainReport = {
       attempted: 0,
       delivered: 0,
@@ -16359,15 +16357,22 @@ export class CloudflareScopeHost implements ScopeHost {
   /**
    * #3535, D-84: this host for the scopes of one plugin it holds, `<app>@<major>`. That a scope is a plugin's is a
    * fact the directory holds and the caller names here: nothing is asked of the app's own scope class, and a wrong
-   * name opens nothing. Every call of the view goes to the plugin's class; what would do the app's own work there
-   * (its executors, its modules' seats, a move between forms) does nothing or is refused.
+   * name opens nothing. Every call of the view goes to the plugin's class. The view is a host with nothing
+   * registered: what this one's modules declare, its scope types and its executors are the app's. A move between
+   * forms is refused.
    */
   forPlugin(plugin: string): this {
     assertPluginName(plugin);
     if (!this.pluginNs) throw substratError('precondition_failed', `a scope of the plugin '${plugin}' needs the plugin scope class (option pluginScope), and this host has none`);
     const view = Object.create(this) as this;
     view.plugin = plugin;
-    return view;
+    return Object.assign(view, {
+      permissions: undefined, scopeTypePlan: scopeTypePlanOf(undefined), servicePrincipals: undefined, declaredEntitlements: undefined,
+      moduleIds: new Set(), reservedKeys: new Set(), declaredKeys: new Set(), operations: new Set(), queries: new Set(),
+      moduleSchedules: new Map(), moduleSystemKeys: new Map(), moduleJobKeys: new Map(), moduleFreshness: new Map(), predicateNames: new Map(),
+      moduleOffers: [], peerSources: [], jobDeclarers: [], declaredJobs: new Map(), jobs: new Map(), executors: new Map(),
+      withdrawn: new Map(), operationEntitlement: new Map(), crossVertical: new CrossVerticalRegistry(),
+    });
   }
 
   private pluginObject(scopeId: ScopeId): PluginScopeStub {
@@ -16399,6 +16404,18 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async placeNewScope(scopeId: ScopeId): Promise<void> {
     if (this.plugin === undefined && this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
+  }
+
+  /**
+   * A caller's word that the scope exists (`existing`): refused, with nothing written, where the object that
+   * would serve it holds nothing, since going on would provision an empty scope under a name in use.
+   */
+  private async refuseIfNotHeld(scopeId: ScopeId, existing: boolean | undefined): Promise<void> {
+    if (existing !== true) return;
+    // #3535: a plugin's object says which plugin it is for, and its facet may be of a release before `held`.
+    if (this.plugin !== undefined && (await this.pluginStateLocal(scopeId)).plugin === null) throw substratError('conflict', scopeNotHeldRefusal(scopeId));
+    const facts: { tenant: string | null; held?: boolean } = await this.scopeStub(scopeId).sweepFenceFacts();
+    if (!(facts.held ?? facts.tenant !== null)) throw substratError('conflict', scopeNotHeldRefusal(scopeId));
   }
 
   /** The scope's object under the object form's class, whatever serves the scope. */
@@ -16637,7 +16654,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     /** `wakeRoute`: also the route's last move by the scope's own wake, which the staff read shows. */
     opts: { wakeRoute?: boolean } = {},
-  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+  ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+    if (this.plugin !== undefined) {
+      const at = await this.pluginStateLocal(scopeId);
+      return { class: at.plugin === this.plugin && !at.deleted ? 'plugin' : 'none', registration: null };
+    }
     return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
@@ -17431,6 +17452,9 @@ export class CloudflareScopeHost implements ScopeHost {
      *  keys are seated with `seatScopeTuple`. Absent ⇒ the markers are left as they are, so a
      *  platform predating step 5b never unbinds anything. */
     contractBindings?: readonly ContractBindingTo[];
+    /** The caller's word that this scope exists already: refused, before anything is written, where this
+     *  deployment holds nothing of it. Absent ⇒ provisioned if missing, as always. */
+    existing?: boolean;
   }): Promise<{
     /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137). */
     scopeType?: string;
@@ -17449,6 +17473,7 @@ export class CloudflareScopeHost implements ScopeHost {
     contractBindings?: ContractBindingsApplied;
   }> {
     const carry = recordedOffFromWire(input);
+    await this.refuseIfNotHeld(input.scopeId, input.existing);
     if (this.plugin !== undefined) await this.pluginObject(input.scopeId).openPlugin(this.plugin, input.tenantId);
     await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
@@ -17931,8 +17956,6 @@ export class CloudflareScopeHost implements ScopeHost {
     /** D-83: a named environment's peer seat, bounded by its install. */
     peerCap?: PeerSeatCap,
   ): { subject: string; relation: string; object: string; expires_at: string | null }[] {
-    // #3535: what this host's modules declare, and the connections it holds, are the app's, never a plugin's.
-    if (this.plugin !== undefined) return [];
     return [
       ...[...new Set([...this.moduleSchedules.keys(), ...this.moduleSystemKeys.keys()])].filter((modId) => scopeTypeRuns(this.scopeTypePlan, scopeType, modId)).flatMap((modId) => {
         const perms = new Set<string>();

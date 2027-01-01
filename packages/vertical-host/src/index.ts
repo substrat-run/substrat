@@ -440,6 +440,9 @@ export interface VerticalScopeHost {
      *  their bound markers, tombstones every other, and seats each bound contract's offered keys.
      *  Absent leaves the markers as they are. A host built before it ignores the field and answers none. */
     contractBindings?: readonly z.infer<typeof contractBindingTo>[];
+    /** The caller's word that the scope exists: the host refuses (`conflict`) where it holds nothing of it,
+     *  rather than provision it empty. A host built before it ignores the field and provisions. */
+    existing?: boolean;
   }): Promise<void | {
     /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137, what a
      *  reconcile tells the `onProvision` hook). A host built before it answers none. */
@@ -1267,6 +1270,8 @@ const provisionBody = z.object({
    * bound markers as they are; an empty list tombstones every one.
    */
   contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
+  /** The caller's word that the scope exists already: answered 409 where this deployment holds nothing of it. */
+  existing: z.literal(true).optional(),
 });
 /** The parsed provision body handed to `onProvision`. */
 export type ProvisionBody = z.infer<typeof provisionBody>;
@@ -1327,6 +1332,8 @@ const reconcileBody = z.object({
    * unless the scope is an environment's (`environment`).
    */
   ownerless: z.literal('seat').optional(),
+  /** As on provision: 409 rather than an empty scope where this deployment holds nothing of it. */
+  existing: z.literal(true).optional(),
   /**
    * D-83: the platform read this scope as a named environment's, given connections of its own. Beside
    * production, such a scope runs on a script whose owner record nobody wrote, so with `ownerless` a
@@ -4415,6 +4422,7 @@ export function mountPlatformSurface<Env extends object>(
       ...(body.scopeType === undefined ? {} : { scopeType: body.scopeType }),
       ...(body.childOf === undefined ? {} : { parentScopeId: body.childOf }),
       ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+      ...(body.existing ? { existing: true } : {}),
     });
     const hooked = await deps.onProvision?.(c.env, body);
     // #3202: a manager provisioned this tenant for one person's address, and only the hook can say
@@ -4578,6 +4586,7 @@ export function mountPlatformSurface<Env extends object>(
       // #2071: from the platform's body — the reviewed registry — never from this vertical's code.
       entityGrants: body.entityGrants,
       ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+      ...(body.existing ? { existing: true } : {}),
     });
     /**
      * The VERTICAL's half of a provision runs here too — and it did not, which made this

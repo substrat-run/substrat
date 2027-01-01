@@ -1682,6 +1682,22 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect(bare.calls).not.toContain('provisionScopeLocal');
   });
 
+  it("hands on the caller's word that the scope exists, and answers the host's refusal as a 409", async () => {
+    const seen: unknown[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => {
+        seen.push(input.existing);
+        if (input.existing) throw substratError('conflict', scopeNotHeldRefusal(SCOPE));
+      },
+    });
+    const app = appWith(host, { resolveOwner: async () => OWNER as never });
+    const send = async (path: string, body: object) =>
+      (await app.request(path, { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, owner: OWNER, ...body }) }, ENV)).status;
+    expect([await send('/internal/provision', { existing: true }), await send('/internal/reconcile', { existing: true })]).toEqual([409, 409]);
+    expect([await send('/internal/provision', {}), await send('/internal/reconcile', {})]).toEqual([201, 200]);
+    expect(seen).toEqual([true, true, undefined, undefined]);
+  });
+
   it('provision and reconcile hand the delivered connection grants to the host (#592)', async () => {
     const seen: unknown[] = [];
     const host = fakeHost({
