@@ -110,19 +110,19 @@ describe('the switches the target document waits on', () => {
 });
 
 describe('the signed calls a scope supervisor verifies (#3466)', () => {
-  it('counts the apps the relay and the platform settings name, and says one is held where no upload is given it', () => {
+  it('counts the apps each setting names, and says one is held where no upload is given it', () => {
     const rows = switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'acme/secret-app', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'on' });
     expect(rows.filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))).toEqual([
       { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', state: 'selected', apps: 1 },
-      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: .*does not admit the peer call/) },
+      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: WIRE_SIGN is not on/) },
       { setting: 'SUPERVISOR_SIGNED_PLATFORM_APPS', state: 'unrecognised' },
     ]);
     const states = (env: Parameters<typeof switchesInForce>[0]) =>
-      switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'all', ...env })
-        .filter((s) => s.setting === 'SUPERVISOR_SIGNED_RELAY_APPS' || s.setting === 'SUPERVISOR_SIGNED_PLATFORM_APPS')
+      switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'all', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'all', ...env })
+        .filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))
         .map((s) => s.state);
-    expect(states({ WIRE_SIGN: 'on' })).toEqual(['selected', 'selected']);
-    expect(states({ ENVIRONMENT_BROKER_RELAY: 'on' })).toEqual(['held', 'held']);
+    expect(states({ WIRE_SIGN: 'on' })).toEqual(['selected', 'selected', 'selected']);
+    expect(states({ ENVIRONMENT_BROKER_RELAY: 'on' })).toEqual(['held', 'held', 'held']);
   });
 });
 

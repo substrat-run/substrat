@@ -1133,29 +1133,34 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   hands the same proof on beside the call (`verticalInvokeLocal`'s `signedPeer`, a trailing argument
   of the scope's `invoke` that the scope itself never reads). Before the call reaches the facet, the
   supervisor verifies it with the same keys, audience and nonce store (`admitSignedPeer`). It admits
-  only an envelope the router signed, naming exactly its pinned tenant, its app and its own
+  an envelope the router signed, naming exactly its pinned tenant, its app and its own
   scope, with the body's caller the signed one, and the call the script made (tenant,
   scope, caller, operation, idempotency key) the signed call. The caller may arrive in the spelling
   this app's `peers` declare (`peerCallerAt`). The facet then runs the signed body's operation and
   input, whatever input the script passed, and is never handed the proof. A refusal is the invoke's
   failure envelope, so its code crosses the hop. A call signed for another instance, or made other
-  than signed, is `forbidden`. One with no signature, one the platform
-  signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
-  `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
+  than signed, is `forbidden`. One with no signature, one whose signature is no longer current, and a
+  call to a scope no platform call has pinned are `unavailable` for now.
+
+  The control plane places one peer call itself: the one it delivers from a calling app's queue. It is
+  admitted on the same checks with the platform's key (`SUBSTRAT_WIRE_PLATFORM_KEYS`) in place of the
+  router's. Its envelope names no app and no caller, so the audience, this deployment's own name, binds
+  it to the app, and the caller is the signed body's, which the control plane took from the scope it
+  drained the call from. It is admitted at one target alone, the peer door with the queued mark in its
+  query (`QUEUED_PEER_CALL_TARGET`, K-81), and only when the script made it as a queued call. The router's
+  call is never admitted as one, since on a queued call the calling app may start a process. An envelope
+  an app signs with a key of its own, or one the router's key signs in the platform's name, is refused. A call made for a person (`onBehalf`) is not checked here, and neither is a
   scope served as an object, which ignores the proof. Every other path, the control plane's calls
   but the five below included, is still forwarded unchecked.
 
   What this covers is production's synchronous peer call. Peer calls run in a matching named
   environment too (D-83: a named environment's scope reaches the same environment's scope of the
   target app, `environmentPeerResolutionIn`), and the control plane places the queued leg of one
-  through the router's peer transport. Neither is in this check's scope, and the switch changes
-  them as follows, which the suite pins. Off, the default, a named environment's call runs at its
+  through the router's peer transport. The switch changes them as follows, which the suite pins. Off, the default, a named environment's call runs at its
   pair as before. On, its envelope names no environment and the supervisor knows none of its own, so
-  it is judged by the same pins as production's: admitted only at the scope the router signed it
-  for, never at production's install, and on the router's key alone; the control plane's queued
-  leg, signed by the platform, is refused for now as `unavailable`. The switch widens no signer's
-  trust. A proof is admitted once, whatever happens to its call. When the facet answers a signed
-  call as moved (the scope restarted after the door's gate read it, and nothing ran), the door gates
+  it is judged by the same pins as production's: admitted only at the scope it was signed
+  for, never at production's install. The switch widens no signer's trust. A proof is admitted once, whatever happens to its call. When the facet answers a signed
+  call as moved (the scope restarted after the door's gate read it, or a later move overtook the call; nothing ran), the door gates
   again and sends the identical proof. Its nonce stays spent and nothing is admitted on it, but the
   supervisor, which keeps a digest of that proof in memory until the proof expires (at most 64),
   refuses the first such send as `unavailable` ("make the call again") rather than as a replay. Any
@@ -1174,8 +1179,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   held method through `serveSigned` on whichever class serves the scope, never under a moved hint, so
   a proof reaches a supervisor once. A call with no envelope is held too, and refused there. The
   platform entry hands the control plane's `call` envelope and signature on as it verified them, in
-  every gate state, so the door has them however the call was admitted; a router's call carries none
-  past it. The supervisor verifies it
+  every gate state, so the door has them however the call was admitted. A router's call the envelope
+  alone admits carries them past it only on a path whose own switch is on (a peer call, a relay). The supervisor verifies it
   before the facet is called (`admitSignedPlatform`), with the platform's keys
   (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and the deployment's audience from its own env: only a version 2
   `call` the platform signed as itself, naming its pinned tenant (any before a pin, since a restore
@@ -1207,20 +1212,21 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   the app's next upload or serve. A named app gets a path only where its release can take it whole
   (`supervisorSignedRefusal`): a scope facet, a supervisor and a door that carry the switch, each
   read from the bundle by its key (`SUPERVISOR_VERIFIES_SIGNED_KEY`, `DOOR_HANDS_SIGNED_KEY`), and the
-  key lists and audience in the same upload. The relay also needs the platform's broker, and a release that runs
+  key lists and audience in the same upload. The peer path asks for one key more
+  (`SUPERVISOR_ADMITS_QUEUED_PEER_KEY`), since published adapters carry the first and refuse the control
+  plane's queued call. The relay also needs the platform's broker, and a release that runs
   the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
   calls also need the release to keep nonces. The control plane's own settings can hold a path for every app
   (`supervisorSignedHeld`): the relay while `ENVIRONMENT_BROKER_RELAY` is on, since a supervisor refuses a relay
-  naming an environment for good, and the control plane's calls while its `WIRE_SIGN` is not on. Otherwise
+  naming an environment for good, and the control plane's calls and the peer path while its `WIRE_SIGN` is not on. Otherwise
   the variable is not bound, the reason is logged, and the release uploads as before. All of it is read at the
   upload, and nothing takes a bound variable off until the next one. So an app is taken out of the setting and
   uploaded again before any of these: `ENVIRONMENT_BROKER_RELAY` goes on, either signer's `WIRE_SIGN` goes off,
   or the script's key lists are withdrawn, which the fleet walk does without an upload and without touching these
-  variables. Two things are checked by hand before the relay's setting names an app, since no upload sees them:
-  that the router signs, and, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
+  variables. Two things are checked by hand, since no upload sees them: before the relay's or the peer path's
+  setting names an app, that the router signs, and before the relay's, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
   still queued, because the router's own switch of that name may still carry it and the supervisor would refuse
-  it for good. The peer path is refused for every app, whatever its release carries, until
-  the supervisor admits the peer call the control plane makes itself.
+  it for good. No environment sets any of the three.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

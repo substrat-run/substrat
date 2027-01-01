@@ -463,6 +463,8 @@ export interface ConnectionView {
   lapsed?: boolean;
   /** What it waits for a person to do at the provider, and since when; null or absent when it waits for nobody. */
   waitsFor?: { code: 'sign-in-ended' | 'approval-needed' | 'account-action'; since: string } | null;
+  /** Its app connector's state is at 80 percent or more of a limit; null or absent when none is. */
+  stateUsage?: { limit: 'keys' | 'bytes'; percent: number; owner: 'connection' | 'app' } | null;
 }
 
 /** One provider on the per-app Integrations tab: the form, whether the app's vertical
