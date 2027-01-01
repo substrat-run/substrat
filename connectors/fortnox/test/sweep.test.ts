@@ -2504,10 +2504,25 @@ describe('fortnox connector — inbound sync', () => {
         await sweepAt(NEW_YEAR + DAY);
         // The current year and one older one, each once: a summary never reads a year twice to land it.
         expect(sieCalls()).toEqual([3, 3, 2]);
+        // The older year landed after the current one, and the row still names the current one.
+        const [row] = await listFortnoxBindings(host, connId);
+        expect(row!.lastSync).toMatchObject({ financialYearId: 3, contentHash: row!.yearSync!['3']!.contentHash });
         await sweepAt(NEW_YEAR + DAY + 3_600_000);
 
         expect(landed.slice(before).map((p) => p.financialYear)).toEqual([{ id: 2, from: '2026-01-01', to: '2026-12-31' }]);
         expect(ledgerByYear()).toMatchObject({ 2: ['2026-12 200'], 3: ['2027-01 100'] });
+      });
+
+      it('lands the whole year again after a pass that named part of it', async () => {
+        open([Y2027], { 3: books('2027-01-15', '2027-02-15') });
+        await bindSummary(1);
+        await sweepAt(NEW_YEAR);
+
+        await sweepFortnoxLedger(host, connId, { ...options(), fetch: fortnox.fetch, period: { from: '2027-01-01', to: '2027-01-31' }, now: () => NEW_YEAR + 3_600_000 });
+        expect(ledgerByYear()).toEqual({ 3: ['2027-01 100'] });
+        await sweepAt(NEW_YEAR + 2 * 3_600_000);
+
+        expect(ledgerByYear()).toEqual({ 3: ['2027-01 100', '2027-02 100'] });
       });
 
       it('lands the year that ended under the id it had as the current one, so turning the year lands nothing twice', async () => {

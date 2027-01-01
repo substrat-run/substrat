@@ -1003,7 +1003,13 @@ export async function syncFortnoxScope(
   // half-written ledger.
   if (changed) {
     const lastSync = { financialYearId: financialYear.Id, syncedAt: new Date(nowMs).toISOString(), contentHash, balances };
-    await saveToBinding(conn.state, binding, () => ({ lastSync }));
+    await saveToBinding(conn.state, binding, (now) => {
+      if (!options.period || yearsKept(binding) === 0) return { lastSync };
+      // A named period may be part of its year, and a receiver puts it in that year's place. Forgetting
+      // what the year was landed as has the next standing pass land the whole year again.
+      const { [String(financialYear.Id)]: _replaced, ...yearSync } = now.yearSync ?? {};
+      return { lastSync, yearSync };
+    });
   }
   return {
     scopeId: binding.scopeId,

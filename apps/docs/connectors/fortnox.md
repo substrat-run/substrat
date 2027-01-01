@@ -176,8 +176,9 @@ An app that sets `years` keeps these rules in its landing operation:
 
 Change the landing operation before, or in the same version as, the option. For the monthly sums,
 `years` is on only while the declaration says so: a version without it, one rolled back to included,
-gets the current year alone again, landed once more. The reads are bounded as for whole files: one older
-year a pass, each at most once a day.
+gets the current year alone again, landed once more. Do not declare it until the platform you run on
+is past the point where you would step back to a version that does not know it. The reads are bounded
+as for whole files: one older year a pass, each at most once a day.
 
 ### What an invoice binding lands
 
