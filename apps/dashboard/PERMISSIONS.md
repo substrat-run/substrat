@@ -73,6 +73,7 @@ shapes.
 | `dashboard/adopt-github-connections` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/app-events` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-dead-letters` | `dashboard:manage-dead-letters` | the scope | `@substrat-run/dashboard` |
+| `dashboard/authorize-egress-policy` | `dashboard:manage-integrations` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-event-lake-read` | `dashboard:read-event-lake` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-findings-change` | `dashboard:manage-findings` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-findings-read` | `dashboard:read-findings` | the scope | `@substrat-run/dashboard` |

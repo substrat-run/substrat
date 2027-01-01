@@ -35,6 +35,8 @@ export class SignInStores {
   after: ((ref: string, op: SignInRecordsOp) => void) | undefined;
   /** The calls made, as `<script> <op>`. */
   readonly calls: string[] = [];
+  /** Of the calls a caller gave a deadline of its own: what it gave. */
+  readonly deadlines: [SignInRecordsOp, number][] = [];
 
   #of(ref: string, tenantId: string): Database.Database {
     const key = `${ref} ${tenantId}`;
@@ -117,8 +119,9 @@ export class SignInStores {
   /** The client's method, for a fake deployment of this script. */
   of(ref: string) {
     return {
-      signInRecords: async <O extends SignInRecordsOp>(op: O, tenantId: string, scopeId: string, input: SignInRecordsCalls[O]) => {
+      signInRecords: async <O extends SignInRecordsOp>(op: O, tenantId: string, scopeId: string, input: SignInRecordsCalls[O], opts?: { deadlineMs?: number }) => {
         this.calls.push(`${ref} ${op}`);
+        if (opts?.deadlineMs) this.deadlines.push([op, opts.deadlineMs]);
         this.before?.(ref, op, scopeId);
         const app = this.without.get(ref);
         if (app) return signInRecordsAnswer(op, app());

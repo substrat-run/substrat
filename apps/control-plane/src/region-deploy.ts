@@ -3,6 +3,7 @@ import { signV4 } from '@substrat-run/adapter-cloudflare';
 import type { FleetRegistry } from '@substrat-run/contracts';
 import { SCHEDULED_PASS_CLAIM_MS, type ScheduledPassClaims } from './scheduled-pass.js';
 import { refuse, refuseStatus } from './problem.js';
+import { RegionRequestNotSent, sendToRegion } from './region-send.js';
 
 type Region = Pick<FleetRegistry['regions'][number], 'id' | 'bucket' | 'bucketRegion' | 'endpoint' | 'bucketKeyRef'>;
 const script = 'substrat-region';
@@ -75,8 +76,9 @@ export async function deployRegion(
     });
     // Never start a request that could outlive our claim, even after a stalled read.
     if (Date.now() + 15_000 >= expires) throw new Conflict();
-    const res = await send(endpoint + path, {
-      method, headers: { ...headers, authorization }, redirect: 'error', signal: AbortSignal.timeout(15_000),
+    // A redirect is not followed: the signature is for this address alone, and `!res.ok` refuses the answer.
+    const res = await sendToRegion(send, endpoint + path, {
+      method, headers: { ...headers, authorization }, redirect: 'manual', signal: AbortSignal.timeout(15_000),
       ...(body === undefined ? {} : { body }),
     });
     if (res.status === 412 || res.status === 409) throw new Conflict();
@@ -139,6 +141,7 @@ export async function deployRegion(
     }
     return Response.json({ version });
   } catch (e) {
+    if (e instanceof RegionRequestNotSent) return refuseStatus(500, 'Bucket request not sent. Check both pointers before retrying.');
     return e instanceof Conflict
       ? refuse('conflict', 'Check both pointers. Finish any pending named deployment, then rebuild against the current fleet version.')
       : refuseStatus(502, 'Bucket deployment failed. Check both pointers before retrying.');
