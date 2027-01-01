@@ -12,6 +12,7 @@ import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { DRAIN_KICK_LATER_TRY_MS, KICK_LATER_TRY } from '../src/constants.js';
 import { BROKER_KICK } from '../src/delivery-broker-switch.js';
+import { RETURNED_KICK } from '../src/scope-wake.js';
 import worker, { PlatformDrainKickDO, drainScopeAnswer, hostFor, kickPlatformDrain } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -31,6 +32,8 @@ let began = 0;
 const lostTo: Error[] = [];
 let stubs = 0;
 let taken = 0;
+/** What each kick asked for, a lost one included. */
+const wanted: unknown[] = [];
 const warned: unknown[][] = [];
 const asks: number[] = [];
 const tries: number[] = [];
@@ -70,6 +73,7 @@ const bindings = (): Record<string, unknown> => ({
     get: (name: string) => {
       stubs += 1;
       return { kick: async (...args: Parameters<PlatformDrainKickDO['kick']>) => {
+        wanted.push(args[2]);
         const lost = lostTo.shift();
         if (lost) throw lost;
         const answer = await inObject(name, (o) => o.kick(...args));
@@ -259,10 +263,12 @@ it('a return whose kick is lost is answered without waiting, and its request run
   await passes(t, s, HOUR);
   stubs = 0;
   taken = 0;
+  wanted.length = 0;
   lostTo.push(overloaded());
   await admin().unarchiveScope(staff, t, s);
   expect({ stubs, taken }).toEqual({ stubs: 1, taken: 0 });
   await vi.waitFor(() => expect({ stubs, taken }).toEqual({ stubs: 2, taken: 1 }));
+  expect(wanted).toEqual([['intents', RETURNED_KICK], ['intents', RETURNED_KICK]]);
   await passes(t, s, MINUTE);
   expect({ asks: asks.length, tries: tries.length, left: request, lost: warned.length }).toEqual({ asks: 1, tries: 1, left: undefined, lost: 1 });
 });

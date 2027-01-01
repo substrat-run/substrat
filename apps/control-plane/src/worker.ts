@@ -1532,9 +1532,18 @@ export async function kickPlatformDrainUnasked(
   scope: { tenantId: TenantId; scopeId: ScopeId },
   wants?: readonly PlatformDrainWant[],
 ): Promise<void> {
-  if ((await kickPlatformDrain(env, scope, wants)) !== 'lost') return;
-  const wait = env[KICK_LATER_TRY] ?? DRAIN_KICK_LATER_TRY_MS;
-  waitUntil(new Promise((resolve) => setTimeout(resolve, wait)).then(() => kickPlatformDrain(env, scope, wants)));
+  const first = kickPlatformDrain(env, scope, wants);
+  // Held from the start, not from the loss: a return answers after `AFTER_SCOPE_RETURNS_MS` whatever its kick does, and
+  // one lost after that would end with the request, its later try and its log line too. No suite shows this: the test
+  // runtime does not cut a finished request off.
+  waitUntil(
+    first.then(async (answer) => {
+      if (answer !== 'lost') return;
+      await new Promise((resolve) => setTimeout(resolve, env[KICK_LATER_TRY] ?? DRAIN_KICK_LATER_TRY_MS));
+      await kickPlatformDrain(env, scope, wants);
+    }),
+  );
+  await first;
 }
 
 /**
