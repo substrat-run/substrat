@@ -48,6 +48,12 @@ const unarm = (s: ScopeId) =>
 const deliveredTimes = (id: string) => script().delivered.filter((d) => d === id).length;
 const attempts = async (s: ScopeId, id: string) =>
   (await sql(s, `SELECT attempts, error FROM _substrat_deliveries WHERE consumer_module = 'executor:ticked-out' AND event_id = ?`, id))[0];
+/**
+ * Waits until the delivery's row says it was made. The executor notes the event before the drain writes that
+ * row, so `deliveredTimes` turns true first, and a step taken on it can start in between.
+ */
+const journaled = (s: ScopeId, id: string) =>
+  vi.waitFor(async () => expect(await attempts(s, id)).toMatchObject({ error: null }), { timeout: 5_000, interval: 50 });
 /** Clear the short wait an alarm's run leaves (`notBefore`, `untilPass`), as if it had lapsed. */
 const opened = async (s: ScopeId) => {
   const { notBefore: _n, untilPass: _u, ...rest } = (await held(s))!;
@@ -95,7 +101,8 @@ const handedOver = async () => {
   expect(await fire(s)).toBe(true);
   const ticks = await sql(s, `SELECT id FROM _substrat_outbox WHERE type = 'sched.ticked'`);
   expect(ticks).toHaveLength(1);
-  await vi.waitFor(() => expect(deliveredTimes(ticks[0]!['id'] as string)).toBe(1), { timeout: 5_000, interval: 50 });
+  await journaled(s, ticks[0]!['id'] as string);
+  expect(deliveredTimes(ticks[0]!['id'] as string)).toBe(1);
   await opened(s);
   await unarm(s);
   return s;
@@ -156,7 +163,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     expect(handing.overdue).toBeUndefined();
     expect(await held(s)).toMatchObject({ retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
     // The supervisor's alarm, armed for the attempt, makes it.
-    await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    await journaled(s, lost);
+    expect(deliveredTimes(lost)).toBe(1);
     expect(await attempts(s, lost)).toMatchObject({ attempts: 1, error: null });
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     await fire(s);
@@ -201,7 +209,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     await netDue(net, s);
     // The visit found the attempt overdue with no alarm for it: said, and the scope is not marked.
     expect(await netPass()).toMatchObject({ skipped: 0, proven: 0, overdue: 1, overdueScopes: [s] });
-    await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    await journaled(s, lost);
+    expect(deliveredTimes(lost)).toBe(1);
     await fire(s);
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     expect(deliveredTimes(lost)).toBe(1);
@@ -237,7 +246,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     await runInDurableObject(supervisor(s), (_i, state) => state.abort('first-due test: a new version')).catch(() => undefined);
     await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now()));
     expect((await netPass()).skipped ?? 0).toBe(0);
-    await vi.waitFor(() => expect(deliveredTimes(id)).toBe(1), { timeout: 5_000, interval: 50 });
+    await journaled(s, id);
+    expect(deliveredTimes(id)).toBe(1);
     expect(await facet(s).fixtureInstance()).not.toBe(before);
     expect(await attempts(s, id)).toMatchObject({ attempts: 2, error: null });
     await netPass();

@@ -46,9 +46,9 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     host = new SqliteScopeHost({ dir });
     const common = { host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical };
     off = createControlPlaneApi(common);
-    on = createControlPlaneApi({ ...common, scopeFacets: true });
-    routesOn = createControlPlaneApi({ ...common, scopeFacets: true, routesFacets: true });
-    hostOn = createControlPlaneApi({ ...common, scopeFacets: true, routesFacets: true, platformHost: true });
+    on = createControlPlaneApi({ ...common, scopeFacetApps: 'all', brokerFacetApps: 'all' });
+    routesOn = createControlPlaneApi({ ...common, scopeFacetApps: 'all', brokerFacetApps: 'all', routesFacets: true });
+    hostOn = createControlPlaneApi({ ...common, scopeFacetApps: 'all', brokerFacetApps: 'all', routesFacets: true, platformHost: true });
   });
   afterAll(async () => {
     await host.close();
@@ -76,7 +76,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
   it('is refused by a plane whose switch is off, and by one whose bundle cannot read the facet', async () => {
     const refused = await push(off, CURRENT);
     expect(refused.status).toBe(422);
-    expect(await refused.text()).toMatch(/does not ship a supervised scope's facet: remove substrat\.entry\.scopes/);
+    expect(await refused.text()).toMatch(/does not ship a supervised scope's facet for 'desk-[a-z0-9]+': remove substrat\.entry\.scopes/);
     const older = await push(on, OLDER);
     expect(older.status).toBe(422);
     expect(await older.text()).toMatch(/adapter-cloudflare predates/);
@@ -104,7 +104,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
   it('a supervised broker\'s facet is refused where the switch is off and without supervised scopes, and uploaded beside the platform broker where both hold', async () => {
     const off_ = await push(off, SUPERVISED_BROKER, false, true);
     expect(off_.status).toBe(422);
-    expect(await off_.text()).toMatch(/does not ship a supervised broker's facet: remove substrat\.entry\.broker/);
+    expect(await off_.text()).toMatch(/does not ship a supervised broker's facet for 'desk-[a-z0-9]+': remove substrat\.entry\.broker/);
     const alone = await push(on, SUPERVISED_BROKER, false, true);
     expect(alone.status).toBe(422);
     expect(await alone.text()).toMatch(/scopes are not served through the supervisor/);

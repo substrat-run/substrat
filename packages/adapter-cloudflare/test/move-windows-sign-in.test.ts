@@ -54,10 +54,13 @@ const timePasses = async (n: Node) => {
   const copies = await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s });
   for (const { scriptRef, moveId } of copies) await w.clientFor(scriptRef).moveSeal(n.s, { act: 'release', moveId });
 };
-/** Runs `act` once, when `step` of this scope's move has been answered. */
+/**
+ * Runs `act` once, when `step` of this scope's move has been answered. Of this scope's alone: a request an earlier test
+ * left dead has its call tried again once the call's deadline is over, in the middle of whichever test runs then.
+ */
 const after = (n: Node, step: string, act: () => Promise<unknown>) => {
   w.steps.after = async (at) => {
-    if (at.s !== n.s && !at.path.startsWith('/internal/identity-carry/')) return;
+    if (at.s !== n.s) return;
     if (stepOf(at) !== step) return;
     delete w.steps.after;
     await act();
@@ -186,7 +189,7 @@ describe.each(MOVERS)('%s', (_name, make) => {
         expect(await marksOf(n)).toEqual([]);
       }) as never);
     }
-    w.steps.before = async (at) => { const step = stepOf(at); if (step) steps.push(step); };
+    w.steps.before = async (at) => { const step = at.s === n.s ? stepOf(at) : undefined; if (step) steps.push(step); };
     const moved = await go();
     expect(moved.status, moved.text).toBe(200);
     const from = steps.indexOf('replace B');
@@ -376,7 +379,7 @@ describe.each(MOVERS)('%s', (_name, make) => {
         const { n, go } = await make();
         w.older.add(script);
         const steps: string[] = [];
-        w.steps.before = async (at) => { const step = stepOf(at); if (step) steps.push(step); };
+        w.steps.before = async (at) => { const step = at.s === n.s ? stepOf(at) : undefined; if (step) steps.push(step); };
         const moved = await go();
         expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('Push the app again')]);
         expect(moved.text).toContain(says);

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { KEPT_ADDRESS_LIMIT, ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { dashboardRoutes } from '../src/routes.js';
 import { allApps } from '../src/walk-all.js';
@@ -180,11 +180,12 @@ describe('the Domains routes take their team from the path (#2170)', () => {
   const domainsOf = async (t: string) =>
     ((await (await send('GET', `/api/teams/${t}/domains`)).json()) as { entries: { hostname: string }[] }).entries.map((d) => d.hostname);
 
-  /** The eight declared routes against a team, each aimed at an app that team really has. */
+  /** The declared routes against a team, each aimed at an app that team really has. */
   const calls = (t: string, appScope: string) =>
     [
       ['list-domains', 'GET', `/api/teams/${t}/domains`, undefined],
       ['list-kept-domains', 'GET', `/api/teams/${t}/domains/kept`, undefined],
+      ['get-kept-address-limit', 'GET', `/api/teams/${t}/domains/kept/limit?archiving=${appScope}`, undefined],
       ['add-domain', 'POST', `/api/teams/${t}/domains`, { ...DOMAIN, appScopeId: appScope }],
       ['verify-domain', 'POST', `/api/teams/${t}/domains/shop.acme.example/verify`, undefined],
       ['remove-domain', 'DELETE', `/api/teams/${t}/domains/shop.acme.example`, undefined],
@@ -305,6 +306,24 @@ describe('the Domains routes take their team from the path (#2170)', () => {
     // Another team learns nothing of it.
     expect(await keptOf(second)).toEqual([]);
     expect((await send('DELETE', `/api/teams/${second}/domains/${hostname}`)).status).toBe(404);
+  });
+
+  it('at the limit, the forecast names the address a delete would release, to its own team alone (#5796)', async () => {
+    const limit = async (t: string, query = '') => (await send('GET', `/api/teams/${t}/domains/kept/limit${query}`)).json();
+    // Planted on the directory itself: a full team, the longest archived first.
+    const db = (host as unknown as { directory: { transaction(fn: () => void): () => void; prepare(sql: string): { run(...p: unknown[]): unknown } } }).directory;
+    db.transaction(() => {
+      for (let i = 0; i < KEPT_ADDRESS_LIMIT; i++) {
+        const at = new Date(Date.UTC(2026, 0, 1 + i)).toISOString();
+        const scope = ulid();
+        db.prepare(`INSERT INTO scopes (scope_id, tenant_id, jurisdiction, status, created_at, archived_at) VALUES (?, ?, 'eu', 'archived', ?, ?)`).run(scope, tenant, at, at);
+        db.prepare(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`).run(`old-${String(i).padStart(2, '0')}.substrat.run`, tenant, scope, at);
+      }
+    })();
+    expect(await limit(tenant)).toEqual({ kept: 20, limit: 20, releases: [] });
+    expect(await limit(tenant, `?archiving=${mine}`)).toEqual({ kept: 20, limit: 20, releases: ['old-00.substrat.run'] });
+    // Another team's app, named on this team's path, forecasts nothing.
+    expect(await limit(second, `?archiving=${mine}`)).toEqual({ kept: 0, limit: 20, releases: [] });
   });
 
   describe('the guards of the cookie routes still hold', () => {
@@ -569,11 +588,11 @@ describe('the Domains routes take their team from the path (#2170)', () => {
     });
   });
 
-  it('the declared surface lists exactly the seven domain routes', () => {
+  it('the declared surface lists exactly the domain routes', () => {
     expect(
       Object.entries(dashboardRoutes)
         // A preview's custom domain is the Deployments area's, not this one's.
-        .filter(([name]) => /domain|hostname/.test(name) && !name.includes('preview'))
+        .filter(([name]) => /domain|hostname|kept-address/.test(name) && !name.includes('preview'))
         .map(([name, r]) => `${r.http.method} ${r.http.path} ${name}`)
         .sort(),
     ).toEqual([
@@ -582,6 +601,7 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       'GET /apps/{scopeId}/hostnames dashboard/list-app-hostnames',
       'GET /domains dashboard/list-domains',
       'GET /domains/kept dashboard/list-kept-domains',
+      'GET /domains/kept/limit dashboard/get-kept-address-limit',
       'POST /apps/{scopeId}/hostnames dashboard/add-app-hostname',
       'POST /domains dashboard/add-domain',
       'POST /domains/{hostname}/verify dashboard/verify-domain',
