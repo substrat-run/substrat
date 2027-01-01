@@ -118,8 +118,10 @@ export async function signInRecordsToMove(input: SourceInput): Promise<SignInRec
   return held;
 }
 
+type ExpectInput = Pick<SignInMoveInput, 'admin' | 'actor' | 'tenantId' | 'scopeId' | 'to'>;
+
 /** What the destination may be expected to hold, by the rule above; refused where its rows may be the only copy. `own` is this request's last move. */
-async function expectedAt(input: SignInMoveInput, dest: SignInRecords, source: SignInRecords, own: string | undefined): Promise<SignInExpect> {
+async function expectedAt(input: ExpectInput, dest: SignInRecords, source: Pick<SignInRecords, 'marks'>, own: string | undefined): Promise<SignInExpect> {
   const { admin, actor, tenantId, scopeId, to } = input;
   if (dest.empty) return { kind: 'none' };
   const { arrived, left } = dest.marks;
@@ -135,6 +137,17 @@ async function expectedAt(input: SignInMoveInput, dest: SignInRecords, source: S
   if (onlyErasureMarks(dest.rows)) return { kind: 'digest', digest: dest.digest };
   if (left && left.digest === dest.digest && source.marks.arrived) return { kind: 'left', moveId: left.moveId, digest: left.digest };
   throw new InstallNotMovable(scopeId, 'the script it goes to holds sign-in records of it that no move accounts for, so platform staff have to look at them first');
+}
+
+/** Whether a move onto `to` is refused for the sign-in records there. `source`: those of the script the scope runs on, where it says. */
+export async function recordsRefuseAMove(input: ExpectInput, dest: SignInRecords, source: SignInRecords | null): Promise<boolean> {
+  try {
+    await expectedAt(input, dest, source ?? { marks: { arrived: null, left: null } }, undefined);
+    return false;
+  } catch (e) {
+    if (e instanceof InstallNotMovable) return true;
+    throw e;
+  }
 }
 
 const erasedIn = (rows: SignInRows): string[] => (rows[ERASED_TABLE] ?? []).map((row) => String(row['principal']));
@@ -357,6 +370,9 @@ export async function keepsSignInRecords(holder: VerticalClient, tenantId: Tenan
  */
 export const onlyInKeptCopy = (kept: SignInRecords, live: SignInRecords | null): boolean =>
   !kept.empty && (live === null || live.empty || ((kept.rows[LOGINS_TABLE] ?? []).length > 0 && (live.rows[LOGINS_TABLE] ?? []).length === 0));
+
+/** Whether these records name anyone who signs in. */
+export const signsInAnyone = (held: SignInRecords | null): boolean => (held?.rows[LOGINS_TABLE] ?? []).length > 0;
 
 /** Sent as the revision a wipe expects, so the store keeps the scope's copy: its sign-in records changed. */
 export const SIGN_IN_RECORDS_CHANGED = 'sign-in-records-changed';

@@ -25,7 +25,7 @@
  * A gate whose deployment names none refuses every call (`no-deny-list`) rather than let an app reach
  * the platform as a stranger. Every address literal is refused besides (`judgeEgress`). A `platformDeny`
  * passed in replaces the list, for a host that judges with its own. No tenant policy is judged unless
- * a `tenantPolicy` port is passed, which no deployment does, and no rate limit unless a limiter is. Where an admitted call goes (`forward`) is the caller's: in
+ * a `tenantPolicy` port is passed, as the egress worker does where a gated call can leave, and no rate limit unless a limiter is. Where an admitted call goes (`forward`) is the caller's: in
  * the fence's worker, the fence's own judgement of a gated call (`fenceGatedCall`).
  *
  * Each verdict is one `egress-gate` log line: the verdict, the caller, the host and the method, and
@@ -92,8 +92,8 @@ export interface EgressGateOptions {
   limiter?: EgressRateLimiter;
   /**
    * The calling tenant's policy for this app (§8, the gate's row): `undefined` or `null` when the
-   * tenant set none. Absent: no tenant policy is judged, as in every deployment today, where nothing
-   * passes it. Given, the gate asks it only for a tenant the props name, and only once the platform's
+   * tenant set none. Absent: no tenant policy is judged. The egress worker passes one over the directory's
+   * answer, only where its fence can let a gated call leave (`gatedPolicy`). Given, the gate asks it only for a tenant the props name, and only once the platform's
    * rules and the declared hosts have admitted the call; a call whose props name no tenant (a gate
    * bound with static props, where the tenant is at most a claim) is refused as `tenant-unproven`, and
    * a port that throws or answers anything but a policy of host lists as `tenant-policy-unavailable`.
