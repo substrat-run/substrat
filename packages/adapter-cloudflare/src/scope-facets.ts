@@ -380,7 +380,7 @@ export const SCOPE_RPC_METHODS = [
   'importCursorMove', 'switchPeer', 'peerDoorState', 'peerCovers', 'canAssignFor',
   'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor', 'changeScopeRoleBoundedFor', 'reservedRoleRefusalFor',
   'reservedRoleRefusalHere', 'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere',
-  'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'scopeMembershipStateFor', 'systemGrantsStatus', 'rewindProbe',
+  'reservationHere', 'reservedAmong', 'refuseUnlessServed', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'scopeMembershipStateFor', 'systemGrantsStatus', 'rewindProbe',
   'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin', 'switchHoldYoungestMs',
   'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldsRead', 'switchHoldClaims', 'switchHoldRelease',
   'principalHoldings', 'peerGrantsStatus', 'exchangeCapability', 'exchangeBecomeLinkById',
