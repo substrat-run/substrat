@@ -12553,7 +12553,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!vertical) return { ...at, standing: 'unreachable' };
       const state = await vertical.facetMoveState(scope.id).catch(() => null);
       if (!state || state.class === 'none') return { ...at, standing: 'unreachable' };
-      if (state.class === 'supervised') return { ...at, standing: 'supervised' };
+      if (state.class === 'supervised' || state.class === 'plugin') return { ...at, standing: 'supervised' };
       const reg = state.registration;
       if (!reg) return { ...at, standing: 'object' };
       return {
@@ -20935,7 +20935,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         .then((d) => (d ? d.client.facetMoveState(scope.id) : null))
         .catch(() => null);
       if (!state || state.class === 'none') unread += 1;
-      else if (state.class === 'supervised' || state.registration) inFacets += 1;
+      else if (state.class !== 'object' || state.registration) inFacets += 1;
     });
     return { inFacets, unread };
   };

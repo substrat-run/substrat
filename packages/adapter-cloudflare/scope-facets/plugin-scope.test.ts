@@ -9,10 +9,10 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_PLUGINS_KEY, PLUGIN_FACET_PROTOCOL, type PluginFacet, type PluginScopeStub } from '../src/plugin-scope.js';
-import { MODULES, OWNER_ROLE_KEY, permissions, ROLES } from './fixture/module.js';
+import { MODULES, OWNER_ROLE_KEY, permissions, ROLES, typedPermissions } from './fixture/module.js';
 import { PLATFORM_MODULES, PLATFORM_ROLES, platformPermissions } from './fixture/platform-module.js';
 import type { SignedRelayEnv } from './fixture/worker.js';
 import { deleteCall, FOR_NOW, signed } from './signed-support.js';
@@ -29,8 +29,8 @@ const carry = (plugins: Record<string, PluginFacet>) => {
 beforeEach(() => carry({ [PLUGIN]: FIRST }));
 
 /** The app's host. `plugins` absent: one whose release knows no plugin class. */
-function appHost(plugins?: DurableObjectNamespace, modules = MODULES) {
-  const host = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions: modules === MODULES ? permissions : platformPermissions, ...(plugins ? { pluginScope: plugins } : {}) });
+function appHost(plugins?: DurableObjectNamespace, modules = MODULES, declared = modules === MODULES ? permissions : platformPermissions) {
+  const host = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions: declared, ...(plugins ? { pluginScope: plugins } : {}) });
   for (const m of modules) host.registerModule(m);
   return host;
 }
@@ -73,9 +73,13 @@ describe('a plugin inside its host app (#3535)', () => {
     await expect((await app.getScope(owner, t, home)).invoke('bins/add', { binId: 'b1' })).rejects.toThrow(/bins\/add/);
   });
 
-  it("seats nothing the app's own modules declare, on a provision or a reconcile", async () => {
-    // An app whose module declares a schedule and a peer, which every provision of its own scopes seats.
-    const { host, t, s } = await pluginScope(e.PLUGIN_SCOPE, appHost(e.PLUGIN_SCOPE, PLATFORM_MODULES));
+  it.each([
+    // Every provision of this one's own scopes seats a schedule and a peer.
+    ['schedules and peers', PLATFORM_MODULES, platformPermissions],
+    // And this one's scope types name the roles an owner may have in its own scopes, not in a plugin's.
+    ['scope types', MODULES, { ...typedPermissions, scopeTypes: typedPermissions.scopeTypes.map((type) => ({ ...type, roles: [] })) }],
+  ])("seats its own owner and nothing else, in an app that declares %s", async (_what, modules, declared) => {
+    const { host, t, s } = await pluginScope(e.PLUGIN_SCOPE, appHost(e.PLUGIN_SCOPE, modules, declared as typeof permissions));
     await host.seatScopeLocal({ tenantId: t, scopeId: s });
     const tuples = (await host.exportScopeLocal(s)).find((table) => table.name === '_substrat_tuples')!;
     const subject = tuples.columns.indexOf('subject');
@@ -118,6 +122,17 @@ describe('a plugin inside its host app (#3535)', () => {
     await expect(() => at(s).openPlugin(PLUGIN, tenantId.parse(ulid()))).rejects.toThrow(/for another tenant/);
     expect(() => app.forPlugin('bins')).toThrow(/not a plugin and its major/);
     expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: PLUGIN, tenantId: t, carried: 'yes', deleted: false });
+    expect(await app.forPlugin(PLUGIN).facetMoveStateLocal(s)).toEqual({ class: 'plugin', registration: null });
+    expect(await app.forPlugin('bins@2').facetMoveStateLocal(s)).toEqual({ class: 'none', registration: null });
+  });
+
+  it('is never made afresh under a name the caller says exists', async () => {
+    const { host, t, s } = await pluginScope();
+    const again = (scope: ScopeId) => host.provisionScopeLocal({ tenantId: t, scopeId: scope, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true });
+    await again(s);
+    const unknown = scopeId.parse(ulid());
+    await expect(again(unknown)).rejects.toThrow(scopeNotHeldRefusal(unknown));
+    expect(await host.pluginStateLocal(unknown)).toMatchObject({ plugin: null });
   });
 
   it('opens nothing for a scope no plugin is recorded for, or in a host without the class', async () => {

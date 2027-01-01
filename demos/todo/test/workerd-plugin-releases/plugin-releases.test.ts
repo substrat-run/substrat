@@ -130,8 +130,9 @@ describe("Notes inside Todo's own script", () => {
     const host = todo.forPlugin('notes@1');
     const [t, s, home] = [tenantId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
     const [owner, person] = [principalId.parse(ulid()), principalId.parse(ulid())];
-    const provision = () =>
+    const provision = (existing?: true) =>
       host.provisionScopeLocal({
+        ...(existing ? { existing } : {}),
         tenantId: t,
         scopeId: s,
         owner,
@@ -152,7 +153,7 @@ describe("Notes inside Todo's own script", () => {
     const copy = await host.exportScopeLocal(s);
     await invoke('notes/add-note', { text: 'after the copy' });
     await host.restoreScopeLocal(s, copy);
-    await provision();
+    await provision(true);
     carry('now');
     await expect(invoke('notes/list-notes', {})).resolves.toMatchObject({ entries: [{ text: 'hello' }] });
     await invoke('notes/add-note', { text: 'updated' });

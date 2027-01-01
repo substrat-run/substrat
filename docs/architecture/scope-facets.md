@@ -1921,8 +1921,10 @@ and nothing installs one.
 - **A call has a time** (`PLUGIN_CALL_MS`). Past it the facet is ended with every call inside it, and the same object
   answers the next. The Worker Loader is also given a limit on processor time (`PLUGIN_CPU_MS`), which local workerd
   does not hold, so it is not proven yet.
-- **The app's declarations stay the app's.** A provision or a reconcile seats none of the app's schedules, peers or
-  connection grants on a plugin's scope, and the app's executors get none of its events.
+- **The app's declarations stay the app's.** The view is a host with nothing registered. A provision or a reconcile
+  seats none of the app's schedules or peers on a plugin's scope, its scope types judge nothing there, and the app's
+  executors get none of the plugin's events.
+- **It has one form.** Its standing reads `plugin`, or `none` where the scope is not this plugin's, and no move is asked of it.
 - **Without the plugin's code the scope is shut and keeps its data.** So is one whose plugin was packaged for another
   protocol: it is packaged again. `pluginStateLocal` says which. Its deletion still works, since it runs
   no plugin code; an export and an erasure need the code.
