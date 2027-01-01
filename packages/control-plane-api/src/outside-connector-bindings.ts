@@ -38,7 +38,7 @@ import {
 import { ControlPlaneError, type ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionBinder, ConnectorSweeper, ScopeHost } from '@substrat-run/kernel';
 import { admitOutsideConnectorRelease, callOutsideConnector, type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
-import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateCapAfter, stateOf, storedBindings } from './vertical-connectors.js';
+import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateCapAfter, stateOf, recordStateFull, storedBindings } from './vertical-connectors.js';
 
 export interface OutsideConnectorRunDeps {
   host: ScopeHost;
@@ -135,7 +135,11 @@ async function callUnderLease(
     // the same entries again before the same refusal.
     if (answer.state.length > 0) {
       const over = await stateCapAfter(deps.host, connection, scopeId, answer.state);
-      if (over) return failed(over);
+      if (over) {
+        const outcome = await failed(over);
+        await recordStateFull(deps.host, connection, over);
+        return outcome;
+      }
     }
     try {
       await land(answer);

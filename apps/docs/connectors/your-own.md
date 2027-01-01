@@ -263,9 +263,14 @@ credential to the request outside your code, so a connector can use a credential
 
 State comes in with each call and goes back with the answer. It is written **only when the call
 succeeds**, so a cursor never moves past work that did not land. It is capped at 512 KiB and 2,000
-keys, on each call's writes and on the total kept — a call that would cross either applies nothing
-and fails, so delete keys you no longer need. A document box of a few hundred items fits; a whole
-drive does not.
+keys, on each call's writes and on the total kept, and a key is at most 200 characters. A call that
+would cross a cap writes no state, lands nothing it answered, and fails, so delete keys you no
+longer need. A document box of a few hundred items fits; a whole drive does not.
+
+The team sees which cap stopped the connection as its last error on the Integrations page: a key's
+length, the number of keys or the size, the connection's state or one app's, and the name your keys
+start with before their first `:` (`seen` in `seen:<id>`). It never shows a key, so start keys with
+a short name of letters, digits, `_`, `.` or `-` and a colon, and the team can tell which of yours grew.
 
 Two limits to design around. The writes of a successful call are applied one key at a time, so a
 platform fault partway through can leave some applied while the call is reported failed and run

@@ -269,7 +269,14 @@ keyed by whatever the connector keys its items by — the same contract as `file
 State is capped: `CONNECTOR_CALL_STATE_MAX_BYTES` (512 KiB serialised) and
 `CONNECTOR_CALL_STATE_MAX_KEYS` (2 000) — on each call's writes, and on the **total** a connection or
 scope holds once they are applied. A call whose writes would take the total over either cap applies
-nothing and fails, so state never grows past what the next call can carry. A provider whose index
+nothing and fails, so state never grows past what the next call can carry. The failure is recorded on the
+connection as its last error, in the team's words: which cap (a key over `CONNECTOR_STATE_KEY_MAX`,
+200 characters; the count; the size), whose state (the connection's or one app's), and the class of
+keys holding most of it — the name before a key's first `:` — never a key itself, which can be a
+file path (`connectorStateFullLine` in contracts). Every path judges the writes before it lands
+anything, so a refused state never leaves landings behind a cursor that did not move. A
+whole-connection sweep judges all its writes as if every scope landed, and judges again after the
+landings, since a scope whose landing failed leaves its writes (and their deletes) out. A provider whose index
 outgrows that (a Microsoft 365 drive) is a platform connector's job; a document box of a few
 hundred items fits.
 
