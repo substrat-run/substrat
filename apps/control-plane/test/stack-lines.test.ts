@@ -1,5 +1,6 @@
 import { assertAllowed } from '@substrat-run/kernel';
 import { expect, it } from 'vitest';
+import { entryPerSourceLine } from '../../../tools/vitest/own-source-maps.mjs';
 import checker from '../../../packages/kernel/src/permission-checker.ts?raw';
 import alert from '../src/builder-memory-alert.ts?raw';
 import { readBuilderStatuses } from '../src/builder-memory-alert.js';
@@ -25,4 +26,9 @@ it('a stack names the line that threw, in this app and in a built package', asyn
     built = e;
   }
   expect(lineAt(built, 'kernel/src/permission-checker.ts', checker)).toContain('throw new PermissionDenied(');
+});
+
+it('a built line joined from several source lines keeps an entry for each', () => {
+  // Columns 0, 4 and 6 of one built line come from source lines 0, 1 and 1; the next line from line 2.
+  expect(entryPerSourceLine('AAAA,IACI,EAAE;AACA')).toBe('AAAA,IACI;AACE');
 });

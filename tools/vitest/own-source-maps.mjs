@@ -1,7 +1,7 @@
 /**
  * A Vite plugin for the workerd suites: a module under `dist/` or `node_modules/` is sent to the
- * worker with a source map of one entry per line, without the source text. A package's own source
- * and test files keep their whole map.
+ * worker with a source map of one entry per source line, without the source text. A package's own
+ * source and test files keep their whole map.
  *
  * Every test file loads its whole module graph again, and `@cloudflare/vitest-plugin` writes each
  * module into its message one character at a time, the inline source map included. In
@@ -23,7 +23,7 @@ export function ownSourceMaps() {
           const result = await transformRequest(url, ...rest);
           const map = result?.map;
           if (!map?.mappings || slimmed.has(map) || !isBuilt(url)) return result;
-          result.map = { version: 3, file: map.file, sources: map.sources, names: [], mappings: firstPerLine(map.mappings) };
+          result.map = { version: 3, file: map.file, sources: map.sources, names: [], mappings: entryPerSourceLine(map.mappings) };
           slimmed.add(result.map);
           return result;
         };
@@ -38,23 +38,31 @@ export const isBuilt = (url) => /\/(?:dist|node_modules)\//.test(url);
 const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const VALUE = new Map([...DIGITS].map((digit, i) => [digit, i]));
 
-/** Source-map `mappings` (base64 VLQ, each field relative to the one before) less all but each line's first entry. */
-export function firstPerLine(mappings) {
+/**
+ * Source-map `mappings` (base64 VLQ, each field relative to the one before) with only the entries
+ * where the source line changes. tsc writes a chain or a condition of several lines as one, so a
+ * line's first entry alone would name the chain's first line for a frame in the middle of it.
+ */
+export function entryPerSourceLine(mappings) {
   const read = [0, 0, 0]; // source, line, column: running totals over every entry
-  const written = [0, 0, 0];
+  let written = [0, 0, 0];
   return mappings
     .split(';')
     .map((line) => {
-      let first = '';
+      const kept = [];
+      let at = 0; // the column in the built line, which starts over on each
+      let keptAt = 0;
       for (const entry of line === '' ? [] : line.split(',')) {
         const fields = decode(entry);
+        at += fields[0];
         if (fields.length < 4) continue; // generated code with no source
         for (let i = 0; i < 3; i++) read[i] += fields[i + 1];
-        if (first !== '') continue;
-        first = encode(fields[0]) + read.map((value, i) => encode(value - written[i])).join('');
-        for (let i = 0; i < 3; i++) written[i] = read[i];
+        if (kept.length > 0 && read[0] === written[0] && read[1] === written[1]) continue;
+        kept.push(encode(at - keptAt) + read.map((value, i) => encode(value - written[i])).join(''));
+        keptAt = at;
+        written = [...read];
       }
-      return first;
+      return kept.join(',');
     })
     .join(';');
 }
