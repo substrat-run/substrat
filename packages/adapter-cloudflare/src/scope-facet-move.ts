@@ -661,7 +661,9 @@ export function servingScopeStub<T extends object>(
       if (!again && !signed(method) && !REACHES_OBJECT_COPY.has(method)) return call(method, args, true);
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
-    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
+    // A held call goes under the record's word as the calls below do (`upTo`), but is never asked again here:
+    // the supervisor has spent its proof by the time the facet answers moved, so its caller makes it again.
+    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof, answer.upTo)) as ServedCall, method);
     // Under the record's word: a facet loaded since under a later token (a rollback came back and another
     // move began, or a rollback was taken over) answers that it moved, and nothing ran. An erasure and a
     // deletion too: the object form has reached its own copy by now. Asked once more from the object form,
