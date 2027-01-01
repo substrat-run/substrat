@@ -235,9 +235,11 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   rows and its copy. Where the target's script does not say what it holds, its entry stays open: after a failed move always, and in the sweep unless the version there is
   known to keep no sign-in store and the source's script keeps no rows. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
 
-  A scope with no script on record runs where its app resolves by slug. A version's bind and a rebind ask that store first, before
-  anything is written: one that holds data is a 409, and one that cannot be asked a 503, to be sent again. A store that holds nothing, and
-  a bind to the very script it is in, go on. After that 409, platform staff look at where the scope's data is before it moves. An adopt onto the
+  An install that has come up and has no script on record is not bound to a version with a script of its own, nor rebound onto another app: a 409,
+  before anything is written, that says to serve it first with `adopt-serving`. Where its app resolves by slug is not a record of where it runs.
+  A scope still provisioning, a preview and a fork run where their app resolves by slug, and that store is asked first: one that holds
+  data is a 409, and one that cannot be asked a 503, to be sent again. A store that holds nothing, and a bind to the very script it is in, go
+  on. After that 409, platform staff look at where the scope's data is before it moves. An adopt onto the
   script the scope is already in leaves nothing behind, so it goes through whatever else that version holds.
 
   Every move that loads a scope into a script first asks what that script holds of it. The load replaces it, so it has to be

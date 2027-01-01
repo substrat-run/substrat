@@ -10,6 +10,7 @@ import {
   type TenantStoreNeed,
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, HostAdmin, ScopeHost, TenantStoreRecord } from '@substrat-run/kernel';
+import { servingIfAny } from './scope-deployment.js';
 import { StoreAttachRefused, type ScriptBindingSpec, type PatchScriptBindingsFn } from './wfp.js';
 
 /**
@@ -47,6 +48,9 @@ const NOTHING_DECLARED: StoreDeclaration = {
  * Resolve {@link StoreDeclaration} for a vertical — see its doc for the version ladder.
  * With `earlierMajor`, the declaration of the version that major's script runs, and that
  * script; a major that is not an earlier major still served declares nothing.
+ *
+ * A read that fails is not a version that declares nothing, nor an app that serves none: it reaches
+ * the caller, which the promote's backfill reports as `storeBackfill.error` and the repair as a failed mint.
  */
 export async function resolveStoreDeclaration(
   admin: HostAdmin,
@@ -59,8 +63,6 @@ export async function resolveStoreDeclaration(
       .find((v) => v.slug === slug)
       ?.earlierMajors?.find((m) => m.major === opts.earlierMajor);
     if (!major) return NOTHING_DECLARED;
-    // A read that fails is not a version that declares nothing: it reaches the caller, which the
-    // promote's backfill reports as `storeBackfill.error` and the repair as a failed mint.
     const manifestJson = await admin.versionManifest(actor, slug, major.versionId);
     if (!manifestJson) return { ...NOTHING_DECLARED, versionId: major.versionId, scriptRef: major.ref };
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
@@ -71,16 +73,14 @@ export async function resolveStoreDeclaration(
       blobStores: manifest.blobStores,
     };
   }
-  const serving = await admin.verticalServing(actor, slug).catch(() => null);
+  const serving = await servingIfAny(admin, actor, slug);
   let versionId = serving?.versionId ?? null;
   if (!versionId) {
-    const prod = (await admin.listChannels(actor, slug).catch(() => [])).find(
-      (c) => c.channel === 'prod',
-    );
+    const prod = (await admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     versionId = prod?.versionId ?? null;
   }
   if (!versionId) return NOTHING_DECLARED;
-  const manifestJson = await admin.versionManifest(actor, slug, versionId).catch(() => null);
+  const manifestJson = await admin.versionManifest(actor, slug, versionId);
   if (!manifestJson) return { ...NOTHING_DECLARED, versionId };
   const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
   const scriptRef =

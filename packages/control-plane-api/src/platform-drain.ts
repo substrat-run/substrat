@@ -103,6 +103,7 @@ import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-mas
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
+import { servingIfAny } from './scope-deployment.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -1239,6 +1240,9 @@ function issuerMailOwned(intent: PlatformRequest, after: string | undefined): bo
  * Deliberately bounded to `status === 'provisioning'`: such a scope has never activated,
  * so its DO holds only re-derivable provisioning state (role/entitlement projections) and
  * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data.
+ *
+ * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
+ * request stays pending, and the next pass asks again.
  */
 async function adoptServingForProvisioning(
   host: ScopeHost,
@@ -1246,7 +1250,7 @@ async function adoptServingForProvisioning(
   scope: Scope | undefined,
 ): Promise<Scope | undefined> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
-  const serving = await host.admin.verticalServing(actor, scope.vertical).catch(() => null);
+  const serving = await servingIfAny(host.admin, actor, scope.vertical);
   if (!serving) return scope;
   await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);
   await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, serving.versionId);
