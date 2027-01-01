@@ -141,7 +141,9 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
       if (etags && !etags.success) throw substratError('validation_failed', 'etags is a list of part numbers and ETags.');
 
       const proof = proofOf(await person.invoke<unknown>(options.operations[step.data], step.data === 'start' ? body : { sessionId }), step.data);
-      const common = { ...(options.access?.(c) ?? ({ controlPlaneUrl: undefined } as unknown as ConnectionReadAccess)), tenantId: person.tenantId, scopeId: person.scopeId, proof: proof.proof, connectionId: proof.connectionId };
+      // With `relay` the platform holds the address, so `access` is not asked, as `mountSourceItemOpen` does.
+      const access = options.relay === undefined ? options.access?.(c) : undefined;
+      const common = { ...(access ?? ({ controlPlaneUrl: undefined } as unknown as ConnectionReadAccess)), tenantId: person.tenantId, scopeId: person.scopeId, proof: proof.proof, connectionId: proof.connectionId };
       const answer = await reaching(() => relayStep(step.data, common, relayFor(options.relay, c), {
         sessionId: proof.sessionId,
         target: proof.target,
