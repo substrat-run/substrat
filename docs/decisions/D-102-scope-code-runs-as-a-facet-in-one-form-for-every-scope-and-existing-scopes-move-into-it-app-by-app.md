@@ -32,21 +32,22 @@ back; one of the owner's own apps in production, new installs only; after a quie
 install. Only when that has been seen do any other app's existing scopes move. A person takes a backup right
 before each move. A moved scope can be moved back for as long as the app's
 release carries both forms. **Each step in production is asked on its own**: the release with both forms, the
-move, and the release that drops the object form. Another team's app moves only when that team has said yes.
+move, and the step that takes the object form out of use. Another team's app moves only when that team has said yes.
 
 **Archived scopes, copies kept as scopes and previews are not moved with the rest.** They stay in the object
-form, and each needs an answer before that form is removed from the app's release: it is moved on its own
+form, and each needs an answer before that form is taken out of use for the app: it is moved on its own
 (an archived one may be brought back first), its data is restored into a new scope, which starts in a facet,
 or it is deleted by someone who may delete it. While one has no answer, the app keeps the object form.
-Removing the form never decides it. A stored backup belongs to no form: it can be restored into a new scope in
-a facet, before the removal and after it.
+Taking the form out of use never decides it. A stored backup belongs to no form: it can be restored into a new scope in
+a facet, before that step and after it.
 
 **An app with a hand-written entry moves without a generated one**, with the two additions #5836 asks for: it exports
 the second scope class, and tells every host it builds about both. Its scope class has to be the plain one, with
-nothing added to it. Its own data classes stay. Once no scope needs the object form, that same entry drops
-it. A generated entry
+nothing added to it. Its own data classes stay. Once no scope needs the object form, the step that takes
+it out of use needs no change to that entry. A generated entry
 ([D-76](./D-076-a-generator-writes-typed-typescript-and-the-platform-refuses-a-release-whose-re-emitted-surface-differs-by-a-byte.md))
-is needed for what is read from its declaration: routes in a facet, and the platform's own host.
+is needed for what is read from its declaration: routes in a facet, the delivery
+broker's own facet, and the platform's own host.
 
 **A plugin's scope inside a host app starts in a facet**
 ([D-84](./D-084-a-plugin-is-a-module-with-a-scope-the-host-s-home-scope-owns-in-an-object-of-its-own-and-where-it-runs-is-a-registration-fact.md)).
