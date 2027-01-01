@@ -148,6 +148,18 @@ describe('a scope no sweeper visits (K-69)', () => {
     expect(await held(s)).toMatchObject({ passDefers: true, retries: true });
   });
 
+  it('a restore that makes a schedule due runs it then, not when the alarm stood', async () => {
+    const s = await settled();
+    const dump = await host.exportScopeLocal(s);
+    const state = dump.find((t) => t.name === '_substrat_schedule_state')!;
+    const at = state.columns.indexOf('last_run_at');
+    for (const row of state.rows) row[at] = new Date(Date.now() - DAY).toISOString();
+    await host.restoreScopeLocal(s, dump as never);
+    await soon(async () => expect(await alarmAt(s)).toBeLessThanOrEqual(Date.now() + 60_000));
+    await fire(s);
+    expect(await ticks(s)).toBe(2);
+  });
+
   it('runs nothing until the platform notes it', async () => {
     const s = await provisioned(false);
     await runInDurableObject(scopeDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));

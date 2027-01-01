@@ -8745,6 +8745,21 @@ function scopeClass(
       }
     }
 
+    /**
+     * K-69: a load replaced the rows this scope's alarm was armed from, so what is due may be earlier than the
+     * alarm stands, and no pass looks. Only a scope whose alarm already had its work asks: one just copied or
+     * moved here waits for the platform's word, as before, and one wiped for a carry has no work. Never fails
+     * the load, which has committed.
+     */
+    private async askVisitAfterLoad(): Promise<void> {
+      if (this.carriedAwayCopy) return;
+      try {
+        if ((await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.passDefers === true) await this.askSelfVisit(Date.now());
+      } catch (err) {
+        console.error('substrat: the scope could not ask to visit itself after a load', { scopeId: this.ctx.id.name, err });
+      }
+    }
+
     private async reaskSelfVisit(asked: number | undefined, at: number): Promise<void> {
       if (this.ctx.storage.kv.get<number>(SELF_VISIT_KEY) === asked) this.ctx.storage.kv.put(SELF_VISIT_KEY, at);
       await this.armAlarmBy(at);
@@ -16601,6 +16616,7 @@ function scopeClass(
     /** After a load commits: what this object holds in memory about its store, read again. */
     private async afterLoad(): Promise<void> {
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      await this.askVisitAfterLoad();
       // The loaded outbox has not been looked through for what the module consumers are owed.
       this.consumersSettledAt = null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
