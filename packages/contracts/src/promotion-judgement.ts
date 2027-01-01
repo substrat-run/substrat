@@ -158,7 +158,7 @@ export function storeClassNotes(classes: StoreClassDiff | null | undefined, unex
       text: raw === SUPERVISED_SCOPE_CLASS
         ? `Durable Object class ${reviewLine(raw)} is no longer declared. A version without the class cannot serve scopes that live in facets: ` +
           'their data stays, but they would stop answering, so this promote is refused while any install lives in a facet. ' +
-            'Keep substrat.entry.scopes: "new-supervised" in package.json and push again; moving installs back out of their facets is done by platform staff.'
+            'Keep substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" in package.json and push again; moving installs back out of their facets is done by platform staff.'
         : `Durable Object class ${reviewLine(raw)} is no longer declared. A class that has been served is not taken back: it stays on the app's script with what it stores.`,
     })),
   ];

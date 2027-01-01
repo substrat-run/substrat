@@ -1,5 +1,37 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.312.0
+
+### Minor Changes
+
+- 181b19d: Staff can ask for a rollback of a scope out of its facet that the scope's own wakes run, for a scope too large for one call, see how far it has come, and withdraw it, each in the admin log. An app version built before this is refused and not asked.
+- e775f4e: An app whose worker entry is written by hand can ship both scope forms with `substrat.handWrittenEntry: { "scopes": "new-supervised" }`. `substrat push` and `substrat serve` refuse it unless the entry and the built worker carry both, and `supervisedScopesFrom(env)` gives a host the second class. An app that does not declare it pushes what it did.
+- d86eadd: adapter-cloudflare: the tenant due index counts, per UTC day, the calls the intent drain's net makes and the notes that change its rows, each under a daily limit of its own (`defineTenantDueIndexDO({ scopeDueCallsPerDay, scopeDueWritesPerDay })`, default 10 000 each). `noteScope` answers `refused` past the writes limit, and the index then counts as incomplete until a whole walk has noted every scope again (`beginScopeDuePass`, `reserveScopeDueCalls`, `endScopeDuePass`, `completeScopeDue`). control-plane-api: `noteScopeDue` answers `refused` for such a note and does not remember it. `unreachedRowFate` no longer takes the row: an active scope of a selected app that gave no answer keeps its row when its version changed.
+- c7faa4d: An archive releases the team's longest kept platform address when the team is at its limit, in the same transaction, and logs it; the same for a team whose directory is its own object.
+- 88ac57c: An app that ships both scope forms also starts where `SCOPE` binds the supervisor class alone, says there which scopes its facets hold, leaves a moved scope's old object asleep, refuses to provision a scope afresh that the caller says exists, and lets the platform read its rewind holds. Until the platform makes that change itself, a push or upload that binds `SCOPE` to `SupervisedScopeDO` is refused, and so is a push that carries `SupervisedScopeDO` without binding it as `SCOPE_SUPERVISED`.
+
+### Patch Changes
+
+- 181b19d: A scope's copy that was carried away and wiped, such as the facet a rollback emptied, no longer wakes every 15 minutes for work it does not hold.
+- 181b19d: A call that a rollback's seal overtakes before it reaches the facet is refused as unavailable, with nothing run, to be sent again, instead of failing as a migration error, and a rollback that stops by itself says that the facet still serves the scope.
+- 175535d: The staff read of a rollback no longer shows an earlier rollback's seal as its own when the scope's route moves during the read.
+- 340787a: A control plane opens supervised scopes, and apart from them supervised brokers, for the apps it names (`scopeFacetApps` and `brokerFacetApps` replace `scopeFacets`), and never refuses an app the facet it already runs.
+- ab04ea6: A control plane's signed call that reaches a scope while it changes class is answered as unavailable, to be made again, and nothing runs.
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [2763eda]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/kernel@0.312.0
+  - @substrat-run/contracts@0.300.0
+
 ## 0.311.0
 
 ### Minor Changes
