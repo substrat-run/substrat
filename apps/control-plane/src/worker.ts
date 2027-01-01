@@ -823,10 +823,10 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // K-73: the carried record, unless the run drained intents first: that can take minutes, and the scope may
       // have moved meanwhile, so the lake then reads its own.
       const known = asked('intents') ? undefined : carried;
-      const full = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
+      const left = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         failed = true;
-        return false;
+        return 'done' as const;
       });
       // A scope that is reaped asks no more, and its drain object ends. The intents' drain above has read the
       // record where it ran; a record that cannot be read here says nothing.
@@ -836,7 +836,8 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       }
       // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
       // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
-      if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+      // G (#3473): and what a retired scope's broker left behind is asked for once as the broker's (`as-broker`).
+      if (left !== 'done') more.push('events', ...(byBroker || left === 'as-broker' ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
     if (held) {
       // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
@@ -1321,9 +1322,12 @@ function scopeWakeAnswerFor(env: Env) {
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
  * #4364: a `backlog` the pass handed over is shipped here whoever owns the phase too: the pass asks
  * this object before it ships a scope again (`resumeLakeBacklog`), so there is still one shipper.
- * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
- * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
- * events it left and those the backstop would have shipped (`overdueEvents`).
+ * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, such a kick leaves every event to
+ * the broker, and where one is older than the hold this object asks itself once as the broker, as
+ * `keepIntents` does for an overdue intent. Nothing else would ask for such an event until the scope's
+ * next: one committed before its scope heard that the lake is its broker's, one a redrain reopened, one
+ * whose delivery is a dead letter. Each such run writes `delivery-drain-retired-lake`, zeros included,
+ * naming the pair: runs of zero `overdueEvents` are the evidence that its broker ships its lake by itself.
  */
 /**
  * Target architecture §11: the columns the bound events stream was provisioned with. Every stream a
@@ -1335,32 +1339,32 @@ const EVENT_ROW_SHAPE: EventRowShape = { traceId: true };
 
 /**
  * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
- * lake, unheld). G (#3473): a scope whose drain the switch retires leaves every event to its broker.
+ * lake, unheld). G (#3473): a scope whose drain the switch retires first leaves every event to its broker.
  */
 export async function lakeDrainOf(
   env: Env,
   rec: Scope,
   byBroker: boolean,
   now: number,
-): Promise<{ retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
+): Promise<{ app: string | null; retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
   const owner = await brokerLakeOwnerOf(env, rec);
   if (!owner) return undefined;
   const retired = owner.drainRetired === true;
-  return { retired, hold: lakeHoldOf(retired, byBroker, now) };
+  return { app: rec.vertical, retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
 /**
  * Ships one scope's lake from its drain object. `known` (K-73) serves the owner check and the read of the events
  * while it is young; the stamp reads the record itself, since it has to land where the rows are then.
  */
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<boolean> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<'done' | 'more' | 'as-broker'> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker, opts.known);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
-  if (!owner && !handedOver) return false;
+  if (!owner && !handedOver) return 'done';
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
   const host = hostFor(opts.known ? { ...env, [KICK_CARRIED]: opts.known } : env);
-  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const { shipped, stamped, held, overdue = 0, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1369,11 +1373,14 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
     if (storage) await noteLakeRefusedOnly(storage, s, 'threw').catch(() => undefined);
     throw err;
   });
-  // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
-  if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
+  if (retired && !opts.byBroker) {
+    console.log('delivery-drain-retired-lake', { tenantId: t, app: owner?.app, scopeId: s, heldEvents: held ?? 0, overdueEvents: overdue });
+    // The run this asks for says whether only refused rows are left, so this one, which shipped nothing, does not.
+    if (overdue > 0) return 'as-broker';
+  }
   if (storage) await noteLakeRefusedOnly(storage, s, { shipped, held, skipped });
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
-  return left !== undefined && stamped !== 0;
+  return left !== undefined && stamped !== 0 ? 'more' : 'done';
 }
 
 /**
@@ -7320,11 +7327,11 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
-  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour. Never where the
-  // scope's drain is retired (such a kick holds every event, so asking again ships nothing), and answered `pass`
-  // again once the last run found only rows the lake refuses.
+  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour, a retired scope's
+  // included (its kick has what its broker left behind shipped), and answered `pass` again once the last run found only
+  // rows the lake refuses.
   const lakeBackstopBase =
-    kick.events && body.source === 'scope' && delivery.lake === true && delivery.drainRetired !== true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
+    kick.events && body.source === 'scope' && delivery.lake === true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
   const lakeBackstopAsk = lakeBackstopBase;
   const refusedOnly = lakeBackstopBase && (await lakeRefusedOnlyOf(env, ids.data, sids.data));
   const wake = {

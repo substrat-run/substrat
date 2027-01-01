@@ -2,17 +2,18 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, undrainedReadOf } from '@substrat-run/kernel';
+import { createUlid, ulid, undrainedReadOf } from '@substrat-run/kernel';
 import { kickPlatformDrain } from '../src/worker.js';
-import { BROKER_LAKE_KICK } from '../src/delivery-broker-switch.js';
+import { BROKER_LAKE_KICK, BROKER_LIVE_HOLD_MS } from '../src/delivery-broker-switch.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
  * G (#3473), A6 (#3472): where the broker owns a scope's lake and the drain is retired for it, a run the
- * broker did not ask for holds every event. So a broker's ask that fills a batch goes on as the broker's,
- * or the rest of the scope's events would wait for the broker's next ask.
+ * broker did not ask for holds every young event. So a broker's ask that fills a batch goes on as the broker's,
+ * or the rest of the scope's events would wait for the broker's next ask; and an event past the hold, which no
+ * broker may have been told of, is asked for as the broker by any kick.
  */
-describe('a broker-owned lake with the drain retired, more events than one batch', () => {
+describe('a broker-owned lake with the drain retired', () => {
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
@@ -20,11 +21,11 @@ describe('a broker-owned lake with the drain retired, more events than one batch
   const kicks = (env as unknown as { PLATFORM_DRAIN_KICK: DurableObjectNamespace }).PLATFORM_DRAIN_KICK;
   const object = () => kicks.get(kicks.idFromName(kickCoalescerName(t, s)));
   const lake: string[] = [];
+  const slug = `lake-broker-${t.toLowerCase()}`;
+  const vertical = `acme/${slug}`;
 
   beforeAll(async () => {
     await warmControlPlane(env.CONTROL_PLANE);
-    const slug = `lake-broker-${t.toLowerCase()}`;
-    const vertical = `acme/${slug}`;
     await host.admin.createTenant(staff, { id: t, slug, name: 'Lake broker' });
     await host.admin.registerVertical(staff, { slug: vertical, name: 'Lake broker', source: 'cli', ownerTenant: t });
     // A version that hands everything to the broker, the sweeper's report included: the one the drain is retired for.
@@ -66,17 +67,22 @@ describe('a broker-owned lake with the drain retired, more events than one batch
     });
   });
 
-  it('ships every event from the broker’s one ask', async () => {
-    const ids = Array.from({ length: 450 }, () => ulid());
+  /** Writes `count` events of the instant `at`, each id carrying that instant as the spine's do, for the drain reads by id. */
+  const write = async (count: number, at: number): Promise<string[]> => {
+    const mint = createUlid();
+    const ids = Array.from({ length: count }, () => mint(at));
     await runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(s)), async (_o, state) => {
       state.storage.sql.exec(
         `INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, payload)
-         SELECT value, 'test.happened', 1, '2026-12-10T10:00:00.000Z', ?, ?, ?, 'thing', 'x1', 'none', '{}' FROM json_each(?)`,
-        t, s, JSON.stringify(ulid()), JSON.stringify(ids),
+         SELECT value, 'test.happened', 1, ?, ?, ?, ?, 'thing', 'x1', 'none', '{}' FROM json_each(?)`,
+        new Date(at).toISOString(), t, s, JSON.stringify(ulid()), JSON.stringify(ids),
       );
     });
-    expect(await kickPlatformDrain({ PLATFORM_DRAIN_KICK: kicks }, { tenantId: t, scopeId: s }, ['events', BROKER_LAKE_KICK])).not.toBe('lost');
-    // Each run at once rather than at its window's end, until the object has nothing left to do.
+    return ids;
+  };
+  /** Kick the object, then run it at once rather than at each window's end, until it has nothing left to do. */
+  const runToEnd = async (wants: Parameters<typeof kickPlatformDrain>[2]) => {
+    expect(await kickPlatformDrain({ PLATFORM_DRAIN_KICK: kicks }, { tenantId: t, scopeId: s }, wants)).not.toBe('lost');
     await vi.waitFor(
       async () => {
         const state = await runInDurableObject(object(), async (_o, { storage }) => {
@@ -89,6 +95,50 @@ describe('a broker-owned lake with the drain retired, more events than one batch
       },
       { timeout: 10_000, interval: 20 },
     );
-    expect(lake).toEqual(ids);
+  };
+  const shipped = (ids: string[]) => lake.filter((id) => ids.includes(id));
+
+  it('ships every event from the broker’s one ask', async () => {
+    // Young, so a run that is not the broker's leaves them.
+    const ids = await write(450, Date.now());
+    await runToEnd(['events', BROKER_LAKE_KICK]);
+    expect(shipped(ids)).toEqual(ids);
+  });
+
+  /** The pairs and counts the retired runs since `spy` wrote. */
+  const linesOf = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([name]) => name === 'delivery-drain-retired-lake').map(([, line]) => line);
+  const pair = { tenantId: t, app: vertical, scopeId: s };
+  const longAgo = () => Date.now() - 2 * BROKER_LIVE_HOLD_MS;
+
+  // What the scope holds is the same whether its broker was never told of an event or gave up on it (a dead letter).
+  it('ships old events no broker asks for after one kick of the pass, past one batch, and names the pair on its line', async () => {
+    const lines = vi.spyOn(console, 'log');
+    const old = await write(250, longAgo());
+    await runToEnd(['events']);
+    expect(shipped(old)).toEqual(old);
+    expect(linesOf(lines)).toEqual([{ ...pair, heldEvents: 200, overdueEvents: 200 }]);
+    lines.mockRestore();
+  });
+
+  it('leaves a young event to the broker', async () => {
+    const lines = vi.spyOn(console, 'log');
+    const young = await write(1, Date.now());
+    await runToEnd(['events']);
+    expect(shipped(young)).toEqual([]);
+    expect(linesOf(lines)).toEqual([{ ...pair, heldEvents: 1, overdueEvents: 0 }]);
+    lines.mockRestore();
+    await runToEnd(['events', BROKER_LAKE_KICK]);
+    expect(shipped(young)).toEqual(young);
+  });
+
+  it('ships again what a staff redrain reopened', async () => {
+    const old = await write(3, longAgo());
+    await runToEnd(['events']);
+    expect(shipped(old)).toEqual(old);
+    // Strictly before, and never in the future: so a moment after the last stamp.
+    await new Promise((done) => setTimeout(done, 5));
+    expect(await host.admin.redrainEvents(staff, t, s, { drainedBefore: new Date().toISOString() })).toBeGreaterThanOrEqual(old.length);
+    await runToEnd(['events']);
+    expect(shipped(old)).toEqual([...old, ...old]);
   });
 });
