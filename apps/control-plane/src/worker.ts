@@ -4870,6 +4870,7 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
 }
 
 /** The control-plane API's ladder from a scope to its running deployment, outside a request. */
+// A tenant that cannot be read leaves the slug as the scope names it: no app is registered under that one, so it picks no script.
 function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
   return {
     resolveVertical: resolveVerticalFor(env),
@@ -6929,6 +6930,7 @@ async function reconcileOneScope(
   // #1653: the sweep records `expected` when this resolves, so it must be the version of
   // the deployment actually reached — refused BEFORE the call, so the wrong code's hook
   // does not run either. Read the pointer only when the serving script was the rung.
+  // A failed read names the bound version, which picks no script: the line below refuses a mismatch and the sweep retries.
   const serving =
     reached.via === 'serving-script'
       ? await host.admin.verticalServing(SWEEP_ACTOR, rec.vertical).catch(() => null)

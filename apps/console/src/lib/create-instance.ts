@@ -119,6 +119,7 @@ export async function createInstance(
   // (orchestration.md §5.4). A vertical with no promoted version — a static-binding
   // one, or one not yet promoted — has nothing to pin; the scope then serves via the
   // router's static-binding fallback, so this is a no-op rather than an error.
+  // Before the scope comes up: one that is up is bound only once its script is on record.
   await step('bindVersion', async () => {
     // One max page IS the full set: a vertical has a single channel (prod — dev/staging
     // retired, #509), nowhere near LIST_PAGE_MAX — no walk loop needed
@@ -127,8 +128,6 @@ export async function createInstance(
     const prod = channels.find((c) => c.channel === 'prod');
     if (prod) await api.bindScopeVersion(tenantId, scopeId, prod.versionId);
   });
-
-  // After the version: one that could not be bound leaves the scope `provisioning`, not in use without one.
   await step('activateScope', () => api.activateScope(tenantId, scopeId));
 
   if (!hostname) return { tenantId, scopeId, url: null };

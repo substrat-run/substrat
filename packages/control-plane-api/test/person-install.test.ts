@@ -48,6 +48,10 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   /** What reached a running install through its live-config door, as the Environment tab delivers. */
   let configured: { scopeId: string; entries: unknown }[];
   /** Who the next request is: a person (verified or not), or a push token, which is no person. */
+  /** Whether the plane routes a scope by its version's own script, as the hosted one does. */
+  let byVersion: boolean;
+  /** The script each provision went to, where the plane routes by version. */
+  let provisionedIn: string[];
   let as: { person?: { id: string; verifiedEmail?: string } };
 
   const publish = async (slug: string, manifest: object = {}) => {
@@ -87,6 +91,12 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     tenant = tenantId.parse(ulid());
     provisioned = [];
     configured = [];
+    byVersion = false;
+    provisionedIn = [];
+    const inScript = (ref: string | null | undefined) => (ref ? {
+      ...deployment, scriptRef: ref,
+      provisionInstance: async (input: Parameters<typeof deployment.provisionInstance>[0]) => (provisionedIn.push(ref), deployment.provisionInstance(input)),
+    } : undefined) as never;
     as = { person: { id: PERSON, verifiedEmail: 'owner@acme.test' } };
     const builder = async (): Promise<BuilderIdentity> => ({ actor: staff, tenantId: tenant, tenantSlug: 'acme', ...(as.person ? { person: as.person } : {}) });
     const deployment = {
@@ -108,6 +118,17 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
       platformHostnameDomain: 'substrat.test',
       selectableModel: (id) => id === 'listed-model',
       verticals: { [TODO]: deployment, 'acme/people': deployment } as never,
+      ...(byVersion ? {
+        // An app with nothing served in place resolves to its prod version's own script.
+        resolveVertical: async (slug: string) => {
+          const prod = (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod');
+          return inScript(prod && (await host.admin.getVersion(staff, prod.versionId))?.deploymentRef);
+        },
+        verticals: {},
+        resolveVerticalVersion: async (_slug: string, id: string) => {
+          return inScript((await host.admin.getVersion(staff, id))?.deploymentRef);
+        },
+      } : {}),
     });
     app = makeApi({ allowed });
     await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
@@ -215,7 +236,36 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it.each(['channel read', 'binding'])('leaves the home provisioning after a failed %s, and the same command finishes it', async (failure) => {
+  it('a first install of an app that serves nothing in place comes up bound, over a plane that routes by version', async () => {
+    const v = await publish(TODO);
+    await host.admin.promoteVersion(staff, TODO, 'prod', v);
+    byVersion = true;
+    app = makeApi({ allowed });
+    const res = await install({ vertical: TODO, config: { GREETING: 'hello' } });
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await res.json()).toMatchObject({ hostname: 'todo-acme.global.substrat.test', status: 'active' });
+    const [scope] = await installOf(TODO);
+    expect(scope).toMatchObject({ verticalVersionId: v });
+    expect(scope!.servingRef ?? null).toBeNull();
+  });
+
+  it('an install that was bound and did not come up is provisioned again in the script on its record', async () => {
+    const first = await publish(TODO);
+    await host.admin.promoteVersion(staff, TODO, 'prod', first);
+    byVersion = true;
+    app = makeApi({ allowed });
+    vi.spyOn(TenantPlane.prototype, 'activateScope').mockRejectedValueOnce(new Error('the directory went away'));
+    const request = { vertical: TODO, config: { GREETING: 'hello' } };
+    expect((await install(request)).ok).toBe(false);
+    const [home] = await host.admin.listScopes(staff, { tenantId: tenant, vertical: TODO });
+    expect(home).toMatchObject({ status: 'provisioning', verticalVersionId: first });
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    await install(request);
+    const ref = (await host.admin.getVersion(staff, first))!.deploymentRef;
+    expect(provisionedIn).toEqual([ref, ref]);
+  });
+
+  it.each(['channel read', 'binding'])('a failed %s leaves the install provisioning, and the same request finishes it', async (failure) => {
     const version = await publish(TODO);
     await host.admin.promoteVersion(staff, TODO, 'prod', version);
     if (failure === 'binding') {
@@ -231,34 +281,34 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     }
     const request = { vertical: TODO, config: { GREETING: 'hello' } };
     expect((await install(request)).ok).toBe(false);
-    // Not in use without a version on record: an active home is a bound one.
-    expect(await installOf(TODO)).toEqual([]);
     const [home] = await host.admin.listScopes(staff, { tenantId: tenant, vertical: TODO });
     expect(home).toMatchObject({ status: 'provisioning', verticalVersionId: null });
     const retry = await install(request);
     expect(retry.status).toBe(201);
-    expect(await retry.json()).toMatchObject({ app_scope_id: home!.id, hostname: 'todo-acme.global.substrat.test', problems: [] });
+    expect(await retry.json()).toMatchObject({ app_scope_id: home!.id, ownerSeat: 'reserved', hostname: 'todo-acme.global.substrat.test', problems: [] });
     expect(await installOf(TODO)).toMatchObject([{ id: home!.id, verticalVersionId: version }]);
   });
 
-  it('resumes an active home an earlier build left without a version, and refuses to update it first', async () => {
+  it('resumes an active home that has no version', async () => {
     const version = await publish(TODO);
     await host.admin.promoteVersion(staff, TODO, 'prod', version);
-    const home = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: tenant, scopeId: home, vertical: TODO, name: 'todo', install: true } as never);
-    await host.admin.activateScope(staff, tenant, home);
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: TODO, name: 'Todo', install: true } as never);
+    await host.admin.activateScope(staff, tenant, id);
+    const home = { id };
+    const request = { vertical: TODO, config: { GREETING: 'hello' } };
     const people = vi.spyOn(TenantPlane.prototype, 'bindPeopleMaster');
     const contracts = vi.spyOn(TenantPlane.prototype, 'bindContracts');
-    const update = await post(`/tenants/${tenant}/installs/${home}/update`, {});
+    const update = await post(`/tenants/${tenant}/installs/${home!.id}/update`, {});
     expect(update.status).toBe(409);
     expect((await update.json() as { detail: string }).detail).toContain(`substrat install ${TODO}`);
     expect((await installOf(TODO))[0]?.verticalVersionId).toBeNull();
-    const retry = await install({ vertical: TODO, config: { GREETING: 'hello' } });
+    const retry = await install(request);
     expect(retry.status).toBe(201);
-    expect(await retry.json()).toMatchObject({ app_scope_id: home, ownerSeat: 'unknown', hostname: 'todo-acme.global.substrat.test', problems: [] });
-    expect(await installOf(TODO)).toMatchObject([{ id: home, verticalVersionId: version }]);
+    expect(await retry.json()).toMatchObject({ app_scope_id: home!.id, ownerSeat: 'unknown', hostname: 'todo-acme.global.substrat.test', problems: [] });
+    expect(await installOf(TODO)).toMatchObject([{ id: home!.id, verticalVersionId: version }]);
     expect(provisioned).toEqual([]);
-    expect(configured).toMatchObject([{ scopeId: home }]);
+    expect(configured).toMatchObject([{ scopeId: home!.id }]);
     expect(people).toHaveBeenCalled();
     expect(contracts).toHaveBeenCalled();
   });
@@ -297,9 +347,9 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     const next = await publish(TODO);
     const provision = TenantPlane.prototype.provisionInstance;
     vi.spyOn(TenantPlane.prototype, 'provisionInstance').mockImplementationOnce(async function (this: TenantPlane, ...args) {
-      const answer = await provision.apply(this, args);
+      const made = await provision.apply(this, args);
       await host.admin.promoteVersion(staff, TODO, 'prod', next);
-      return answer;
+      return made;
     });
     const request = { vertical: TODO, config: { GREETING: 'hello' } };
     const res = await install(request);

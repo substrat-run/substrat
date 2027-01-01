@@ -57,7 +57,7 @@ describe('createInstance', () => {
     ]);
   });
 
-  it('pins the scope to the prod version when the vertical has one', async () => {
+  it('pins the scope to the prod version when the vertical has one, before it comes up', async () => {
     // A pushed vertical with a promoted prod version: the scope is bound to it, so the
     // router dispatches on that version (orchestration.md §5.4).
     const bind = vi.fn(async () => ({}));
@@ -69,9 +69,7 @@ describe('createInstance', () => {
       bindScopeVersion: bind,
     });
     await createInstance(api, { ...ids, verticalSlug: 'fsm', slug: 'acme', name: 'Acme' });
-    expect(calls).toContain('bindScopeVersion');
-    // Before it is in use: a bind that fails leaves no active scope without a version.
-    expect(calls.indexOf('activateScope')).toBeGreaterThan(calls.indexOf('bindScopeVersion'));
+    expect(calls.slice(-2)).toEqual(['bindScopeVersion', 'activateScope']);
     expect(bind).toHaveBeenCalledWith(ids.tenantId, ids.scopeId, '01JZVERSION');
   });
 
