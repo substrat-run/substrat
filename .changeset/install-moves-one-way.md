@@ -6,4 +6,4 @@
 '@substrat-run/contract-tests': minor
 ---
 
-An install is moved between scripts by one move at a time, and for now one way: a second move while one is open, and a move back onto a script the install ran on, are refused with nothing changed. Previews and forks are not held to it. `recordScopeScriptCopy` takes `unlessMoving` and answers `movingUntil`.
+An install is moved between scripts by one move at a time: a second move while one is open is refused with nothing changed. That one rule is for installs: previews and forks are not held to it. `recordScopeScriptCopy` takes `unlessMoving` and answers `movingUntil`.
