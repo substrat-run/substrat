@@ -1065,6 +1065,10 @@ describe('the readiness report', () => {
     expect(settingsCalls - before).toBe(2);
     const sum = r.pages.reduce((a, p) => ({ bound: a.bound + p.readSignals!.bound, unbound: a.unbound + p.readSignals!.unbound, unknown: a.unknown + p.readSignals!.unknown }), { bound: 0, unbound: 0, unknown: 0 });
     expect(sum).toEqual({ bound: 1, unbound: 1, unknown: 1 });
+    expect(r.scripts.find((s) => s.deploymentRef === unread)!.readSignalsUnread).toBe(R.settingsUnread);
+    // Left out before any flip, the counts are still named as a blocker once, not once more as unread.
+    const uncounted = await report(app, { counts: false });
+    expect(uncounted.first.blockers.signedOnly.filter((b) => b.reason === R.countsNotAsked)).toHaveLength(1);
     expect(JSON.stringify(r.pages)).not.toContain('"text"');
     expectNothingSecret(r.pages);
 
@@ -1074,6 +1078,7 @@ describe('the readiness report', () => {
     expect(refused.status).toBe(501);
     expect(await refused.text()).toContain('reads no script settings');
     expect((await post(app, '/wire-auth/readiness', { faults: {}, bindings: true })).status).toBe(422);
+    expect((await post(app, '/wire-auth/readiness', { faults: {}, counts: false })).status).toBe(422);
   });
 
   it('reads a page’s settings several at once, never more than the bound, and answers in walk order', async () => {
@@ -1086,10 +1091,16 @@ describe('the readiness report', () => {
     const read = settingsApi.read.bind(settingsApi);
     let inFlight = 0;
     let most = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
     vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
       most = Math.max(most, ++inFlight);
-      // The first script's read answers after the others': the answer is still in walk order.
-      await new Promise((resolve) => setTimeout(resolve, script === order[0] ? 20 : 1));
+      // The first script's read answers only once the third's has started, so two are in flight on any
+      // machine and the answer is still in walk order. The second's lingers, so that a third started
+      // beside both would be counted; a slow machine can only miss that, never fail on it.
+      if (script === order[2]) release();
+      if (script === order[0]) await held;
+      if (script === order[1]) await new Promise((resolve) => setTimeout(resolve, 20));
       inFlight--;
       return read(script);
     });
@@ -1123,6 +1134,24 @@ describe('the readiness report', () => {
     const short = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 1, pageMs: 0 } }), { limit: 50, bindings: true });
     expect(short.pages.map((p) => p.scripts.length)).toEqual([1, 1, 1]);
     expect(short.scripts).toEqual(whole.scripts);
+    // Past its time, a page still takes as many scripts as it reads at once.
+    const floor = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 2, pageMs: 0 } }), { limit: 50 });
+    expect(floor.pages.map((p) => p.scripts.length)).toEqual([2, 1]);
+  });
+
+  it('counts a page’s time from when the request began, the counts read included', async () => {
+    await vertical(appWith(fleet()), 'ready-late');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const observability = {
+      // The counts read takes two minutes of the page's time.
+      wireCounts: async ({ since, until }: { since: string; until: string }) => {
+        vi.setSystemTime(Date.now() + 120_000);
+        return { since, until, rows: [], sampled: false, complete: true };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith({ ...fleet(), cutoverWindowHours: '1' }, observability, undefined, { wireReadinessBounds: { reads: 1, pageMs: 60_000 } });
+    const res = await post(app, '/wire-auth/readiness', { limit: 50 });
+    expect(((await res.json()) as WireReadinessReport).scripts).toHaveLength(1);
   });
 
   it('answers 501 on a host that keeps no capability records', async () => {
