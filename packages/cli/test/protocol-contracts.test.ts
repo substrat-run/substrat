@@ -8,6 +8,7 @@ import { checkedProtocolContracts } from '../src/push.js';
 it.each([
   ['an issuer that offers the contract', { offers: ['@substrat/oidc-issuer@1'] }, { provides: ['oidc-issuer'], requires: undefined, platformContracts: { offers: ['@substrat/oidc-issuer@1'] } }, null],
   ['an app that uses it beside a connector', { uses: ['@substrat/oidc-issuer@1'], requires: ['scrive'] }, { provides: undefined, requires: ['scrive', 'oidc-issuer'], platformContracts: { uses: ['@substrat/oidc-issuer@1'] } }, null],
+  ['an app that writes the contract over and over', { uses: Array(33).fill('oidc-issuer@1') }, { provides: undefined, requires: ['oidc-issuer'], platformContracts: { uses: ['@substrat/oidc-issuer@1'] } }, null],
   [
     'an app still writing the capability',
     { requires: ['oidc-issuer', 'scrive'] },

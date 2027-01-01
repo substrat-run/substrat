@@ -2624,8 +2624,9 @@ export function checkedProtocolContracts(
   // capability, so the read of the old spellings can tell the two spellings apart. Omitted otherwise.
   const protocol = new Set(Object.values(PLATFORM_PROTOCOL_CONTRACTS).map((p) => p.capability));
   const holdsProtocol = [folded.provides, folded.requires].some((l) => Array.isArray(l) && l.some((c) => typeof c === 'string' && protocol.has(c)));
+  // Once each: the fold takes a repeated name as one, and the manifest's list is bounded by its distinct names.
   const written = (raw: unknown): string[] =>
-    Array.isArray(raw) ? raw.flatMap((r) => (typeof r === 'string' ? (parseContractName(r)?.canonical ?? []) : [])) : [];
+    Array.isArray(raw) ? [...new Set(raw.flatMap((r) => (typeof r === 'string' ? (parseContractName(r)?.canonical ?? []) : [])))] : [];
   const offers = written(opts.offers);
   const uses = written(opts.uses);
   return {
