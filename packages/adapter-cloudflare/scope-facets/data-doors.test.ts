@@ -124,15 +124,19 @@ it("copies the facet's rows: an export, its pages, a snapshot and a preview on a
   const { t, s } = await inFacet();
   const notesIn = (tables: readonly { name: string; rows: readonly unknown[] }[]) => tables.filter((x) => x.name === 'fixture_notes').flatMap((x) => x.rows).length;
   expect(notesIn(await routed.exportScopeLocal(s))).toBe(3);
-  // The pages a safety copy, a preview and a move are made from.
-  const page = await routed.exportScopePageLocal(s, null, {});
-  expect(page.next).toBeNull();
-  expect(notesIn(page.tables)).toBe(3);
+  // The pages a safety copy, a preview and a move are made from, small enough that there are many.
+  const preview = scopeId.parse(ulid());
+  let cursor: string | null = null;
+  let pages = 0;
+  do {
+    const page = await routed.exportScopePageLocal(s, cursor, { maxBytes: 200 });
+    await elsewhere.stageScopePageLocal(preview, 'stage-1', pages++, page.tables);
+    cursor = page.next;
+  } while (cursor !== null);
+  expect(pages).toBeGreaterThan(1);
   const snapshot = scopeId.parse(ulid());
   await routed.snapshotScopeLocal(s, snapshot, t);
   expect(await count(routed, t, snapshot)).toBe(3);
-  const preview = scopeId.parse(ulid());
-  await elsewhere.stageScopePageLocal(preview, 'stage-1', 0, page.tables);
   await elsewhere.restoreStagedScopeLocal(preview, 'stage-1', { tenantId: t, sourceScopeId: s, exact: true });
   expect(await count(elsewhere, t, preview)).toBe(3);
   // The source is as it was, where it was.
