@@ -343,7 +343,7 @@ export const SUPERVISED_READS: ReadonlySet<string> = new Set([
  * pre-arm but with `arm`, which the facet awaits before the call's first write (`armFirst`): the order
  * is still alarm, then commit, and a visit that finds nothing to do writes no alarm and leaves no wake.
  * A name belongs here only once every write it can reach asks first;
- * `scope-facets/unarmed-calls.test.ts` holds each to that.
+ * `scope-facets/unarmed-calls.test.ts` has a case for each such write, and takes a new one with a new name.
  */
 export const SUPERVISED_ARMING: ReadonlySet<string> = new Set(['dueScheduleGate', 'migrate', 'pruneDrainedEventsReporting']);
 
@@ -966,7 +966,8 @@ export function defineScopeSupervisorDO(
     /**
      * A wake the facet asked for and this object has not stored, since the alarm is set to it, which is durable
      * itself. Stored once the alarm is set to another time (`#storeNoted`, `#preArm`). Memory only: a reset
-     * leaves the alarm.
+     * leaves the alarm. The store keeps the exact time over a reset, not the wake itself: an alarm stands
+     * either way, and the facet works out its next wake again when that one runs.
      */
     #noted: number | null = null;
 
@@ -1164,7 +1165,7 @@ export function defineScopeSupervisorDO(
       const before = this.#alarmBefore(current);
       let wrote: number | null = null;
       if ((await armAlarmNoLaterThan(this.ctx.storage, at, { current })).set === at) {
-        // The alarm it moved ahead of was the facet's wake, so that is stored now; a session's end is read off its socket.
+        // The alarm it moved ahead of was the facet's wake, so its exact time is stored now (`#noted`); a session's end is read off its socket.
         const want = this.#wantAt();
         const covered = current !== null && current > at && current !== this.#sessionEnd() && (want === null || want >= current);
         if (covered && current !== this.#storedWant()) this.#writeWant(current);

@@ -714,7 +714,7 @@ const firstDueFacetScope = {
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: FIRST_DUE_APP,
-  forward: ['fixtureSql', 'fixtureGet', 'fixturePut', 'fixtureNoteFirstAttemptDue', 'fixtureInstance', 'fixtureTally', 'fixtureTallyOf'],
+  forward: ['fixtureSql', 'fixtureGet', 'fixturePut', 'fixtureNoteFirstAttemptDue', 'fixtureInstance', 'fixtureTally', 'fixtureTallyOf', 'fixtureUnarmedWrites'],
 } satisfies Parameters<typeof defineScopeSupervisorDO>[0];
 const FirstDueFacetBase = defineScopeSupervisorDO({ ...firstDueFacetScope, prearmMs: FIXTURE_PREARM_MS });
 /** K-69: the first-due app supervised: purges and schedules due by event, cadences and first attempts on the alarm. */

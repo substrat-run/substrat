@@ -148,12 +148,13 @@ again.
 `scope-facets/alarm-writes.test.ts` holds each listed read to leaving the storage of a facet it starts
 unchanged, and a committing visit plus the wake its pre-arm sets to writing, per table, no more rows in the
 facet than the same visit writes in the object form (the wake behind it writes none).
-`scope-facets/unarmed-calls.test.ts` resets the object between the commit of each listed call and its
-settle, and checks that the alarm stands and reaches the facet; that nothing is written where the alarm
+`scope-facets/unarmed-calls.test.ts` has a case for each write such a call, or a read, may reach. It resets
+the object between the commit and the settle, and checks that the alarm stands and reaches the facet; that nothing is written where the alarm
 cannot be armed; and that the call with nothing to write leaves no alarm.
 
 The wake the facet asked for is in the supervisor's memory while the alarm stands at exactly that time, since
-the alarm then says it. It is stored when the alarm stands at another time.
+the alarm then says it. It is stored when the alarm stands at another time. That keeps its exact time over a
+reset, not its safety: an alarm stands either way, and the facet works out its next wake when that one runs.
 
 The alarm handler's first run arms nothing: if the object resets inside it, the runtime runs it
 again. A retry (`isRetry`) arms before it forwards, as every run did before. The alarm set inside a
