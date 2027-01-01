@@ -558,6 +558,17 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       expect(await boundTo(id)).toBe(v2);
     });
 
+    it.each([
+      ['an install pinned to a serving script is bound to it, and keeps running there', undefined, 200],
+      ['a preview pinned to a serving script is not, since its bind takes the pin off', 'pr-pinned', 409],
+    ])('%s', async (_, tag, status) => {
+      const id = await install({ tag });
+      await host.admin.setScopeServingRef(staff, t, id, 'shelf-serving');
+      const res = await bind(id);
+      expect([res.status, await res.text()]).toEqual([status, status === 409 ? expect.stringMatching(PUSH_AGAIN) : expect.any(String)]);
+      expect(await host.admin.getScopeRecord(staff, t, id)).toMatchObject({ verticalVersionId: status === 409 ? v1 : v2, servingRef: 'shelf-serving' });
+    });
+
     it('a bind onto a script that is there asks it once, and never reads the list', async () => {
       const id = await install({ bound: false });
       const list = vi.fn(async () => ['another']);
