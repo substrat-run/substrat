@@ -619,8 +619,8 @@ const STORE_ERASE_ACTORS_MAX = 64;
 
 /** What finds the store actors of a person whose erasure named no sign-in (`storeActorFinder`). */
 interface StoreActorFinder {
-  /** Those of the logins the script on record binds to them, and for a child scope its parent's. */
-  onRecord(ref: string | null, subjectId: string): Promise<string[]>;
+  /** Those of the logins the script on record (`at`, or its deployment) binds to them, and for a child scope its parent's. */
+  onRecord(at: string | null | VerticalClient, subjectId: string): Promise<string[]>;
   /** Those of logins another script of the scope binds to them. Absent where no sign-in is recorded for the scope. */
   of?(subs: readonly string[]): Promise<string[]>;
 }
@@ -4311,6 +4311,8 @@ export const MOVE_WAITS_CAP_MS = 30_000;
  */
 export type ControlPlaneApi = Hono<{ Variables: Vars }> & {
   retryOwedErasures(input: { actor: PlatformActorId; now?: string; limit?: number; due?: readonly DueOwedErasure[] }): Promise<{ erased: number; settled: number; owed: number }>;
+  /** `erasePersonAtScope`'s `beforeDoor`, for a run that asks the dependents' doors outside a request: the pass and the tenant's alarm. */
+  keepStoreActors(input: { actor: PlatformActorId; scope: Scope; principal: string; deployment: VerticalClient }): Promise<void>;
 };
 
 export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlPlaneApi {
@@ -8328,10 +8330,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actorsOf = async (issuer: string, subs: readonly string[]) => (await Promise.all(subs.map((sub) => storePersonActors(keys, issuer, sub)))).flat();
     const own = await scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
     /** The person's actors as the router signs them for a call dispatched to `at`. */
-    const actorsAt = async (at: Scope, atRef: string | null, signIn: { issuer: string } | null, subjectId: string): Promise<string[]> => {
+    const actorsAt = async (at: Scope, atRef: string | null | VerticalClient, signIn: { issuer: string } | null, subjectId: string): Promise<string[]> => {
       if (!signIn) return [];
       // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
-      const deployment = atRef ? await options.resolveVerticalRef?.(atRef, at) : await verticalForScope(c, at);
+      const deployment = !atRef ? await verticalForScope(c, at) : typeof atRef === 'string' ? await options.resolveVerticalRef?.(atRef, at) : atRef;
       if (!deployment) throw unfound('no deployment resolves for the scope');
       try {
         return await actorsOf(signIn.issuer, await deployment.personLogins({ tenantId: at.tenantId, scopeId: at.id, principal: subjectId }));
@@ -8349,6 +8351,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       },
       ...(own ? { of: (subs) => actorsOf(own.issuer, subs) } : {}),
     };
+  };
+
+  /**
+   * K-63: a dependent's people door removes the logins its store actors are found by, and its own data is erased only
+   * after the door. So they are found before it, at the deployment the door is asked at, and kept on the owed row of its
+   * own data, which every later try of it reads (`erasePersonAtScope`'s `beforeDoor`). Whether the store can erase a
+   * person yet is not asked: they are kept for when it can. Answers the row, where any were found.
+   */
+  const keepStoreActors = async (c: ReqCtx, { scope, principal, deployment }: { scope: Scope; principal: string; deployment: VerticalClient }): Promise<DueOwedErasure | undefined> => {
+    const { holdOwedErasure } = c.var.admin;
+    if (!options.storeActorKeys || !holdOwedErasure || !(await platformStoresOf(c, scope))) return undefined;
+    const found = await (await storeActorFinder(c, scope))?.onRecord(deployment, principal) ?? [];
+    return found.length > 0 ? holdOwedErasure.call(c.var.admin, c.get('actor'), scope.tenantId, scope.id, principal, null, found) : undefined;
   };
 
   /** The deployment of `scope` as a call under a mark finds it (`followBinding`). */
@@ -15318,6 +15333,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...deliveryDeps(c),
       admin: c.var.admin,
       deploymentOf: (dependent) => verticalForScope(c, dependent),
+      beforeDoor: async (at) => {
+        const row = await keepStoreActors(c, at);
+        // The row as it is now, for the try of the own data right after the door.
+        if (row && ownDataHeld.has(at.scope.id)) ownDataHeld.set(at.scope.id, row);
+      },
     });
     /** Each dependent's own data, held as owed beside its door (below), by scope. */
     let ownDataHeld = new Map<string, DueOwedErasure>();
@@ -15414,11 +15434,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // nothing of it.
     // Held after the doors, never before: an own-data row whose door is not owed is tried without waiting for one.
     // A stop between the two leaves a door with no own-data row, which the pass holds (`stillToHold`).
+    // K-67: the sign-ins the request names are kept as found ones there, never as all there are: the person may sign in
+    // to that app with others, which are still looked for.
     if (ownDataOf.length > 0 && c.var.admin.holdOwedErasure && c.var.admin.recordOwedErasure) {
       const hold = c.var.admin.holdOwedErasure;
       ownDataHeld = new Map();
       for (const d of ownDataOf) {
-        ownDataHeld.set(d.scopeId, await hold(c.get('actor'), tenantId, d.scopeId, subjectId, null).catch(relayHostRefusal));
+        ownDataHeld.set(d.scopeId, await hold(c.get('actor'), tenantId, d.scopeId, subjectId, null, given).catch(relayHostRefusal));
       }
     }
     /**
@@ -31046,7 +31068,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });
   });
 
-  return Object.assign(app, { retryOwedErasures });
+  return Object.assign(app, {
+    retryOwedErasures,
+    keepStoreActors: async ({ actor, ...at }: Parameters<ControlPlaneApi['keepStoreActors']>[0]) =>
+      void (await keepStoreActors({ get: () => actor, var: { host, admin: host.admin } }, at)),
+  });
 }
 
 /** Why a store attach does not upload a script holding values of its own (`reuploadForStores`). */

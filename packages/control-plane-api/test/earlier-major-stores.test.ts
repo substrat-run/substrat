@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { scopeNotHeldRefusal, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, storePersonActors, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
-import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { retryOwedDependentErasures, scopeNotHeldRefusal, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, storePersonActors, tenantId, type ScopeDumpTable, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
+import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, erasePersonAtScope, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { SCOPE_STORE_BINDING, heldManifest } from './held-manifest.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS } from '../src/other-scripts.js';
@@ -75,6 +75,8 @@ describe('an install with no script on record, of an app with more scripts than 
   /** What the stored requests of a script ask for. */
   let requestKind = 'send-mail';
   const calls: string[] = [];
+  /** What a script's people door does. */
+  const people: { door?: (ref: string, sid: string, who: string) => { logins: number; seats: number } } = {};
   /** The dispatch namespace's own list of scripts, where the control plane has one. */
   let listed: (() => Promise<string[]>) | undefined;
 
@@ -102,6 +104,10 @@ describe('an install with no script on record, of an app with more scripts than 
       personLogins: async ({ scopeId: sid, principal }: { scopeId: string; principal: string }) => {
         await asked('logins');
         return signIn.run(ref, t, 'SELECT sub FROM identity WHERE scope_id = ? AND principal = ? ORDER BY sub', sid, principal).map((r) => String(r['sub']));
+      },
+      erasePerson: async ({ scopeId: sid, principal }: { scopeId: string; principal: string }) => {
+        await asked('door');
+        return people.door!(ref, sid, principal);
       },
       keptCopy: async () => null,
       listScopeTables: async (sid: string) => {
@@ -1454,6 +1460,144 @@ describe('an install with no script on record, of an app with more scripts than 
       await ok(await shred(sid, who));
       expect(erased().map((some) => some.length)).toEqual([64, 6]);
       expect(new Set(erased().flat())).toEqual(new Set(await actorsOf(...subs)));
+    });
+
+    describe('of an app that takes its people from another (K-63)', () => {
+      const DEAD = 'https://other-issuer.example';
+      /** An app with a scope store whose people come from `master`'s, the person signed in there as `own`. */
+      const family = async () => {
+        const master = await world(['1.0.0'], { adopted: true });
+        const dep = await withStore(['1.0.0']);
+        sql(`UPDATE vertical_versions SET manifest_json = json_set(manifest_json, '$.people', json(?)) WHERE vertical_slug = ?`, JSON.stringify({ master: master.slug }), dep.slug);
+        const who = dataSubjectId.parse(ulid());
+        login(dep.scripts[0]!, dep.sid, who, 'own');
+        return { master, dep, who, script: dep.scripts[0]! };
+      };
+      /** The worker's own run: the doors owed now, then the erasures. */
+      const run = async (who: string) => {
+        await retryOwedDependentErasures({
+          admin: host.admin, actor: staff, now: '2999-01-01T00:00:00.000Z',
+          due: (await host.admin.dueDependentErasures!(staff, '2999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === who),
+          erase: erasePersonAtScope({
+            admin: host.admin, actor: staff, moveWaitMs: 0, beforeDoor: (at) => app.keepStoreActors({ actor: staff, ...at }),
+            deploymentOf: async (scope) => deployment(scope.servingRef!),
+          }),
+        });
+        return pass(who);
+      };
+      const loginsIn = (ref: string, sid: ScopeId, who: string) =>
+        signIn.run(ref, t, 'SELECT sub FROM identity WHERE scope_id = ? AND principal = ?', sid, who).map((r) => r['sub']);
+      beforeEach(() => {
+        people.door = (ref, sid, who) => {
+          const logins = loginsIn(ref, scopeId.parse(sid), who).length;
+          signIn.run(ref, t, 'DELETE FROM identity WHERE scope_id = ? AND principal = ?', sid, who);
+          return { logins, seats: 0 };
+        };
+      });
+      const dependentsOf = async (res: Response) => ((await res.json()) as SubjectShredReceipt).dependents;
+
+      it('erased at that app itself: the control', async () => {
+        const { dep, who } = await family();
+        await ok(await shred(dep.sid, who));
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
+      it('found before its door removes the login they come from', async () => {
+        const { master, dep, who, script } = await family();
+        const res = await shred(master.sid, who);
+        await ok(res);
+        expect(await dependentsOf(res)).toMatchObject([{ scopeId: dep.sid, outcome: 'erased', logins: 1, ownData: { outcome: expect.stringMatching(/^(erased|nothing-declared)$/) } }]);
+        expect(erased()).toEqual([await actorsOf('own')]);
+        expect(loginsIn(script, dep.sid, who)).toEqual([]);
+        expect(calls.indexOf(`${script} logins`)).toBeLessThan(calls.indexOf(`${script} door`));
+      });
+
+      it('kept where the sign-in on record is cleared right after the door', async () => {
+        const { master, who } = await family();
+        const door = people.door!;
+        people.door = (...at) => { Object.assign(host.admin, { scopeSignIn: async () => null }); return door(...at); };
+        await ok(await shred(master.sid, who));
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
+      it('found by the scheduled pass too, where the door did not answer the request', async () => {
+        const { master, dep, who, script } = await family();
+        down(script);
+        await ok(await shred(master.sid, who));
+        expect(erased()).toEqual([]);
+        failing.clear();
+        await expect(run(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+        expect(erased()).toEqual([await actorsOf('own')]);
+        expect(loginsIn(script, dep.sid, who)).toEqual([]);
+      });
+
+      it('kept when the door removed the login and its answer was lost', async () => {
+        const { master, dep, who, script } = await family();
+        const door = people.door!;
+        people.door = (...at) => { door(...at); throw new ControlPlaneError(504, 'no answer in time'); };
+        await ok(await shred(master.sid, who));
+        expect(loginsIn(script, dep.sid, who)).toEqual([]);
+        expect(foundOn(dep.sid)).toEqual(await actorsOf('own'));
+        people.door = door;
+        await expect(run(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
+      it.each(['the lookup', 'keeping them'])('and its door is not asked while %s fails', async (what) => {
+        const { master, dep, who, script } = await family();
+        if (what === 'the lookup') silent.add(`${script} logins`);
+        else {
+          const hold = host.admin.holdOwedErasure!.bind(host.admin);
+          vi.spyOn(host.admin, 'holdOwedErasure').mockImplementation(async (...args) => {
+            if (args[5]?.length) throw new Error('directory away');
+            return hold(...args);
+          });
+        }
+        const res = await shred(master.sid, who);
+        await ok(res);
+        expect(await dependentsOf(res)).toMatchObject([{ outcome: 'outstanding', error: expect.stringContaining('its people door was not asked'), ownData: { outcome: 'owed', kind: 'door-down' } }]);
+        expect(calls).not.toContain(`${script} door`);
+        expect(loginsIn(script, dep.sid, who)).toEqual(['own']);
+        silent.clear();
+        vi.mocked(host.admin.holdOwedErasure!).mockRestore?.();
+        await expect(run(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
+      it('kept though its store cannot erase a person yet, for when it can', async () => {
+        const { master, dep, who, script } = await family();
+        const can = app;
+        app = api({
+          storeDrivers: [{ driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000, erasure: 'pending' }],
+          platformScopeStores: platformOver(driver), storeActorKeys: async () => [KEY],
+        });
+        await ok(await shred(master.sid, who));
+        expect(loginsIn(script, dep.sid, who)).toEqual([]);
+        expect(erased()).toEqual([]);
+        app = can;
+        await expect(run(who)).resolves.toEqual({ erased: 1, settled: 0, owed: 0 });
+        expect(erased()).toEqual([await actorsOf('own')]);
+      });
+
+      it('beside those the request names, which also repairs one whose logins are gone', async () => {
+        const { master, dep, who } = await family();
+        const naming = () => post(`/tenants/${t}/scopes/${master.sid}/subjects/${who}/shred`, { signIns: [{ issuer: DEAD, sub: 'named' }] });
+        const named = await storePersonActors([KEY], DEAD, 'named');
+        await ok(await naming());
+        expect(erased().map((a) => new Set(a))).toEqual([new Set([...named, ...(await actorsOf('own'))])]);
+        await ok(await naming());
+        expect(erased().at(-1)).toEqual(named);
+        expect(foundOn(dep.sid)).toEqual([]);
+      });
+
+      it('and asks an app with no scope store for no logins', async () => {
+        const { master, dep, who, script } = await family();
+        sql('DELETE FROM vertical_scope_stores WHERE vertical_slug = ?', dep.slug);
+        silent.add(`${script} logins`);
+        await ok(await shred(master.sid, who));
+        expect(calls.filter((c) => c.endsWith('logins'))).toEqual([]);
+        expect(calls).toContain(`${script} door`);
+      });
     });
   });
 
