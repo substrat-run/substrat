@@ -779,6 +779,7 @@ import {
 import { importSpellingWarning } from './import-spellings.js';
 import type { StoredDeployManifest } from '@substrat-run/contracts';
 import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-spellings.js';
+import { readScopeVisits } from './scope-visits.js';
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
@@ -20457,6 +20458,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(namedObjects ? { objects: namedObjects } : {}),
       ...(directoryObject ? { directory: directoryObject } : {}),
     });
+  });
+
+  // K-69 (#3540): the active scopes the pass has not reached for more than 30 hours, and why, from what the storage
+  // gauge already records. Staff-only, like the evidence above: it names every tenant's scopes. It wakes nothing.
+  app.get('/scope-visits', async (c) => {
+    const reading = await readScopeVisits(c.var.admin, c.get('actor'), Date.now());
+    return reading ? c.json(reading) : refuseStatus(c, 501, 'this control plane keeps no storage gauge');
   });
 
   app.get('/verticals/:slug/channels', async (c) => {

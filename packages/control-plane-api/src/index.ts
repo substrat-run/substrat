@@ -357,6 +357,7 @@ export {
   type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
+export { readScopeVisits, SCOPE_VISIT_LATE_HOURS, SCOPE_VISITS_NAMED, type ScopeVisitLateWhy, type ScopeVisitsReading } from './scope-visits.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
