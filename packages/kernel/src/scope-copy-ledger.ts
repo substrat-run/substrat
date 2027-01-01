@@ -85,11 +85,15 @@ export const copyMoveRenewParams = (
 
 /**
  * The moves of a scope that may still land: pending, in their lease, and not claimed by a sweep. Params: tenantId,
- * scopeId, now. Read in the unit that records a move's first entry, for `otherMoveUntil`.
+ * scopeId, now. Read in the unit that records a move's first entry, for `otherMoveUntil`. One whose source is settled has
+ * ended: no bind confirms it, and its target stays pending only until a load nobody answered can no longer land.
  */
 export const COPY_OPEN_MOVES_SQL = `
-  SELECT move_id, lease_until FROM scope_script_copies
-  WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' AND lease_owner IS NULL AND lease_until > ?`;
+  SELECT move_id, lease_until FROM scope_script_copies AS open
+  WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' AND lease_owner IS NULL AND lease_until > ?
+    AND NOT EXISTS (SELECT 1 FROM scope_script_copies AS source
+      WHERE source.tenant_id = open.tenant_id AND source.scope_id = open.scope_id AND source.move_id = open.move_id
+        AND source.role = 'source' AND source.state <> 'pending')`;
 
 /** When the last of `open` that is not one of the caller's `own` moves has ended at the latest, or null for none. */
 export const otherMoveUntil = (

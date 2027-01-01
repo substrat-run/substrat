@@ -8615,6 +8615,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       textFrom?: Pick<VerticalClient, 'exportAttachmentTextPage'>;
       /** A person's way past the deployment's schema guard, for a governed restore only. */
       acceptSchemaLoss?: AcceptSchemaLoss;
+      /** Whether the load may still land: told `true` when an attempt got no answer, `false` once one was answered as loaded. */
+      mayLand?: (late: boolean) => void;
     },
   ): ReturnType<VerticalClient['restoreScope']> => {
     // #2005: every carry, reuse, adopt and governed restore lands here. When the directory says
@@ -8630,9 +8632,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The erasures the load may undo, owed at the deployment before it loads.
     const owed = await owedErasuresFor(admin, actor, tenantId, scopeId, source.scopeId);
     await oweEpochBeforeLoad(admin, actor, tenantId, scopeId, owed, !(source.epochMoves ?? !source.exact));
-    const loaded = await retryTransient(async () =>
-      dest.restoreScope(tenantId, scopeId, tables, {
-        ...(await switchCarryFor(admin, actor, { tenantId, scopeId })),
+    const loaded = await retryTransient(async () => {
+      const carried = await switchCarryFor(admin, actor, { tenantId, scopeId });
+      return dest.restoreScope(tenantId, scopeId, tables, {
+        ...carried,
         sourceScopeId: source.scopeId,
         exact: source.exact,
         loadStamp: source.loadStamp,
@@ -8642,8 +8645,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(textFirst ? { carriesAttachmentText: true } : {}),
         ...(owed.length > 0 ? { owedErasures: owed } : {}),
         ...(source.acceptSchemaLoss ? { acceptSchemaLoss: source.acceptSchemaLoss } : {}),
-      }),
-    );
+      }).then((answer) => {
+        source.mayLand?.(false);
+        return answer;
+      }, (e: unknown) => {
+        // A refusal is an answer, and changes nothing of an earlier attempt that got none.
+        if (!(e instanceof ControlPlaneError) || (e.status !== 501 && (e.status < 400 || e.status >= 500))) source.mayLand?.(true);
+        throw e;
+      });
+    });
     const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId, epochMoves: source.epochMoves ?? !source.exact }, dest, scopeId, owed, loaded);
     if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
     return restored;
@@ -9917,6 +9927,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let marked: MoveMark | null | undefined;
     /** The copy whose stores this call sealed. */
     let held: MoveCopy | undefined;
+    /**
+     * The move whose load got no answer, so that it may still land. Its target's entry then stays pending until its lease
+     * has run out, when the store takes that load no more, and the clean-up then empties the target.
+     */
+    let lateLoad: string | undefined;
     const routeNow = async (): Promise<string | null> => {
       const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
       return now ? routeOf(c, now) : null;
@@ -9983,7 +9998,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
             scopeId, exact: true, loadStamp: restoredStamp,
             ...(expected === 'unfenced' ? {} : { expect: expected }),
-            ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source } : {}),
+            ...(moveId ? {
+              fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source,
+              mayLand: (late: boolean) => void (lateLoad = late && isPrimaryScope(scope) ? moveId : undefined),
+            } : {}),
           }).catch(async (e: unknown) => {
             if (expected === 'unfenced' || !(e instanceof ControlPlaneError) || e.status !== 412) throw e;
             // A 412 is the store's word for several refusals; this one is that it no longer holds what was read.
@@ -10104,7 +10122,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await marked?.release();
       // Only what is still pending: a bind that landed and lost its answer has settled its move already.
       const settled = await Promise.all([...open].map(async (id) => {
-        const [dest] = await Promise.allSettled([settle(servingRef, id, 'retained'), ...(sourceRef ? [settle(sourceRef, id, 'retained')] : [])]);
+        const [dest] = await Promise.allSettled([
+          id === lateLoad ? undefined : settle(servingRef, id, 'retained'), ...(sourceRef ? [settle(sourceRef, id, 'retained')] : []),
+        ]);
         return { id, wasPending: dest!.status === 'fulfilled' ? dest!.value : undefined };
       }));
       // Not pending any more: the bind settled it, whatever the route says by now.
@@ -10653,12 +10673,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /** Neither script of an unconfirmed move can be discarded: a retry or reap can still reach both. */
   const settleCarryRetained = async (
     c: ReqCtx, scope: Scope, versionId: string, move: { moveId: string; from: string; to: string },
+    /** Its load got no answer, so the target's entry stays pending until its lease has run out (`moveOntoServing`, `lateLoad`). */
+    lateLoad = false,
   ): Promise<void> => {
     const actor = c.get('actor');
     // A crash leaves them pending and blocks key finalization.
     const settled = await Promise.allSettled([
       c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, move.from, move.moveId, 'retained'),
-      c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, move.to, move.moveId, 'retained'),
+      ...(lateLoad ? [] : [c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, move.to, move.moveId, 'retained')]),
     ]);
     for (const result of settled) {
       if (result.status === 'rejected') recordCarryCleanup(c, scope, versionId, 'copy-ledger', result.reason);
@@ -10676,16 +10698,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     move: CarryMove,
     transfer: () => Promise<TransferredScope>,
   ): Promise<Carried> => {
+    let lateLoad = false;
     try {
-      return await carryFinish(c, scope, move, await transfer());
+      return await carryFinish(c, scope, move, await transfer(), (late) => void (lateLoad = late && isPrimaryScope(scope)));
     } catch (error) {
-      await settleCarryRetained(c, scope, versionId, move);
+      await settleCarryRetained(c, scope, versionId, move, lateLoad);
       await move.signIn?.undo(); // no bind was asked for yet
       throw error;
     }
   };
 
-  const carryFinish = async (c: ReqCtx, scope: Scope, move: CarryMove, transferred: TransferredScope): Promise<Carried> => {
+  const carryFinish = async (
+    c: ReqCtx, scope: Scope, move: CarryMove, transferred: TransferredScope, mayLand: (late: boolean) => void,
+  ): Promise<Carried> => {
     const actor = c.get('actor');
     const { moveId, erasureEpoch, from, to, source, dest, restoredStamp } = move;
     const { dump, loadStamp: sourceStamp, revision: sourceRevision, meta } = transferred;
@@ -10731,6 +10756,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // The store refuses this load once the move's lease can have run out (#1722).
         fence: copyRestoreFence(moveId, move.leasedAt, copyLeaseMs, erasureEpoch),
         textFrom: source,
+        mayLand,
       });
       if (!isPrimaryScope(scope)) await markPeopleLeft(source, { tenantId: scope.tenantId, scopeId: scope.id, moveId });
       return {

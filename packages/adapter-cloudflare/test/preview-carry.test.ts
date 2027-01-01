@@ -2503,9 +2503,10 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         .toBeGreaterThanOrEqual(500);
       delete hooks.restore;
       const from = refOf.get(version.v1)!;
-      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [stable]: 'retained' });
+      // The load got no answer, so its target is waited for until its lease has run out.
+      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [stable]: 'pending' });
       await retryScopeScriptCopies({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) });
-      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [stable]: 'retained' });
+      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [stable]: 'pending' });
       expect(bodiesIn(await hostFor('v1').exportScopeLocal(sid))).toEqual(['kept']);
     });
     // Twice, as on SQLite: once refused by the host's pre-check, and once with that pre-check made to

@@ -7836,6 +7836,14 @@ export function scopeHostContractSuite(
       expect(await record('c', next, { unlessMoving: [first] })).toBeUndefined();
       expect(await record('d', ulid())).toBeUndefined();
       expect(await refs()).toEqual(['a', 'b', 'c', 'd']);
+      // A move whose source is settled has ended, whatever its target still waits for.
+      const over = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: over });
+      await record('a', first, {}, over);
+      await host.admin.recordScopeScriptCopy(staff, t1, over, 'b', first, { role: 'destination' });
+      expect(await record('c', next, { unlessMoving: [] }, over)).toMatchObject({ movingUntil: expect.any(String) });
+      await host.admin.settleScopeScriptCopy(staff, t1, over, 'a', first, 'retained');
+      expect(await record('c', next, { unlessMoving: [] }, over)).toBeUndefined();
       // What has ended, or whose time is up, holds nothing off.
       for (const c of await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })) {
         await host.admin.settleScopeScriptCopy(staff, t1, s, c.scriptRef, c.moveId, 'retained');
