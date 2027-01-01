@@ -96,12 +96,14 @@ describe('the drain door (K-58 step 6)', () => {
     expect(warned.mock.calls).toEqual([[JSON.stringify({ substrat: 'scope-prompts-door', source: 'SCOPE_PROMPTS_SERVICE', service: 'substrat-control-plane' })]]);
     warned.mockClear();
     for (const value of [undefined, ' ', 'https://cp']) expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: value })).toEqual({});
+    // The off switch: an empty var binds nothing, even over the old secret.
+    expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: '', SCOPE_PROMPTS_SERVICE: 'substrat-control-plane' })).toEqual({});
     expect(warned).toHaveBeenCalledTimes(1);
     warned.mockRestore();
   });
 
   it('is a name in wrangler.jsonc, never a var sharing the old secret\'s name, and TEST states it first', () => {
-    // A var and a secret of one name refuse the deploy, and both environments hold the old secret.
+    // A var and a secret of one name refuse the deploy, and an environment may hold the old secret.
     expect(config).not.toMatch(/"SCOPE_PROMPTS_SERVICE"\s*:/);
     // TEST's line alone: production states its own after the door has answered in TEST.
     expect(config.match(/"SCOPE_PROMPTS_WORKER": "[^"]*"/g)).toEqual(['"SCOPE_PROMPTS_WORKER": "substrat-control-plane-test"']);
