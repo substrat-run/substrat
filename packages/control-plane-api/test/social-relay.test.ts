@@ -472,6 +472,7 @@ describe("the install's own call", () => {
         getScope: async (_t, s) => (verticals[s] ? { vertical: verticals[s]! } : undefined),
         activeHostnames: async () => ['acme.global.substrat.run'],
         deploymentOf: async () => ({ configureInstance: ({ entries }) => install.configure(entries) }),
+        delivery: { admin: {}, actor: platformActorId.parse(ulid()) },
       },
       { tenantId: 't', scopeId: scope, hasClient },
     );

@@ -4,11 +4,14 @@ import {
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
   type ScopeId,
+  z,
 } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import {
   WOOCOMMERCE_PROVIDER,
+  WooCommerceKeyRefusal,
   dispatchWooCommerceRequest,
+  prepareWooCommerceCandidate,
   probeWooCommerceConnection,
   probeWooCommerceSecret,
   sweepWooCommerceScope,
@@ -25,6 +28,10 @@ import {
  *
  * The roles served:
  *
+ * - `prepare` (contracts' `connectorPrepareCall`): a key pinned to the store it reads, before it is
+ *   checked and stored ({@link prepareWooCommerceCandidate}). A key it will not store is the call's
+ *   `result`, a `refusal` with the status and the words for the person connecting. Its answer carries
+ *   the key, so it is made in the control plane's process alone and is no script's role.
  * - `probe-candidate` and `probe`: the connect-time check and the stored connection's.
  * - `sweep`: one bound scope's poll ({@link sweepWooCommerceScope}). Its `result` is a
  *   `connectorSweepResult` (`landed`, `more`) with the scope's outcome beside it.
@@ -44,9 +51,8 @@ import {
  * drain reads.
  *
  * Every provider call goes through `fetch`, which the platform records as a use of the connection as
- * it is made, so the answer reports none again. Candidate preparation (the key pinned to its store),
- * the credential summary, the activity and the binding health are plain functions of what the
- * platform holds, and need no call.
+ * it is made, so the answer reports none again. The credential summary, the activity and the binding
+ * health are plain functions of what the platform holds, and need no call.
  */
 
 /** A door into the one scope a scoped call is for, opened as the connection. */
@@ -80,18 +86,51 @@ export function woocommerceCallOptionsOf(config: Record<string, string> | undefi
 }
 
 /**
+ * The contract's `prepare` call (`connectorPrepareCall` in contracts), as this connector reads it. Its
+ * own copy because the role is newer than this connector's peer floor; as strict as the contract's.
+ */
+const prepareCall = z
+  .object({
+    role: z.literal('prepare'),
+    provider: z.literal('woocommerce'),
+    candidate: z.record(z.string(), z.string()),
+    previous: z.record(z.string(), z.string()).optional(),
+    config: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
+const notACall = (error: { issues: readonly { path: readonly PropertyKey[]; message: string }[] }): Error => {
+  const issue = error.issues[0];
+  // Where, never the values: a call carries a credential.
+  return new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
+};
+
+/** A `prepare` call: the key to store, or why it will not be, as the call's result. */
+async function runPrepare(body: object, deps: WooCommerceCallDeps): Promise<ConnectorCallResponse> {
+  const { provider } = body as { provider?: unknown };
+  if (typeof provider === 'string' && provider !== WOOCOMMERCE_PROVIDER) throw new Error(`this connector serves ${WOOCOMMERCE_PROVIDER}, not ${provider}`);
+  const parsed = prepareCall.safeParse(body);
+  if (!parsed.success) throw notACall(parsed.error);
+  const { candidate, previous, config } = parsed.data;
+  const options = { ...deps.options, ...woocommerceCallOptionsOf(config) };
+  try {
+    return { ok: true, result: await prepareWooCommerceCandidate({ ...options, fetch: deps.fetch })(candidate, previous), state: [], uses: [] };
+  } catch (e) {
+    if (e instanceof WooCommerceKeyRefusal) return { ok: true, result: { refusal: { status: e.status, error: message(e) } }, state: [], uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
+  }
+}
+
+/**
  * Serve one call. A call the contract does not admit (malformed, another provider, a role this
  * connector does not serve here) throws, and the caller reports it as its own failure. A call that ran
  * answers the contract's response: a probe's verdict and a sweep's outcome are its `result`, and a
  * call that failed is `ok: false`, carrying its status and who refused.
  */
 export async function runWooCommerceCall(body: unknown, deps: WooCommerceCallDeps): Promise<ConnectorCallResponse> {
+  if (typeof body === 'object' && body !== null && (body as { role?: unknown }).role === 'prepare') return runPrepare(body, deps);
   const parsed = connectorScriptCallRequest.safeParse(body);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    // Where, never the values: a call carries a credential.
-    throw new Error(`not a connector call: ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim());
-  }
+  if (!parsed.success) throw notACall(parsed.error);
   const req = parsed.data;
   if (req.provider !== WOOCOMMERCE_PROVIDER) throw new Error(`this connector serves ${WOOCOMMERCE_PROVIDER}, not ${req.provider}`);
   const served = ['probe-candidate', 'probe', ...(deps.scope ? ['dispatch', ...(deps.state ? ['sweep'] : [])] : [])];

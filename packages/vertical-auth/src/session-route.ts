@@ -36,7 +36,13 @@
  *   - **200 `{ status: 'no-access', principal: null, display, email?, …unbound.extra }`** — the
  *     issuer signed this person in, and they have no principal in this scope. `display` and
  *     `email` are their own, as above, and say nothing of the tenant a 401 did not.
- * `needs-setup` keeps its place before both. Without `unbound` the route answers as it always has.
+ * `needs-setup` keeps its place before both for a visitor with no session. A signed-in person on an
+ * unclaimed seat — one whose issuer verified another address than the one the seat is reserved
+ * for — is `no-access` with `ownerSeatUnclaimed: true` (and `firstSignInOpen`,
+ * `ownerAddressReserved` as above):
+ * answered `needs-setup`, a page took them for signed out and sent them to sign in again, which
+ * the issuer's own session answered by signing them straight back in. Without `unbound` the route
+ * answers as it always has.
  */
 
 import type { Context, Hono } from 'hono';
@@ -98,6 +104,14 @@ export interface NoAccessAnswer {
   principal: null;
   display: string;
   email?: string;
+  /**
+   * The owner seat is unclaimed (only with a session, see the header): a page says how it is
+   * claimed rather than asking for an invite. `ownerAddressReserved` as in `needs-setup`.
+   */
+  ownerSeatUnclaimed?: true;
+  /** With `ownerSeatUnclaimed`, as in `needs-setup`. */
+  firstSignInOpen?: boolean;
+  ownerAddressReserved?: true;
 }
 
 /** What the vertical supplies. `E` is its worker's bindings; `N` what a request resolves to. */
@@ -134,6 +148,23 @@ export function mountSession<E extends object, N extends { tenantId: TenantId; s
     }
     if (!principal || !subject) {
       const seat = await deps.directory(c.env, node).ownerSeat(node.scopeId);
+      // Signed in, and the seat is still unclaimed: a sign-in with another address, or before the
+      // claim link. With `unbound` this is `no-access`, so the page does not send them to sign in
+      // again; the seat's two flags say no more than `needs-setup` tells anyone signed out.
+      if (seat.state === 'unclaimed' && subject && deps.unbound) {
+        const own = deps.unbound.extra ? await deps.unbound.extra(c, { node, subject }) : {};
+        const { display, email } = sessionAnswer('', subject);
+        const answer: NoAccessAnswer = {
+          status: 'no-access',
+          principal: null,
+          display,
+          ...(email ? { email } : {}),
+          ownerSeatUnclaimed: true,
+          firstSignInOpen: seat.firstSignIn?.open ?? false,
+          ...(seat.addressReserved ? { ownerAddressReserved: true as const } : {}),
+        };
+        return c.json({ ...own, ...answer });
+      }
       if (seat.state === 'unclaimed') {
         return c.json({
           status: 'needs-setup' as const,

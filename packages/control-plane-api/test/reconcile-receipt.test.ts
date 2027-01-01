@@ -231,6 +231,8 @@ describe('the retirements a receipt records as finished (#2185)', () => {
       sent.set(input.scopeId, input.entityGrants);
       return { tenantId: T, scopeId: input.scopeId, owner, ...answer };
     },
+    // An installed app keeps its owner of record, apart from the scope's own storage.
+    ownerSeat: async () => ({ state: 'claimed', owner: null, firstSignIn: null, claimLink: null }),
     provisionInstance: async (input: { scopeId: string }) => ({ tenantId: T, scopeId: input.scopeId, owner }),
     restoreScope: async (_t: string, s: string) => {
       if (restoreFails) {

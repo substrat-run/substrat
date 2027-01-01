@@ -11,6 +11,11 @@
  * refusal. A second request for the same person and scope while one is owed answers the same row,
  * and tries at once.
  *
+ * A row whose only step left is the mark in the sign-in records says so in its reason
+ * (`owedForTheMarkAlone`): its retry asks for that step first, and runs the whole erasure once more when it
+ * is taken, since the person could sign in until then. A hold means all of the erasure, so a hold that
+ * finds such a row makes it a whole one again.
+ *
  * The ledger is the dependents' (`dependent-erasure.ts`): the same statements, the same ladder (15
  * minutes, doubling, at most a day, never given up), a bounded batch per scheduled pass. It is a
  * table of its own (`_substrat_owed_erasures`) because the dependents' key is (tenant, subject,
@@ -73,17 +78,40 @@ export const OWED_ERASURE_SUBJECTS_SQL = `SELECT subject_id FROM ${OWED_ERASURES
  */
 export const OWED_ERASURE_ALERT_MS = 7 * 24 * 60 * 60_000;
 
+/** How the reason of a row begins where only the sign-in mark is left to take; the scripts follow. */
+export const ERASE_MARK_OWED_REASON = '502: the sign-in records are not marked erased yet in';
+
+/**
+ * Whether an owed erasure's row waits for nothing but that mark: everything else of it has landed. Nothing else
+ * runs again while a script does not take it, and such a row holds no automatic removal back, since the removal is
+ * what clears their records or names them.
+ */
+export const owedForTheMarkAlone = (reason: string): boolean => reason.startsWith(ERASE_MARK_OWED_REASON);
+
+/** A hold of a row that waits for the mark alone: it is owed whole again, with the reason a new hold has. */
+const OWED_ERASURE_WHOLE_SQL = `UPDATE ${OWED_ERASURES_TABLE} SET last_error = 'not asked yet'
+  WHERE tenant_id = ? AND scope_id = ? AND subject_id = ?`;
+
 /** One try at an owed erasure, as the host records it. */
 export type OwedErasureAttempt = (
   /** Every copy answered: the row settles. */
   | { outcome: 'done' }
   /** A real no, or nothing left to erase: the row settles, with the reason. */
   | { outcome: 'refused'; reason: string }
-  /** Refused for a reason that passes: the row is kept, with its next try. */
-  | { outcome: 'owed'; reason: string; actors: readonly string[] | null }
+  /**
+   * Refused for a reason that passes: the row is kept, with its next try. With `deferredTo` it was not tried at all,
+   * only put off until then (K-63: a dependent's own data whose people door is still owed is due with that door's
+   * next try): the try is not counted, and the row is due at `deferredTo` rather than a rung on.
+   */
+  | { outcome: 'owed'; reason: string; actors: readonly string[] | null; deferredTo?: string }
 ) & {
   /** The try was claimed first (`claimOwedErasureIn`), which counted it already: the record does not count it again. */
   claimed?: boolean;
+  /**
+   * The try asked for the sign-in mark alone. It records nothing over a row that is no longer owed for that alone:
+   * a hold came in while it asked, and the whole erasure is owed.
+   */
+  markOnly?: boolean;
 };
 
 /** An owed erasure as the scheduled pass retries it: the row, with the actors the request named. */
@@ -159,11 +187,13 @@ export interface OwedErasureKey {
 /**
  * Hold an erasure as owed before anything is erased, and answer the row as it stands: a new one due
  * a first rung on (so the pass does not try it while the request still is), or the one already owed,
- * with its attempts, first ask and next try kept.
+ * with its attempts, first ask and next try kept. A hold means all of the erasure: one that waited for
+ * the sign-in mark alone is owed whole again.
  */
 export function holdOwedErasureIn(sql: OwedErasureSql, key: OwedErasureKey, actors: readonly string[] | null, now: string): DueOwedErasure {
   const k = [key.tenantId, key.scopeId, key.subjectId] as const;
   sql.run(OWED_ERASURE_SQL.hold, ...k, actorsColumn(actors), nextOwedErasureAt(now, 1), now);
+  if (owedForTheMarkAlone(sql.one(OWED_ERASURE_SQL.row, ...k)!.last_error)) sql.run(OWED_ERASURE_WHOLE_SQL, ...k);
   return dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
 }
 
@@ -181,9 +211,11 @@ export function recordOwedErasureIn(
 ): { owed: DueOwedErasure | null; audit: Record<string, unknown> | null } {
   const k = [key.tenantId, key.scopeId, key.subjectId] as const;
   const before = sql.one(OWED_ERASURE_SQL.row, ...k);
+  if (attempt.markOnly && before && !owedForTheMarkAlone(before.last_error)) return { owed: dueOwedErasureOf(before), audit: null };
   // The tries before this one: a claim counted this one already.
   const prior = Math.max(0, Number(before?.attempts ?? 0) - (attempt.claimed && before ? 1 : 0));
-  const attempts = prior + 1;
+  const deferredTo = attempt.outcome === 'owed' ? attempt.deferredTo : undefined;
+  const attempts = deferredTo === undefined ? prior + 1 : prior;
   if (attempt.outcome !== 'owed') {
     sql.run(OWED_ERASURE_SQL.settle, ...k);
     // A landing on the first try is the erasure's own admin row alone. A settle without erasing (the scope
@@ -194,8 +226,12 @@ export function recordOwedErasureIn(
       audit: { subjectId: key.subjectId, outcome: attempt.outcome, attempts, ...(attempt.outcome === 'refused' ? { reason: attempt.reason } : {}) },
     };
   }
+  // A claimed try whose row has gone was settled by someone else meanwhile (the request's own try, which claims nothing):
+  // there is nothing left to owe, and writing the row again would owe an erasure that has landed. Recorded as nothing.
+  // The two tries may both have run; an erasure is idempotent, so that costs a second redaction and nothing else.
+  if (attempt.claimed && !before) return { owed: null, audit: null };
   const reason = attempt.reason.slice(0, OWED_ERASURE_ERROR_MAX) || 'the erasure did not finish';
-  const nextAt = nextOwedErasureAt(now, attempts);
+  const nextAt = deferredTo ?? nextOwedErasureAt(now, attempts);
   sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors), attempts, nextAt, reason, before?.first_at ?? now);
   const owed = dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
   return { owed, audit: { subjectId: key.subjectId, outcome: 'owed', attempts, nextAt, reason } };

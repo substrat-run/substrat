@@ -1,9 +1,11 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
-import type { PeerCallCountRow, PeerCallQueuedRow, PeerCallUnnamedRow } from './peer-call-read.js';
+import { peerCallFailureOf, type PeerCallCountRow, type PeerCallQueuedRow, type PeerCallUnnamedRow } from './peer-call-read.js';
+import { lessCounts, withDerivedCounts, type LogCountRead, type LogCountRow, type LogCountsPart } from './log-counts-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
+import { ownPlatformWorkers } from './environment-services.js';
 import { aggregateReads, containerPublicReads, mergePublicReads } from './aggregate-reads.js';
 import { serviceFamilyPattern } from './service-family.js';
 import { createObservabilityVolumeReader } from './observability-volume.js';
@@ -17,6 +19,7 @@ import {
   PLATFORM_SECRET_HEADER,
   RESPONSE_SIZE,
   ROUTER_REQUEST_POINT,
+  PLATFORM_SCRIPT_NAMES,
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
   R2_ANALYTICS_DAYS,
@@ -221,11 +224,22 @@ function telemetryFailure(status: number, body: string): ControlPlaneError {
   } catch {
     // Not JSON — the gateway's own page. The status says enough.
   }
+  // The store's words can quote an API path naming the account (`/accounts/<id>/`): every run of 32
+  // hex digits is cut out before the words reach the error, its message or a read's `parts`.
+  detail = detail.replace(/[0-9a-f]{32}/gi, '<redacted>');
+  // The store's own status and words travel on the error (`logStore`), so a read that keeps going past
+  // a failure can say which of the three it was rather than one sentence for all.
+  const said = detail ? `: ${detail}` : '';
   if (status === 504 || status === 524 || status === 408) {
-    return new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window');
+    return withLogStore(new ControlPlaneError(504, `the log store timed out answering this query (HTTP ${status}) — try a shorter window`), 'timeout', status, detail);
   }
-  if (status === 429) return new ControlPlaneError(503, 'the log store is busy — try again shortly');
-  return new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${detail ? `: ${detail}` : ''}`);
+  if (status === 429) return withLogStore(new ControlPlaneError(503, `the log store is busy (HTTP 429${said}) — try again shortly`), 'busy', status, detail);
+  return withLogStore(new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${said}`), 'refused', status, detail);
+}
+
+/** The log store's answer, kept on the error it became (`peerCallFailureOf` reads it). */
+function withLogStore(err: ControlPlaneError, cause: 'timeout' | 'busy' | 'refused', status: number, detail: string): ControlPlaneError {
+  return Object.assign(err, { logStore: { cause, status, detail } });
 }
 
 /** One data point of a `calculations` answer — an aggregate row or a series point. */
@@ -376,10 +390,41 @@ const MAX_FILL_QUERIES = 8;
 const GROUP_PAGE = 2000;
 
 /**
+ * The lines the fixed log counts read, as the code writes them: the kernel's read-signals messages
+ * (`read-signal-session.ts`; the pass message is the template, its numbers are fields) and the live
+ * feed's path (`LIVE_PATH` in vertical-host, which this package does not depend on).
+ */
+const READ_SIGNALS_PASS_TEMPLATE = 'substrat: read signals pass: {stale} stale of {suspect} suspect, {missed} missed, {defects} defects';
+const READ_SIGNALS_MISSED_TEMPLATE = 'substrat: read signals missed a change an ask found';
+const READ_SIGNALS_DEFECT_TEMPLATE = 'substrat: read signals defect: a read the notes called clean changed';
+const LIVE_REQUEST_PATH = '/api/live';
+
+/**
  * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
- * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
+ * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one. A reader
+ * given its environment's namespaces names the one of its own kind.
  */
 const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane', 'substrat-control-plane-test'];
+
+/** The dispatch namespace a line's script ran in, as the log store names it. A top-level worker's line has none. */
+const LINE_NAMESPACE = '$workers.dispatchNamespace';
+
+/**
+ * An environment's own lines as filters (`environment-services.ts` has the rule): `own` is a line that names one
+ * of its namespaces, or one of its platform workers'; `workers` is any environment's platform workers' lines.
+ * `names` are this environment's platform workers, `namespaces` its namespaces. Nothing without namespaces.
+ */
+function ownLinesOf(namespaces: readonly [string, ...string[]] | undefined): { own: TelemetryFilter; workers: TelemetryFilter; names: string[]; namespaces: readonly string[] } | undefined {
+  if (!namespaces) return undefined;
+  const any = (key: string, values: Iterable<string>) => [...values].map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
+  const names = ownPlatformWorkers(namespaces[0]);
+  return {
+    names,
+    namespaces,
+    own: { kind: 'group', filterCombination: 'or', filters: [...any(LINE_NAMESPACE, namespaces), ...any('$metadata.service', names)] },
+    workers: { kind: 'group', filterCombination: 'or', filters: any('$metadata.service', PLATFORM_SCRIPT_NAMES) },
+  };
+}
 
 /**
  * The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8), in two queries.
@@ -389,9 +434,11 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
  * production read no line at all in a week its entries wrote thousands. So the first query groups by
  * the keys every line carries, the second adds `reason` and keeps only the rows that have one, and
  * a line without a reason is the difference. `fault` is not grouped by: the tally reads a fault from
- * its outcome.
+ * its outcome. `kind` is the endpoint class the entry judged the request as (`route` or `call`), on every
+ * line since the first verifier, so it drops none and at most doubles the groups; it says what a
+ * legacy-accepted line was without its path, which an outside caller chooses and no line carries.
  */
-const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
+const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy', 'kind'] as const;
 const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
 /**
  * The `wire` line's fields the faults are grouped by (`wire-faults.ts`). The query admits only the lines
@@ -776,6 +823,12 @@ function projectEvent(e: Record<string, unknown>): RecentLogEvent {
 export interface CfObservabilityOptions {
   accountId: string;
   /**
+   * The environment's own dispatch namespaces, the one its apps run in first. The staff counts over every
+   * app's lines (`peerCallCounts`, `logCounts`) ask the log store for this environment's lines alone, by the
+   * rule of `environment-services.ts`. Absent: the account holds one environment, and every line counts.
+   */
+  namespaces?: readonly [string, ...string[]];
+  /**
    * #1877: where closed blocks of counts are kept. With one, every closed block of an
    * app's script is counted once and read from here after; without one (a test, a dev
    * control plane), every read counts its span live.
@@ -918,6 +971,8 @@ function seriesQuery(dimension: 'datetimeFifteenMinutes' | 'datetimeHour'): stri
 }
 
 export function createCfObservabilityReader(opts: CfObservabilityOptions): ObservabilityReader {
+  const here = ownLinesOf(opts.namespaces);
+  const controlPlanes = CONTROL_PLANE_SCRIPT_NAMES.filter((name) => !here || here.names.includes(name));
   const authed = (url: string, body: unknown) =>
     fetch(url, {
       method: 'POST',
@@ -1315,7 +1370,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               const v = groups.get(key);
               return typeof v === 'string' && v !== '' ? v : null;
             };
-            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy') };
+            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy'), kind: text('kind') };
             const key = JSON.stringify(row);
             byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
           }
@@ -1327,7 +1382,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // without it carries none. A backend that answered a null reason as its own group is read the same way.
       const rows: WireCountRow[] = [];
       const reasoned = new Map<string, number>();
-      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy]);
+      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy, r.kind ?? null]);
       for (const r of withReason.rows) {
         if (r.reason === null) continue;
         rows.push(r);
@@ -1423,7 +1478,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * K-58 step 7 (W3): the control plane's `up-call` lines admitted on the shared credential from a
      * public origin, over the window. Per script named and path (a `deploymentRef` the line names), and
      * the fleet's lines naming none: a group-by drops a line whose field is null, so those are the
-     * fleet's total less what the fleet's per-script groups hold, never a group of their own.
+     * fleet's total less what the fleet's per-script groups hold, never a group of their own. The groups
+     * are read before the total, so a line that arrives in between never hides one that names no script.
      */
     async wireUpCallCounts({ since, until, deploymentRefs }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1435,7 +1491,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
         { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' },
         { key: 'origin', operation: 'eq', type: 'string', value: 'public' },
-        anyOf('$metadata.service', CONTROL_PLANE_SCRIPT_NAMES),
+        anyOf('$metadata.service', controlPlanes),
       ];
       let estimated = false;
       const grouped = async (filters: TelemetryFilter[], by: readonly string[]) => {
@@ -1454,10 +1510,10 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         return { rows, complete: points < GROUP_PAGE };
       };
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
-      const [page, total, attributed] = await Promise.all([
+      const attributed = await grouped(onCredential, ['deploymentRef']);
+      const [page, total] = await Promise.all([
         deploymentRefs.length > 0 ? grouped([...onCredential, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path']) : Promise.resolve({ rows: [], complete: true }),
         grouped(onCredential, ['admitted']),
-        grouped(onCredential, ['deploymentRef']),
       ]);
       const rows: WireUpCallCountRow[] = [];
       for (const r of page.rows) {
@@ -1473,13 +1529,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     },
     /**
      * The control plane's `up-call` lines with no proven caller, over the window, by path and by the app
-     * serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER` would refuse
-     * on a route it named. A group-by drops a line whose field is null, so what the per-app groups do
-     * not hold of a path's total is that path's row with no app.
+     * and script serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER`
+     * would refuse on a route it named. A group-by drops a line whose field is null, so what the per-app
+     * groups do not hold of a path's total is that path's row with no app. The per-app groups are read
+     * before the totals, so a line that arrives in between never hides one that names no app.
      */
     async relayUnprovenCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
-      const services = CONTROL_PLANE_SCRIPT_NAMES.map((value): TelemetryFilter => ({ key: '$metadata.service', operation: 'eq', type: 'string', value }));
+      const services = controlPlanes.map((value): TelemetryFilter => ({ key: '$metadata.service', operation: 'eq', type: 'string', value }));
       const unproven: TelemetryFilter[] = [
         { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
         { key: 'proven', operation: 'eq', type: 'boolean', value: false },
@@ -1489,7 +1546,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
       const grouped = async (by: readonly string[]) => {
         const calc = await queryCalculation(unproven, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
-        const counts = new Map<string, { path: string; vertical: string | null; count: number }>();
+        const counts = new Map<string, { path: string; vertical: string | null; deploymentRef: string | null; count: number }>();
         let points = 0;
         for (const point of calc.series ?? []) {
           for (const d of point.data ?? []) {
@@ -1500,19 +1557,21 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
             const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
             const path = text(groups.get('path'));
             const vertical = by.includes('vertical') ? text(groups.get('vertical')) : null;
+            const deploymentRef = by.includes('deploymentRef') ? text(groups.get('deploymentRef')) : null;
             // A backend that answers a null field as its own group: such a row is the path's total's to hold.
-            if (!path || (by.includes('vertical') && !vertical)) continue;
-            const key = `${path}\u0000${vertical ?? ''}`;
-            counts.set(key, { path, vertical, count: (counts.get(key)?.count ?? 0) + n });
+            if (!path || (by.includes('vertical') && !vertical) || (by.includes('deploymentRef') && !deploymentRef)) continue;
+            const key = `${path}\u0000${vertical ?? ''}\u0000${deploymentRef ?? ''}`;
+            counts.set(key, { path, vertical, deploymentRef, count: (counts.get(key)?.count ?? 0) + n });
           }
         }
         return { rows: [...counts.values()], complete: points < GROUP_PAGE };
       };
-      const [byPath, byApp] = await Promise.all([grouped(['path']), grouped(['path', 'vertical'])]);
+      const byApp = await grouped(['path', 'vertical', 'deploymentRef']);
+      const byPath = await grouped(['path']);
       const rows = [...byApp.rows];
       for (const total of byPath.rows) {
         const attributed = byApp.rows.reduce((n, r) => (r.path === total.path ? n + r.count : n), 0);
-        if (total.count > attributed) rows.push({ path: total.path, vertical: null, count: total.count - attributed });
+        if (total.count > attributed) rows.push({ path: total.path, vertical: null, deploymentRef: null, count: total.count - attributed });
       }
       return { since, until, rows, sampled: estimated, complete: byPath.complete && byApp.complete };
     },
@@ -1523,6 +1582,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * total less what the groups hold: lines naming no calling app (a target built before the field),
      * and lines naming no target. A queued call (`peerQueued`) names its caller and is counted apart,
      * out of `calls` and `emitted`, since the switch never refuses one.
+     *
+     * Three queries at a time, and what is taken from a count is read before it: the whole comes last. So a
+     * line that arrives between two of them can add to what no group holds, and never hides any of it.
      */
     async peerCallCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1534,9 +1596,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       let estimated = false;
       let complete = true;
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
-      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. */
-      const grouped = async (extra: TelemetryFilter[], by: readonly string[]) => {
-        const calc = await queryCalculation([...base, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. `of`: whose lines, this environment's unless said. */
+      const grouped = async (extra: TelemetryFilter[], by: readonly string[], of: TelemetryFilter[] = here ? [here.own] : []) => {
+        const calc = await queryCalculation([...base, ...of, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
         const counts = new Map<string, number>();
         let points = 0;
         estimated ||= (calc.abrLevel ?? 1) > 1;
@@ -1561,16 +1623,25 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
       // A queued line the control plane delivers names no target (a platform call carries none), so
       // queued calls are counted by operation and caller, and kept out of `untargeted`.
-      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
-        grouped([], named),
-        grouped([isQueued], named),
+      const [queuedByCaller, query, emittedQueued] = await Promise.all([
         grouped([isQueued], ['operation', 'peerCaller']),
         grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
-        grouped([wrote], named),
         grouped([wrote, isQueued], named),
-        grouped([], ['vertical', 'operation']),
+      ]);
+      const [queued, emitted, naming] = await Promise.all([
+        grouped([isQueued], named),
+        grouped([wrote], named),
+        here ? grouped([], [LINE_NAMESPACE], []) : undefined,
+      ]);
+      const [calls, notQuery, workers] = await Promise.all([
+        grouped([], named),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        here ? grouped([], ['$metadata.service'], [here.workers]) : undefined,
+      ]);
+      const targeted = await grouped([], ['vertical', 'operation']);
+      const [total, everyLine] = await Promise.all([
         grouped([], ['principalKind']),
+        here ? grouped([], ['principalKind'], []) : undefined,
       ]);
       const rows: PeerCallCountRow[] = [];
       const namedByTarget = new Map<string, number>();
@@ -1605,7 +1676,143 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
       // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
       const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
-      return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), sampled: estimated, complete };
+      let unplaced = 0;
+      if (here && naming && workers && everyLine) {
+        // Lines that name no namespace and are no platform worker's are in none of the counts above.
+        unplaced = sum(everyLine) - sum(naming) - sum(workers);
+        // Fewer lines read as this environment's than it is known to have written: the rows above miss some.
+        const known = (of: Map<string, number>, names: readonly string[]) => names.reduce((n, name) => n + (of.get(name) ?? 0), 0);
+        if (sum(total) < known(naming, here.namespaces) + known(workers, here.names)) complete = false;
+      }
+      return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), unplaced: Math.max(0, unplaced), sampled: estimated, complete };
+    },
+    /**
+     * The fixed list of counts of `log-counts-read.ts`, each its own grouped query, counted and never
+     * fetched. Which line each counts is written here and nowhere a caller can reach. Each count is
+     * read on its own: one the log store refuses is `{ ok: false }` with the store's cause, and the
+     * others are still answered. Three queries at a time, and what is taken from a count is read before it,
+     * as in `peerCallCounts`.
+     */
+    async logCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const eq = (key: string, value: string | number | boolean): TelemetryFilter => ({ key, operation: 'eq', type: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string', value });
+      const line = (kind: string, ...more: TelemetryFilter[]): TelemetryFilter[] => [eq('substrat', kind), ...more];
+      const controlPlane: TelemetryFilter = {
+        kind: 'group',
+        filterCombination: 'or',
+        filters: controlPlanes.map((name) => eq('$metadata.service', name)),
+      };
+      const label = (v: unknown) => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null);
+      /**
+       * The lines matching `filters` grouped by the fields named (label <- field). A group-by drops a line
+       * whose field is null, so a count is of the lines naming every field it groups by. `fold` names a
+       * field to add up and leave out of the answer (a team's id is never part of one); the answer is then
+       * refused when the store's page of groups was full, since a sum over a cut-off page would be low.
+       */
+      const count = async (filters: TelemetryFilter[], by: Record<string, string>, fold?: string): Promise<LogCountRead> => {
+        try {
+          const fields = Object.values(by);
+          const calc = await queryCalculation(filters, timeframe, {
+            groupBys: [...fields, ...(fold ? [fold] : [])].map((value) => ({ type: 'string', value })),
+            granularity: 1,
+            chartType: 'timeseries',
+            limit: GROUP_PAGE,
+          });
+          const rows = new Map<string, LogCountRow>();
+          let points = 0;
+          let estimated = (calc.abrLevel ?? 1) > 1;
+          for (const point of calc.series ?? []) {
+            for (const d of point.data ?? []) {
+              points += 1;
+              const n = countOf(d);
+              if (n === 0) continue;
+              estimated ||= sampled(d);
+              const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+              const labels: Record<string, string> = {};
+              let whole = true;
+              for (const [as, field] of Object.entries(by)) {
+                const v = label(groups.get(field));
+                if (v === null) whole = false;
+                else labels[as] = v;
+              }
+              if (!whole || (fold && label(groups.get(fold)) === null)) continue;
+              const key = JSON.stringify(labels);
+              rows.set(key, { labels, count: (rows.get(key)?.count ?? 0) + n });
+            }
+          }
+          const complete = points < GROUP_PAGE;
+          if (fold && !complete) {
+            return { ok: false, failure: { cause: 'error', status: null, detail: 'more groups than the log store answers in one page, so a sum over them would be low' } };
+          }
+          return { ok: true, rows: [...rows.values()], sampled: estimated, complete };
+        } catch (err) {
+          return { ok: false, failure: peerCallFailureOf(err) };
+        }
+      };
+      const own = here ? [here.own] : [];
+      const logLine = (template: string) => line('log', eq('template', template), ...own);
+      const byScript = { script: '$metadata.service' };
+      const buildBy = { build: 'build', asked: 'asked', client: 'client' };
+      /** The lines the apps' own counts below read, in every environment. */
+      const appLines: TelemetryFilter = {
+        kind: 'group',
+        filterCombination: 'or',
+        filters: [
+          ...[READ_SIGNALS_PASS_TEMPLATE, READ_SIGNALS_MISSED_TEMPLATE, READ_SIGNALS_DEFECT_TEMPLATE].map((t) => line('log', eq('template', t))),
+          line('invocation', eq('path', LIVE_REQUEST_PATH)),
+        ].map((filters) => ({ kind: 'group', filterCombination: 'and', filters })),
+      };
+      const byKind = { kind: 'substrat' };
+      const [buildTeam, naming, workers] = await Promise.all([
+        count(line('deploy-build', controlPlane), buildBy, 'tenantId'),
+        here ? count([appLines], { ...byKind, namespace: LINE_NAMESPACE }) : undefined,
+        here ? count([appLines, here.workers], { ...byKind, ...byScript }) : undefined,
+      ]);
+      const [pass, missed, defect] = await Promise.all([
+        count(logLine(READ_SIGNALS_PASS_TEMPLATE), byScript),
+        count(logLine(READ_SIGNALS_MISSED_TEMPLATE), byScript),
+        count(logLine(READ_SIGNALS_DEFECT_TEMPLATE), byScript),
+      ]);
+      const [live, build, upCall] = await Promise.all([
+        count(line('invocation', eq('path', LIVE_REQUEST_PATH), ...own), byScript),
+        count(line('deploy-build', controlPlane), buildBy),
+        count(line('up-call', controlPlane), { family: 'family', admitted: 'admitted' }),
+      ]);
+      const [upCallAll, everyLine] = await Promise.all([
+        count(line('up-call', controlPlane), { admitted: 'admitted' }),
+        here ? count([appLines], byKind) : undefined,
+      ]);
+      const unplaced: LogCountRead =
+        naming && workers && everyLine ? lessCounts(everyLine, naming, workers) : { ok: true, rows: [], sampled: false, complete: true };
+      const sum = (one: LogCountRead, keep: (labels: Readonly<Record<string, string>>) => boolean = () => true) =>
+        one.ok ? one.rows.reduce((n, r) => (keep(r.labels) ? n + r.count : n), 0) : 0;
+      /**
+       * The app counts of one kind of line. They are whole only when no line of the kind was left out for
+       * naming no namespace, and when together they hold at least as many lines as this environment is known
+       * to have written: a line that names no script is in none of them.
+       */
+      const whole = (kind: string, counts: readonly LogCountRead[]): LogCountRead[] => {
+        const isWhole =
+          !here ||
+          (unplaced.ok && unplaced.complete && sum(unplaced, (l) => l['kind'] === kind) === 0 && counts.every((one) => one.ok) &&
+            counts.reduce((n, one) => n + sum(one), 0) >=
+              sum(naming!, (l) => l['kind'] === kind && here.namespaces.includes(l['namespace']!)) +
+                sum(workers!, (l) => l['kind'] === kind && here.names.includes(l['script']!)));
+        return counts.map((one) => (one.ok ? { ...one, complete: one.complete && isWhole } : one));
+      };
+      const [readSignalsPass, readSignalsMissed, readSignalsDefect] = whole('log', [pass, missed, defect]);
+      const [liveRequests] = whole('invocation', [live]);
+      return withDerivedCounts({
+        readSignalsPass: readSignalsPass!,
+        readSignalsMissed: readSignalsMissed!,
+        readSignalsDefect: readSignalsDefect!,
+        liveRequests: liveRequests!,
+        unplaced,
+        deployBuild: build,
+        deployBuildWithTeam: buildTeam,
+        upCall,
+        upCallAll,
+      }) satisfies LogCountsPart;
     },
     async serviceMetrics({ hours }) {
       const to = new Date();
@@ -2936,7 +3143,12 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       .map((e) => {
         // #2762: a row matched by the stamped id shows the id searched for.
         const invocationId = ((e['source'] ?? {}) as Record<string, unknown>)['invocationId'];
-        return typeof invocationId === 'string' ? { ...projectEvent(e), invocationId } : projectEvent(e);
+        const namespace = ((e['$workers'] ?? {}) as Record<string, unknown>)['dispatchNamespace'];
+        return {
+          ...projectEvent(e),
+          ...(typeof namespace === 'string' && namespace !== '' ? { namespace } : {}),
+          ...(typeof invocationId === 'string' ? { invocationId } : {}),
+        };
       });
     return { events, incomplete };
   }
@@ -3382,6 +3594,10 @@ export function createCloudflareUsageDayReader(opts: {
 
   // The namespace's script names, once per reader.
   let scriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
+  // The other environment's namespace, by the rule the wrangler configs use: `<namespace>-test`. An
+  // environment whose own namespace already ends so has no other to read.
+  const otherNamespace = opts.dispatchNamespace && !opts.dispatchNamespace.endsWith('-test') ? `${opts.dispatchNamespace}-test` : null;
+  let otherScriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
   const listScripts = async (namespace: string): Promise<NonNullable<CloudflareUsageDay['scripts']>> =>
     (await listDispatchScripts({ accountId: opts.accountId, apiToken: opts.apiToken, namespace, fetch: send })).map((script) => ({ script }));
 
@@ -3484,6 +3700,15 @@ export function createCloudflareUsageDayReader(opts: {
         })
       : null;
     const scripts = scriptsNow !== null && day >= oldestScriptDay ? scriptsNow : null;
+    // Read only beside our own list, so a name in both can be left unknown; a failed read leaves the day without it.
+    const otherScripts =
+      scripts !== null && otherNamespace !== null
+        ? await (otherScriptList ??= listScripts(otherNamespace)).catch((err: unknown) => {
+            otherScriptList = undefined;
+            console.warn('cost-rollup: the other environment\'s script list was not read:', err instanceof Error ? err.message : String(err));
+            return null;
+          })
+        : null;
     namespaces ??= listNamespaces().catch((err: unknown) => {
       // A failed list is not kept: the next day's read asks again.
       namespaces = undefined;
@@ -3538,6 +3763,7 @@ export function createCloudflareUsageDayReader(opts: {
             })),
           }),
       ...(scripts === null ? {} : { scripts }),
+      ...(otherScripts === null ? {} : { otherEnvironmentScripts: otherScripts }),
       ...(volume !== null && 'rows' in volume ? { observability: volume.rows } : {}),
       ...(dispatchScripts !== null ? { dispatchScripts } : {}),
       ...(r2 !== null ? { r2 } : {}),

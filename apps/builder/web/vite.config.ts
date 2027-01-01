@@ -8,6 +8,8 @@ export default defineConfig({
 	plugins: [react()],
 	server: {
 		port: Number(process.env.WEB_PORT ?? 5279),
+		// The local studio is not framed either (src/page-policy.ts is the hosted one's whole policy).
+		headers: { 'content-security-policy': "frame-ancestors 'none'" },
 		proxy: { '/api': { target: API, changeOrigin: true } },
 	},
 });

@@ -1178,6 +1178,44 @@ export function revokeBindLinksFor(sql: ScopedSql, principal: string, now: strin
   }
 }
 
+/**
+ * A person's erasure also ends what they made and what would make somebody else them: every
+ * capability minted by `principal`, every `become` link to them, and every download or upload link
+ * they minted, each with no revoker. An `act` capability is taken while unexpired, used up or not,
+ * since a session it already gave out still acts; a `become` or `bind` link only while it can still
+ * be exchanged, since a used one is evidence. Returns how many it revoked.
+ */
+export function revokeLinksOfErased(sql: ScopedSql, principal: string, now: string): number {
+  // Read first: an erasure that holds nothing for its subject writes nothing.
+  let revoked = 0;
+  for (const { id } of sql.query<{ id: string }>(
+    `SELECT id FROM _substrat_capabilities
+      WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+        AND (mode = 'act' OR max_uses IS NULL OR uses < max_uses)
+        AND (minted_by = ? OR (mode = 'become' AND principal = ?))`,
+    [now, JSON.stringify(principal), principal],
+  )) {
+    if (markRevoked(sql, capabilityIdSchema.parse(id), null, now)) revoked += 1;
+  }
+  // A download or upload link reads or writes as its minter, whose roles an erasure leaves.
+  for (const { id } of sql.query<{ id: string }>(
+    'SELECT id FROM _substrat_download_links WHERE minted_by = ? AND revoked_at IS NULL AND expires_at > ?',
+    [principal, now],
+  )) {
+    sql.exec('UPDATE _substrat_download_links SET revoked_at = ? WHERE id = ?', [now, id]);
+    revoked += 1;
+  }
+  for (const { id } of sql.query<{ id: string }>(
+    `SELECT id FROM _substrat_upload_links
+      WHERE minted_by = ? AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > ?`,
+    [principal, now],
+  )) {
+    sql.exec('UPDATE _substrat_upload_links SET revoked_at = ? WHERE id = ?', [now, id]);
+    revoked += 1;
+  }
+  return revoked;
+}
+
 /** A stored action, or null when it does not decode. */
 function decodedAction(text: string): CapabilityAction | null {
   try {

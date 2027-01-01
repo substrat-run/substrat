@@ -13,8 +13,9 @@ import { VerticalClient } from '@substrat-run/control-plane-api';
 import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, webCryptoSecretBox, type BrokerMessage } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { BROKER_FAILED_PASSES_KEY, BROKER_FAILED_PASS_RETRY_MS } from '../src/delivery-broker-do.js';
-import { DELIVERY_HANDOFF_KEY, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from '../src/delivery-handoff.js';
+import { DELIVERY_HANDOFF_KEY, handoffAfterFailure, handoffDue, handoffPending, handoffUnchanged, mergeHandoff, sameMarks, type HandoffState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
+import { tallyRows } from '../scope-facets/fixture/row-tally.js';
 import { DELIVERY_BROKER_APP, deliveryBrokerTest, type TestDeliveryBrokerDO } from './worker.js';
 
 const brokerStub = (ns: DurableObjectNamespace, t: TenantId) => ns.get(ns.idFromName(brokerName(t, DELIVERY_BROKER_APP)));
@@ -120,6 +121,23 @@ describe('the handoff retry decision (delivery-handoff.ts)', () => {
     });
     expect(handoffAfterFailure({ environment: 'staging' }, undefined, NOW).environment).toBe('staging');
   });
+
+  it('is stored again unless every field stored already says the same, and always while a retry is named', () => {
+    const state: HandoffState = { tenantId: 'T', scopeId: 'S', marks: { event: 'A' } };
+    expect(handoffUnchanged(state, { ...state, marks: { event: 'A' } })).toBe(true);
+    const differs: [HandoffState | null, HandoffState][] = [
+      [null, state],
+      [state, { ...state, marks: { event: 'B' } }],
+      [state, { ...state, marks: { event: 'A', intent: 'X' } }],
+      [state, { ...state, environment: 'staging' }],
+      [{ ...state, retries: 1 }, state],
+      [{ ...state, due: NOW }, state],
+      [{ ...state, due: NOW }, { ...state, due: NOW }],
+      // No marks asks the broker; empty marks say it holds none.
+      [{ tenantId: 'T', scopeId: 'S' }, { tenantId: 'T', scopeId: 'S', marks: {} }],
+    ];
+    for (const [stored, next] of differs) expect(handoffUnchanged(stored, next), JSON.stringify([stored, next])).toBe(false);
+  });
 });
 
 describe('the broker on the Durable Object (K-74)', () => {
@@ -161,6 +179,88 @@ describe('the broker on the Durable Object (K-74)', () => {
     const settled = await runInDurableObject(object, async (_i, state) => state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY));
     expect(settled?.due).toBeUndefined();
     expect(settled?.marks?.event).toBeDefined();
+  });
+
+  const stateOf = (object: DurableObjectStub) =>
+    runInDurableObject(object, async (_i, state) => ({
+      handoff: await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY),
+      alarm: await state.storage.getAlarm(),
+    }));
+  /** End the object where it would next store its handoff state after `rounds` acknowledged rounds; answers the batches the broker took. */
+  const cutAfter = async (object: DurableObjectStub, rounds: number) => {
+    const accepted: string[][] = (deliveryBrokerTest().accepted = []);
+    await runInDurableObject(object, (instance, state) => {
+      const it = instance as unknown as { keepHandoff(next: HandoffState): Promise<void> };
+      const keep = it.keepHandoff.bind(it);
+      it.keepHandoff = async (next) => {
+        if (accepted.length >= rounds) state.abort('cut after the acknowledgement');
+        return keep(next);
+      };
+    });
+    return accepted;
+  };
+
+  it('an object that ends after the acknowledgement and before it stores it hands the same event off again, delivered once', async () => {
+    const test = deliveryBrokerTest();
+    const { t, s, stub, object } = await scopeOn(env.BROKER_SCOPE);
+    const handed = await cutAfter(object, 1);
+    await expect(() => stub.invoke('test/emit-event', {})).rejects.toThrow();
+    expect(handed).toHaveLength(1);
+
+    const again = env.BROKER_SCOPE.get(env.BROKER_SCOPE.idFromName(s));
+    const cut = await stateOf(again);
+    expect(cut.handoff?.marks?.event).toBeUndefined();
+    expect(cut.handoff?.due).toBeDefined();
+    expect(cut.alarm).not.toBeNull();
+    expect(cut.alarm!).toBeLessThanOrEqual(cut.handoff!.due!);
+
+    await fireHandoffRetry(env.BROKER_SCOPE, s);
+    expect(handed).toEqual([handed[0], handed[0]]);
+    await drive(t);
+    expect(test.received.filter((m: BrokerMessage) => m.scopeId === s).map((m) => m.id)).toEqual(handed[0]);
+    expect((await stateOf(again)).handoff).toEqual({ tenantId: t, scopeId: s, marks: { event: handed[0]![0] } });
+  });
+
+  it('a backlog of two batches stores the first one\'s mark before it hands off the second', async () => {
+    const { s, stub, object } = await scopeOn(env.BROKER_SCOPE);
+    const handed = await cutAfter(object, 2);
+    // `HANDOFF_BATCH` rows a batch, which the kernel keeps to itself.
+    await expect(() => stub.invoke('test/emit-burst', { entityId: 'x', count: 51 })).rejects.toThrow();
+    expect(handed.map((ids) => ids.length)).toEqual([50, 1]);
+    const { handoff } = await stateOf(env.BROKER_SCOPE.get(env.BROKER_SCOPE.idFromName(s)));
+    expect(handoff?.marks?.event).toBe(handed[0]!.at(-1));
+    expect(handoff?.due).toBeDefined();
+  });
+
+  it('on a live scope a read writes no row, one event\'s write stores the state twice, and a state lost under the object is stored again', async () => {
+    const { t, s, stub, object } = await scopeOn(env.SHADOW_BROKER_SCOPE);
+    // Live by its mode, with the lake, as the control plane tells a scope.
+    await (object as unknown as { applyDeliveryMode(...a: unknown[]): Promise<boolean> }).applyDeliveryMode(t, s, 'live', undefined, true);
+    await stub.invoke('note/init', {});
+    await stub.invoke('note/add', { id: ulid() });
+    const rows = async (work: () => Promise<unknown>) => {
+      const tally = await runInDurableObject(object, (_i, state) => tallyRows(state.storage));
+      await work();
+      return runInDurableObject(object, () => {
+        tally.stop();
+        return tally.read();
+      });
+    };
+    expect(
+      await rows(async () => {
+        for (let i = 0; i < 50; i++) await stub.invoke('note/list', {});
+      }),
+    ).toEqual({});
+
+    const write = await rows(() => stub.invoke('note/add', { id: ulid() }));
+    expect(write['(kv)']).toBe(2);
+    expect(Object.values(write).reduce((n, v) => n + v, 0)).toBeLessThanOrEqual(13);
+
+    const { handoff } = await stateOf(object);
+    await runInDurableObject(object, (_i, state) => state.storage.delete(DELIVERY_HANDOFF_KEY));
+    await stub.invoke('note/list', {});
+    expect((await stateOf(object)).handoff).toEqual(handoff);
+    expect(handoff).toMatchObject({ tenantId: t, scopeId: s });
   });
 
   it('an alarm another user of it fired first re-arms the handoff retry at its own time', async () => {

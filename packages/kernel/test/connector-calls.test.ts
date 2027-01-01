@@ -30,6 +30,18 @@ describe('connector-call record — OTel names (#1691)', () => {
     expect('error.type' in record).toBe(false);
   });
 
+  it('a 304 is a success that keeps its status; another 3xx is still an error', () => {
+    const unchanged = settleConnectionUse('fortnox', 50, { response: { ok: false, status: 304 } });
+    expect(unchanged).toEqual({ ok: true, durationMs: 50, status: 304 });
+    const record = connectorCallRecord(row, unchanged);
+    expect('error.type' in record).toBe(false);
+    expect(record['http.response.status_code']).toBe(304);
+
+    const moved = settleConnectionUse('fortnox', 50, { response: { ok: false, status: 302 } });
+    expect(moved).toEqual({ ok: false, error: 'HTTP 302 from fortnox', durationMs: 50, status: 302 });
+    expect(connectorCallRecord(row, moved)['error.type']).toBe('other_status');
+  });
+
   it('carries no server.address and no url.*', () => {
     const record = connectorCallRecord(
       row,

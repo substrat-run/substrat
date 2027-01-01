@@ -249,6 +249,14 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     return Object.assign(seen, { stream });
   };
 
+  it('refuses a prepare (#3377) before anything is dispatched, quoting nothing it carried', async () => {
+    const ns = dispatch(() => Response.json({ ok: true, result: null, state: [], uses: [] }));
+    const out = await callScript({ DISPATCH: ns }, scriptTarget({ tenantId: null }), { role: 'prepare', provider: 'bolagsverket', candidate: { clientSecret: 'made-up-secret' } });
+    expect(out.status).toBe(400);
+    expect(JSON.stringify(out)).not.toContain('made-up');
+    expect(ns.seen()).toEqual([]);
+  });
+
   it('carries the trace the control plane handed over (#3368)', async () => {
     const ns = dispatch(() => Response.json({ ok: true, result: null, state: [], uses: [] }));
     await callScript({ DISPATCH: ns }, scriptTarget({ tenantId: null }), candidate, { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' });
@@ -288,7 +296,7 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     ['a probe with no tenant on its target', scriptTarget({ tenantId: null }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a sweep-connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'sweep-connection', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, bindings: [BINDING], state: [] }, /another tenant/],
-    ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls, a dispatch, a send and a reconcile only, not bind/],
+    ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls, a dispatch, a send, a reconcile and a sweep only, not bind/],
     ['a dispatch that carries nothing opened for it', SCRIVE, dispatchOf(), /carries what was opened for it/],
     ['a dispatch that declares more bytes than came beside it', SCRIVE, dispatchOf({ opened: opened(3, 2) }), /declares 2 attachments and 1 came beside it/],
     ['bytes beside a call that declares none', scriptTarget({ tenantId: null }), candidate, /declares 0 attachments and 1 came beside it/],

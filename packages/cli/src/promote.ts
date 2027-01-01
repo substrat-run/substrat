@@ -283,12 +283,23 @@ export function withoutCopyCommand(
   ].join(' ');
 }
 
+const leftOutWords = (leftOut: string[] | 'not known' | undefined): string =>
+  leftOut === 'not known' ? '. It does not say which indexes, triggers and views the app has, so a restore puts none back'
+  : leftOut?.length ? `. A restore of it does not put back: ${leftOut.join(', ')}`
+  : '';
+
+/**
+ * The first adapter whose suspended or archived scope waits for its migration. A version does not record the one
+ * it was built with, so the line names it and claims nothing of this app.
+ */
+const HELD_WAITS_SINCE = '0.308.0';
+
 /** What a promote says of the copies it took, and of each install it took none of, one line each (K-79). */
-export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved' | 'noCopyTaken'>): string[] {
+export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved' | 'noCopyTaken' | 'otherTeamsCopied' | 'heldInstalls'>): string[] {
   const taken = (result.safetyCopies ?? []).map((copy) => {
     const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
     return copy.kind === 'backup'
-      ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
+      ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}${leftOutWords(copy.leftOut)}`
       : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
   });
   const unmoved = new Set((result.installsNotMoved ?? []).map((skip) => skip.scopeId));
@@ -299,7 +310,21 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
   const none = result.noCopyTaken
     ? [`  took NO safety copy of ${result.noCopyTaken.installs} install(s) in ${result.noCopyTaken.teams} team(s), as acknowledged. The migration runs on them without one`]
     : [];
-  return [...taken, ...skipped, ...none, ...(result.installsNotMoved ?? []).map(notMovedLine)];
+  const others = result.otherTeamsCopied
+    ? [`  copied ${result.otherTeamsCopied.installs} install(s) in ${result.otherTeamsCopied.teams} other team(s) before the release`]
+    : [];
+  const { suspended = 0, archived = 0, otherTeams = 0 } = result.heldInstalls ?? {};
+  const all = suspended + archived + otherTeams;
+  const own = [...(suspended > 0 ? [`${suspended} suspended`] : []), ...(archived > 0 ? [`${archived} archived`] : [])].join(', ');
+  const split = otherTeams === 0 ? own : `${own ? `${own}, ` : ''}${otherTeams} in other teams`;
+  const held = all > 0
+    ? [
+        `  ${all === 1 ? '1 install is' : `${all} installs are`} suspended or archived and ${all === 1 ? 'was' : 'were'} not copied by this release (${split}). ` +
+          `${all === 1 ? 'It is' : 'Each is'} copied before it is made active again. If the app is built with @substrat-run/adapter-cloudflare older than ` +
+          `${HELD_WAITS_SINCE}, it may be migrated before that, without a copy`,
+      ]
+    : [];
+  return [...taken, ...others, ...skipped, ...none, ...held, ...(result.installsNotMoved ?? []).map(notMovedLine)];
 }
 
 /**
@@ -318,7 +343,7 @@ export function pushResultBody(
 
 /** One install a promote did not move onto the new version, in the words a live promote and a refused one share. */
 function notMovedLine(skip: { scopeId: string; reason: string }): string {
-  return `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`;
+  return `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had. Platform staff see it on an ops row (promote.serve, adopt-skipped)`;
 }
 
 /**

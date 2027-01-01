@@ -3,6 +3,8 @@
 // state, migrations, logs and the orphan sweep. Parts 1 and 2 are contract-hosts.test.ts and
 // contract-switch.test.ts; CI runs each on its own shard (tools/ci-scope.mjs PARTS).
 import { env, runInDurableObject } from 'cloudflare:test';
+import { Hono } from 'hono';
+import { mountOperations } from '@substrat-run/vertical-host';
 import { r2TenantBlobStore } from '../src/r2.js';
 import { REWIND_REFUSED } from '../src/rewind-refusal.js';
 import {
@@ -25,6 +27,8 @@ import {
   errorCodeOf,
   fromWireFailure,
   SCOPE_GATE_REASONS,
+  isScopeMovedRefusal,
+  SCOPE_MOVED_HEADER,
   type SubstratError,
   toProblem,
   moduleId,
@@ -63,6 +67,10 @@ import {
   UPL_READ,
   UPL_WRITE,
   attachmentBytesContractSuite,
+  fileEventSubjectContractSuite,
+  subjectFileAccessContractSuite,
+  subjectRunAccessContractSuite,
+  subjectRequestAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -108,7 +116,9 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  schemaCarryContractSuite,
   generatedColumnsContractSuite,
+  dumpValuesContractSuite,
   manyMigrationsContractSuite,
   untypedScopeTypeContractSuite,
   migrationFenceContractSuite,
@@ -271,6 +281,57 @@ describe('vertical-side size reads are one call into the scope object (#2541)', 
     expect(await host.wipeCarriedLocal(s, stamp, { to: 'elsewhere', at: '2026-10-10T00:00:00.000Z' })).toBe(true);
     expect(await host.introspectScopeTable(s, meta).then(() => undefined, (e: unknown) => errorCodeOf(e))).toBe('conflict');
     expect(keys(await host.readTombstoneTable(s, meta))).toContain(CARRIED_AWAY_KEY);
+  });
+
+  // A copy a carry wiped answers a request with the reason the router reads, before any migration or module code
+  // runs. Only that marker says it: a store never provisioned keeps the answer it had.
+  it('a request on a wiped carried copy is refused as moved at its entry; one on a store never provisioned is not', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+    onTestFinished(async () => host.close());
+    const t = tenantId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    const ADMIN = permissionKey.parse('perm:admin');
+    const provisioned = async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScopeLocal({
+        tenantId: t, scopeId: s, owner, ownerRoleKey: 'office-admin',
+        roles: [{ key: 'office-admin', permissions: [ADMIN], source: 'vertical' }],
+      });
+      return s;
+    };
+    const probe = (s: ScopeId) =>
+      (async () => (await host.getScope(owner, t, s)).invoke<{ allowed: boolean }>('perm/probe', { permission: ADMIN }))().then(
+        (r) => r.allowed,
+        (e: unknown) => e,
+      );
+    const s = await provisioned();
+    expect(await probe(s)).toBe(true);
+    const stamp = dumpMetaValue(await host.exportScopeLocal(s), LOAD_STAMP_KEY);
+    expect(await host.wipeCarriedLocal(s, stamp, { to: 'elsewhere', at: '2026-10-10T00:00:00.000Z' })).toBe(true);
+    const moved = await probe(s);
+    expect([errorCodeOf(moved), isScopeMovedRefusal(moved)]).toEqual(['conflict', true]);
+    // A call from another app of the tenant meets the same entry.
+    const peer = await host.verticalInvokeLocal({ vertical: 'peer', scope: scopeId.parse(ulid()) }, t, s, 'perm/probe', { permission: ADMIN }).then(() => undefined, (e: unknown) => e);
+    expect(isScopeMovedRefusal(peer)).toBe(true);
+    // A file list and a file read are refused at their entry the same way, before any gate is asked; a removal is not.
+    type Files = Record<'attachmentListReply' | 'attachmentAuthorizeReply', (...args: unknown[]) => Promise<DoReply<unknown>>>;
+    const files = env.SCOPE.get(env.SCOPE.idFromName(s)) as unknown as Files;
+    const failed = async (reply: Promise<DoReply<unknown>>) => {
+      const answer = await reply;
+      return answer.failure ? fromWireFailure(answer.failure) : undefined;
+    };
+    expect(isScopeMovedRefusal(await failed(files.attachmentListReply({ entityType: 'doc', entityId: 'd1' }, owner, t, s)))).toBe(true);
+    expect(isScopeMovedRefusal(await failed(files.attachmentAuthorizeReply('a1', 'read', owner, t, s)))).toBe(true);
+    expect(isScopeMovedRefusal(await failed(files.attachmentAuthorizeReply('a1', 'write', owner, t, s)))).toBe(false);
+    // Only the entry of a call says it: what the copy refuses anywhere else keeps its own conflict.
+    const read = await host.introspectScopeTable(s, { table: '_substrat_meta', limit: 1, offset: 0 }).then(() => undefined, (e: unknown) => e);
+    expect([errorCodeOf(read), isScopeMovedRefusal(read)]).toEqual(['conflict', false]);
+    // After a restart the marker is read from storage, and the answer is the same.
+    await runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(s)), (_i, state) => state.abort('moved test: evict')).catch(() => undefined);
+    expect(isScopeMovedRefusal(await probe(s))).toBe(true);
+
+    const fresh = await probe(scopeId.parse(ulid()));
+    expect(isScopeMovedRefusal(fresh)).toBe(false);
   });
 
   // The control plane asks this journal when a scope page opens (`migration-status`), so the read
@@ -468,6 +529,25 @@ capabilityAttachmentContractSuite('adapter-cloudflare', attachmentHostFixture);
 // Upload links, on the DO path: the link row and the spend live in the ScopeDO, the bytes in the bucket.
 uploadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
 downloadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
+// A kernel-written file event's subject: the record's person, else the person who acted.
+fileEventSubjectContractSuite('adapter-cloudflare', attachmentHostFixture);
+subjectFileAccessContractSuite('adapter-cloudflare', attachmentHostFixture);
+subjectRequestAccessContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+subjectRunAccessContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
 
 // #2314: the orphan-byte sweep, judged by the real ScopeDO (the tombstone, the insert's and the
 // load's refusals, the copy refusal) over a bucket whose puts a test can hold. Its listing
@@ -1845,8 +1925,38 @@ moduleObjectsContractSuite(
   { audited: false },
 );
 
+// A copied scope keeps its tables, indexes, triggers and views. `schemaCarryMod` is in `contractTestModules`.
+schemaCarryContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+}, [
+  [
+    "a deployment's own restore (`/internal/restore`: adopt-serving, a rebind, a carry)",
+    async (host, staff, t, s) => {
+      await (host as CloudflareScopeHost).restoreScopeLocal(s, (await host.admin.exportScope(staff, t, s)).tables, { tenantId: t, sourceScopeId: s });
+      return s;
+    },
+  ],
+]);
+
 // A table with generated columns across export, restore and copy. `generatedColumnsMod` is in `contractTestModules`.
 generatedColumnsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// Each kind of value SQLite stores, across export, restore, copy and snapshot. `dumpValuesMod` is in `contractTestModules`.
+dumpValuesContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

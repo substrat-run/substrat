@@ -43,6 +43,7 @@
  * `wire-settings.ts`. Do not run the walk while a push or promote of the same vertical is in flight,
  * and end with a confirming pass.
  */
+import { WireFleetTooLarge } from './wire-faults.js';
 import {
   errorCodeOf,
   instant,
@@ -54,6 +55,7 @@ import {
   WALK_HOLD_BINDINGS_MAX,
   type DeploymentWireAuth,
   type PlatformActorId,
+  type Scope,
   type ScopeId,
   type ScopeStatus,
   type TenantId,
@@ -62,6 +64,7 @@ import {
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
+import { wholeInstallsOf } from './installs-mark.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireBindingTypes, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
 import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wirePlatformHostOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
@@ -214,19 +217,21 @@ export async function wireAuthRecordsOf(admin: HostAdmin, actor: PlatformActorId
  * Hand each script from `fleet` to `each` in order, at most `limit` of them, answering where the next pass starts:
  * `null` when the last one handled was the fleet's last. Looks one ahead, so the pass that ends on the
  * fleet's last script already answers `null`; a look that fails does not undo a pass that is done.
+ * `enough` ends the pass before `limit`, asked after each script with how many are handled.
  */
 export async function wireInventoryPass<T>(
   fleet: AsyncGenerator<InventoryScript>,
   limit: number,
   each: (script: InventoryScript) => Promise<T>,
   out: T[],
+  enough?: (handled: number) => boolean,
 ): Promise<string | null> {
   try {
     let step = await fleet.next();
     while (!step.done) {
       const script = step.value;
       out.push(await each(script));
-      if (out.length >= limit) {
+      if (out.length >= limit || enough?.(out.length)) {
         try {
           step = await fleet.next();
           return step.done ? null : script.cursor;
@@ -283,21 +288,27 @@ async function otherLiveScripts(admin: HostAdmin, actor: PlatformActorId, vertic
   // #417: a scope may name a prefixed vertical by its bare name. Its version says which it is bound to.
   const bare = vertical.includes('/') ? vertical.slice(vertical.indexOf('/') + 1) : null;
   for (const name of bare === null ? [vertical] : [vertical, bare]) {
-    let cursor: ScopeId | undefined;
-    for (;;) {
-      const scopes = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
-      for (const scope of scopes) {
-        const ref = scope.verticalVersionId ? await refOf(scope.verticalVersionId) : null;
-        if (name !== vertical && ref === null) continue;
-        if (!scope.servingRef) {
-          if (ref !== null) add({ deploymentRef: ref, versionId: scope.verticalVersionId, kind: 'version' });
-        } else if (scope.servingRef !== serving?.ref && !found.has(scope.servingRef)) {
-          const at = { deploymentRef: scope.servingRef, tenantId: scope.tenantId };
-          add({ ...at, versionId: await servedVersionOf(admin, actor, { vertical, ...at }), kind: 'serving' });
-        }
+    // Settled and whole (`wholeInstallsOf`): the readiness report counts a script this misses as not
+    // blocking a key drop or the credential's withdrawal, so an install being added is never left out.
+    const scopes = await wholeInstallsOf(admin, actor, name, async () => {
+      const all: Scope[] = [];
+      let cursor: ScopeId | undefined;
+      for (;;) {
+        const page = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+        all.push(...page);
+        if (page.length < LIST_PAGE_MAX) return all;
+        cursor = page.at(-1)!.id;
       }
-      if (scopes.length < LIST_PAGE_MAX) break;
-      cursor = scopes.at(-1)!.id;
+    });
+    for (const scope of scopes) {
+      const ref = scope.verticalVersionId ? await refOf(scope.verticalVersionId) : null;
+      if (name !== vertical && ref === null) continue;
+      if (!scope.servingRef) {
+        if (ref !== null) add({ deploymentRef: ref, versionId: scope.verticalVersionId, kind: 'version' });
+      } else if (scope.servingRef !== serving?.ref && !found.has(scope.servingRef)) {
+        const at = { deploymentRef: scope.servingRef, tenantId: scope.tenantId };
+        add({ ...at, versionId: await servedVersionOf(admin, actor, { vertical, ...at }), kind: 'serving' });
+      }
     }
   }
   return [...found.values()].sort((a, b) => (a.deploymentRef < b.deploymentRef ? -1 : 1));
@@ -630,4 +641,64 @@ export async function runWireWalk(
   const scripts = input.sink ?? [];
   const next = await wireInventoryPass(wireInventory(admin, actor, input.cursor), input.limit, walkReleasing, scripts);
   return { apply: input.apply, from: input.cursor ? cursorText(input.cursor.vertical, input.cursor.after) : null, next, scripts };
+}
+
+/** What one listing of the fleet may spend: directory calls, time and scripts. What costs is the calls, which follow scopes per app, not scripts. */
+export interface WireFleetLimits {
+  readonly calls: number;
+  readonly ms: number;
+  readonly scripts: number;
+}
+/**
+ * What a directory call costs on the hosted host: the call itself, and the access-log row it records for the actor, which
+ * is a second call that writes. A listing of N directory calls is up to 2N subrequests and N rows written.
+ */
+export const WIRE_FLEET_RPCS_PER_CALL = 2;
+
+/**
+ * A request may make 10,000 subrequests by default (Cloudflare's documentation, Workers limits), and the worker's
+ * configuration sets no other. The readiness page spends its own beside the list: the log store's counts (two queries an
+ * hour of the window), the faults, the page's scripts, a few hundred at most. So the calls are bound to 1500: up to 3000
+ * subrequests and 1500 access rows written for one listing, kept a few minutes with the counts. The time (20 s) is
+ * untested against real latency and may be the one that binds; both fail closed. The calls grow with the apps (about
+ * three each), and with the scripts a scope runs that no other holds, not with the scopes.
+ */
+export const WIRE_FLEET_LIMITS: WireFleetLimits = { calls: 1500, ms: 20_000, scripts: 2000 };
+
+/**
+ * The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told
+ * apart from. The listing walks the whole directory, so it is bounded by what it spends: past a limit it throws
+ * `WireFleetTooLarge`, and what is judged on the fleet reads as unread.
+ */
+export async function wireFleetScriptNames(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  limits: WireFleetLimits = WIRE_FLEET_LIMITS,
+  now: () => number = Date.now,
+): Promise<ReadonlySet<string>> {
+  const started = now();
+  let calls = 0;
+  const check = () => {
+    if (calls > limits.calls) throw new WireFleetTooLarge('calls');
+    if (now() - started > limits.ms) throw new WireFleetTooLarge('time');
+  };
+  // Every directory call the walk makes passes through here.
+  const counting = new Proxy(admin, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        calls += 1;
+        check();
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+  const names = new Set<string>();
+  for await (const script of wireInventory(counting, actor, null)) {
+    names.add(script.deploymentRef);
+    if (names.size > limits.scripts) throw new WireFleetTooLarge('scripts');
+    check();
+  }
+  return names;
 }

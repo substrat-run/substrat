@@ -180,6 +180,92 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   overlap. A carry whose bind landed never wipes its own destination either: whatever moved the
   route off that live store carried out of it, and wipes it under its own fence.
 
+  A move changes the route only onto its own copy, and only where that holds what the source
+  confirmed. Its last steps go through `POST /internal/move-seal`, on both stores
+  (`packages/control-plane-api/src/scope-move-seal.ts`):
+  - The target is held to the stamp this move's load left in it: no other move loads or empties it.
+  - The source is sealed in the step that reads it last. It answers reads and refuses a write with a
+    503 (`scope_moving`), to be sent again. A source that changed since the export is copied again.
+  - The directory changes the route within 30 seconds of that or not at all (`notAfter` on the
+    confirmed move), judged in the write itself: in both adapters, and in the tenant's own directory
+    object where the route is written there.
+  - What the stores are told when the move ends follows the route, read once no bind of the move can
+    land. A source the scope is still routed to takes writes at once. One it is routed away from takes
+    none again and answers `scope_moved`, until its clean-up or another load. If the scope is routed
+    back to it without a load, the next move's tail or the clean-up opens it, and so does staff's
+    release (`POST …/kept-copy/resolve`).
+  - A move that died says nothing: a store it held lets itself go 60 seconds after, by its own clock.
+  - An end whose script does not answer the call is read right before the route changes and not held.
+    The move's answer and the bind's row in the admin log say so (`sourceNotSealed`, `targetNotHeld`).
+  - A copy that took a write after the move is kept for staff when the clean-up finds it.
+  - An event the broker delivers to a scope held this way waits a few seconds, and that is no attempt.
+
+  An app's sign-in records (its `IdentityDO`: who signs in, open invites, the owner's seat, the settings
+  delivered to it) are in a store of their own, one per team and script, and a move takes the scope's rows there along
+  (`packages/control-plane-api/src/sign-in-move.ts`). The scope is marked in the directory for the last steps
+  (`HostAdmin.markScopeMove`), so no settings delivery and no change to its people is under way in them. The mark, the seals,
+  the ledger's entries and the bind carry one id, the move's, and are taken in one order:
+  1. Both scripts are asked whether they can hand the rows over, and whether their scope's store can be held still. One
+     that cannot do both is a 409, with nothing copied: push the app again. So such an app has no way back to a script that cannot.
+  2. The ledger names the move, and the data is exported to the target's stage. The sign-in rows are written there,
+     then the data is loaded. Of two moves at once the first to write its rows has the target.
+  3. What waits on others: the rollback copy, the publisher's approval.
+  4. The mark (90 seconds, by the directory's clock), then the target's hold, then the source's seal.
+  5. The last look at the sign-in rows in the source. Changed: everything is let go and copied again. A source that could
+     not be sealed, or a target that could not be held, is the same 409 as in step 1: an earlier version was uploaded over it meanwhile.
+  6. The bind, in one write: it lands only on a live ledger entry, a standing mark and before `notAfter`, and ends the mark.
+  7. The source is left sealed. A sign-in change that came after the last look is brought along where the target
+     still holds what was written there, and is told to staff where it does not.
+  8. The clean-up takes the old copy, both stores of it, once the move's lease and the time a router may keep an earlier
+     route (`STALE_ROUTE_MS`) are over. It sends on whom the app erased and which sessions it ended there meanwhile. Rows that
+     changed keep the whole copy, and staff are told. Rows that an earlier move had brought there are what says that it took any
+     along. So before they go, the script that move left is asked whether it says what it holds, while its own copy is still to be
+     settled. Where it does not, staff are told once.
+
+  Staff settle a kept copy as one: a discard and a restore forward both take its sign-in rows with it. A restore forward loads the
+  scope's data and leaves the sign-in rows of the script the scope runs on as they are, so it is refused where those hold nobody who
+  signs in and the kept copy does, until one person signs in there or the app is pushed again. Rows that could not be removed, or whose script does not say what it holds, keep the ledger's entry.
+
+  A script that holds data or sign-in records of the scope which no move on record left there refuses every move onto it, until staff
+  have looked. `GET …/kept-copy?script=` shows what is there beside the store the scope is served from, counted table by table, what a
+  discard would take (`left.discards`) and the marker of it (`left.marker`: the store's own, and the digest of the sign-in records).
+  `POST …/kept-copy/resolve` with `discard`, and with that marker as `expect`, lets the data go, the sign-in records with it, or the
+  records alone where no data has to go. Records that could not be removed are shown again, and the same call lets them go. It is
+  refused for the script the scope is served from, for one a move that has not ended names, for a scope with no script on record or
+  that has not come up, where the served store has no rows of the app's own (the platform's do not count) or cannot say, where the
+  served script does not hold sign-in records of the people who sign in, and when anything changed since it was shown. For a script
+  that keeps no marker, or does not say whether sign-in records are there, the way on is to push the app again, built with a current
+  kernel, and to move the scope onto that version. **Compare the two counts before you confirm:** rows that a
+  migration puts in count as the app's own, so a served store that is new and otherwise empty is not refused. It runs under the
+  scope's move mark, so no move or rebind changes the route meanwhile, and each call has a deadline that ends before the mark does. A copy its store marked as kept because it was written to
+  just then is held to the same rules, as long as no move on record left it. The admin log keeps who, the script and the counts, in a
+  row before (`started`) and one of how it ended; `started` alone is an answer that was lost. No move, promote or sweep does this by itself.
+
+  No seal holds the sign-in store. Most of what an app writes there it begins in the scope (a newcomer's role, an invite's
+  single use, a member's roles taken back), so the seal refuses it, the sign-in store hears nothing, and it is made when it is sent again.
+  What an app writes there alone, an owner's claim by address or an erasure, is what steps 7 and 8 are for.
+
+  A move that fails lets go in the order mark, ledger entry, seals, so its bind can no longer land by the time its source takes writes
+  again, and then takes its sign-in rows back, unless the route read after that says the scope runs on them. One that died leaves each to its own clock, and the sweep takes its
+  rows and its copy. Where the target's script does not say what it holds, its entry stays open: after a failed move always, and in the sweep unless the version there is
+  known to keep no sign-in store and the source's script keeps no rows. A preview's bind carries the data alone. A rebind that leaves the data behind has nothing to hold: it takes the mark and is one write.
+
+  A scope with no script on record runs where its app resolves by slug. A version's bind and a rebind ask that store first, before
+  anything is written: one that holds data is a 409, and one that cannot be asked a 503, to be sent again. A store that holds nothing, and
+  a bind to the very script it is in, go on. After that 409, platform staff look at where the scope's data is before it moves. An adopt onto the
+  script the scope is already in leaves nothing behind, so it goes through whatever else that version holds.
+
+  Every move that loads a scope into a script first asks what that script holds of it. The load replaces it, so it has to be
+  nothing, or a copy the ledger accounts for: one an earlier move left there, or one a move that ended early loaded, known by the
+  stamp of its load. Data that no move on record left there is a 409 before anything is written. Both stores stay as they are,
+  staff get one row for it however often the move is sent, and a person says which of the two is right. A script that cannot say
+  what it holds is a 409 too, to be sent again. A target written to after it was asked refuses the load.
+
+  A move back onto a script is refused while the copy left there changed after the scope left it. A
+  rebind onto another app is refused, and names the stores, where the install has attached files or a
+  tenant database: the directory holds both under the app's name. It is asked before anything is
+  copied, and again while the source is sealed.
+
   A copy into a scope's store is refused before its first page when the source is larger than
   `COPY_MAX_BYTES` (4 GiB, `copyMaxBytes` on the control-plane API). The refusal is 413 and names
   the size. The limit is structural: while the destination commits, it holds the staged rows and
@@ -286,7 +372,8 @@ decision 2026-12-06), with its Durable Object classes and their storage, and onl
 `environmentScriptDeleteRefusal` finds nothing on it still wanted: the name has the shape only an
 environment's script has (`<stem>_e<ulid>`, never production's stable script, a major's or a version's
 archive script), no scope of the app in the tenant other than `reaped` is served from it, no copy-ledger
-entry other than `done` names it, and the reap stranded nothing. A scope or a copy that would keep it
+entry other than `done` names it, no living scope was moved from it, whichever app that scope belongs to
+now, and the reap stranded nothing. A scope or a copy that would keep it
 refuses the whole call before anything is reaped; stranded storage keeps the script and is reported
 (`scriptKept`). It all runs under the environment's serve lease, and the script goes before the name, so
 a delete that fails is finished by the same call retried. Per-version archive scripts are never deleted:
@@ -297,8 +384,9 @@ A **listed** app's environment has a script per major, as production does under 
 uploads it onto a fresh script of the environment's own (`<stem>_e<ulid>`, with its full class set) and
 moves the scope there once, data-first. Before the flip it takes a rollback snapshot on the script it
 leaves, kept as long as a pre-promote snapshot, and the record keeps that script as an earlier major
-(`earlier_majors` on `app_environments`). The snapshot and the move's copy hold the script, so the guard
-keeps it; at the environment's first serve after both are gone, it is deleted and the record forgets it.
+(`earlier_majors` on `app_environments`). The snapshot, the move's copy and the scope that was moved from it
+hold the script, so the guard keeps it for as long as that scope lives; `environment rm --delete-data` reaps
+the scope and deletes the script with it.
 `environment rm --delete-data` refuses while a rollback point is live, rather than leave a script nothing
 names. A serve cut short between the record and the move finishes the move at the next serve. A private
 app's environment serves every version on its one script, as its production does.
@@ -468,14 +556,15 @@ environment's scope hands an event to the relay only where the control plane's s
 beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own has a broker. The
 sending side is the supervisor transport, which the router admits only for its first-party app list (#3491); #1705's sweep, which the
 broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
-the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
-on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
+the same pair, unless the control plane's `ENVIRONMENT_QUEUED_PEER_CALLS` is `off` (on by default; a
+value it does not know stops it too, with a log line): the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the
 target as no install), keyed by the intent's id; an environment with no pair but a recording of the target app is placed
 the same way, and the router answers it from the recording behind its own switch (above) or refuses it
 as not found; an environment with no pair and no recording, or a preview no environment names, is
 refused (`ENVIRONMENT_PEER_UNPAIRED`). The router's `unavailable` or a 5xx stays
-pending, any other refusal fails, and only its status and code are journaled. Off, it is settled inert. An environment's answer
+pending, any other refusal fails, and only its status and code are journaled. Stopped, or with no
+`PEER_CALLS` bound, it is settled inert. An environment's answer
 is read from the directory on every call and is never published to the routing read model (K-72),
 whose per-app serving entry holds production's policy.
 
@@ -511,7 +600,7 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
 
   | Door | What a non-primary scope gets |
   |---|---|
-  | The platform-intent drain | Each intent is settled `failed`, attributed to the platform, with `INERT_SCOPE_REASON`, and no handler runs: connector deliveries, provision-sibling, archive-scope, provision-tenant, set-entitlements, peer-invoke (a named environment's, while `ENVIRONMENT_QUEUED_PEER_CALLS` is on, reaches its pair through the router instead, see above). The drain decides from the scope's kind and lineage itself, and lands no ops-failure row for it. |
+  | The platform-intent drain | Each intent is settled `failed`, attributed to the platform, with `INERT_SCOPE_REASON`, and no handler runs: connector deliveries, provision-sibling, archive-scope, provision-tenant, set-entitlements, peer-invoke (a named environment's, unless `ENVIRONMENT_QUEUED_PEER_CALLS` is `off`, reaches its pair through the router instead, see above). The drain decides from the scope's kind and lineage itself, and lands no ops-failure row for it. |
   | Executors and connectors in process (both adapters; the emitting call's tail and `drainDue`) | Each delivery is journaled terminal with the same reason (`ExecutorDrainReport.inert`), and no handler runs. A host with a directory asks it. A CP-less hosted app has none, so it asks the scope's own storage: every copy is loaded as a restore, and the platform flags each restore onto a scope its directory says is not primary, a preview's (a clean-room preview's restore of nothing included) and a snapshot's too. The store records that classification (`_substrat_copy_origin.is_copy`, #2009). It is apart from #1686's copied-events mark: a load into another scope id moves the mark and classifies nothing, so one install's backup restored onto another install is still an install there, whose own effects run while the work it copied never does. A row written before #2009 held both facts at once and still reads as a copy. A copy made before every copy carried that row holds none, so the control plane marks it: every carry onto a scope its directory says is not primary asks the app to stamp the row (preview reuse is such a carry), and `POST /scopes/mark-copies` (staff only, paged, resumable, admin-logged as `markScopeCopy`, with a dry run; `pnpm scopes:mark-copies` walks it) stamps the rest, suspended and archived ones included. Activate, unsuspend and unarchive stamp a copy before it comes back to life, and refuse when a hosted copy's marker cannot be written. A hosted copy whose deployment does not resolve is failed work; a co-located one is skipped, since its host reads the directory. Every marker request carries the directory's classification of the scope, and the app refuses to mark one classified primary. A mistaken mark on an install is cleared, one scope at a time, by `POST /tenants/:t/scopes/:s/clear-copy-mark` (staff only, logged as `clearScopeCopyMark`). That is refused for a scope the directory calls a copy. It clears the classification only and keeps the copied-events mark, so it also corrects an install restored from another scope's backup before #2009, and that backup's work still never runs there. A CP-less host's connectors are routed onto the intent drain above in any case, a copy's included, since that host cannot tell a named environment given connections of its own from any other copy: the drain decides, by the directory's `connectionReach`. |
   | The app egress worker | Every third-party subrequest is refused 403, even to a host the version declares and even on an unenforced pre-#303 manifest. Model calls to a third-party provider are such subrequests. Another app on the platform answers only reads (GET, HEAD, OPTIONS); a write to it is refused the same way. The copy's own addresses (every hostname of its scope: its other surfaces and its custom domains) are treated as the primary would treat them: platform-base loopback is allowed without a declaration, and an external custom domain still requires one. The relay still answers. Everything a copy is allowed leaves with `redirect: 'manual'`: a redirect the egress worker followed would be its own, unpoliced subrequest, so the 3xx goes back to the copy's code, and its next request meets the rule again. Another app's custom domain is outside the platform's base domains, and egress cannot tell it from a third party without a lookup, so a copy's request there is refused like a third party's, reads included: the conservative side of the rule. The directory's route read decides `primary` and lists the scope's active hostnames (at most `ROUTE_SCOPE_HOSTNAMES_MAX`, read through `hostnames_scope`), and the router carries both, with the dispatched hostname, on the dispatch. A router that predates the field sends none, which passes as before: fail-open for that skew window only. A call through the egress gate (D-91, `fenceGatedCall`) carries no `primary`, since one script can serve an install and its copies, so the fence refuses every such call as `inert`, an install's included, until the call can show where it comes from. |
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
@@ -560,6 +649,39 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
 - **Preview URLs are not public** — they run unadmitted code against real-shaped data, so they
   are gated to builder/tenant/staff and marked non-canonical.
 
+### A masked copy does not go back over a live app
+
+The sweep judges column names, so it names the platform columns it treats apart: tuple,
+idempotency and switch subjects (a `type:id` reference), outbox and job-run `subject_id`, and
+`_substrat_table_owners.table_name` (`PLATFORM_COLUMNS` in `mask.ts`). Those are kept, so seats
+and links still hold in the copy. **Ids are kept as they are**, a module's own included: the same
+id stands in `object`, `entity_id` and the module's own column, so an app that uses an address as
+an id shows it in a masked file.
+
+A masked export adds a `substrat_masked_copy` table (not a `_substrat_` name, which a host that
+does not build it refuses). It travels with the tables, so a `.sqlite` file and an older client
+carry it, and a copy it is loaded into keeps it. Both doors that replace data from a file (`POST
+…/scopes/:scopeId/restore` and the dashboard's import) refuse it when the target is a live app's
+scope, a new empty one included, before anything is written. A preview, a fork and a named
+environment (which is a preview's scope) take it, and so does a local world, which opens the pulled
+`.sqlite` with `adapter-sqlite` and goes through neither door.
+
+What makes a file masked, in order: the table; else the file's own word (`masked` in a restore's
+body, which adds the table as it loads); else, for a file written before both, every seat and link
+subject reading `[masked]`. So the full export of a live app that still holds a dead seat from
+such a file goes back.
+
+A backup taken of a copy that was loaded from a masked file is masked too, so `POST
+…/backups/:capturedAt/restore` refuses another scope's backup of that kind over a live app, reading
+every entry before anything is staged. That door judges by the table alone. A scope's own backup is
+not asked: a live scope takes no masked load, so it goes back with no entry read twice.
+
+"Live" is the scope record: not a preview (`kind`), not forked (`forkedFrom`). No field says that a
+whole deployment of the platform is not production, so an install on a test plane is a live app
+there.
+
+The `restoreScope` admin row records `loadedFrom` (`file` or `held-backup`) and `masked`.
+
 ### What `--masked` reaches, and what it cannot (#1369)
 
 Worth stating plainly, because the sentence a team wants to say after a masked pull is
@@ -574,6 +696,18 @@ Worth stating plainly, because the sentence a team wants to say after a masked p
   (`<role>_label`) now reads as PII, on the module's own row and wherever a fat event
   payload quotes it as `parties[].label` inside `_substrat_outbox.payload` or a
   `_substrat_platform_requests` intent.
+- **What a masked dump does not carry.** The stored idempotency results, job runs and their
+  step results, and the record of replayed imports arrive as empty tables. A queued platform
+  request's `result` and `last_error`, a delivery's `error`, a capability's `label` and an
+  attachment's `filename` are emptied; an issuer's own request journal is treated as the
+  platform's. A cell holding bytes is empty, whatever its column is called. So a copy loaded from
+  the file runs a repeated client call
+  again (it has no memory of the key), and has no job history and no run to continue. A masked
+  file is for looking, not for putting back.
+- **The tenant export** (`GET /tenants/:tenantId/export`, staff) masks each scope the same way,
+  and writes `[masked]` for a connection's label, account reference and last error.
+- **Payloads are masked by key name.** An event's or a platform request's payload keeps every
+  field whose key the heuristic does not recognise.
 - **A published module's documented intent is not a guarantee.** engine-protocol calls a party
   label "a display name for the role, never PII"; a human types into the box, nothing
   enforces the docstring, and the masker must therefore read the box. Any published module adding
@@ -771,8 +905,15 @@ choice (`environmentSettingKind`), which is priced. The admin row names the key,
 at once through `/internal/configure` to the environment's scope, and again on every serve, after
 the carry above, so the environment's own value wins over production's for a carried key. A key the
 version being served does not declare is held and not delivered. `DELETE` on the same path stops the
-delivery; `/internal/configure` only writes, so the running app keeps its last value until a serve
-replaces it (production's, for a carried key).
+delivery and takes the value off the running app: for a key both versions let it carry
+(`previewCarryKeys`, the serve's rule), production's value is delivered in its place
+(`fromProduction`); any other key is removed through `/internal/configure` (`remove`). A repeated
+call asks the app again. The answer says `removedFromApp` only when the app confirms it; an app built
+before removals confirms nothing. A save, a removal and a serve follow one rule
+(`correctEnvironmentDelivery`): deliver, read the settings again, and correct once where they no longer
+match what was delivered, taking off a value removed meanwhile or delivering one set meanwhile; a
+correction that fails is answered as not confirmed. Two further changes in the same moment can still
+leave the app behind until the next save, removal or serve.
 
 A key the served version declares **secret** goes through the same door and is held apart, in
 `environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host

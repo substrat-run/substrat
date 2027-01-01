@@ -79,6 +79,12 @@ export interface ListPage<T> {
   nextCursor: string | null;
 }
 
+/**
+ * One page of the team's audit log. `notRead` (K-70): the entries before `before` could not be read for this page, so
+ * the list is whole only from `before` on.
+ */
+export type AuditPage = ListPage<AuditEntry> & { notRead?: { before: string } };
+
 /** Optional page params for a list read; unset = the server's default page (20). */
 export interface PageOpts {
   limit?: number;
@@ -350,7 +356,7 @@ export type RetireScopesResult = Out<'retireScopes'>;
 export type AppReleaseNotice = Out<'getAppReleaseNotice'>;
 
 /** D-84 (#3614): the install review of the newer major an app may move to, or null. */
-export type AppMoveReview = NonNullable<Out<'getAppMoveReview'>['review']>;
+export type InstallReview = NonNullable<Out<'getAppMoveReview'>['review']>;
 
 /** One snapshot (test copy) of an app's data — a fork's directory row. */
 export type SnapshotRow = Out<'listAppSnapshots'>[number];
@@ -450,6 +456,13 @@ export interface ConnectionView {
   createdAt: string;
   /** Its sweep has had no success for a day while attempted; null or absent when it has. */
   failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null;
+  /**
+   * #4806: the provider ended the grant a consent round made for an app's own connector. The connection, the
+   * bindings and what was fetched stay; a new round for the same account renews it in place: from this page for the team's, in the app for the app's own.
+   */
+  lapsed?: boolean;
+  /** What it waits for a person to do at the provider, and since when; null or absent when it waits for nobody. */
+  waitsFor?: { code: 'sign-in-ended' | 'approval-needed' | 'account-action'; since: string } | null;
 }
 
 /** One provider on the per-app Integrations tab: the form, whether the app's vertical
@@ -532,16 +545,21 @@ export interface AccountIntegration {
   multiAccount?: boolean;
   /** See {@link AppIntegration.sendsMail}. */
   sendsMail?: boolean;
+  /** See {@link AppIntegration.takesPayments}. */
+  takesPayments?: boolean;
   connections: Array<
     ConnectionView & {
       vertical: string;
-      apps: Array<{ scopeId: string; name: string }>;
+      /** `hostname`: the app's own address, where a lapsed connection is connected again. */
+      apps: Array<{ scopeId: string; name: string; hostname?: string | null }>;
       /** #1232: the last day's sweep outcomes, newest first — the recent-runs strip. A connector
        *  sweep has no freshness evidence, so these rows carry no `observedAt`. */
       sweepRuns: Omit<SweepRunView, 'observedAt'>[];
     }
   >;
   connectTargets: Array<{ scopeId: string; name: string; vertical: string; connected: boolean }>;
+  /** #4315 (rfc §25): the connector takes uploads, so the page offers its folders' list. */
+  takesUploads?: boolean;
 }
 
 /** One outstanding consent-round link (#1220) — single-use, revocable, expiring. */
@@ -901,7 +919,7 @@ export const api = {
   /** One page of the TEAM's control-plane audit log (#1447) — every app, newest first.
    *  `scopeId` narrows it to one app; without it the page is the tenant's whole log,
    *  which is the only way to see the entries that name no scope at all. */
-  auditLogAll: (teamId: string, opts?: PageOpts & { scopeId?: string }): Promise<ListPage<AuditEntry>> =>
+  auditLogAll: (teamId: string, opts?: PageOpts & { scopeId?: string }): Promise<AuditPage> =>
     teamApi(teamId).listTeamAudit({ limit: opts?.limit, cursor: opts?.cursor, scopeId: opts?.scopeId || undefined }),
   /** The app's vertical version registry (one page of versions, newest first) + channels +
    *  the version THIS scope actually runs (`boundVersionId`). `cursor` walks older versions. */

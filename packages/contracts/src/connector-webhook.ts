@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
 import { instant } from './ids.js';
 
 /**
@@ -53,8 +54,33 @@ export const CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS: Readonly<Record<ConnectorW
 export const CONNECTOR_WEBHOOK_SEEN_MAX = 500;
 /** The connector-state row of remembered delivery ids: the platform's alone; no call carries it. */
 export const VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY = 'vc:webhook:seen';
+/**
+ * The kinds of failed delivery one connection remembers as filed for staff; past the cap the oldest is
+ * forgotten first. Above the scopes one call carries ({@link CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS}), so
+ * all of them failing alike fit: a lower cap would forget one that still fails, and file it again.
+ */
+export const CONNECTOR_WEBHOOK_FILED_MAX = CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS + 20;
+/**
+ * One failure already filed: its scope (`*` for the whole call), its status, type and code, and when.
+ * `cleared` once a later delivery worked there. In the same value as the ids, which every delivery reads
+ * and writes before it runs, so knowing that nothing stands costs a delivery that works no read.
+ */
+export const connectorWebhookFiled = z
+  .object({
+    scopeId: z.string().min(1).max(64),
+    status: z.number().nullable(),
+    type: z.string().min(1).max(64),
+    code: z.string().min(1).max(64).nullable(),
+    at: instant,
+    cleared: z.literal(true).optional(),
+  })
+  .strict();
+export type ConnectorWebhookFiled = z.infer<typeof connectorWebhookFiled>;
 export const connectorWebhookSeen = z
-  .object({ ids: z.array(z.object({ id: z.string().min(1).max(200), until: instant }).strict()).max(CONNECTOR_WEBHOOK_SEEN_MAX) })
+  .object({
+    ids: z.array(z.object({ id: z.string().min(1).max(200), until: instant }).strict()).max(CONNECTOR_WEBHOOK_SEEN_MAX),
+    filed: z.array(connectorWebhookFiled).max(CONNECTOR_WEBHOOK_FILED_MAX).optional(),
+  })
   .strict();
 export type ConnectorWebhookSeen = z.infer<typeof connectorWebhookSeen>;
 
@@ -64,10 +90,13 @@ export const CONNECTOR_WEBHOOK_FORWARDED_HEADERS: Readonly<Record<ConnectorWebho
   'slack-v0': ['content-type', 'x-slack-request-timestamp', 'x-slack-retry-num', 'x-slack-retry-reason'],
 };
 
-/** The route a provider is pointed at, one per connection: `/connectors/webhooks/<connectionId>`. */
-export const CONNECTOR_WEBHOOK_ROUTE = '/connectors/webhooks/:connectionId';
-export function connectorWebhookPath(connectionId: string): string {
-  return `/connectors/webhooks/${encodeURIComponent(connectionId)}`;
+/**
+ * The route a provider is pointed at, one address per connection: `/connectors/webhooks/<connectionId>.<mark>`.
+ * Only the control plane can make the mark, so an address is read from its answers, never put together.
+ */
+export const CONNECTOR_WEBHOOK_ROUTE = '/connectors/webhooks/:address';
+export function connectorWebhookPath(connectionId: string, mark: string): string {
+  return `/connectors/webhooks/${encodeURIComponent(connectionId)}.${encodeURIComponent(mark)}`;
 }
 
 /**

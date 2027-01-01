@@ -61,11 +61,14 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
   const markCalls: string[] = [];
   const clearCalls: string[] = [];
   let refuseMark: string | null = null;
+  /** What the deployment's load answers it did not put back, as a copy leaves out a trigger that writes. */
+  let skipsOnLoad: string[] = [];
   const deployment = (ref: string): VerticalClient =>
     ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       // #1722's carry verbs, as a deployment built before the fence answers them.
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
@@ -77,7 +80,7 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
         restores.push({ scopeId: sid, markCopy: opts?.markCopy !== undefined });
         if (opts?.markCopy) markedIn.add(sid);
         storeOf(ref).set(sid, tables);
-        return { tables: tables.length };
+        return { tables: tables.length, ...(skipsOnLoad.length ? { moduleObjects: { carried: 2, skipped: skipsOnLoad } } : {}) };
       },
       markCopy: async (sid: string, lineage: Lineage) => {
         markCalls.push(sid);
@@ -191,6 +194,21 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
       const carried = restores.filter((r) => r.scopeId === preview);
       expect(carried.length).toBeGreaterThan(0);
       expect(carried.every((r) => r.markCopy)).toBe(true);
+    });
+
+    it("a new preview whose load left out an app's trigger that writes names it in its notes", async () => {
+      skipsOnLoad = ['t_log'];
+      try {
+        const res = await app.request(`/verticals/${slug}/previews`, {
+          method: 'POST', headers: asStaff, body: JSON.stringify({ tag: 'skips', versionId: v1, ttlHours: null, sourceScopeId: install }),
+        });
+        expect(res.status, await res.clone().text()).toBe(201);
+        const body = (await res.json()) as { scopeId: string; notes: string[] };
+        mine.add(body.scopeId);
+        expect(body.notes).toContain("the copy runs without t_log, which the app's build could not put back; the source keeps it");
+      } finally {
+        skipsOnLoad = [];
+      }
     });
 
     it('twin: a governed restore onto the INSTALL never asks for a mark', async () => {

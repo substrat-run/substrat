@@ -34,6 +34,8 @@
  * only ever the rows on screen, so it does not survive a page turn.
  */
 
+import { filtersWith, searchableIn } from './filter-bar-model.js';
+
 /** One page of a paged read — the generated client's `Paged<T>`, structurally. */
 export interface Page<T> {
   entries: T[];
@@ -115,13 +117,26 @@ export interface RowAction<T> {
   bulk?: boolean;
   /**
    * Draws the button as an icon, with `label` as its accessible name and tooltip. A Web
-   * Awesome icon name, or `{ src }` for an SVG of your own.
+   * Awesome icon name, or `{ src }` for an SVG of your own. Prefer `{ src }`: a name is fetched by the
+   * visitor's browser from Font Awesome's server when the page runs, and `{ src }` calls nobody.
    */
   icon?: string | { src: string };
   /** Always in the row's "More" menu. Once any action says so, the others all stay on the row. */
   menu?: boolean;
   /** For `bulk` over nested rows: skip a row whose parent is selected too. */
   topmost?: boolean;
+  /**
+   * Whether this row may be offered the action: a courtesy, since the server decides. Synchronous only;
+   * absent, the action is offered. It runs on every render for every row, so keep it cheap and free of I/O. One that
+   * throws or answers anything but `true` (a promise included) counts as not offered.
+   */
+  allowed?(row: T): boolean;
+  /**
+   * Whether the table asks before running it, on every route (row button, "More", the bulk bar and the
+   * menu). `true` asks everywhere, `false` nowhere. Absent, the menu asks for a danger action and the
+   * buttons do not. A bulk action asks once, with the count.
+   */
+  confirm?: boolean;
   run(row: T): Promise<unknown>;
 }
 
@@ -418,8 +433,7 @@ export class EntityTableModel<T, S extends string = string> {
   /** The current view is one the source can search. */
   get searchable(): boolean {
     const { search, searchViews } = this.source;
-    const { view } = this.state.query;
-    return Boolean(search) && (!searchViews || view === null || searchViews.includes(view));
+    return searchableIn({ search: Boolean(search), searchViews }, this.state.query.view);
   }
 
   /** The term is long enough to search, and there is a search to ask in this view. */
@@ -427,12 +441,19 @@ export class EntityTableModel<T, S extends string = string> {
     return this.searchable && this.state.query.q.trim().length >= this.minSearch;
   }
 
+  /** Actions a row's 403 refused, until the next read: `${rowKey}\0${actionId}`. */
+  readonly #refused = new Set<string>();
+
+  /** Whether this row refused this action since the last read, so it is not offered again. */
+  isRefused = (action: RowAction<T>, row: T): boolean => this.#refused.has(`${this.keyOf(row)}\0${action.id}`);
+
   /**
    * Read what is on screen again, with the current query: the page and, with `keepAppended`,
    * every batch appended to it, so an action does not collapse a long list. Keeps a `problem`
    * it is told to, so a reload can carry one.
    */
   async load(keep: Problem | null = null): Promise<void> {
+    this.#refused.clear();
     const generation = ++this.#generation;
     // A problem a re-read sets or keeps is its own, even the one a failed "Load more" left.
     this.#moreFailed = null;
@@ -532,9 +553,7 @@ export class EntityTableModel<T, S extends string = string> {
   }
 
   filter(key: string, value: string | null): Promise<void> {
-    const rest = { ...this.state.query.filters };
-    delete rest[key];
-    return this.setQuery({ filters: value === null || value === '' ? rest : { ...rest, [key]: value } });
+    return this.setQuery({ filters: filtersWith(this.state.query.filters, key, value) });
   }
 
   /**
@@ -804,6 +823,7 @@ export class EntityTableModel<T, S extends string = string> {
       if (status === 409 || status === 404) {
         await this.load({ kind: 'stale', message: 'This changed somewhere else. The view was refreshed.', said: { kind: 'changed' } });
       } else {
+        if (status === 403) this.#refused.add(`${this.keyOf(row)}\0${action.id}`);
         this.#set({ problem: { kind: status === 403 ? 'refused' : 'failed', message: messageOf(error) } });
       }
     }
@@ -821,6 +841,7 @@ export class EntityTableModel<T, S extends string = string> {
     this.#set({ busy: BULK, problem: null });
     const done: T[] = [];
     let refused = 0;
+    const refusedRows: T[] = [];
     let stale = 0;
     let failed = 0;
     let last = '';
@@ -830,8 +851,10 @@ export class EntityTableModel<T, S extends string = string> {
         done.push(row);
       } catch (error) {
         const status = statusOf(error);
-        if (status === 403) refused++;
-        else if (status === 409 || status === 404) stale++;
+        if (status === 403) {
+          refused++;
+          refusedRows.push(row);
+        } else if (status === 409 || status === 404) stale++;
         else {
           failed++;
           last = messageOf(error);
@@ -853,6 +876,8 @@ export class EntityTableModel<T, S extends string = string> {
         }
       : null;
     await this.load(problem);
+    // The read cleared what was remembered; a row that refused in this run is not offered the action again.
+    for (const row of refusedRows) this.#refused.add(`${this.keyOf(row)}\0${action.id}`);
     return done;
   }
 }
@@ -860,6 +885,18 @@ export class EntityTableModel<T, S extends string = string> {
 /** The actions a view offers on a row, or for a selection. */
 export const actionsIn = <T>(actions: readonly RowAction<T>[], view: string | null, bulk = false): RowAction<T>[] =>
   actions.filter((a) => (!a.views || view === null || a.views.includes(view)) && (!bulk || a.bulk));
+
+const INLINE_ACTIONS = 2;
+
+/**
+ * Which actions stay on the row and which go to its "More" menu: any that say `menu` go there and
+ * the rest stay; with none saying so, up to two stay and a longer list keeps its first.
+ */
+export function splitActions<T>(actions: readonly RowAction<T>[]): { inline: RowAction<T>[]; more: RowAction<T>[] } {
+  const chosen = actions.some((a) => a.menu);
+  const inline = chosen ? actions.filter((a) => !a.menu) : actions.length <= INLINE_ACTIONS ? [...actions] : actions.slice(0, 1);
+  return { inline, more: actions.filter((a) => !inline.includes(a)) };
+}
 
 /**
  * Which columns a person has chosen to see, and in what order, by column key. Kept apart from

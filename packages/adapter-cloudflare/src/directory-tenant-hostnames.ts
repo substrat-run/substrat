@@ -17,6 +17,7 @@
  * its code survives the hop.
  */
 import { fromWireFailure, isSubstratError, substratError, toWireFailure, type ListPage, type WireFailure } from '@substrat-run/contracts';
+import { heldHostnameSql, heldHostnamesToRelease, keptAddressesIn, keptLimitRelease, ulid, type KeptAddresses, type SwitchSql } from '@substrat-run/kernel';
 import type { HostnameRow } from './control-plane-do.js';
 import { keysetTail, readScopeRecordIn } from './directory-tenant-scopes.js';
 
@@ -63,6 +64,11 @@ export interface RemovedHostname {
   status: string;
 }
 
+/** What `deleteHostname` answers for a held binding, which it left. */
+export interface KeptHostname {
+  kept: true;
+}
+
 const touchedHostname = (store: HostnameStore, hostname: string): void => store.touched?.(HOSTNAMES, [hostname]);
 
 // -- reads ------------------------------------------------------------------
@@ -72,7 +78,14 @@ export function readHostnameIn(sql: SqlStorage, hostname: string): HostnameRow |
 }
 
 /** `listHostnames`'s filter, as the directory takes it. */
-export type HostnameListFilter = { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string } & ListPage;
+export type HostnameListFilter = {
+  tenantId?: string;
+  scopeId?: string;
+  status?: string;
+  verticalSlug?: string;
+  /** Held bindings (`heldHostnameSql`) are left out unless asked for. */
+  held?: 'include' | 'only';
+} & ListPage;
 
 export function listHostnamesIn(sql: SqlStorage, filter: HostnameListFilter): HostnameRow[] {
   const where: string[] = [];
@@ -81,6 +94,7 @@ export function listHostnamesIn(sql: SqlStorage, filter: HostnameListFilter): Ho
   if (filter.scopeId) { where.push('scope_id = ?'); params.push(filter.scopeId); }
   if (filter.status) { where.push('status = ?'); params.push(filter.status); }
   if (filter.verticalSlug) { where.push('vertical_slug = ?'); params.push(filter.verticalSlug); }
+  if (filter.held !== 'include') where.push(`${filter.held === 'only' ? '' : 'NOT '}${heldHostnameSql('hostnames')}`);
   const tail = keysetTail(where, params, 'hostname', filter);
   let q = 'SELECT * FROM hostnames';
   if (where.length) q += ` WHERE ${where.join(' AND ')}`;
@@ -179,20 +193,57 @@ export function setHostnameIssuanceIn(store: HostnameStore, hostname: string, fi
  * Remove a binding and answer the row it removed, or null. With `owner`, only while the row still names
  * that tenant and scope (#2285). With `audit`, the admin row, its target and `before` from the row removed;
  * a delete that removed nothing records nothing.
+ *
+ * A held binding is kept (`{ kept: true }`, nothing written), judged here against the scope as this
+ * store holds it, in the unit that would delete. `free` is the deliberate release: with `owner`, it
+ * removes the row only while it is held, and answers null otherwise.
  */
 export function deleteHostnameIn(
   store: HostnameStore,
   hostname: string,
   owner: { tenantId: string; scopeId: string } | null,
   audit: HostnameAdminEntry | null,
-): RemovedHostname | null {
-  const row = readHostnameIn(store.sql, hostname);
+  free = false,
+): RemovedHostname | KeptHostname | null {
+  if (free && !owner) throw substratError('validation_failed', 'freeing a held hostname needs the holder it was seen with');
+  const row = store.sql
+    .exec(`SELECT tenant_id, scope_id, status, ${heldHostnameSql('h')} AS held FROM hostnames h WHERE hostname = ?`, hostname)
+    .toArray()[0] as { tenant_id: string; scope_id: string; status: string; held: number } | undefined;
   if (!row || (owner && (row.tenant_id !== owner.tenantId || row.scope_id !== owner.scopeId))) return null;
+  if (free && !row.held) return null;
+  if (row.held && !free) return { kept: true };
   touchedHostname(store, hostname);
   store.sql.exec('DELETE FROM hostnames WHERE hostname = ?', hostname);
   if (audit) store.admin({ ...audit, tenantId: row.tenant_id, scopeId: row.scope_id, before: { hostname, status: row.status } });
   return { tenant_id: row.tenant_id, scope_id: row.scope_id, status: row.status };
 }
+
+const kernelSqlOf = (sql: SqlStorage): SwitchSql => ({
+  all: (q, ...params) => sql.exec(q, ...params).toArray() as Record<string, unknown>[],
+  run: (q, ...params) => void sql.exec(q, ...params),
+});
+
+/**
+ * #5796: the addresses an archive releases to keep the team within its limit, in the archive's own
+ * transaction, after `archived` (every scope it archived, the one asked for first) moved. `audit` carries who
+ * and when; each release is its own admin row, under its own id. Answers the names.
+ */
+export function releaseKeptOverLimitIn(store: HostnameStore, tenantId: string, archived: readonly string[], audit: HostnameAdminEntry): string[] {
+  const { rows, limit } = heldHostnamesToRelease(kernelSqlOf(store.sql), tenantId, archived, new Date().toISOString());
+  for (const row of rows) {
+    touchedHostname(store, row.hostname);
+    store.sql.exec('DELETE FROM hostnames WHERE hostname = ?', row.hostname);
+    store.admin({
+      ...audit, id: ulid(), tenantId, scopeId: row.scope_id, vertical: row.vertical_slug,
+      before: { hostname: row.hostname, status: row.status }, after: keptLimitRelease(limit, archived[0]!),
+    });
+  }
+  return rows.map((row) => row.hostname);
+}
+
+/** What the tenant keeps, its limit, and what archiving each of `archiving` now would release. */
+export const readKeptAddressesIn = (sql: SqlStorage, tenantId: string, archiving: readonly string[]): KeptAddresses =>
+  keptAddressesIn(kernelSqlOf(sql), tenantId, archiving, new Date().toISOString());
 
 /** A removed scope's bindings, each released (`deleteScopeIn`, for a tenant whose hostnames are its object's). */
 export function deleteScopeHostnamesIn(store: HostnameStore, scopeId: string): void {
@@ -211,7 +262,7 @@ export type HostnameOp =
   | { kind: 'bind'; bind: HostnameBind; audit: HostnameAdminEntry | null }
   | { kind: 'status'; hostname: string; status: string; note: string | null; audit: HostnameAdminEntry | null }
   | { kind: 'issuance'; hostname: string; fields: HostnameIssuance; audit: HostnameAdminEntry | null }
-  | { kind: 'delete'; hostname: string; owner: { tenantId: string; scopeId: string } | null; audit: HostnameAdminEntry | null };
+  | { kind: 'delete'; hostname: string; owner: { tenantId: string; scopeId: string } | null; audit: HostnameAdminEntry | null; free?: boolean };
 
 /** What a hostname unit answers across the hop: its value, or the refusal it threw before writing. */
 export type HostnameOpResult = { hostname: { value: unknown } | { refused: WireFailure } };
@@ -240,7 +291,7 @@ function hostnameOpValue(store: HostnameStore, tenantId: string, op: HostnameOp)
     case 'issuance':
       return setHostnameIssuanceIn(store, op.hostname, op.fields, op.audit);
     case 'delete':
-      return deleteHostnameIn(store, op.hostname, op.owner, op.audit);
+      return deleteHostnameIn(store, op.hostname, op.owner, op.audit, op.free);
     default:
       throw new Error(`unknown hostname op ${(op as { kind: string }).kind}`);
   }
@@ -250,14 +301,18 @@ function hostnameOpValue(store: HostnameStore, tenantId: string, op: HostnameOp)
 export type HostnameRead =
   | { kind: 'hostnames'; filter: HostnameListFilter }
   /** K-68 step 3f: the tenant's row of one name, or null: whether it holds the name, and with which scope. */
-  | { kind: 'hostname'; hostname: string };
+  | { kind: 'hostname'; hostname: string }
+  /** #5796: what the tenant keeps and its limit. */
+  | { kind: 'kept'; archiving: readonly string[] };
 
-export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] | HostnameRow | null {
+export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] | HostnameRow | KeptAddresses | null {
   switch (q.kind) {
     case 'hostnames':
       return listHostnamesIn(sql, { ...q.filter, tenantId });
     case 'hostname':
       return (sql.exec('SELECT * FROM hostnames WHERE tenant_id = ? AND hostname = ?', tenantId, q.hostname).toArray()[0] as unknown as HostnameRow | undefined) ?? null;
+    case 'kept':
+      return readKeptAddressesIn(sql, tenantId, q.archiving);
     default:
       throw new Error(`unknown hostname read ${(q as { kind: string }).kind}`);
   }

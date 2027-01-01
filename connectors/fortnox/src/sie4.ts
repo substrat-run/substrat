@@ -132,6 +132,60 @@ export async function* decodeSieStream(chunks: AsyncIterable<Uint8Array>): Async
   }
 }
 
+/** A line longer than this is not taken for one of the stamp records, so nothing longer can be left out. */
+export const SIE_STAMP_MAX_CHARS = 256;
+
+/** The records that move with the export alone: `#GEN` states its day, `#KSUMMA` is a checksum that covers `#GEN`. */
+const STAMP_LABELS = ['#GEN', '#KSUMMA'];
+const STAMP_LINE = /\n#(?:GEN|KSUMMA)[ \t\r\n]/;
+
+/**
+ * A SIE text without its `#GEN` and `#KSUMMA` records, for telling whether the books have changed:
+ * with them in, unchanged books read as changed every new day. Only for hashing: what is landed or
+ * parsed is the file as it came.
+ *
+ * Takes the text in pieces, cut anywhere; `push` and then `end` answer what is left of it, in order.
+ * A record is a line that starts with the label, and its line break stays. Only the unfinished line
+ * that may be one is ever held back, at most {@link SIE_STAMP_MAX_CHARS} of it.
+ */
+export function sieWithoutExportStamp(): { push(text: string): string; end(): string } {
+  let held = '';
+  let atLineStart = true;
+  return {
+    push(text) {
+      let buf = held + text;
+      held = '';
+      let out = '';
+      for (;;) {
+        // A newline in front of a buffer that starts a line, so one pattern finds every line start.
+        const lines = atLineStart ? `\n${buf}` : buf;
+        const found = lines.search(STAMP_LINE);
+        if (found === -1) {
+          // Hold back a last line that so far only spells a label, or the start of one.
+          const last = lines.lastIndexOf('\n');
+          const tail = last === -1 ? null : lines.slice(last + 1);
+          atLineStart = tail !== null && STAMP_LABELS.some((label) => label.startsWith(tail));
+          if (atLineStart) held = tail!;
+          return out + buf.slice(0, buf.length - held.length);
+        }
+        const start = found + 1 - (lines.length - buf.length);
+        const length = buf.slice(start, start + SIE_STAMP_MAX_CHARS + 1).search(/[\r\n]/);
+        if (length === -1 && buf.length - start <= SIE_STAMP_MAX_CHARS) {
+          held = buf.slice(start);
+          atLineStart = true;
+          return out + buf.slice(0, start);
+        }
+        // Too long to be the record: its `#` is handed on, which leaves a line that matches nothing.
+        out += buf.slice(0, length === -1 ? start + 1 : start);
+        buf = buf.slice(length === -1 ? start + 1 : start + length);
+        atLineStart = false;
+      }
+    },
+    // The closing `#KSUMMA` is a file's last record, and may come without a line break.
+    end: () => (/^#(?:GEN|KSUMMA)(?:[ \t]|$)/.test(held) ? '' : held),
+  };
+}
+
 /** A parsed `#KONTO` — the chart of accounts. */
 export interface SieAccount {
   number: string;

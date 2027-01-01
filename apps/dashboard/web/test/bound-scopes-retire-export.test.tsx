@@ -6,6 +6,7 @@ import { BoundScopes } from '../src/views/BoundScopes';
 import { buttons, check, type as typeInto } from './wa';
 
 const client = vi.hoisted(() => ({
+  getKeptAddressLimit: vi.fn(),
   listBoundScopes: vi.fn(),
   reviewScopeMove: vi.fn(),
   moveScopes: vi.fn(),
@@ -40,6 +41,7 @@ describe('Bound scopes — retiring plugins without an export', () => {
     root = createRoot(container);
     for (const fn of [...Object.values(client), download]) fn.mockReset();
     client.listBoundScopes.mockResolvedValue(VIEW);
+    client.getKeptAddressLimit.mockResolvedValue({ kept: 0, limit: 20, releases: [] });
     client.retireScopes.mockResolvedValue({
       retired: [],
       failure: { scopeId: 'S1', message: 'Two plugins would be deleted with their data.' },
@@ -85,5 +87,45 @@ describe('Bound scopes — retiring plugins without an export', () => {
     await act(async () => typeInto(dlg().querySelector('wa-input')!, '1'));
     await act(async () => buttons(dlg()).find((b) => b.textContent?.trim() === 'Retire')!.click());
     expect(dlg().textContent ?? '').not.toContain('could not be exported');
+  });
+});
+
+/** #5537: a fork whose copy was refused is offered deletion without one, as a second choice with a phrase and a reason. */
+describe('Bound scopes — a fork whose copy was refused', () => {
+  it.each([
+    ['refused', {}, /could be made, so it was not deleted/],
+    ['unanswered', { unanswered: true }, /not known whether it was deleted/],
+  ])('offers it only after the copy was %s, says what is known, and sends the phrase and the reason', async (_, extra, says) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    client.retireScopes.mockReset();
+    client.listBoundScopes.mockResolvedValue(VIEW);
+    client.getKeptAddressLimit.mockResolvedValue({ kept: 0, limit: 20, releases: [] });
+    client.retireScopes
+      .mockResolvedValueOnce({ retired: [], failure: { scopeId: 'S1', message: 'the delete failed', copyRefused: true, ...extra } })
+      .mockResolvedValueOnce({ retired: ['S1'], failure: null });
+    await act(async () => root.render(<BoundScopes teamId="T1" d={FROM} all={[FROM]} expanded onChanged={() => {}} />));
+    await act(async () => check([...container.querySelectorAll('wa-checkbox')].find((l) => /^HR/.test(l.textContent ?? ''))!, true));
+    await act(async () => buttons(container).find((b) => /^Retire… \(1\)$/.test(b.textContent ?? ''))!.click());
+    const without = () => buttons(dlg()).find((b) => b.textContent?.trim() === 'Delete without a copy');
+    expect(without()).toBeUndefined();
+    await act(async () => typeInto(dlg().querySelector('wa-input')!, '1'));
+    await act(async () => buttons(dlg()).find((b) => b.textContent?.trim() === 'Retire')!.click());
+
+    expect(dlg().textContent).toContain('the delete failed');
+    expect(dlg().textContent).toMatch(says);
+    expect(without()!.hasAttribute('disabled')).toBe(true);
+    const [, reason, phrase] = [...dlg().querySelectorAll('wa-input')];
+    await act(async () => typeInto(reason!, 'too large'));
+    await act(async () => typeInto(phrase!, 'delete without a copy'));
+    await act(async () => without()!.click());
+    expect(client.retireScopes).toHaveBeenLastCalledWith({
+      slug: 'acme/courses', scopeIds: ['S1'], confirm: '1',
+      withoutCopy: { scopeId: 'S1', acknowledge: 'delete without a copy', reason: 'too large' },
+    });
+    act(() => root.unmount());
+    container.remove();
   });
 });

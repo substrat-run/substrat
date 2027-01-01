@@ -2,10 +2,11 @@
  * The routes the platform calls that are held by the route itself: with the signed platform switch on, each asks
  * for the platform's verified caller, an envelope whose issuer and actor are both the platform; off, as before.
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import { PLATFORM_SECRET_HEADER, SUPERVISOR_SIGNED_PLATFORM_VAR, tenantId } from '@substrat-run/contracts';
-import { recordWireVerifiedCaller } from '@substrat-run/contracts/wire-signing';
+import { recordWireVerifiedCaller, wirePlatformCallOnlyPath } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 
@@ -32,10 +33,13 @@ const ROUTES: readonly [string, string, unknown][] = [
   ['POST', '/internal/facet-move', { scopeId: S }],
   ['POST', '/internal/facet-move/withdraw', { scopeId: S }],
   ['POST', '/internal/facet-rollback', { tenantId: T, scopeId: S }],
+  ['POST', '/internal/facet-rollback/request', { scopeId: S }],
+  ['POST', '/internal/facet-rollback/withdraw', { scopeId: S }],
   ['POST', '/internal/members/invite', {}],
   ['POST', '/internal/import-events', {}],
   ['POST', '/internal/connector-grants', { tenantId: T, scopeId: S }],
   ['POST', '/internal/prune-drained', { scopeId: S }],
+  ['POST', '/internal/prune-report-ack', { scopeId: S, upTo: 1 }],
   ['POST', '/internal/platform-requests/route-due', { tenantId: T, scopeId: S }],
   ['POST', '/internal/service-accounts/carry', {}],
   ['GET', '/internal/staff-read/anything', undefined],
@@ -98,5 +102,16 @@ describe('the routes only the control plane signed may reach', () => {
     } finally {
       console.warn = warn;
     }
+  });
+});
+
+// The list holds itself for the routes the control plane calls to prune: every `/internal/…prune…` route the host mounts
+// is in it, so a route added beside prune-drained cannot be answered to the shared credential alone.
+describe('every internal prune route is held to the signed platform call', () => {
+  it('lists each one', () => {
+    const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+    const routes = [...source.matchAll(/app\.(?:post|get)\('(\/internal\/[a-z-]*prune[a-z-]*)'/g)].map((m) => m[1]!);
+    expect(routes).toEqual(expect.arrayContaining(['/internal/prune-drained', '/internal/prune-report-ack']));
+    for (const route of routes) expect(wirePlatformCallOnlyPath(route), route).toBe(true);
   });
 });

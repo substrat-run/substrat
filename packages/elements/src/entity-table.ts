@@ -138,17 +138,19 @@ import '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import '@awesome.me/webawesome/dist/components/dropdown/dropdown.js';
 import '@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js';
 import '@awesome.me/webawesome/dist/components/icon/icon.js';
-import '@awesome.me/webawesome/dist/components/input/input.js';
+import { LongPress, isOffered, keepsNativeMenu, menuEntries, type MenuEntry } from './row-menu-model.js';
 import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/popover/popover.js';
-import '@awesome.me/webawesome/dist/components/radio/radio.js';
-import '@awesome.me/webawesome/dist/components/radio-group/radio-group.js';
 import '@awesome.me/webawesome/dist/components/select/select.js';
 import '@awesome.me/webawesome/dist/components/skeleton/skeleton.js';
 import '@awesome.me/webawesome/dist/components/spinner/spinner.js';
 import { css, html, nothing, svg, type PropertyValues, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LabelsController, ownWords, registerLabels } from './internal/labels.js';
+import './filter-bar.js';
+import type { SubFilterBar } from './filter-bar.js';
+import { FilterBarModel, type FilterChange, type TableFilter, type TableView } from './filter-bar-model.js';
+import { renderCell } from './internal/cell.js';
 import { langOf } from './internal/lang.js';
 import SubstratElement from './internal/substrat-element.js';
 import {
@@ -161,6 +163,7 @@ import {
   emptyReason,
   layoutEntries,
   moveColumn,
+  splitActions,
   toggleColumn,
   type BulkOutcome,
   type ColumnSpec,
@@ -188,17 +191,7 @@ export interface Column<T, S extends string = string> extends ColumnSpec<T, S> {
   width?: string;
 }
 
-export interface TableView {
-  id: string;
-  label: string;
-}
-
-export interface TableFilter {
-  /** A declared filterable column — the read's own input field. */
-  key: string;
-  label: string;
-  options: readonly { value: string; label: string }[];
-}
+export type { TableFilter, TableView } from './filter-bar-model.js';
 
 /**
  * Every word the table shows or announces, its `aria-*` and `title` text included. A word that
@@ -367,17 +360,11 @@ export function registerEntityTableLabels(code: string, labels: Partial<EntityTa
 
 registerLabels(PREFIX, 'en', ownWords(ENTITY_TABLE_LABELS, SHARED));
 
-/** How long a typed term waits before it is searched, so a word is one read, not five. */
-const SEARCH_DEBOUNCE_MS = 250;
-
 /** What a click on a row leaves alone: it belongs to the control, not to the row. */
 const OWN_CLICK = 'a,button,input,select,textarea,label,summary,[role="button"],wa-button,wa-checkbox,wa-dropdown,wa-input,wa-select';
 
 /** A column's own width. `min-width` too: the first column otherwise keeps its claim on the slack. */
 const widthOf = <T, S extends string>(c: Column<T, S>) => (c.width ? `width:${c.width};min-width:${c.width}` : nothing);
-
-/** At most this many actions show on a row; past that, the first stays and the rest go in "More". */
-const INLINE_ACTIONS = 2;
 
 /** How far a finger may wander during a long press before it is a scroll, in CSS pixels. */
 const LONG_PRESS_SLOP = 8;
@@ -474,6 +461,8 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     longPressMs: { attribute: false },
     rowSelect: { type: Boolean, attribute: 'row-select', reflect: true },
     rowOpen: { type: Boolean, attribute: 'row-open', reflect: true },
+    contextMenu: { type: Boolean, attribute: 'context-menu', reflect: true },
+    menu: { state: true },
     selectFollowsCursor: { type: Boolean, attribute: 'select-follows-cursor', reflect: true },
     rowDraggable: { type: Boolean, attribute: 'row-draggable', reflect: true },
     rowClick: { type: Boolean, attribute: 'row-click', reflect: true },
@@ -514,6 +503,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   declare longPressMs: number;
   declare rowSelect: boolean;
   declare rowOpen: boolean;
+  /** A menu of the row's actions at a right-click, a long press or the context-menu key. */
+  declare contextMenu: boolean;
+  /** The row menu that is open. */
+  protected declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[]; index: number; selection: string | null; asking?: boolean } | null;
   declare selectFollowsCursor: boolean;
   /** Not `draggable`: every element already has one, and it means the element itself. */
   declare rowDraggable: boolean;
@@ -531,11 +524,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   declare paging: 'pages' | 'more' | 'scroll';
   declare pageSize: number;
   declare pageSizes: number[];
-  declare view: TableState<T, S> | undefined;
+  protected declare view: TableState<T, S> | undefined;
 
   #model: EntityTableModel<T, S> | undefined;
   #resize = new ResizeObserver(() => this.#fit());
-  #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #mounted = new Map<string, Mounted<T>>();
   /** The priority level `#fit` is dropping, so the picker can say why a column is not there. */
   #drop: '2' | '3' | null = null;
@@ -594,6 +586,8 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.longPressMs = 500;
     this.rowSelect = false;
     this.rowOpen = false;
+    this.contextMenu = false;
+    this.menu = null;
     this.selectFollowsCursor = false;
     this.rowDraggable = false;
     this.rowClick = false;
@@ -617,7 +611,6 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#resize.disconnect();
-    clearTimeout(this.#searchTimer);
     if (this.#pendingClick) clearTimeout(this.#pendingClick.timer);
     this.#pendingClick = null;
     this.#endTouch();
@@ -717,6 +710,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       void this.#model?.setOpen(this.#lastOpen);
     }
     if (fresh) void this.#model!.load();
+    else if (changed.has('query') && this.query && this.#model) void this.#applyQuery(this.query);
   }
 
   protected updated(changed: PropertyValues): void {
@@ -725,12 +719,14 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.#syncMounts();
     this.#watchEnd();
     this.#restoreFocus();
+    this.#landMenuFocus();
     this.#drawnIds = this.#focusable.map((e) => e.id);
   }
 
   /** Report a selection the screen did not set itself. */
   #stateChanged(state: TableState<T, S>) {
     this.view = state;
+    this.#guardMenu();
     const before = this.#lastSelected;
     if (state.selected === before) return;
     if (state.selected.size === before.size && [...state.selected].every((k) => before.has(k))) return;
@@ -936,7 +932,159 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     const model = this.#model!;
     if (this.rowSelect && !model.state.selected.has(entry.key)) model.selectOnly(entry.key);
     const allowed = this.#emit('sub-row-contextmenu', { row: entry.row, x: e.clientX, y: e.clientY, originalEvent: e }, true);
-    if (!allowed) e.preventDefault();
+    if (!allowed) return e.preventDefault();
+    if (!this.contextMenu) return;
+    // A long press can arrive as this event (Android) after our own timer opened the menu.
+    if (this.menu?.key === entry.key) return e.preventDefault();
+    const entries = this.#menuFor(entry);
+    const keyboard = e.clientX === 0 && e.clientY === 0;
+    if (
+      keepsNativeMenu({
+        enabled: true,
+        onLinkOrControl: this.#onOwnControl(e) || this.#editable(e),
+        selectedTextInRow: this.#textSelected(),
+        // Shift+F10 is the keyboard's own way to ask for the menu, and arrives with the shift key set.
+        shift: e.shiftKey && !keyboard,
+        offered: entries.length,
+      })
+    )
+      return;
+    e.preventDefault();
+    const at = keyboard ? this.#rowCorner(entry) : { x: e.clientX, y: e.clientY };
+    void this.#openMenu(entry, entries, at.x, at.y);
+  }
+
+  #editable(e: Event): boolean {
+    return e.composedPath().some((n) => n instanceof HTMLElement && n.isContentEditable);
+  }
+
+  /** Text selected in this table: the browser's menu has "Copy" for it, which a row menu would take away. */
+  #textSelected(): boolean {
+    const root = this.renderRoot as ShadowRoot;
+    // Chromium reads a selection inside a shadow root off the root itself; elsewhere the document's names the host.
+    const sel = (root as ShadowRoot & { getSelection?(): Selection | null }).getSelection?.() ?? document.getSelection();
+    if (!sel || sel.isCollapsed || sel.toString().trim() === '') return false;
+    const inside = (n: Node | null) => !!n && (this.contains(n) || root.contains(n));
+    return inside(sel.anchorNode) || inside(sel.focusNode);
+  }
+
+  /** Where a keyboard-opened menu goes: the row's leading edge, mid-height. */
+  #rowCorner(entry: RowEntry<T>): { x: number; y: number } {
+    const tr = this.#trOf(entry);
+    const box = tr?.getBoundingClientRect();
+    return box ? { x: box.left + 24, y: box.top + box.height / 2 } : { x: 24, y: 24 };
+  }
+
+  #menuFor(entry: RowEntry<T>): MenuEntry<T>[] {
+    const model = this.#model!;
+    return menuEntries(this.actions, model.state.query.view, entry.row, model.selectedRows, model.state.selected.has(entry.key), model.isRefused);
+  }
+
+  async #openMenu(entry: RowEntry<T>, entries: MenuEntry<T>[], x: number, y: number) {
+    await import('./row-menu.js');
+    // A menu of bulk actions is about the whole selection, and its question names the count, not the row it was opened on.
+    const bulk = entries.some((n) => n.bulk);
+    const name = bulk ? this.#w.selected(this.#model!.selectedRows.length) : this.columns[0] ? cellText(this.columns[0], entry.row, new Date(), this.#l, this.#w).text : entry.key;
+    this.menu = { x, y, key: entry.key, row: entry.row, name, entries, index: this.#rowIndex(entry.key), selection: bulk ? this.#selectionKey() : null };
+  }
+
+  /** A row's `<tr>`. Only a table that takes the keyboard marks its rows with their id; without one a row is found by its place. */
+  #trOf(entry: RowEntry<T>): HTMLElement | null {
+    const root = this.renderRoot as ShadowRoot;
+    const marked = root.querySelector<HTMLElement>(`tr[data-entry="${CSS.escape(entry.id)}"]`);
+    if (marked || this.#navigable) return marked;
+    return root.querySelectorAll<HTMLElement>('tbody tr:not(.level-line)')[this.#rowIndex(entry.key)] ?? null;
+  }
+
+  #rowIndex(key: string): number {
+    return (this.#model?.entries ?? []).filter((x) => x.kind === 'row').findIndex((x) => x.kind === 'row' && x.key === key);
+  }
+
+  #selectionKey(): string {
+    return [...(this.#model?.state.selected ?? [])].sort().join('\0');
+  }
+
+  /** Closes the menu when what it was opened on is gone: its row left the list, or the selection a bulk menu is about moved. */
+  #guardMenu() {
+    const m = this.menu;
+    // While a read is in flight the rows are not on the list; judge it once it has answered.
+    if (!m || this.#model?.state.phase === 'loading') return;
+    const rowGone = m.key !== '' && this.#rowIndex(m.key) < 0;
+    const selectionMoved = m.selection !== null && m.selection !== this.#selectionKey();
+    if (rowGone || selectionMoved) this.#closeMenu();
+  }
+
+  #closeMenu(refocus = true) {
+    const m = this.menu;
+    this.menu = null;
+    if (!refocus || !m) return;
+    this.#landFocus = { key: m.key, index: m.index };
+    this.requestUpdate();
+  }
+
+  /** Where the focus goes once the render after a menu closed has drawn the rows. */
+  #landFocus: { key: string; index: number } | null = null;
+
+  #landMenuFocus() {
+    const m = this.#landFocus;
+    if (!m || this.#model?.state.phase === 'loading') return;
+    this.#landFocus = null;
+    const rows = (this.#model?.entries ?? []).filter((x): x is RowEntry<T> => x.kind === 'row');
+    // The row it was opened on; if that is gone, the row now at its place; with no rows, the table.
+    const entry = rows.find((x) => x.key === m.key) ?? rows[Math.min(Math.max(m.index, 0), rows.length - 1)];
+    const root = this.renderRoot as ShadowRoot;
+    const row = entry && this.#trOf(entry);
+    if (row) {
+      // A table that takes no keyboard has no tab stop on its rows; the focus still has somewhere to land.
+      if (!row.hasAttribute('tabindex')) row.tabIndex = -1;
+      return row.focus();
+    }
+    // With no rows there is no `<table>` either: the frame around the empty note is the table's place.
+    const frame = root.querySelector<HTMLElement>('table') ?? root.querySelector<HTMLElement>('[part=frame]');
+    if (frame) {
+      if (!frame.hasAttribute('tabindex')) frame.tabIndex = -1;
+      frame.focus();
+    }
+  }
+
+  async #pickFromMenu(id: string) {
+    const menu = this.menu;
+    if (!menu) return;
+    const found = menu.entries.find((m) => m.action.id === id);
+    this.#closeMenu();
+    if (!found) return;
+    if (found.bulk) await this.#runBulk(found.action);
+    else await this.#run(found.action, menu.row);
+  }
+
+  /** The finger held on a row that cannot be dragged: its menu. A row that can be dragged keeps the long press for the drag. */
+  #menuPress: LongPress | null = null;
+
+  #startMenuPress(e: PointerEvent, entry: RowEntry<T>) {
+    this.#menuPress?.cancel();
+    const press = (this.#menuPress = new LongPress(this.longPressMs));
+    const pointer = e.pointerId;
+    const stop = () => {
+      press.cancel();
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    const onMove = (m: PointerEvent) => {
+      if (m.pointerId === pointer && press.move(m.clientX, m.clientY)) stop();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    press.start(e.clientX, e.clientY, (x, y) => {
+      stop();
+      const entries = this.#menuFor(entry);
+      if (keepsNativeMenu({ enabled: true, onLinkOrControl: false, selectedTextInRow: this.#textSelected(), shift: false, offered: entries.length })) return;
+      this.#swallowClick = true;
+      setTimeout(() => (this.#swallowClick = false), 400);
+      if (this.rowSelect && !this.#model!.state.selected.has(entry.key)) this.#model!.selectOnly(entry.key);
+      void this.#openMenu(entry, this.#menuFor(entry), x, y);
+    });
   }
 
   /** The row under the focus, for keys pressed on the row itself and not on a control in it. */
@@ -1141,6 +1289,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   #onPointerDown(e: PointerEvent, key: string, row: T) {
+    if (this.contextMenu && e.pointerType === 'touch' && !this.#canDragRow(row) && !this.#onOwnControl(e)) {
+      const entry = this.#model?.entries.find((x): x is RowEntry<T> => x.kind === 'row' && x.key === key);
+      if (entry) this.#startMenuPress(e, entry);
+    }
     if (e.pointerType !== 'touch' || this.#touch || !this.#canDragRow(row) || this.#onOwnControl(e)) return;
     this.#touch = {
       pointer: e.pointerId,
@@ -1240,13 +1392,47 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     return work;
   }
 
-  #onSearch(e: Event) {
-    const q = (e.target as HTMLInputElement).value ?? '';
-    clearTimeout(this.#searchTimer);
-    this.#searchTimer = setTimeout(() => void this.#changed(this.#model!.search(q)), SEARCH_DEBOUNCE_MS);
+  /** The toolbar's bar sent the next query: the table owns its query, so it applies the one change through its model. */
+  #onFilterChange(e: CustomEvent<{ change: FilterChange }>) {
+    e.stopPropagation();
+    const model = this.#model!;
+    const change = e.detail.change;
+    switch (change.kind) {
+      case 'view':
+        return this.#changed(model.setQuery({ view: change.view }));
+      case 'filter':
+        return this.#changed(model.filter(change.key, change.value));
+      case 'search':
+        return this.#changed(model.search(change.q));
+      case 'clear':
+        return this.#changed(model.clear());
+    }
+  }
+
+  /**
+   * The screen set `query` after the table had it: the screen's value wins, so a table and a bar
+   * (or a board) bound to one query agree. Only what differs is applied, so the echo of a change
+   * the table made itself is a no-op.
+   */
+  #applyQuery(next: Partial<TableQuery<S>>): Promise<void> {
+    const model = this.#model!;
+    const now = model.state.query;
+    const patch: Partial<TableQuery<S>> = {};
+    if (next.view !== undefined && next.view !== now.view) patch.view = next.view;
+    if (next.sort !== undefined && next.sort !== now.sort) patch.sort = next.sort;
+    if (next.order !== undefined && next.order !== now.order) patch.order = next.order;
+    if (next.limit !== undefined && next.limit !== now.limit) patch.limit = next.limit;
+    if (next.filters !== undefined && JSON.stringify(Object.entries(next.filters).sort()) !== JSON.stringify(Object.entries(now.filters).sort())) patch.filters = next.filters;
+    const q = next.q;
+    const qChanged = q !== undefined && q !== now.q;
+    if (Object.keys(patch).length === 0) return qChanged ? model.search(q) : Promise.resolve();
+    return model.setQuery(qChanged ? { ...patch, q } : patch);
   }
 
   static css = css`
+    :host([context-menu]) tbody tr {
+      -webkit-touch-callout: none;
+    }
     :host {
       --sub-table-row-height: calc(var(--wa-form-control-height) + var(--wa-space-2xs));
       --sub-table-cell-padding-inline: var(--wa-space-m);
@@ -1280,9 +1466,9 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       min-height: calc(var(--wa-form-control-height) + 2 * var(--wa-space-s));
     }
-    .toolbar .grow {
-      flex: 1 1 12rem;
-      max-width: 22rem;
+    /* The bar's controls are the toolbar's own: the bar takes no box of its own. */
+    sub-filter-bar {
+      display: contents;
     }
     /* The Columns button keeps to the end of the toolbar, whatever is before it. */
     .columns-button {
@@ -1338,15 +1524,6 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       margin-top: var(--wa-space-3xs);
       padding-top: var(--wa-space-3xs);
-    }
-    .toolbar wa-select {
-      width: 12rem;
-    }
-    /* "Status  Open": a filter keeps its name once it has a value, the way a chip does. */
-    .filter-name {
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-xs);
-      margin-inline-end: var(--wa-space-2xs);
     }
     .bulk {
       background: var(--sub-table-row-selected);
@@ -1632,9 +1809,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     /* Every labelled control in here labels itself for a screen reader only (.vh), and its
        label part keeps a margin regardless, which makes it taller than a button of the same
        size and sits it lower beside one — the toolbar's Columns button, the pager's buttons. */
-    wa-input::part(form-control-label),
-    wa-select::part(form-control-label),
-    wa-radio-group::part(form-control-label) {
+    wa-select::part(form-control-label) {
       margin: 0;
     }
     footer {
@@ -1668,8 +1843,23 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.#w = this.#words;
     this.#l = this.#lang;
     return html`<div part="frame" class="frame" aria-busy=${state.phase === 'loading' || state.refreshing ? 'true' : 'false'}>
-      ${this.#toolbar(state)} ${this.#problem(state)} ${this.#body(state)}
+      ${this.#toolbar(state)} ${this.#problem(state)} ${this.#body(state)} ${this.#rowMenu()}
     </div>`;
+  }
+
+  #rowMenu() {
+    const m = this.menu;
+    if (!m) return nothing;
+    return html`<sub-row-menu
+      lang=${this.#l}
+      .entries=${m.entries.map(({ action }) => ({ id: action.id, label: action.label, tone: action.tone, ask: action.confirm, icon: action.icon }))}
+      ?asking=${m.asking ?? false}
+      .name=${m.name}
+      .x=${m.x}
+      .y=${m.y}
+      @sub-menu-pick=${(e: CustomEvent<{ id: string }>) => void this.#pickFromMenu(e.detail.id)}
+      @sub-menu-close=${() => this.#closeMenu()}
+    ></sub-row-menu>`;
   }
 
   #toolbar(state: TableState<T, S>) {
@@ -1689,7 +1879,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
             variant=${a.tone === 'danger' ? 'danger' : 'neutral'}
             ?loading=${state.busy === BULK}
             ?disabled=${state.busy !== null}
-            @click=${() => this.#runBulk(a)}
+            @click=${(e: Event) => this.#guard(a, null, e)}
             >${a.label}</wa-button
           >`,
         )}
@@ -1698,52 +1888,21 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         >
       </div>`;
     }
-    const views = this.views.length > 1;
-    const search = model.searchable;
-    if (!views && !search && this.filters.length === 0 && !this.columnPicker) return nothing;
+    const bar = new FilterBarModel({ views: this.views, filters: this.filters, searchable: model.searchable, minSearch: model.minSearch });
+    if (bar.empty(state.query) && !this.columnPicker) return nothing;
     return html`<div part="toolbar" class="toolbar">
-      ${views
-        ? html`<wa-radio-group
-            lang=${lang}
-            size="s"
-            orientation="horizontal"
-            .value=${state.query.view}
-            @change=${(e: Event) => this.#changed(model.setQuery({ view: (e.target as HTMLInputElement).value }))}
-          >
-            <span slot="label" class="vh">${words.view}</span>
-            ${this.views.map((v) => html`<wa-radio lang=${lang} appearance="button" value=${v.id}>${v.label}</wa-radio>`)}
-          </wa-radio-group>`
-        : nothing}
-      ${search
-        ? html`<wa-input
-            lang=${lang}
-            class="grow"
-            size="s"
-            type="search"
-            with-clear
-            placeholder=${this.searchLabel ?? words.search}
-            .value=${state.query.q}
-            @input=${(e: Event) => this.#onSearch(e)}
-          >
-            <span slot="label" class="vh">${this.searchLabel ?? words.search}</span>
-          </wa-input>`
-        : nothing}
-      ${this.filters.map(
-        (f) => html`<wa-select
-          lang=${lang}
-          size="s"
-          with-clear
-          placeholder=${words.anyValue}
-          .value=${state.query.filters[f.key] ?? ''}
-          ?disabled=${state.mode === 'search'}
-          title=${state.mode === 'search' ? words.searchNotFiltered : nothing}
-          @change=${(e: Event) => this.#changed(model.filter(f.key, (e.target as HTMLSelectElement).value || null))}
-        >
-          <span slot="label" class="vh">${f.label}</span>
-          <span slot="start" class="filter-name" aria-hidden="true">${f.label}</span>
-          ${f.options.map((o) => html`<wa-option lang=${lang} value=${o.value}>${o.label}</wa-option>`)}
-        </wa-select>`,
-      )}
+      <sub-filter-bar
+        lang=${lang}
+        .views=${this.views}
+        .filters=${this.filters}
+        .query=${state.query}
+        .labels=${{ view: words.view, search: words.search, anyValue: words.anyValue, searchNotFiltered: words.searchNotFiltered }}
+        .searchable=${model.searchable}
+        .minSearch=${model.minSearch}
+        .searching=${state.mode === 'search'}
+        search-label=${this.searchLabel ?? nothing}
+        @sub-filter-change=${(e: CustomEvent<{ change: FilterChange }>) => this.#onFilterChange(e)}
+      ></sub-filter-bar>
       ${this.columnPicker ? this.#picker() : nothing}
     </div>`;
   }
@@ -1919,7 +2078,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   #clear() {
-    clearTimeout(this.#searchTimer);
+    this.renderRoot.querySelector<SubFilterBar>('sub-filter-bar')?.cancel();
     return this.#changed(this.#model!.clear());
   }
 
@@ -1946,15 +2105,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     if (c.mount) return html`<slot name=${slotOf(c.key, key)}></slot>`;
     if (c.render) return c.render(row);
     const cell = cellText(c, row, now, this.#l, this.#w);
-    const href = cell.blank ? null : c.href?.(row, state.query);
-    const body =
-      c.kind === 'badge' && !cell.blank
-        ? html`<wa-badge lang=${this.#l} variant=${cell.tone ?? 'neutral'} appearance="filled">${cell.text}</wa-badge>`
-        : c.kind === 'code' && !cell.blank
-          ? html`<code>${cell.text}</code>`
-          : cell.text;
-    if (href) return html`<a href=${href} title=${cell.title ?? nothing}>${body}</a>`;
-    return html`<span class=${cell.blank ? 'blank' : nothing} title=${cell.title ?? nothing}>${body}</span>`;
+    return renderCell(cell, c.kind, this.#l, cell.blank ? null : c.href?.(row, state.query));
   }
 
   #table(state: TableState<T, S>) {
@@ -2155,10 +2306,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     return html`<tr class="level-line" aria-rowindex=${index + 2} aria-level=${entry.level}>${aria(body)}</tr>`;
   }
 
-  #rowActions(actions: RowAction<T>[], row: T, key: string, name: string, state: TableState<T, S>) {
-    const chosen = actions.some((a) => a.menu);
-    const inline = chosen ? actions.filter((a) => !a.menu) : actions.length <= INLINE_ACTIONS ? actions : actions.slice(0, 1);
-    const more = actions.filter((a) => !inline.includes(a));
+  #rowActions(all: RowAction<T>[], row: T, key: string, name: string, state: TableState<T, S>) {
+    // A refused or disallowed action is not drawn as possible.
+    const actions = all.filter((a) => isOffered(a, [row], this.#model!.isRefused));
+    const { inline, more } = splitActions(actions);
     const busy = state.busy === key;
     const blocked = state.busy !== null && !busy;
     return html`${inline.map(
@@ -2170,7 +2321,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         ?loading=${busy}
         ?disabled=${blocked}
         title=${a.icon ? a.label : nothing}
-        @click=${() => this.#run(a, row)}
+        @click=${(e: Event) => this.#guard(a, row, e)}
         >${a.icon ? html`${this.#icon(a.icon)}<span class="vh">${this.#w.actionOn(a.label, name)}</span>` : html`${a.label}<span class="vh"> ${name}</span>`}</wa-button
       >`,
     )}${more.length
@@ -2178,7 +2329,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
           lang=${this.#l}
           @wa-select=${(e: CustomEvent<{ item: { value: string } }>) => {
             const action = more.find((a) => a.id === e.detail.item.value);
-            if (action) void this.#run(action, row);
+            if (action) void this.#guard(action, row, e);
           }}
         >
           <wa-button lang=${this.#l} slot="trigger" size="s" appearance="plain" ?disabled=${blocked}
@@ -2261,6 +2412,19 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         >
       </span>
     </footer>`;
+  }
+
+  /** A route other than the menu: runs the action, after asking when its `confirm` says `true`. */
+  async #guard(action: RowAction<T>, row: T | null, e: Event) {
+    if (action.confirm !== true) return row === null ? this.#runBulk(action) : this.#run(action, row);
+    const model = this.#model!;
+    const from = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+    const x = from ? from.left : 24;
+    const y = from ? from.bottom : 24;
+    const entry = row === null ? undefined : model.entries.find((n): n is RowEntry<T> => n.kind === 'row' && n.row === row);
+    const name = row === null ? this.#w.selected(model.state.selected.size) : entry && this.columns[0] ? cellText(this.columns[0], row, new Date(), this.#l, this.#w).text : (entry?.key ?? '');
+    await import('./row-menu.js');
+    this.menu = { x, y, key: entry?.key ?? '', row: row ?? model.selectedRows[0]!, name, entries: [{ action, bulk: row === null }], index: entry ? this.#rowIndex(entry.key) : 0, selection: row === null ? this.#selectionKey() : null, asking: true };
   }
 
   async #run(action: RowAction<T>, row: T) {

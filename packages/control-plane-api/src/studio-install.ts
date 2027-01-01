@@ -26,6 +26,7 @@ import { installReviewOf, type InstallReview } from './install-review.js';
 import { bindManagedTenantHostname, registerManagedSignIn, type InstallSignInDeps } from './platform-drain.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { studioBuilderAnswerFor, type StudioBuilderDeps } from './studio-builder.js';
+import { followBinding } from './sign-in-record.js';
 import { scopeIssuerOf, type ScopeIssuer, type StudioSignInDeps } from './studio-sign-in.js';
 
 /**
@@ -201,7 +202,7 @@ export async function studioInstallFor(deps: StudioInstallDeps, tenantId: Tenant
     await call(`${slugPath}/instances`, 'POST', {
       tenantId,
       scopeId,
-      owner: await ownerOf(scopeId),
+      owner: await studioOwnerOf(scopeId),
       slug,
       name: app.name,
       ownerEmail: login.verifiedEmail,
@@ -249,7 +250,7 @@ async function openAt(
   const at: InstallSignInDeps = { host: { admin }, actor, hostnameDomain: deps.hostnameDomain };
   const [tenant, scope] = await Promise.all([admin.getTenant(actor, tenantId), admin.getScopeRecord(actor, tenantId, scopeId)]);
   const vertical = scope && (await deps.resolveVerticalForScope(scope));
-  if (!tenant || !vertical) throw new ControlPlaneError(503, `no deployment is bound for '${app.slug}'`);
+  if (!tenant || !scope || !vertical) throw new ControlPlaneError(503, `no deployment is bound for '${app.slug}'`);
   const hostname = await bindManagedTenantHostname(at, { tenantId, scopeId, tenantSlug: tenant.slug, vertical: app.slug });
   if (!hostname) return { hostname, signsIn: false };
   if (await admin.scopeSignIn?.(actor, tenantId, scopeId)) return { hostname, signsIn: true };
@@ -260,7 +261,7 @@ async function openAt(
     scopeId,
     hostname,
     name: name.success ? name.data : bareSlug(app.slug),
-    vertical,
+    verticalAt: followBinding(deps, scope, vertical, deps.resolveVerticalForScope),
     beside: true,
   });
   return { hostname, signsIn: registered !== 'unconfigurable' };
@@ -291,7 +292,7 @@ async function installOf(deps: StudioInstallDeps, tenantId: TenantId, app: strin
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 /** The owner principal of the plugin's install: the same for the same scope, so a repeated provision seats no second owner. */
-async function ownerOf(scopeId: ScopeId): Promise<PrincipalId> {
+export async function studioOwnerOf(scopeId: ScopeId): Promise<PrincipalId> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`studio-install-owner:${scopeId}`)));
   let out = ULID_ALPHABET[digest[0]! & 7]!;
   for (let i = 1; i < 26; i++) out += ULID_ALPHABET[digest[i]! & 31]!;

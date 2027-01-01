@@ -23,8 +23,10 @@
  */
 import {
   COST_DIMENSION_BILLED,
+  COST_UNNAMED_LABEL,
   PLATFORM_USAGE_DIMENSIONS,
   QUANTITY_KEY,
+  RESIDUAL_SCRIPTS_MAX,
   UNBILLED_ATTRIBUTIONS,
   addDecimal,
   compareDecimal,
@@ -359,15 +361,37 @@ function attributedOf(lines: readonly Line[]) {
 }
 
 /** A residual line's bucket: why no tenant is charged for it. */
-const residualOf = (l: Line): 'unmapped' | 'platform' | 'unknown' =>
-  l.attribution === 'unmapped' || l.attribution === 'platform' ? l.attribution : 'unknown';
+const residualOf = (l: Line): 'unmapped' | 'platform' | 'unknown' | 'test' =>
+  l.attribution === 'unmapped' || l.attribution === 'platform' || l.attribution === 'test' ? l.attribution : 'unknown';
 
 function residualSplit(lines: readonly Line[]) {
   return {
     unmapped: sum(lines.filter((l) => residualOf(l) === 'unmapped').map((l) => l.costUsd)),
     platform: sum(lines.filter((l) => residualOf(l) === 'platform').map((l) => l.costUsd)),
     unknown: sum(lines.filter((l) => residualOf(l) === 'unknown').map((l) => l.costUsd)),
+    test: sum(lines.filter((l) => residualOf(l) === 'test').map((l) => l.costUsd)),
   };
+}
+
+/**
+ * The residual's `unknown` and `test` cost by script, costliest first: what the rollup kept a script's
+ * name for (`CostDayTotal.script`). A cut of the same cost, never an addition to it.
+ */
+function residualScriptsOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>) {
+  const by = new Map<string, { script: string; attribution: CostAttribution; costUsd: string }>();
+  for (const t of inputs.costs.totals) {
+    if (t.script === undefined || t.tenantId !== null || !reads.has(t.day)) continue;
+    const dimension = COST_DIMENSION_BILLED[t.dimension];
+    if (dimension === null) continue;
+    const costUsd = listCostOf(dimension, platformQuantityOf(t.dimension, t.quantity), t.day) ?? '0';
+    // An object whose namespace names no script has none to show.
+    const script = t.script === '' ? COST_UNNAMED_LABEL : t.script;
+    const key = JSON.stringify([script, t.attribution]);
+    const held = by.get(key);
+    if (held) held.costUsd = addDecimal(held.costUsd, costUsd);
+    else by.set(key, { script, attribution: t.attribution, costUsd });
+  }
+  return [...by.values()].filter((s) => compareDecimal(s.costUsd, '0') > 0).sort(byCostDesc((s) => s.costUsd)).slice(0, RESIDUAL_SCRIPTS_MAX);
 }
 
 /** The staff reading: per tenant and day, cost, markup and price, plus the unattributed residual. */
@@ -404,6 +428,7 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
       costUsd: sum(residual.map((l) => l.costUsd)),
       ...residualSplit(residual),
       days: [...groupBy(residual, (l) => l.day)].map(([day, of]) => ({ day, costUsd: sum(of.map((l) => l.costUsd)), ...residualSplit(of) })).sort((a, b) => a.day.localeCompare(b.day)),
+      scripts: residualScriptsOf(inputs, reads),
     },
     truncated: inputs.requests.truncated || inputs.storage.truncated,
     scripts: scriptCountsOf(inputs, reads),

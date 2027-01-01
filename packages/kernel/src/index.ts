@@ -19,11 +19,13 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ArchiveScopeOptions,
   ScopeSeatResult,
   ConnectionNamedBy,
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
+  ConnectionGrantsOf,
   ReconcileOutcome,
   MigrationFrontier,
   ModuleRegistration,
@@ -63,6 +65,8 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  DeleteSnapshotOptions,
+  ImportAnswer,
   TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
@@ -121,13 +125,18 @@ export {
   assertRowLimit,
   assertRowOffset,
   type TelemetryPruneReport,
+  type MailFailureTextReport,
+  MAIL_FAILURE_WITHHELD,
+  clearMailFailureText,
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileManaging } from './managed-tenants.js';
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
+export { egressPolicyHeld, egressPolicyIn, egressPolicyWrite, type EgressPolicyWrite } from './egress-policy.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
+export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
   isUpgradeRequest,
@@ -143,7 +152,7 @@ export {
   type LiveReadSurface,
   type LiveUpgradeRequest,
 } from './live-read.js';
-export { GRANT_CHILDREN_INDEX_DDL } from './grant-scoped-read.js';
+export { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL } from './grant-scoped-read.js';
 export {
   callReservedStoreOperation,
   storesFencedRefusal,
@@ -151,6 +160,7 @@ export {
   observeStoreCall,
   readStoreDump,
   replayStoreErasures,
+  refuseStrayStoreCells,
   storeDumpPages,
   writeStoreDump,
   writeStoreDumpPages,
@@ -199,10 +209,18 @@ export type {
   ConnectorUploadInput,
   ScopedConnectionContext,
 } from './connection-context.js';
-export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
+export { ConnectorRefusal, ConnectorWaitsForPerson, connectorPersonWaitOf, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,
+  SETTLED_MAIL_INDEX_DDL,
+  clearSettledMail,
+  MAIL_PERSON_DAYS,
+  settledMailWithoutPerson,
+  settledMailAnswer,
+  storedMailMode,
+  type SettledMailAnswer,
+  type StoredMailMode,
   clearSettledEmailIn,
   clearSettledIntentIn,
   clearedEmailPayload,
@@ -261,9 +279,29 @@ export {
   SCOPE_SCRIPT_COPY_COLUMNS,
   copyMoveConfirmParams,
   copyMoveLiveParams,
+  moveMarkOf,
   scopeScriptCopyOf,
+  isLiveCopyState,
+  STRANDED_COPY_STATE,
+  STRANDED_MOVE_ID,
+  SIGN_IN_RECORDS_MOVE_ID,
+  COPY_SIGN_IN_RECORDS_INSERT_SQL,
+  COPY_SETTLE_GUARD_SQL,
+  COPY_STRAND_INSERT_SQL,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
+export {
+  MOVE_FLIP_MS,
+  MOVE_SEAL_MAX_MS,
+  MOVE_SEAL_MS,
+  judgeMoveSeal,
+  moveSealInForce,
+  moveUnheldOf,
+  type MoveSeal,
+  type MoveSealAnswer,
+  type MoveSealCall,
+  type MoveUnheld,
+} from './scope-move-seal.js';
 export {
   SCRIPT_HOLDS_INDEX_DDL,
   scriptHoldsIn,
@@ -307,6 +345,9 @@ export {
   executorOutcomeOf,
   parseValidationRecords,
   EMITTED_REPORT_CAP,
+  SHIPPED_ACCESS_IDS_MAX,
+  accessLogShipmentFields,
+  type AccessLogShipment,
 } from './scope-host.js';
 export {
   noteTransitionInto,
@@ -427,6 +468,7 @@ export {
   memberAddedAudit,
   orgChangeBound,
   reachesWithin,
+  relationPrefixRange,
   tenantCoverage,
 } from './permission-eval.js';
 export type {
@@ -516,6 +558,7 @@ export {
   redactSecrets,
   redactSecretText,
   resolveCapabilitySession,
+  revokeLinksOfErased,
   revokeCapabilityAsPlatform,
   CAPABILITY_BECOME_MINT_OPERATION,
   becomeMintCheck,
@@ -776,6 +819,7 @@ export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export { executorWalks, readDueExecutorRows, type ExecutorWalkStamps } from './executor-first-window.js';
+export { consumerWalks } from './consumer-window.js';
 export {
   copyServicePrincipal,
   personaPrincipal,
@@ -837,6 +881,9 @@ export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,
   intentPayloadCarriesSubject,
+  SETTLE_RESULT_SQL,
+  redactSubjectIntentsIn,
+  SETTLE_LAST_ERROR_SQL,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
   platformRequestRedactionQuery,
@@ -868,6 +915,8 @@ export {
   SECURE_DELETE_MIN_SQLITE,
 } from './module-erasure.js';
 export { readSubjectPage } from './subject-access.js';
+// A kernel-written file event's subject; both adapters classify through it.
+export { actingPersonOf, fileEventClassified, type FileEventSubjectSource } from './file-event-subject.js';
 export {
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
@@ -880,9 +929,13 @@ export { fencedTables } from './migration-fence.js';
 export { externalContentOf, unreadableIndexes, unreadableIndexLogLine, VIRTUAL_TABLE_SHADOW_SUFFIXES } from './unreadable-index.js';
 export type { UnreadableIndex } from './unreadable-index.js';
 export { MIGRATION_REPLAY_API, replayMigrations } from './migration-replay.js';
+export { appliedSchemaObjects, compareAppliedSchema, compareSchemaObjects, SCHEMA_OBJECTS_QUERY } from './schema-objects.js';
+export type { AppliedSchemaComparison, AppliedStep, SchemaComparison, SchemaFinding, StepRefused } from './schema-objects.js';
 export { countDumpRows, planDumpSample, sampleFilters, sampleGraph } from './dump-sample.js';
 export type { SampleGraph, SampleReader, SampleTable } from './dump-sample.js';
-export type { ReplayDatabase, ReplayModule, ReplayOutcome } from './migration-replay.js';
+export type { LostObject, ReplayDatabase, ReplayModule, ReplayOutcome } from './migration-replay.js';
+// The event types the kernel writes about a file: the control plane's access package masks the people they name.
+export { FILE_EVENT_TYPES } from './module-erasure.js';
 export type {
   ModuleErasureCounts,
   ModuleErasurePlan,
@@ -896,6 +949,7 @@ export {
   assertFindingRuleExpiry,
   createFindingRule,
   findingOfOpsFailure,
+  OPS_FAILURE_HELD_SQL,
   findingOfSweepRun,
   pruneFindings,
   listFindingRules,
@@ -975,7 +1029,9 @@ export {
   OUTBOX_PRUNED_DDL,
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
+  outboxAlarmPruned,
   outboxPruneAlarmAnswer,
+  outboxPruneHandOffAnswer,
   outboxPruneSummary,
   outboxPruneSummaryOf,
   outboxSubscriberDigest,
@@ -987,7 +1043,9 @@ export {
   outboxPruneLapOpen,
   pruneInputOf,
   WatermarkPruned,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   type OutboxPruneSummary,
   type OutboxPruneInput,
   type OutboxSubscriber,
@@ -1081,7 +1139,7 @@ export type {
   LiveIntentReceiverDeps,
 } from './broker-modes.js';
 // D-90 (§5): a queued peer call delivered by the broker itself, behind the handoff's `peer`.
-export { PEER_DELIVERY_POLICY, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
+export { PEER_DELIVERY_POLICY, PEER_FOLLOW_WAIT_MS, PEER_HELD_WAIT_MS, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
 export type { PeerIntentAnswer, PeerIntentReceiverDeps } from './broker-peer.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
@@ -1265,6 +1323,7 @@ export type {
   SystemSwitchRecordRow,
 } from './system-switch-record.js';
 export { ADMIN_LOG_INDEX_DDL, ADMIN_LOG_INDEXES_SQL } from './admin-log-ddl.js';
+export { adminActionCondition } from './admin-log-read.js';
 export {
   AUDITED_CHANGE_ACTIONS,
   SETTLE_INTENT_SQL,
@@ -1443,6 +1502,10 @@ export {
   collectPeers,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  judgedBindingsOf,
+  unjudgedAmong,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
@@ -1534,7 +1597,7 @@ export type { HomeClaimFacts } from './home-scope.js';
 export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingCallerMay, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, JudgedBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1587,6 +1650,8 @@ export {
 export { mapRefusalRow, refusalListQuery, type RefusalDbRow } from './refusal-query.js';
 export {
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -1596,6 +1661,7 @@ export {
   DEPENDENT_ERASURE_LIST_SQL,
   type OwedLedger,
   type OwedLedgerSql,
+  dependentErasureClaimUntil,
   holdDependents,
   nextDependentErasureAt,
   reachDependents,
@@ -1611,6 +1677,8 @@ export {
   OWED_ERASURE_SUBJECTS_SQL,
   claimOwedErasureIn,
   dueOwedErasureOf,
+  ERASE_MARK_OWED_REASON,
+  owedForTheMarkAlone,
   holdOwedErasureIn,
   nextOwedErasureAt,
   owedErasureClaimUntil,
@@ -1625,7 +1693,7 @@ export {
 // #37: a rewind across a subject erasure is refused, at the control plane and at the scope.
 export { REWIND_ERASURE_MARGIN_MS, rewindCrossesErasure, rewindErasureRefusal, rewindErasureRefusalText } from './rewind-erasure.js';
 // #37: an erasure reaches the copies forked from its scope.
-export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
+export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
@@ -1859,7 +1927,9 @@ export {
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
+  ORPHAN_ATTACHMENT_PASS_EVERY_MS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
+  ORPHAN_ATTACHMENT_SWEEP_EVERY_MS,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   visitOrphanAttachmentScope,
@@ -1869,9 +1939,21 @@ export {
   crossVerticalHealth,
   NO_BINDING,
   CONNECTOR_SWEEP_SCOPES_INACTIVE,
+  LAKE_SEAL_KEY_MISSING,
 } from './platform-sweep.js';
 export { SWEEP_REPEAT, type SweepRepeatEntry, type SweepRepeatNewest, type SweepRepeatRule } from './sweep-repeat.js';
-export { readSweepMarker, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+export { readSweepMarker, setSweepFailing, type SweepFailing, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+export {
+  CONNECTOR_SWEEP_STREAK_MAX,
+  assertSweepStreakBound,
+  connectorSweepAttemptsStatement,
+  connectorSweepStreakOf,
+  connectorSweepStreaksStatement,
+  type ConnectorSweepAttemptRow,
+  type ConnectorSweepStreak,
+  type ConnectorSweepStreakQuery,
+  type ConnectorSweepStreakRow,
+} from './connector-sweep-streaks.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {
   OWNED_REAP_HORIZON_MS,
@@ -1879,6 +1961,8 @@ export {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  assertNoSignInRecordsLeft,
+  SignInRecordsLeft,
   REAP_CONNECTIONS_PER_UNIT,
   reapConnectionsLeftRefusal,
   retentionCutoff,
@@ -1892,8 +1976,15 @@ export {
 export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
 // #4315 (§5.8): work done as a connection just before it ends; both adapters run the hook through it.
 export { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from './connections-ending.js';
+// Work done once an unsuspended or unarchived scope is active again; both adapters run the hook through it.
+export { AFTER_SCOPE_RETURNS_MS, afterScopeReturns, type AfterScopeReturns, type ReturnedScope } from './scope-returned.js';
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
+// A platform address an archived app keeps: one rule for both adapters' lists, deletes, reaps and binds.
+export {
+  heldHostnameSql, heldHostnamesToRelease, hostnameHoldLapsed, hostnameIsHeld, KEPT_ADDRESS_LIMIT, keptAddressesIn, keptLimitRelease,
+  type ArchiveScopeOutcome, type HeldHostnameRow, type HostnameUnbindOutcome, type KeptAddresses,
+} from './held-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.
@@ -1963,6 +2054,7 @@ export type {
   OrphanAttachmentSweepOptions,
   OrphanAttachmentSweepReport,
   OrphanAttachmentOwner,
+  OrphanRefusalReason,
 } from './platform-sweep.js';
 // #1653: which scopes are the real install, and which version runs on them — shared so
 // every receipt writer and the sweep answer both questions the same way.
@@ -2481,3 +2573,5 @@ export {
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,
 } from './storage-prune-on-wake.js';
+export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, schemaObjectsGone, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
+export type { AcceptedEmptyCells, AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from './load-schema-guard.js';

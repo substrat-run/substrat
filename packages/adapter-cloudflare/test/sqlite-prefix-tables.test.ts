@@ -17,6 +17,7 @@ const table = (name: string, rows: unknown[][]): ScopeDumpTable => ({
   name,
   ddl: `CREATE TABLE ${name} (id INTEGER PRIMARY KEY, v TEXT)`,
   columns: ['id', 'v'],
+  objects: [],
   rows,
 });
 const SQLITEDATA = table('sqlitedata', [[1, 'a'], [2, 'b']]);
@@ -25,6 +26,7 @@ const AUTO: ScopeDumpTable = {
   name: 'sqlitecounter',
   ddl: 'CREATE TABLE sqlitecounter (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)',
   columns: ['id', 'v'],
+  objects: [],
   rows: [[1, 'a']],
 };
 const mine = (tables: ScopeDumpTable[]) => tables.filter((t) => ['sqlitedata', 'sqliteX'].includes(t.name));
@@ -52,6 +54,7 @@ describe('tables named like the sqlite_ prefix, on the ScopeDO (#1881)', () => {
     expect(JSON.stringify(second)).toBe(JSON.stringify(first));
     expect(mine(second).find((t) => t.name === 'sqlitedata')?.rows).toEqual(SQLITEDATA.rows);
     // The drop sweep: a dump without them replaces, rather than keeps, the old copies.
+    // A load that drops tables the scope holds is refused unless a person accepts it (`loadSchemaLoss`); here it is the point.
     await host.restoreScopeLocal(s, [table('sqlitekeep', [[1, 'k']])]);
     const after = await host.exportScopeLocal(s);
     expect(mine(after)).toEqual([]);

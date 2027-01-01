@@ -101,6 +101,8 @@ export interface AuthGateLabels {
   askForAccess: string;
   seatClosed(name: string): string;
   seatClosedDetail: string;
+  /** A signed-in person on an owner seat reserved for another address; the address is never shown. */
+  seatReservedDetail: string;
   failed: string;
   failedDetail(code: AuthErrorCode): string;
   tryAgain: string;
@@ -120,6 +122,7 @@ export const AUTH_GATE_LABELS: Readonly<AuthGateLabels> = {
   askForAccess: 'Ask for access',
   seatClosed: (name) => `${name} isn't set up yet`,
   seatClosedDetail: 'Whoever installed it claims it by opening it from the dashboard.',
+  seatReservedDetail: 'Its owner seat is reserved for the address it was installed with. Sign in with the account that has that address.',
   failed: "Signing in didn't work",
   failedDetail: (code) =>
     code === 'access_denied'
@@ -216,7 +219,7 @@ export class SubAuthGate extends SubstratElement {
   declare session: Session | null | undefined;
   declare labels: Partial<AuthGateLabels> | undefined;
   declare phase: AuthGatePhase;
-  declare hasHero: boolean;
+  protected declare hasHero: boolean;
 
   readonly #session = new SessionController(this);
   readonly #translations = new LabelsController<AuthGateLabels>(this, PREFIX, AUTH_GATE_LABELS);
@@ -580,7 +583,10 @@ export class SubAuthGate extends SubstratElement {
     return {
       kind: 'no-access',
       heading: html`${words.noAccess(name)}`,
-      detail: words.noAccessDetail(visitor.email ?? visitor.display, name),
+      detail: [
+        words.noAccessDetail(visitor.email ?? visitor.display, name),
+        ...(visitor.seat === 'reserved' ? [words.seatReservedDetail] : visitor.seat === 'unclaimed' ? [words.seatClosedDetail] : []),
+      ].join(' '),
       actions: html`${this.accessUrl
           ? html`<wa-button lang=${lang} variant="brand" size="large" href=${this.accessUrl}>${words.askForAccess}</wa-button>`
           : nothing}

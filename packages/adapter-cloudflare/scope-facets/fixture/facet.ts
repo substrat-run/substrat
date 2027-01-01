@@ -32,11 +32,11 @@ export class ScopeFacet extends Base {
   }
 
   /** Counts each alarm the supervisor forwards, in the facet's own storage, then runs the scope's. */
-  override async alarm(): Promise<void> {
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
     await this.ctx.storage.put('fixture:alarms', ((await this.ctx.storage.get<number>('fixture:alarms')) ?? 0) + 1);
     // `holdAlarms`: the run stays inside the facet until it is let go, so a test can reset the object mid-alarm.
     while ((await this.ctx.storage.get<boolean>('fixture:hold-alarms')) === true) await new Promise((resolve) => setTimeout(resolve, 10));
-    await super.alarm?.();
+    await super.alarm?.(info);
   }
 
   /** While on, every alarm the supervisor forwards waits inside the facet (`alarm`). */
@@ -141,9 +141,19 @@ export class ScopeFacet extends Base {
     return out;
   }
 
+  /**
+   * From now on, every reply answers `at` as the facet's wake, or `at` ms after the time of the reply when
+   * `relative` (null: its own again): a facet stuck on a past wake, or one whose next wake is always ahead.
+   */
+  async wakeAnswer(at: number | null, relative = false): Promise<void> {
+    if (at === null) await this.ctx.storage.delete('fixture:wake-answer');
+    else await this.ctx.storage.put('fixture:wake-answer', { at, relative });
+  }
+
   async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number, unarmed?: boolean): Promise<SupervisedReply> {
     const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder, upTo, unarmed);
     const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
-    return claimed === undefined ? reply : { ...reply, tenant: claimed };
+    const wake = await this.ctx.storage.get<{ at: number; relative: boolean }>('fixture:wake-answer');
+    return { ...reply, ...(claimed === undefined ? {} : { tenant: claimed }), ...(wake === undefined ? {} : { wakeAt: wake.relative ? Date.now() + wake.at : wake.at }) };
   }
 }

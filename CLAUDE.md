@@ -88,8 +88,8 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/oidc-rp` | The relying-party half, shared by the platform apps | AGPL + commercial |
 | `packages/dev-issuer` | A real local OIDC provider you sign into by picking a name — so a vertical needs no dev auth branch. **Published**: the scaffold template imports it, so it must resolve from npm. Its signing key is checked in, which is why it is for dev only | AGPL + commercial |
 | `packages/cli` | `substrat push`, `dev`, `secrets` — the builder's command line | Apache-2.0 |
-| `packages/create-substrat` | `npm create substrat` + its template (the template is not a workspace member) | Apache-2.0 |
-| `packages/template-check` | The template, materialized as a member so the compiler sees it (#878) | private |
+| `packages/create-substrat` | `npm create substrat` + its template (the template is not a workspace member). `--template blank` (#4590) is `template-blank/`, the sample's files less the sample: its own `src/` and tests, the instruction layer shared. `tools/template-sync.mjs`'s `templates()` lists both and every tool that reads the template loops over it | Apache-2.0 |
+| `packages/template-check` | The template, and the blank one (`blank/`), materialized as a member so the compiler sees them (#878) | private |
 | `packages/model-emit` | `spec/model.ts` → `model.json`, `openapi.json`, migrations | Apache-2.0 |
 | `packages/model-view` | An emitted `model.json` → one self-contained HTML page (ER diagram, entity cards, declared lifecycles); behind `substrat model` and the dashboard's Model tab. Also the bump classifier (`@substrat-run/model-view/bump`, #3539): what `substrat changeset` writes and both hosts rank a listed app's promote by (K-65) | Apache-2.0 |
 | `packages/console-data` | The one contract the console's views read from (query-first, with capabilities each source declares), the local source over the working tree and a trace reader, and the contract suite every source passes (#2360). No React, Cloudflare or `node:*` | Apache-2.0, private |
@@ -747,7 +747,15 @@ runtime's `fetch` is handed on as **`globalFetch` from `@substrat-run/kernel`** 
 place the `FetchLike` cast lives — never as the bare global, in any spelling. workerd
 throws `Illegal invocation` when a connector calls the bare global as `input.fetch(…)`,
 and neither Node nor the workers vitest pool does, so no suite can catch it; the Fortnox
-consent callback shipped green and failed every hosted round that way, #1291),
+consent callback shipped green and failed every hosted round that way, #1291. It also refuses
+`redirect: 'error'` in Worker source, which workerd throws on before sending and a fake `fetch` accepts:
+use `'manual'` and refuse the redirect by its status),
+`lint:alarm-info` (`tools/alarm-info.mjs`, fixtures via `pnpm test:alarm-info`: an `alarm` method, or the
+private `#alarm` a handler hands its body to, that hands the wake on, by `super.alarm(…)` or by forwarding
+`'alarm'` to an inner object, takes the `AlarmInvocationInfo` and passes it. The kernel's `runAlarm` sets a
+handler's next alarm after the time the running one is for, and a handler handed no info is judged against
+now alone. An `alarm` that forwards nothing is its own handler and is not judged; a reasoned exception is
+`alarm-info-allow: <reason>` on the line above the method or the call),
 `lint:vite-proxy` (`tools/vite-proxy-host.mjs`: a demo's dev proxy passes Host through, in
 the object form with `changeOrigin: false` written out — the string shorthand expands to
 `changeOrigin: true`, and the API builds its OIDC `redirect_uri` from the Host it is handed,
@@ -799,6 +807,11 @@ directory — from a cold tree, one vertical at a time. Every other job builds t
 an app reading a package's `dist` the builder never built passed them all and failed only when pushed
 (demos/todo's app and `@substrat-run/elements`). Refuses a tree that already holds a built `dist`: run it
 locally in a fresh worktree after `pnpm install --frozen-lockfile`),
+`lint:fixture-entries` (`tools/fixture-entries.mjs`, CI's `fixture-entries` corner job: mark 3 for the
+`src/worker.generated.ts` of each fixture under `examples/` that declares `substrat.entry`. `lint:entry`
+does not judge those, since this checkout's emitter is ahead of the releases they pin, so each is copied
+outside the workspace, installed from its own lockfile and held by its own `substrat entry --check`. It runs on a
+PR that touches them and in the nightly run, not on a push to main, because it needs npm),
 `lint:worker-node-imports` (`tools/worker-node-imports.mjs`: a worker deployed without
 `nodejs_compat` — the dashboard, the router, the scaffold — statically or dynamically imports no node builtin
 its flags do not give it, and `nodejs_als` gives `node:async_hooks` alone. workerd refuses to start such a bundle, and no node suite can see it; a shared
@@ -821,7 +834,7 @@ meridian demo were refused at 84 and 77 MB, and the control plane's TEST deploy 
 4.6 brought them to 36, 47 and 44 MB. A worker grown near the limit joins its `WORKERS` table. A row with
 `scriptBudgetMB` also holds the script's own text, which workerd keeps for the isolate's life and
 Node 24's heap does not count: the control plane's deploys minified, and one character above U+00FF
-doubles what it takes, so write `\uXXXX` in a regular expression there (#4442)),
+doubles what it takes, so write `\uXXXX` in a regular expression there (#4442). The control plane's budgets sit a few MB above its value, not at the refusal limit, because its growth was steady and no single change; it also prints how many zod schemas its module scope leaves alive, which is not judged. Raising either budget takes a line beside it saying what the growth bought),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only

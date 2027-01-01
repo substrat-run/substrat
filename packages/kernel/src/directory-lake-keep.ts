@@ -78,6 +78,11 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   // K-82: a person's roles as a scope decided them, and that scope event's id.
   copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
+  rewindIssuer: after(...PHASE, 'change', 'point.id', 'point.takenAt', 'undo.id', 'undo.takenAt'),
+  endIssuerRewind: after(...PHASE, 'change', 'rewindIds', 'signInsEnded', 'mailCancelled', 'shutOutAgain', 'administratorsRemoved', 'clientsStopped',
+    'passwordsCleared', 'accountsRemoved', 'shutOutForAddress', 'kept.administrators', 'kept.clients'),
+  pauseRegion: after('regionId', 'placedScopes'),
+  resumeRegion: after('regionId'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked', 'systemHeld'),
   // Kill switches and their restores: module, vertical and permission keys.
   reassertSystemSwitch: after(...SWITCH_SYSTEM, 'inUnit', 'staleCarry'),
@@ -117,6 +122,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setServingHold: both(['until'], ['until', 'tenants']),
   // D-88: the pause's lapse instant and how many tenants it covers; the payer is the row's subject.
   setBackgroundPause: both(['until'], ['until', 'tenants']),
+  // D-91: the app; never the hosts, which a person typed.
+  setEgressPolicy: after('vertical'),
   // The connections the reap revoked, by id, so the lake records them as it records each revoke.
   reapTenant: both(['status'], ['status', 'connectionsRevoked']),
   // Scopes: never the scope's name or slug.
@@ -135,19 +142,19 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     ['servingRef', 'version', 'versionId'],
     [
       'versionId', 'vertical', 'version', 'via', 'servingRef', 'expectedVersionId', 'expectedServing.ref', 'expectedServing.versionId',
-      'expectedServing.vertical', 'acknowledged',
+      'expectedServing.vertical', 'acknowledged', 'approval.needed',
     ],
   ),
-  markScopeProvisioned: after('versionId', 'retirementsFinished', 'boundShapes'),
+  markScopeProvisioned: after('versionId', 'withheldVersionId', 'withheldFor', 'retirementsFinished', 'boundShapes'),
   markScopeStoresFenced: both(['storesFencedAt'], ['storesFenced']),
   issueProjectClone: after('projectId', 'phase', 'operationId'),
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),
-  resolveKeptCopy: both(['script', 'keptAt', 'revision'], ['action', 'liveScript', 'revision']),
+  resolveKeptCopy: both(['script', 'keptAt', 'revision', 'signInRecords'], ['action', 'liveScript', 'revision', 'outcome']),
   importScope: after('sourceScopeId', 'tables', 'capturedAt', 'reprojected'),
   restoreScope: after(
-    'sourceScopeId', 'tables', 'capturedAt', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
+    'sourceScopeId', 'tables', 'capturedAt', 'loadedFrom', 'masked', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
   ),
   rewindScope: after('bookmark', 'force', 'delegated'),
   rewindDirectoryObject: after('object', 'bookmark', 'at', 'force'),
@@ -166,6 +173,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   requestScopeFacetMove: after('outcome', 'class'),
   withdrawScopeFacetMove: after('outcome', 'class'),
   rollBackScopeFacet: after('outcome', 'class'),
+  requestScopeFacetRollback: after('outcome', 'class'),
+  withdrawScopeFacetRollback: after('outcome', 'class'),
   resendBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   resumeBrokerReceiver: after('receiver', 'moved'),
@@ -176,7 +185,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.
   bindHostname: after('tenantId', 'scopeId', 'surface', 'region', 'canonical'),
-  unbindHostname: both(['status'], []),
+  unbindHostname: both(['status'], ['freed', 'limit', 'archivedScopeId']),
   setHostnameStatus: both(['status'], ['status']),
   setHostnameIssuance: both(['status'], ['status']),
   // The registry: a vertical's slug is the platform's name for it; never its display name, its
@@ -199,7 +208,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   pruneVersionBundle: both(['bundlePrunedAt'], ['versionId', 'deploymentRef', 'bundlePrunedAt']),
   unpruneVersionBundle: both(['versionId', 'bundlePrunedAt'], ['bundlePrunedAt']),
   deleteStoreScript: both(['quietSince'], ['scriptName', 'driver', 'vertical']),
-  promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
+  // Why an approval was needed, never who gave it.
+  promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged', 'approval.needed']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
   setVerticalInstallsBlocked: both(['installsBlocked'], ['installsBlocked']),
@@ -235,9 +245,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   rollBackStoreKind: NONE,
   // The event drain and the directory's own drains.
   drainEvents: after('drained', 'requested', 'drainedAt'),
-  pruneEvents: after('pruned', 'drainedBefore'),
+  // `by` names the scope's own alarm where it, not the pass, deleted (#3540 (c)); `at` is when its last run did.
+  pruneEvents: after('pruned', 'drainedBefore', 'by', 'at', 'upTo'),
   redrainEvents: after('intent', 'drainedBefore', 'delegated', 'redrained'),
-  drainAccessLog: after('drained', 'upToId', 'drainedAt'),
+  drainAccessLog: after('drained', 'upToId', 'drainedAt', 'ref', 'rows'),
   pruneAccessLog: after('pruned'),
   setDirectoryLakeCapture: after('enabled', 'disabled', 'capturing', 'archive'),
   drainDirectoryOutbox: after('acked', 'upToSeq', 'ref'),
@@ -362,6 +373,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   homeScopeOf: FILTER,
   importState: FILTER,
   invocationEvents: FILTER,
+  keptAddresses: FILTER,
   lakeDirectory: FILTER,
   lakeEvents: FILTER,
   lifecycleFlow: FILTER,
@@ -413,6 +425,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listStaleScopeTakes: FILTER,
   listStaleScopes: FILTER,
   listSweepRuns: FILTER,
+  listConnectorSweepStreaks: FILTER,
   listSystemSwitches: FILTER,
   listTenantBuildUsage: FILTER,
   listTenantModelUsageMeter: FILTER,

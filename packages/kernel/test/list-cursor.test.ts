@@ -23,7 +23,7 @@ const plan: ListIndexPlan = {
 };
 const ID = '01JZ0000000000000000THNG01';
 
-/** The keyset arguments a cursor composed into: `[value, value, id]`, or `[value]` by id. */
+/** The keyset arguments a cursor composed into: `[value, id]`, or `[value]` by id. */
 const keysetOf = (params: Parameters<typeof listQuery>[1]): unknown[] => listQuery(plan, params).params.slice(0, -1);
 
 const restart = (fn: () => unknown): void => {
@@ -49,7 +49,13 @@ describe('a minted cursor', () => {
   ])('round-trips a sort value holding %s', (_, value) => {
     const cursor = cursorOf({ name: value, id: ID }, 'name', 'id', 'desc');
     expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(keysetOf({ limit: 5, order: 'desc', cursor })).toEqual([value, value, ID]);
+    expect(keysetOf({ limit: 5, order: 'desc', cursor })).toEqual([value, ID]);
+  });
+
+  it('tells a row with no sort value from one holding an empty string', () => {
+    const at = (name: string | null) => listQuery(plan, { limit: 5, cursor: cursorOf({ name, id: ID }, 'name', 'id', 'asc') });
+    expect(at(null).sql).toContain('name IS NULL AND id > ?');
+    expect(at('').sql).not.toContain('IS NULL');
   });
 
   it('round-trips a walk by the id itself, as one value', () => {
@@ -71,7 +77,9 @@ describe('a malformed envelope is refused, never read as a position', () => {
     ['an impossible base64 length', 'eyJ2I'],
     ['bytes that are not UTF-8', toBase64url(new Uint8Array([0xff, 0xfe, 0x7b]))],
     ['UTF-8 that is not JSON', toBase64url(new TextEncoder().encode('{not json'))],
-    ['another version', envelope({ ...good, v: 2 })],
+    ['another version', envelope({ ...good, v: 3 })],
+    ['no value under version 1, which wrote it as an empty string', envelope({ ...good, value: null })],
+    ['a value under version 2, which holds only empty ones', envelope({ ...good, v: 2 })],
     ['an order that is neither', envelope({ ...good, order: 'sideways' })],
     ['a sort that is no identifier', envelope({ ...good, sort: 'name; DROP TABLE things' })],
     ['a value that is not a string', envelope({ ...good, value: 7 })],
@@ -80,6 +88,16 @@ describe('a malformed envelope is refused, never read as a position', () => {
     ['no id on a walk that needs one', envelope({ v: 1, order: 'asc', sort: 'name', value: 'n' })],
   ])('%s', (_, cursor) => {
     restart(() => listQuery(plan, { limit: 5, cursor }));
+  });
+
+  /**
+   * Version 1 wrote no value and an empty string alike, so a walk in flight across the deploy continues as
+   * it did: strictly past the empty string, and never back over the rows with no value.
+   */
+  it.each(['asc', 'desc'] as const)("a version 1 cursor holding '' continues its %s walk as it always did", (order) => {
+    const q = listQuery(plan, { limit: 5, order, cursor: envelope({ ...good, order, value: '' }) });
+    expect(q.sql).toBe(`SELECT * FROM things WHERE (name, id) ${order === 'asc' ? '>' : '<'} (?, ?) ORDER BY name ${order.toUpperCase()}, id ${order.toUpperCase()} LIMIT ?`);
+    expect(q.params).toEqual(['', ID, 5]);
   });
 
   it('an id on a walk by the id itself', () => {
@@ -94,16 +112,12 @@ describe('a malformed envelope is refused, never read as a position', () => {
  */
 describe('a pre-#2001 cursor', () => {
   it('whose value carries the old tag syntax continues the asc default walk with its whole value', () => {
-    expect(keysetOf({ limit: 5, cursor: `asc.name.foo|${ID}` })).toEqual(['asc.name.foo', 'asc.name.foo', ID]);
-    expect(keysetOf({ limit: 5, order: 'asc', cursor: `desc.name.foo|${ID}` })).toEqual([
-      'desc.name.foo',
-      'desc.name.foo',
-      ID,
-    ]);
+    expect(keysetOf({ limit: 5, cursor: `asc.name.foo|${ID}` })).toEqual(['asc.name.foo', ID]);
+    expect(keysetOf({ limit: 5, order: 'asc', cursor: `desc.name.foo|${ID}` })).toEqual(['desc.name.foo', ID]);
   });
 
   it('keeps a value holding a pipe whole, since a ULID holds none', () => {
-    expect(keysetOf({ limit: 5, cursor: `x|y|${ID}` })).toEqual(['x|y', 'x|y', ID]);
+    expect(keysetOf({ limit: 5, cursor: `x|y|${ID}` })).toEqual(['x|y', ID]);
   });
 
   it('continues as a bare ULID where the default walk is by the id itself', () => {

@@ -56,9 +56,10 @@ export class SubstratDeliveryBrokerDO extends DurableObject {
   waitOf(...args: unknown[]) { return this.#call('waitOf', args); }
   relayHops(...args: unknown[]) { return this.#call('relayHops', args); }
 
-  async alarm(): Promise<void> {
+  /** The wake's info goes with it, so the broker's next alarm is set after the time this one runs for. */
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
     // No broker, nothing armed it: an alarm with nothing behind it is a no-op, never a retry loop.
     if (!this.#impl) return;
-    await this.#call('alarm', []);
+    await this.#call('alarm', [info]);
   }
 }

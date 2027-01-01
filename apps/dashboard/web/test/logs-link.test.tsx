@@ -131,7 +131,7 @@ it('the menu’s Logs link names the app, so opening it in a new tab goes to the
   const nothing = () => {};
   act(() =>
     root.render(
-      <DashShell active="observability" onNav={nothing} obsSection="pulse" onObsNav={nothing} logsApp="app-a" org="Acme" teams={[]} currentTeamId="team-a" onSwitchTeam={nothing} onNewTeam={nothing} userEmail="you@example.test" userName="You" crumbs={[]} unread={false} onToggleTheme={nothing} onOpenPalette={nothing} onOpenNotifications={nothing} onSignOut={nothing}>
+      <DashShell active="observability" onNav={nothing} obsSection="pulse" onObsNav={nothing} logsApp="app-a" org="Acme" teams={[]} currentTeamId="team-a" onSwitchTeam={nothing} onNewTeam={nothing} userEmail="you@example.test" userName="You" crumbs={[]} unread={false} onOpenPalette={nothing} onOpenNotifications={nothing} onSignOut={nothing}>
         {null}
       </DashShell>,
     ),

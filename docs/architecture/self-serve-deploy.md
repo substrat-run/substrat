@@ -393,11 +393,16 @@ judged as a new request.
 
 The control plane names the host in the target only while the running version declares the field and the
 address in the credential that call carries is the one a person typed in on the dashboard or the
-platform's own form (`vc:host` in the connection's state). It does so only where
-`CONNECTION_TYPED_HOSTS=on`, which production's configuration sets and TEST's does not. A router older than
-the field refuses a call that carries it, and a release deploys the control plane before the router. So
-it is turned on only once the router and the egress worker that take the field are live, and off again before
-either is rolled back past it.
+platform's own form (`vc:host` in the connection's state). There is no setting: a deployment that names no
+domain of its own (`SUBSTRAT_PLATFORM_DOMAINS`) saves no such address and sends none. Emptying that list on
+the control plane is therefore the only emergency stop, and it stops more than the sending: new addresses are
+refused too, and so is each request the control plane itself sends to a connection's storage: the header check
+on a signed file link, and each upload it signs. The egress worker's own copy of the list stays as it is,
+because other rules read it.
+
+A router older than the field refuses a call that carries it. A release deploys the control plane before the
+router, so a deployment coming from before the field deploys the router and the egress worker by hand first,
+and does not roll either back past it.
 
 **Legacy is unenforced, never broken — and never invisible.** A version pushed by a
 pre-#303 CLI has no `outbound` field, resolves `hosts: null`, and passes through

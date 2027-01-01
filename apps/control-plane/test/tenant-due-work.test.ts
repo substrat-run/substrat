@@ -10,17 +10,19 @@ import {
   type TenantDueIndexDo,
   type TenantDueItem,
   type TenantDueWorkDo,
+  type TenantDueRow,
 } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, ulidFloor } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 import { GAUGE_HANDOFF_FRESH_MS } from '../src/constants.js';
+import { tellCopyFailures } from '../src/copy-failure.js';
 import { warmControlPlane } from './do-warmup.js';
 
 const actor = platformActorId.parse(ulid());
 const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
 const lapsed = () => new Date(Date.now() - 60_000).toISOString();
-const pass = (bindings: object) => worker.scheduled({} as ScheduledController, { ...env, ...bindings } as never);
+const pass = (bindings: object, controller: Partial<ScheduledController> = {}) => worker.scheduled(controller as ScheduledController, { ...env, ...bindings } as never);
 
 /** A note stamp later than any a due-work object has sent so far (they stamp in microseconds of the clock). */
 const laterStamp = () => Date.now() * 1_000 + 1_000;
@@ -102,6 +104,13 @@ async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, nu
   }
 }
 
+/** What a move that died before its bind leaves: the scope still routed to the script it was to leave, and an entry for each end. */
+async function deadMove({ h, t, s }: Pick<Awaited<ReturnType<typeof provision>>, 'h' | 't' | 's'>, to: string, moveId: string, loadStamp: string) {
+  await h.admin.setScopeServingRef(actor, t, s, 'copy-source');
+  await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-source', moveId, { role: 'source', leaseMs: 0 });
+  await h.admin.recordScopeScriptCopy(actor, t, s, to, moveId, { role: 'destination', loadStamp, leaseMs: 0 });
+}
+
 async function provision(preview: boolean, expiresAt?: string) {
   const h = host();
   const t = tenantId.parse(ulid());
@@ -109,9 +118,16 @@ async function provision(preview: boolean, expiresAt?: string) {
   await h.admin.createTenant(actor, { id: t, slug: `due-${t.toLowerCase()}`, name: 'Due work' });
   await h.provisionScope(actor, {
     tenantId: t, scopeId: s,
-    ...(preview ? { kind: 'preview', expiresAt: expiresAt ?? lapsed() } : {}),
+    ...(preview ? { kind: 'preview', expiresAt: expiresAt ?? new Date(Date.now() + 30 * 60_000).toISOString() } : {}),
   });
   await h.admin.activateScope(actor, t, s);
+  if (preview && !expiresAt) {
+    // Lapsed on the row alone. Provisioned lapsed, the directory arms the tenant's own alarm a second on,
+    // and a test slower than that has its preview reaped under it.
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_instance, state) => {
+      state.storage.sql.exec('UPDATE scopes SET expires_at = ? WHERE scope_id = ?', lapsed(), s);
+    });
+  }
   return { h, t, s };
 }
 
@@ -221,6 +237,8 @@ describe('K-69 tenant due work', () => {
       DISPATCH: {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
+            // An app that keeps no sign-in records: both scripts of the move are asked.
+            if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(ref).toBe('copy-source');
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
@@ -298,10 +316,8 @@ describe('K-69 tenant due work', () => {
     const preview = await provision(true);
     const copy = await provision(false);
     const move = ulid();
-    await copy.h.admin.recordScopeScriptCopy(actor, copy.t, copy.s, 'copy-destination', move, {
-      role: 'destination', loadStamp: 'initial', leaseMs: 0,
-    });
-    const copies = () => copy.h.admin.listScopeScriptCopies(actor, { tenantId: copy.t, scopeId: copy.s });
+    await deadMove(copy, 'copy-destination', move, 'initial');
+    const copies = async () => (await copy.h.admin.listScopeScriptCopies(actor, { tenantId: copy.t, scopeId: copy.s })).filter((c) => c.role === 'destination');
     const record = () => preview.h.admin.getScopeRecord(actor, preview.t, preview.s);
     const wipes: unknown[] = [];
     const bindings = {
@@ -310,6 +326,8 @@ describe('K-69 tenant due work', () => {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
             expect(ref).toBe('copy-destination');
+            // A script that does not say what sign-in records it holds.
+            if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
             return Response.json({ wiped: true });
@@ -329,7 +347,8 @@ describe('K-69 tenant due work', () => {
     expect(await copies()).toEqual([expect.objectContaining({ state: 'pending' })]);
 
     await fire(copy.t, handoffs.get(copy.t) ?? [], bindings);
-    expect(await copies()).toEqual([expect.objectContaining({ state: 'done' })]);
+    // Wiped, and still named: no version is on record for that script, so it may keep sign-in records it does not tell of.
+    expect(await copies()).toEqual([expect.objectContaining({ state: 'retained' })]);
     expect(wipes).toEqual([expect.objectContaining({ scopeId: copy.s, expectLoadStamp: 'initial' })]);
     handoffs.clear();
     await pass({ ...bindings, TENANT_DUE_WORK });
@@ -413,10 +432,8 @@ describe('K-69 tenant due work', () => {
   it('keeps a failed copy claim and arms a retry', async () => {
     const { h, t, s } = await provision(false);
     const move = ulid();
-    await h.admin.recordScopeScriptCopy(actor, t, s, 'copy-destination', move, {
-      role: 'destination', loadStamp: 'initial', leaseMs: 0,
-    });
-    const copies = () => h.admin.listScopeScriptCopies(actor, { tenantId: t });
+    await deadMove({ h, t, s }, 'copy-destination', move, 'initial');
+    const copies = async () => (await h.admin.listScopeScriptCopies(actor, { tenantId: t })).filter((c) => c.role === 'destination');
     const bindings = { PLATFORM_SECRET: 'test-secret', DISPATCH: {} };
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
     await pass({ ...bindings, TENANT_DUE_WORK });
@@ -804,7 +821,8 @@ describe('K-69 tenant due work', () => {
     });
   });
 
-  it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+  /** A scope of an app that answers the orphan-attachment visit, and the visit lines written about it. */
+  async function orphanVisits(answer: (dryRun: boolean) => Response) {
     const { h, t, s } = await provision(false);
     const ref = `orphans-due-${s.toLowerCase()}`;
     // The visit asks the directory which version the scope runs, so the app must be on record.
@@ -827,26 +845,157 @@ describe('K-69 tenant due work', () => {
             const body = JSON.parse(String(init.body)) as { dryRun: boolean; expectedVersionId: string };
             expect(body.expectedVersionId).toBe('v-1');
             asked.push(body.dryRun);
-            return Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun: body.dryRun });
+            return answer(body.dryRun);
           },
         }),
       },
     };
+    /** The visit lines `run` wrote about this scope, by the console method each went to. */
+    const lines = async (run: () => Promise<unknown>) => {
+      const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error').mockImplementation(() => {})];
+      try {
+        await run();
+        const [visits, failures] = spies.map((spy) => spy.mock.calls
+          .filter(([line, about]) => String(line).startsWith('orphan-attachment visit') && (about as { scopeId?: string }).scopeId === s)
+          .map(([, about]) => about as Record<string, unknown>));
+        return { visits, failures };
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    return { h, t, s, app, directory, asked, bindings, lines };
+  }
+
+  /** The latest quarter hour whose pass visits `scope`: its slot of a day's 97, the kernel's rule. */
+  function orphanSlotTime(scope: string): number {
+    let h = 0x811c9dc5;
+    for (const c of scope) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
+    let quarter = Math.floor(Date.now() / 900_000);
+    while (quarter % 97 !== (h >>> 0) % 97) quarter -= 1;
+    return quarter * 900_000;
+  }
+
+  it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+    let down = false;
+    const { h, t, s, asked, bindings, lines } = await orphanVisits((dryRun) =>
+      down
+        ? Response.json({ detail: 'the store of Ada Lovelace is down' }, { status: 500 })
+        : Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun }));
     const rows = () => h.admin.auditLog(actor, { scopeId: s, action: 'sweepOrphanAttachments' });
 
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
-    await pass({ ...bindings, TENANT_DUE_WORK });
+    const handedOver = () => (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
+    // The passes around its slot hand nothing over: one pass a day does.
+    const slot = orphanSlotTime(s);
+    await pass({ ...bindings, TENANT_DUE_WORK }, { scheduledTime: slot - 900_000 });
+    expect(handedOver()).toEqual([]);
+    expect(await lines(() => pass({ ...bindings, TENANT_DUE_WORK }, { scheduledTime: slot }))).toEqual({ visits: [], failures: [] });
     expect(asked).toEqual([]);
     expect(await rows()).toEqual([]);
-    const handed = (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
+    const handed = handedOver();
     expect(handed).toEqual([expect.objectContaining({ kind: 'orphans', unit: s })]);
 
-    await fire(t, handed, bindings);
+    const written = await lines(() => fire(t, handed, bindings));
     expect(asked).toEqual([true]);
     expect(await rows()).toEqual([expect.objectContaining({ scopeId: s, after: expect.objectContaining({ dryRun: true, orphans: 1, keys: ['a/orphan'] }) })]);
+    // The run it answers, and the counts; no key.
+    expect(written).toEqual({
+      visits: [{ tenantId: t, scopeId: s, handedAt: new Date(handed[0]!.dueAt).toISOString(), generation: 1, mode: 'dry-run', outcome: 'dry-run', orphans: 1, deleted: 0 }],
+      failures: [],
+    });
+
+    // A visit that fails reaches staff as the pass's did: on the ledger the digest mails, and under no tenant.
+    const failures = async () => (await h.admin.listOpsFailures(actor, { scopeId: s })).filter((f) => f.operation === 'sweep.attachment-sweep');
+    expect(await failures()).toEqual([]);
+    down = true;
+    await fire(t, handed, bindings);
+    // Handed over again the same day: visited again, and told once.
+    await fire(t, handed, bindings);
+    expect(asked).toEqual([true, true, true]);
+    expect(await failures()).toEqual([expect.objectContaining({ tenantId: null, scopeId: s, message: `scope ${s}: the app's deployment answered 500; the log has the words` })]);
+    // Not retried: the scope's slot comes round again.
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });
+  });
+
+  // Every hand-over ends in one line, whatever came of it, and none holds the words of an answer.
+  it.each([
+    ['found nothing', () => Response.json({ listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun: true }), { outcome: 'dry-run', orphans: 0, deleted: 0 }],
+    ['has no store', () => Response.json({ listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun: true, bucket: 'none' }), { outcome: 'dry-run', orphans: 0, deleted: 0, noStore: true }],
+    ['was refused by its app', () => Response.json({ error: 'an app said this' }, { status: 409 }), { outcome: 'refused', reason: 'deployment-conflict' }],
+    ['runs an app that predates the sweep', () => new Response('an app said this', { status: 501 }), { outcome: 'unsupported' }],
+  ])('writes one line for the orphan-attachment visit of a scope that %s', async (_name, answer, came) => {
+    const { t, s, bindings, lines } = await orphanVisits(answer);
+    const dueAt = Date.now();
+    expect(await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt }], bindings))).toEqual({
+      visits: [{ tenantId: t, scopeId: s, handedAt: new Date(dueAt).toISOString(), generation: 1, mode: 'dry-run', ...came }],
+      failures: [],
+    });
+  });
+
+  it('writes what the deployment did, not the mode, on the line of an orphan-attachment visit', async () => {
+    const { h, t, s, asked, bindings, lines } = await orphanVisits(() =>
+      Response.json({ listed: 1, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun: true }));
+    // The dry run on record that lets delete mode ask for a delete; the deployment answers a dry run all the same.
+    await h.admin.recordOrphanSweep(actor, { tenantId: t, scopeId: s, dryRun: true, listed: 1, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'] });
+    const { visits } = await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt: Date.now() }], { ...bindings, ORPHAN_ATTACHMENT_SWEEP: 'delete' }));
+    expect(asked).toEqual([false]);
+    expect(visits).toEqual([expect.objectContaining({ mode: 'delete', outcome: 'dry-run', orphans: 1, deleted: 0 })]);
+  });
+
+  it('writes a refusal, and asks no deployment, for a scope no longer active when its orphan-attachment visit is due', async () => {
+    const { t, s, directory, asked, bindings, lines } = await orphanVisits(() => new Response('never asked', { status: 500 }));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET status = 'archived' WHERE scope_id = ?", s);
+    });
+    const { visits } = await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt: Date.now() }], bindings));
+    expect(visits).toEqual([expect.objectContaining({ outcome: 'refused', reason: 'scope-not-active' })]);
+    expect(asked).toEqual([]);
+  });
+
+  it('writes the failure line, with the run it was, for an orphan-attachment visit that failed', async () => {
+    const { t, s, bindings, lines } = await orphanVisits(() => new Response('down', { status: 503 }));
+    const dueAt = Date.now();
+    expect(await lines(() => fire(t, [{ kind: 'orphans', unit: s, dueAt }], bindings))).toEqual({
+      visits: [],
+      failures: [{ tenantId: t, scopeId: s, handedAt: new Date(dueAt).toISOString(), generation: 1, error: expect.any(String) }],
+    });
+  });
+
+  it('gives a second hand-over that met the run in flight its own generation on its line', async () => {
+    let handAgain: () => Promise<unknown> = async () => undefined;
+    const { t, s, asked, bindings, lines } = await orphanVisits((dryRun) =>
+      Response.json({ listed: 0, candidates: 0, orphans: 0, deleted: 0, keys: [], dryRun }));
+    const dueAt = Date.now() - 1000;
+    const script = bindings.DISPATCH.get;
+    const DISPATCH = {
+      get: (name: string) => ({
+        fetch: async (url: string, init: RequestInit) => {
+          const answer = await script(name).fetch(url, init);
+          await handAgain();
+          return answer;
+        },
+      }),
+    };
+    const { visits } = await lines(() => runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings, DISPATCH } as never);
+      await owner.ensure(t, [{ kind: 'orphans', unit: s, dueAt }]);
+      handAgain = async () => {
+        handAgain = async () => undefined;
+        await owner.ensure(t, [{ kind: 'orphans', unit: s, dueAt: Date.now() }]);
+      };
+      await owner.alarm();
+      // The second run is due after the object's minimum gap: brought forward rather than waited for.
+      for (const [key, row] of await state.storage.list<TenantDueItem>()) {
+        if (row?.kind === 'orphans') await state.storage.put(key, { ...row, nextAt: Date.now() });
+      }
+      await owner.alarm();
+    }));
+    // The row keeps the first hand-over's time, so only the generation tells two honest visits from one made twice.
+    const handedAt = new Date(dueAt).toISOString();
+    expect(visits).toEqual([expect.objectContaining({ handedAt, generation: 1 }), expect.objectContaining({ handedAt, generation: 2 })]);
+    expect(asked).toEqual([true, true]);
   });
 
   it("reads the index before the reap handoff and logs which of the check's rescues it covered (#3540)", async () => {
@@ -902,6 +1051,9 @@ describe('K-69 tenant due work', () => {
       expect(reap!.covered).toBeGreaterThanOrEqual(1);
       expect(reap!.named).toContainEqual(expect.objectContaining({ tenantId: missed.t, verdict: 'missed', indexedAt: null }));
       expect(reap!.named.map((n) => n.tenantId)).not.toContain(covered.t);
+      // Only the reap site names the tenants whose row its object did not hold; every other site's line stays as it was.
+      expect(reap!.unheldNamed).toEqual(expect.any(Array));
+      expect(lines().filter((line) => line.site !== 'reap').map((line) => 'unheldNamed' in line)).not.toContain(true);
     } finally {
       log.mockRestore();
     }
@@ -1019,6 +1171,65 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  it("a team's reap waiting on a script's sign-in records files one record, waits longer each time, and names the kept copy it wiped", async () => {
+    const { h, t, s } = await provision(false);
+    const keep = async (ref: string, state: 'eligible' | 'kept') => {
+      const move = ulid();
+      await h.admin.recordScopeScriptCopy(actor, t, s, ref, move, { role: 'source' });
+      await h.admin.settleScopeScriptCopy(actor, t, s, ref, move, state, state === 'kept' ? { loadStamp: 'initial', revision: '7' } : undefined);
+    };
+    await keep('copy-old', 'eligible');
+    await keep('copy-kept', 'kept');
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+
+    let old = true;
+    const deleted: string[] = [];
+    const DISPATCH = {
+      get: (ref: string) => ({
+        fetch: async (url: string) => {
+          const path = new URL(url).pathname;
+          if (path === '/internal/delete-scope') { deleted.push(ref); return Response.json({}); }
+          if (path === '/internal/kept-copy') return Response.json({ kept: { carriedTo: 'x', keptAt: '2026-12-01T00:00:00.000Z', revision: '7' } });
+          // A script uploaded before the platform's module has no such path.
+          if (ref === 'copy-old' && old) return new Response('not found', { status: 404 });
+          if (path.endsWith('/identity-carry/read')) {
+            return Response.json({ rows: {}, digest: 'a'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] });
+          }
+          return Response.json({});
+        },
+      }),
+    };
+    const bindings = { TENANT_RETENTION_DAYS: '0', PLATFORM_SECRET: 'test-secret', DISPATCH };
+    const run = () => runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+      const key = `row:tenant:${t}`;
+      const row = await state.storage.get<{ nextAt: number }>(key);
+      if (row) await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
+      else await owner.ensure(t, [{ kind: 'tenant', unit: t, dueAt: Date.now() }]);
+      await state.storage.setAlarm(Date.now() + 60_000);
+      const from = Date.now();
+      await owner.alarm();
+      const after = await state.storage.get<{ nextAt: number }>(key);
+      return after ? Math.round((after.nextAt - from) / 3_600_000) : null;
+    });
+    const told = () => h.admin.listOpsFailures(actor, { operation: 'tenant.reap', tenantId: t });
+    const named = () => h.admin.auditLog(actor, { action: 'resolveKeptCopy', scopeId: s });
+
+    expect(await run()).toBe(1);
+    expect((await h.admin.getScopeRecord(actor, t, s))?.status).toBe('reaped');
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('deleting');
+    expect(await run()).toBe(2);
+    expect(await told()).toEqual([expect.objectContaining({ stage: 'sign-in-records-left', message: expect.stringContaining("'copy-old'") })]);
+    expect(await named()).toEqual([expect.objectContaining({ before: expect.objectContaining({ script: 'copy-kept' }), after: expect.objectContaining({ action: 'discard' }) })]);
+    // What was wiped stays wiped: the second run asked no script to delete again.
+    expect(deleted.sort()).toEqual(['copy-kept', 'copy-old']);
+
+    old = false;
+    await fire(t, [{ kind: 'copies', unit: t, dueAt: Date.now() }], bindings);
+    expect(await run()).toBeNull();
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('reaped');
+  });
+
   describe('copy cleanup on every tenant\'s alarm (#3540)', () => {
     /** A wipe for any script, recorded, so a wipe the pass made would show. */
     function wipeRecorder() {
@@ -1096,6 +1307,173 @@ describe('K-69 tenant due work', () => {
       const before = wipes.length;
       await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
       expect(wipes.slice(before).filter((w) => w.scopeId === one.s || w.scopeId === other.s)).toEqual([]);
+    });
+
+    describe('a copy its alarm cannot wipe reaches staff (K-69)', () => {
+      const failing = { DISPATCH: { get: () => ({ fetch: async () => new Response('the store said no', { status: 500 }) }) } };
+      const told = (s: string) => host().admin.listOpsFailures(actor, { operation: 'sweep.scope-copies', scopeId: scopeId.parse(s) });
+      /**
+       * The tenant's `copies` row run once per entry of `runs`, failing or wiping, and how many rows staff hold for
+       * `s` after each (unless `count` is false). `thrownBefore` sets the row's count of runs that threw before the first.
+       */
+      async function runs(t: string, s: string, sequence: ('fail' | 'wipe')[], thrownBefore?: number, count = true): Promise<number[]> {
+        const counts: number[] = [];
+        await runInDurableObject(ownerOf(t), async (_instance, state) => {
+          const key = `row:copies:${t}`;
+          for (const [i, run] of sequence.entries()) {
+            const bindings = { PLATFORM_SECRET: 'test-secret', ...(run === 'fail' ? failing : wipeRecorder()) };
+            const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+            // Handed over once: a later hand-over is new work, which ends the count (as it should).
+            if (i === 0) await owner.ensure(t, [{ kind: 'copies', unit: t, dueAt: Date.now() - 1 }]);
+            const row = await state.storage.get<TenantDueRow>(key);
+            await state.storage.put(key, { ...row, nextAt: Date.now() - 1, ...(i === 0 && thrownBefore !== undefined ? { thrownRuns: thrownBefore } : {}) });
+            await state.storage.setAlarm(Date.now() + 60_000);
+            await owner.alarm();
+            if (count) counts.push((await told(s)).length);
+          }
+          await state.storage.deleteAll();
+        });
+        return counts;
+      }
+      const moveOf = async ({ h, t, s }: { h: CloudflareScopeHost; t: string; s: string }) =>
+        (await h.admin.listScopeScriptCopies(actor, { tenantId: tenantId.parse(t), scopeId: scopeId.parse(s) })).find((c) => c.scriptRef === 'copy-source')!.moveId;
+
+      it('tells staff once, from the third run in a row that threw, naming the scope and the move, and a healed copy starts the count again', async () => {
+        const one = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [one]);
+        expect(await runs(one.t, one.s, ['fail', 'fail', 'fail', 'fail'])).toEqual([0, 0, 1, 1]);
+        const [row] = await told(one.s);
+        expect(row).toMatchObject({ tenantId: null, scopeId: one.s, status: null });
+        expect(row!.message).toBe(
+          `scope ${one.s}, move ${await moveOf(one)}: the copy this move left behind could not be wiped or settled, and the tenant's copy clean-up has failed 3 runs in a row; the log has the words`,
+        );
+        expect(await sourceState(one)).toBe('eligible');
+
+        // Two failures, a run that wipes, two failures more: the count began again, so nobody is told.
+        const other = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [other]);
+        expect(await runs(other.t, other.s, ['fail', 'fail', 'wipe'])).toEqual([0, 0, 0]);
+        expect(await sourceState(other)).toBe('done');
+        const second = { ...other, s: scopeId.parse(ulid()) };
+        await other.h.provisionScope(actor, { tenantId: tenantId.parse(other.t), scopeId: second.s });
+        await other.h.admin.activateScope(actor, tenantId.parse(other.t), second.s);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
+        expect(await runs(other.t, second.s, ['fail', 'fail'])).toEqual([0, 0]);
+      });
+
+      it('tells of eleven failing scopes: ten at the third run, and the eleventh at the next run that reads', async () => {
+        // The telling alone, on the real directory: the alarm's part is the tests around it.
+        const failed = Array.from({ length: 11 }, () => ({ scopeId: scopeId.parse(ulid()), moveId: ulid(), pending: false }));
+        const toldEach = async () => Promise.all(failed.map(async ({ scopeId: s }) => (await told(s)).length));
+        await tellCopyFailures(host().admin, actor, { failed, tries: 3 });
+        expect(await toldEach()).toEqual([...Array(10).fill(1), 0]);
+        // Run 7: the ten told today take no place, so the eleventh gets its row, and nobody a second.
+        await tellCopyFailures(host().admin, actor, { failed, tries: 7 });
+        expect(await toldEach()).toEqual(Array(11).fill(1));
+      });
+
+      it('tells of a second copy that starts to fail at run 4 within the hour, at run 7', async () => {
+        const at = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [at]);
+        expect(await runs(at.t, at.s, ['fail', 'fail', 'fail'])).toEqual([0, 0, 1]);
+        const second = { ...at, s: scopeId.parse(ulid()) };
+        await at.h.provisionScope(actor, { tenantId: tenantId.parse(at.t), scopeId: second.s });
+        await at.h.admin.activateScope(actor, tenantId.parse(at.t), second.s);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
+        expect(await runs(at.t, second.s, ['fail', 'fail', 'fail', 'fail'], 3)).toEqual([0, 0, 0, 1]);
+        expect((await told(second.s))[0]!.message).toContain("the tenant's copy clean-up has failed 7 runs in a row");
+      });
+
+      /**
+       * A move that died before its bind leaves a pending copy. A run that fails on it claims it for a lease, so the
+       * next run finds nothing it may claim and clears the count: 1, 0, 1, 0, never three. Judged by its move's age.
+       * BUDGET: once told, such a run (about one a lease) adds one ledger read, its access row, and nothing else.
+       */
+      it('tells staff of a pending copy it cannot settle by its move\'s age, as the count never reaches three', async () => {
+        const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+        const dead = async (began: number) => {
+          const at = await provision(false);
+          // The process's mint never goes back in time, so an id from the past is its time half and a fresh random half.
+          const moveId = ulidFloor(began).slice(0, 10) + ulid().slice(10);
+          await deadMove(at, 'copy-dead', moveId, 'restored');
+          return { ...at, moveId };
+        };
+        // Its claim run out, as a lease later: what the next run after a failing one meets every other time.
+        const expire = () => runInDurableObject(directory, (_i, state) => {
+          state.storage.sql.exec("UPDATE scope_script_copies SET lease_until = ? WHERE script_ref = 'copy-dead'", new Date(Date.now() - 1).toISOString());
+        });
+        const thrown: number[] = [];
+        const pendingRuns = async (t: string, s: string, n: number, measured = false) => {
+          const counts: number[] = [];
+          const key = `row:copies:${t}`;
+          for (let i = 0; i < n; i++) {
+            // The directory is another object, so its lease is moved between runs, never inside one.
+            if (i % 2 === 0 && !measured) await expire();
+            await runInDurableObject(ownerOf(t), async (_instance, state) => {
+              const owner = new TenantDueWorkDO(state, { ...env, PLATFORM_SECRET: 'test-secret', ...failing } as never);
+              if (i === 0) await owner.ensure(t, [{ kind: 'copies', unit: t, dueAt: Date.now() - 1 }]);
+              const row = await state.storage.get<TenantDueRow>(key);
+              await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
+              await state.storage.setAlarm(Date.now() + 60_000);
+              await owner.alarm();
+              thrown.push((await state.storage.get<TenantDueRow>(key))?.thrownRuns ?? 0);
+            });
+            if (!measured) counts.push((await told(s)).length);
+          }
+          await runInDurableObject(ownerOf(t), (_instance, state) => state.storage.deleteAll());
+          return counts;
+        };
+        const pendingOf = async ({ h, t, s }: { h: CloudflareScopeHost; t: string; s: string }) =>
+          (await h.admin.listScopeScriptCopies(actor, { tenantId: tenantId.parse(t), scopeId: scopeId.parse(s) })).find((c) => c.scriptRef === 'copy-dead')?.state;
+
+        // A move begun within three leases is still the count's, and the count never gets there.
+        const young = await dead(Date.now() - 60_000);
+        expect(await pendingRuns(young.t, young.s, 4)).toEqual([0, 0, 0, 0]);
+        expect(thrown).toEqual([1, 0, 1, 0]);
+        expect(await pendingOf(young)).toBe('pending');
+
+        thrown.length = 0;
+        const began = Date.now() - 3 * 30 * 60_000 - 60_000;
+        const old = await dead(began);
+        expect(await pendingRuns(old.t, old.s, 10)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        expect(thrown).toEqual([1, 0, 1, 0, 1, 0, 1, 0, 1, 0]);
+        expect(await pendingOf(old)).toBe('pending');
+        const [row] = await told(old.s);
+        expect(row).toMatchObject({ tenantId: null, scopeId: old.s, status: null });
+        expect(row!.message).toBe(
+          `scope ${old.s}, move ${old.moveId}: the move began at ${new Date(began).toISOString()} and never bound, and the copy it left could not be settled since; the log has the words`,
+        );
+        // A failing run once told: the copy's claim and the run's reads, as before, and the one ledger read's access row.
+        await expire();
+        expect(await writtenBy(() => pendingRuns(old.t, old.s, 1, true))).toEqual({ _substrat_access_log: 9, scope_script_copies: 1 });
+      });
+
+      /**
+       * BUDGET: the rows one failing run writes in the directory, per table, counted with the SQL cursor's
+       * `rowsWritten` (index entries included). Only the third run in a row and every 4th after it read the
+       * ledger (one access-log row); only the first of those on a day writes the staff row.
+       */
+      it('writes the staff row only on the third run, and reads the ledger again only on every 4th after it', async () => {
+        // Another scope told first, so the issue its rows count on exists and every run below meets it the same way.
+        const first = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [first]);
+        await runs(first.t, first.s, ['fail'], 2, false);
+        const one = await provision(false);
+        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [one]);
+        const run = (thrownBefore: number) => writtenBy(() => runs(one.t, one.s, ['fail'], thrownBefore, false));
+        // What a failing run writes when nobody is told, as it did before staff were: the copy's touch and its reads' access rows.
+        const failingRun = { _substrat_access_log: 6, scope_script_copies: 1 };
+        expect(await run(0)).toEqual(failingRun);
+        expect(await run(1)).toEqual(failingRun);
+        // The third: one ledger read (its access row), one staff row, counted on the existing issue.
+        expect(await run(2)).toEqual({ _substrat_access_log: 9, _substrat_issues: 2, _substrat_ops_failures: 8, scope_script_copies: 1 });
+        expect(await run(3)).toEqual(failingRun);
+        expect(await run(5)).toEqual(failingRun);
+        // The 7th (3 + 4), about an hour on: the ledger is read again, and today's row is found, so nothing more is
+        // written. Some 24 such reads a day for one failing copy, each its access row.
+        expect(await run(6)).toEqual({ ...failingRun, _substrat_access_log: 9 });
+        expect(await told(one.s)).toHaveLength(1);
+      });
     });
   });
 

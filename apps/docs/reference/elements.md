@@ -21,6 +21,44 @@ This page is the reference. [Building screens](/elements/) is where to start, wi
 [framework use](/elements/frameworks), [theming](/elements/theming) and
 [Web Awesome's controls](/elements/web-awesome).
 
+## `<sub-app-shell>`
+
+The frame of an app: a header with the app's name and [`<sub-user-menu>`](#sub-user-menu), the
+navigation, and the page. Built on Web Awesome's `wa-page`, which owns the layout and the drawer.
+Import `@substrat-run/elements/app-shell`: the shell is not part of the package root, because
+`wa-page` and `wa-drawer` come with it and the root import cannot be tree-shaken.
+
+```html
+<sub-app-shell brand="Orders" id="shell">
+  <h1>Items</h1>
+</sub-app-shell>
+<script type="module">
+  document.getElementById('shell').items = [
+    { id: 'items', label: 'Items', href: '#/items' },
+    { id: 'people', label: 'People', href: '#/people', group: 'Admin' },
+  ];
+</script>
+```
+
+- `items` (a property) is the navigation: `id`, `label`, `href` (a hash, a path, an http(s), mail or phone address; any other, such as `javascript:`, is drawn without a link) and an optional `group` that lists
+  items under a heading. `layout` is `side` (a sidebar, the default) or `top` (the items in the
+  header). Below `mobile-breakpoint` (`768px`) either becomes a menu button that opens the items in
+  a drawer.
+- The current item is the one whose `href` is the page's location (the hash a router writes, else
+  the path), or the nearest one it sits under: `#/items/42` is in `#/items`. `current` names it
+  instead. It carries `aria-current="page"`.
+- Slots, each with a default: the page (inside `<main>`), `brand`, `actions` (beside the user menu)
+  and `user-menu` (default `<sub-user-menu show="name">`; slot an empty `<span>` to draw none).
+- `sub-navigate` is sent when an item is chosen, with `detail.item`; the link still goes.
+- **Keyboard and screen reader.** The header, the navigation (named) and the page are landmarks. The first Tab stop is a link past the header to the page. The
+  menu button says what it does, and its drawer closes on Escape; choosing an item closes it and
+  puts focus on the page.
+- **Words.** "Main" (the navigation's name), "Open menu", "Close menu" and "Skip to content" are
+  `labels`, a partial `AppShellLabels`, resolved like the user menu's. `registerAppShellLabels('sv',
+  {…})` registers them for a language.
+- `currentItem`, `groupItems`, `placementOf` and `safeHref` are its logic with no DOM, and
+  `import '@substrat-run/elements/app-shell-model'` imports no element, only the shared link rule. Neither is exported from the package root.
+
 ## `<sub-user-menu>`
 
 <ElementDemo name="user-menu" />
@@ -73,7 +111,10 @@ owns every other case, so the app keeps no signed-out code of its own.
     asks the issuer to sign in anew;
   - **no access**, someone signed in with no seat here: who they are, "Use another account",
     "Sign out", and "Ask for access" when `access-url` is set. This needs a session read that tells
-    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`;
+    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`.
+    On an unclaimed owner seat reserved for another address it says so, without naming the address
+    (`seatReservedDetail`). The door ends such a sign-in on its own page unless the door module sets
+    `noAccessPage: false`, which an app showing this screen may;
   - **sign-in failed**: the login callback came back with `auth_error=<code>`. The gate says what
     happened in its own words and offers "Try again". Only the code is read, and only a code it
     knows; anything else reads as `failed`. It removes the marker from the address, so a reload
@@ -278,7 +319,9 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   Previous re-reads the page through the link that led to it, so the walk stays a keyset walk.
   There are no page numbers, because a keyset walk can't jump to page 7, and faking it would mean
   an offset that drops and repeats rows while someone writes. "of 132" needs
-  `paged: { total: true }`. `paging="more"` swaps the pager for a single "Load more" that appends.
+  `paged: { total: true }`, which counts the whole filtered list on every page: see
+  [what a total costs](/concepts/model#paged-reads). `paging="more"` swaps the pager for a single
+  "Load more" that appends.
 - **Search** (`source.search`) replaces the page with a ranked result, and the footer says so when
   the read was capped. A term shorter than two characters reads nothing. `searchViews` lists the
   views the search covers; in any other view there's no search box. While a search is showing,
@@ -351,11 +394,32 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   into view, with no total needed. It keeps a real "Load more" for a keyboard or screen reader, and
   Down on the last row loads too. A re-read keeps every page already loaded.
 - **Row action icons.** A `RowAction` takes `icon`, a Web Awesome icon name or `{ src }` for your own
-  SVG, drawn with `label` as its accessible name and tooltip. `menu: true` puts it in the "More"
-  menu at the end of the row. Once any action says so, the others all stay on the row.
+  SVG, drawn with `label` as its accessible name and tooltip. **Use `{ src }`**: a name is fetched by the
+  visitor's browser from Font Awesome's server when the page runs, and `{ src }` calls nobody. `menu: true`
+  puts it in the "More" menu at the end of the row. Once any action says so, the others all stay on the row.
 - **Right-click.** `sub-row-contextmenu` fires with `{ row, x, y, originalEvent }`. Call
   `preventDefault()` on it to keep the browser's own menu away and draw yours. Under `row-select`, a
   right-click on an unselected row selects it first.
+- **A built-in row menu (opt-in).** `context-menu` draws a menu of the row's actions at a right-click, at
+  the Menu key or Shift+F10 (at the row), and on a long touch press of a row that cannot be dragged. It is
+  the actions you already declared, not a second list: a row under a selection of several offers the bulk
+  actions, and an action's `menu: true` makes no difference. The app's own `sub-row-contextmenu` handler
+  runs first and `preventDefault()` keeps the menu for the screen. The browser's own menu stays on a link,
+  an input or an editable field, over selected text, with Shift held, and when the row has no action to
+  offer. Every action is also reachable without the gesture, by the row's buttons and "More". Arrows, Home
+  and End move, Enter or Space picks, Escape closes and the focus returns to the row. The menu closes by itself when a read drops its row or, for a menu of bulk actions, when the selection changes; the focus then goes to the row now at that place, or to the table.
+  An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused. The row's own buttons and "More" do not ask by
+  default, so an app that already asks inside its `run()` asks twice when the action is picked from the menu.
+  `RowAction.confirm` makes it one rule: `true` asks on every route (the row's buttons, "More", the bulk bar and the menu),
+  `false` on none, and absent keeps the default above. A bulk action asks once, with the count ("Label: 3 selected?").
+  `RowAction.allowed(row)` narrows what is offered per row. It is **synchronous only** and has to return
+  exactly `true`: a throw, a promise, or anything else leaves the action out, and the menu opens regardless.
+  It runs on every render for every row, so keep it cheap and free of I/O; the buttons and the menu use the same
+  answer. An action the host refused with a 403 is left out until the next read. The
+  menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
+  table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped), so the root is now
+  600.0 KiB minified (147.2 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a card has no More button, and its long press stays the lift.
+  Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
   selection if the row is part of it. Set `dataTransfer` on it, or call `preventDefault()` to refuse.
@@ -407,6 +471,318 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   wires it with `replaceState`, so Back leaves the screen instead of stepping through filters.
 
 `EntityTableModel` is everything here except the drawing, with no DOM in it.
+
+## `<sub-entity-detail>`
+
+One record's read view: its fields as label/value pairs, the lists of child entities that belong to it
+(each an embedded [`<sub-entity-table>`](#sub-entity-table)), and the actions that can be taken on it.
+It is the table's other half and shares its parts: the same field kinds, the same formatting
+(`cellText`), the same cell markup and the table's own `RowAction`, so a value reads the same in a
+row and on its record and an action is declared once.
+
+Import `@substrat-run/elements/entity-detail`. It is not part of the package root: it adds about
+11 KiB minified (2.9 KiB gzipped) to the root import, which cannot be tree-shaken.
+
+```js
+const detail = document.querySelector('sub-entity-detail');
+detail.heading = 'Order 1042';
+detail.fields = [
+  { key: 'status', label: 'Status', kind: 'badge', tones: { open: 'success' } },
+  { key: 'total', label: 'Total', kind: 'money', currency: 'SEK', group: 'Money' },
+  { key: 'customer', label: 'Customer', href: (order) => `#/customers/${order.customerId}` },
+];
+detail.load = () => api.orders.get('1042'); // a refusal is a thrown error with `status`
+detail.actions = [{ id: 'close', label: 'Close', run: (order) => api.orders.close(order.id) }];
+detail.related = [{ id: 'lines', label: 'Lines', columns: lineColumns, source: (order) => api.orders.lines(order.id) }];
+```
+
+- `fields` take the table's `kind`s (`text`, `number`, `money`, `date`, `datetime`, `relative`, `badge`,
+  `boolean`, `code`) and `value`, `tones`, `currency`; `group` lists fields under a heading. A field's
+  `href` makes the value a link, and only a hash, a path, or a web, mail or phone address is drawn as one:
+  `javascript:`, `data:` and the like render as plain text. A table cell's `href` follows the same rule.
+- `load` is the read, called again after an action and by `reload()`; `record` shows one already read.
+- **States.** Still loading, not found (404), not allowed (403) and failed (anything else, with the
+  server's message and *Try again*) are four different things on screen. A failed re-read over a record
+  leaves the record and says so above it.
+- `actions` are the table's `RowAction`s, with `menu` and `icon` and `tone` meaning what they mean on a
+  row. A 403 says the person may not do it, a 409 or 404 reads the record again before saying it went
+  stale, and a deleted record then shows as not found. `sub-action-done` `{ action, record }` follows
+  one that ran.
+- `related` lists are `{ id, label, source(record), columns, actions?, when? }`; a list with `when`
+  returning false is left out.
+- **Words.** `labels` (a partial `EntityDetailLabels`) or `registerEntityDetailLabels('sv', {…})`.
+- `EntityDetailModel`, `detailPairs`, `groupPairs` and `relatedFor` (`/entity-detail-model`) are its
+  logic with no DOM.
+
+## `<sub-filter-bar>`
+
+The views, equality filters and search box of a read, bound to a `TableQuery`. It is the table's own
+toolbar taken out, so a screen can put it beside a table, a board or anything else that reads with a
+query, and the table has no second copy of it: `<sub-entity-table>` draws this element, and looks and
+behaves as it did.
+
+Import `@substrat-run/elements/filter-bar`. It is not exported from the package root, but the table
+imports it, so a root import carries it regardless: moving the table's controls into it added 4.9 KiB
+minified (0.9 KiB gzipped) to the root, and a table's own entry grew by the same.
+
+```js
+const bar = document.querySelector('sub-filter-bar');
+bar.views = [{ id: 'open', label: 'Open' }, { id: 'all', label: 'All' }];
+bar.filters = [{ key: 'status', label: 'Status', options: [{ value: 'a', label: 'Active' }] }];
+bar.searchable = true;
+bar.query = query; // the screen's TableQuery
+bar.addEventListener('sub-filter-change', (e) => {
+  query = e.detail.query; // the next query: apply it, and hand it back
+  bar.query = table.query = query;
+});
+```
+
+- **Who owns the state: whoever holds the query.** The bar keeps none. It draws the `query` it is given,
+  and a change is `sub-filter-change` `{ query, change }`, carrying the *next* query for the owner to
+  apply (`change` is `{ kind: 'view' | 'filter' | 'search' | 'clear', … }`; the event neither bubbles nor is composed, so listen on the bar itself). Giving the owner's value
+  back is the whole contract, so a bar and a table bound to one query cannot fight: there is one value,
+  and an echo of it changes nothing. A table inside a screen takes the same `query` property after its
+  first read and applies only what differs. The one thing the bar holds is a term still being typed,
+  sent after `debounce` (250 ms) and dropped if the term in the query changes under it. The owner handing back the term just sent is not a change, so an owner that answers later (a store, the URL) loses nothing typed in between.
+- Inside `<sub-entity-table>` the table is the owner: its toolbar is this bar over its model's query,
+  and the bar's event stays inside the table. A screen hears the table's own `sub-query-change`.
+- `views` (a switch from two up), `filters` (a select each) and `searchable` (the read has a search;
+  `searchViews` when only some views are covered). A term of `min-search` (2) letters in a searchable view
+  is a search, and the filters pause while it is on, since a search is ranked, not filtered; `searching`
+  overrides that when the owner knows better.
+- **Words.** `labels` (a partial `FilterBarLabels`: `view`, `search`, `anyValue`, `searchNotFiltered`) or
+  `registerFilterBarLabels('sv', {…})`; the search word is Web Awesome's.
+- `FilterBarModel`, `filtersWith`, `searchableIn` and `searchingIn` (`/filter-bar-model`) are its logic
+  with no DOM, and the table's model uses the same ones.
+
+## `<sub-attachments>`
+
+One record's files: the list, an upload, a preview for the kinds that are safe to preview, and a
+remove. The platform ships a door for reading and deleting a file and an upload link for putting one
+in, and no list route and no upload route of its own; the app's list route and mint operation are the
+app's code. So the element takes four functions and draws what they answer.
+
+Import `@substrat-run/elements/attachments`. It is not exported from the package root and nothing in
+the root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone
+is 201.4 KiB minified (49.1 KiB gzipped), Web Awesome's button, callout and skeleton included.
+
+```js
+const files = document.querySelector('sub-attachments');
+files.heading = 'Files';
+files.canWrite = me.can('contract:write'); // hides the control, see below
+files.canRemove = me.can('contract:write');
+files.source = {
+  list: () => api.get(`/api/contracts/${id}/files`), // [{ id, filename, contentType, size, sha256 }]
+  mintUpload: (file) => api.post('/api/contracts/upload-link', { contractId: id, filename: file.name }), // { url }
+  // remove and openUrl are optional: absent, a file opens at, and is removed through,
+  // `/api/attachments/:id` (`base`), which an app opts into with `attachments: true`.
+};
+files.addEventListener('sub-attachment-uploaded', (e) => toast(`${e.detail.name} uploaded`));
+```
+
+The two app-side halves, in the app:
+
+```ts
+// A list route: the file records, read as the signed-in person.
+app.get('/api/contracts/:id/files', async (c) => {
+  const files = await (await door.attachments(c)).list({ entityType: 'contract', entityId: c.req.param('id') });
+  return c.json(files.map(({ id, filename, contentType, size, sha256 }) => ({ id, filename, contentType, size, sha256 })));
+});
+
+// A mint operation. It checks its own key first; the target declares `uploadLinks`.
+'contract/upload-link': async (ctx, input) => {
+  assertAllowed(await ctx.check('contract:write', { entityType: 'contract', entityId: input.contractId }));
+  const link = await ctx.attachments.mintUploadUrl({ entity: { entityType: 'contract', entityId: input.contractId }, filename: input.filename });
+  return { url: `${PUBLIC_ORIGIN}${link.path}` };
+},
+```
+
+- **Hiding a control is a courtesy; the server decides.** `can-write` and `can-remove` only keep a person
+  from being offered what they would be refused. The read, the mint and the delete are each checked
+  again on the server as the signed-in person, and a refusal is shown as such (a 403 on the list is a
+  wall, not an empty list; a refused upload says so on that file).
+- **An upload is one file, whole, to a link minted just before it.** The element asks `mintUpload` for
+  each file right before sending it, then sends the file to the link with no credentials and no referrer,
+  carrying an `Idempotency-Key`. A link that has expired (410) is minted once more; a second 410 says the
+  upload could not be completed. A lost network keeps the same link and key for the retry, and before
+  that retry the list is read: a record that was not there when the link was minted and whose `sha256` is
+  the file's (hashed in the browser, only on this retry) is the one that was stored, and the file is not
+  sent again. Name and size are not compared, since another person's file could share them. So the list's
+  records should carry `sha256` (the door's upload answer has it). With no hash in the list, a list that
+  cannot be read, or a hash that cannot be made, the retry goes ahead; what is still possible is a file
+  stored twice, never one that is not stored. The link is
+  a secret: it is not in the DOM, an attribute, an event, a log line or an error text, and it is never
+  held longer than the one upload and its retry.
+- **An upload is told to the app however it ends**: `sub-attachment-uploaded` `{ name, source }` and
+  `sub-attachment-failed` `{ name, reason, source }`, never a link. Binding the element to another record
+  does not stop files already added: they go on to the record they were added to, are no longer drawn, and
+  these events still arrive, naming the `source` they were added under so the app can say which record a
+  file was lost for.
+- **Each way an upload ends has its own words**: too large (413), not an accepted kind (415), the link
+  expired (410), not allowed (403), no connection, and a general failure. One failed file does not stop
+  the others; each line can be retried (except too-large and not-accepted, which a retry would not change)
+  or dismissed. `max-bytes` refuses a file over it before any link is minted.
+- **After an upload or a remove the list is read again**, and an answer to an older read never
+  overwrites a newer one. A remove that finds the file already gone (404) reads again and says it changed.
+- **What is previewed.** Only a file whose *stored* content type is exactly one of a fixed list: PNG,
+  JPEG, GIF, WebP and AVIF images, and common audio and video types. An unknown, empty or parameterised
+  type is a name, size and download link; SVG, HTML and PDF are never previewed. The type is the stored
+  record's, not the file name's. The server normalises it on the way in (the request's type, else the
+  extension, else the bytes) and checks the bytes only for PDF, PNG, JPEG and GIF; any other type on the
+  allowlist is stored as the uploader claimed it. That is why a preview is a plain `<img>`, `<audio>` or
+  `<video>`, which run nothing, over a route that answers every file as an attachment with `nosniff` and a
+  sandboxing content-security-policy. Images load lazily at a set size; audio and video load nothing until played.
+- **File names are text.** A name is drawn as text and never as markup, and a link is drawn only for an
+  address the shared link rule admits.
+- **Words.** `labels` (a partial `AttachmentsLabels`) or `registerAttachmentsLabels('sv', {…})`.
+- `AttachmentsModel`, `previewOf`, `formatBytes` (`/attachments-model`) are its logic with no DOM.
+
+## `<sub-activity>`
+
+What happened to one record: its timeline, newest first, a page at a time — what happened, when, and by
+whom. The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
+app's own operation, so the element takes that read as a function.
+
+Import `@substrat-run/elements/activity`. It is not exported from the package root and nothing in the
+root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone is
+192.5 KiB minified (46.6 KiB gzipped), Web Awesome's button, callout and skeleton included.
+
+```js
+const activity = document.querySelector('sub-activity');
+activity.heading = 'Activity';
+activity.types = { 'contract.signed': 'signed the contract', 'contract.renewed': 'renewed the contract' };
+activity.source = {
+  load: ({ cursor }) => api.get(`/api/contracts/${id}/activity`, { cursor }), // { entries, nextCursor }
+};
+```
+
+An entry is `{ id, type, occurredAt, who? }`, and `who` is the words to show. The app's operation decides
+it per caller, on the server: one check for the record, one more, once per call, for whether this
+person may see who did what, and each entry mapped explicitly to those fields:
+
+```ts
+// The declared output has no actor. It documents the wire for the client and OpenAPI, and the handler
+// returns THROUGH it: a plain `z.object` drops a key it does not declare, so an actor that slipped
+// into an entry is removed by that parse. (`z.looseObject` keeps it, `z.strictObject` throws.) No host
+// parses an output for you; this call is the protection, beside the explicit mapping.
+const activityOutput = z.object({
+  entries: z.array(z.object({ id: z.string(), type: z.string(), occurredAt: z.string(), who: z.string().nullable(), unreadable: z.boolean().optional() })),
+  nextCursor: z.string().nullable(),
+});
+'contract/activity': {
+  permission: 'contract:read',
+  input: z.object({ contractId: z.string(), cursor: z.string().optional() }),
+  output: activityOutput,
+},
+// Its handler, bound to that declaration. The operation decides per caller, on the server: one check for the record, one more (once per
+// call) for whether this person may see who did what, and each entry mapped EXPLICITLY to the four
+// fields the element draws. The mapping keeps the actor out, and the parse through the schema holds it.
+// `readHistory`'s payload, authorization chain and impersonation are not for this element either:
+// what a person may learn from them is a disclosure decision, made here.
+'contract/activity': async (ctx, input) => {
+  const record = { entityType: 'contract', entityId: input.contractId };
+  assertAllowed(await ctx.check('contract:read', record));
+  const mayNameActors = (await ctx.check('contract:read-actors', record)).allowed;
+  const page = await readTimeline(ctx, record, input);
+  return activityOutput.parse({
+    entries: page.entries.map((e) => ({
+      id: e.id,
+      type: e.type,
+      occurredAt: e.occurredAt,
+      who: mayNameActors && e.decodeError === undefined ? displayNameOf(ctx, e.actor) : null, // the app's own helper; the words to show, or null
+      unreadable: e.decodeError !== undefined,
+    })),
+    nextCursor: page.nextCursor,
+  });
+},
+```
+
+Leaving the actor out on the page is not enough: an id the browser was sent is told to anyone who
+opens the network tab, and is a stable identifier that can be matched across records and routes. So the
+element has no actor in its types, and the operation's declared output has none either. The declaration documents the wire, and the handler returns through it (`activityOutput.parse`), which drops a key it does not declare; no host parses an operation's output for you, so that call and the explicit mapping are the protection.
+
+`readHistory` also returns each event's payload, its authorization chain and any impersonation. What a
+person may learn from those is a disclosure decision, and this element does not draw them: the app
+puts what it chooses into a type's label.
+
+- **Who.** `who` is drawn as text. An entry without one reads "Someone". Anything else an entry
+  carries is ignored: it never enters the element's state, the DOM or an event.
+- **What.** `types` gives each event type its words. A type with none reads "made a change", never the
+  raw type.
+- **Erased and unreadable entries** (`erased: true`, `unreadable: true`) are told as that, with no `who`.
+- **A 403 is a wall, not an empty list**; a failed read says so with a retry, and a failed later page keeps
+  the rows. Earlier pages come with "Show earlier" by `nextCursor`; an answer to an older read never
+  overwrites a newer one.
+- **Comments are not here.** The platform has no read for a record's comments, so the element has no
+  comment box.
+- **Words.** `labels` (a partial `ActivityLabels`) or `registerActivityLabels('sv', {…})`.
+- `ActivityModel` (`/activity-model`) is its logic with no DOM.
+
+## `<sub-chart>` and `<sub-stat-tile>`
+
+A bar or line chart of one or more series, and a tile for one number with how it moved. Both are drawn
+here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
+
+Import `@substrat-run/elements/chart` and `@substrat-run/elements/stat-tile`. Neither is exported from the
+package root, which stays at 593.1 KiB minified (144.5 KiB gzipped). The chart alone is 197.1 KiB minified
+(48.0 KiB gzipped) and the tile 186.4 KiB (45.0 KiB gzipped), Web Awesome's button, callout and skeleton
+included; the chart's own logic, `/chart-model`, is 4.4 KiB (1.9 KiB gzipped).
+
+**The platform has no read that aggregates.** There is no model-declared group-by or sum a page can call:
+a paged list carries a count (`X-Total-Count`) and nothing more. The app computes the series in its own
+operation, behind its own permission check, over its own tables with `ctx.sql`, and the element takes that
+read as a function:
+
+```ts
+// An app's operation: the check first, then the aggregate.
+'order/by-month': async (ctx, input) => {
+  assertAllowed(await ctx.check('order:read'));
+  const rows = ctx.sql.query<{ month: string; total: string }>(`SELECT month, total FROM order_totals ORDER BY month`);
+  return { series: [{ label: 'Revenue', points: rows.map((r) => ({ x: r.month, value: r.total })) }] };
+},
+```
+
+```js
+const chart = document.querySelector('sub-chart');
+chart.heading = 'Revenue by month';
+chart.kind = 'bar'; // or 'line'
+chart.format = 'money'; chart.currency = 'USD';
+chart.source = { load: () => api.post('/api/orders/by-month', {}) }; // { series: [{ label, points: [{ x, value }] }] }
+
+const tile = document.querySelector('sub-stat-tile');
+Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'down', deltaLabel: 'since last week' });
+// or: tile.source = { load: () => api.post('/api/tickets/open', {}) }   // { value, delta? }
+```
+
+- **The same numbers without seeing the chart.** The chart is an image with a text alternative, followed
+  by a real table of every point; "Show as table" shows it to everyone. A tile is plain text, number first.
+- **Numbers are strings.** Values are decimal strings (money included) and are printed from the string through
+  `Intl.NumberFormat`, never from a float, with every digit the string has (`0.0004` is `0.0004`, not `0`;
+  money keeps at least its currency's digits). An exponent form (`1e-7`, or a number whose `String` has one) is
+  expanded to a plain decimal from its digits. `Number()` is used only to put a value at a position on the page,
+  so a drawing is approximate and the number shown is exact. A value that is not a decimal is a gap, drawn as
+  none and printed "—".
+- **Colour is never the only difference.** Series take the theme's brand and neutral tokens, so light, dark
+  and forced colours follow the theme (`--sub-series-1` … `--sub-series-6` override them), each at 4:1 or
+  more against the surface in light and dark. Success, warning and danger are not used for series, since they
+  mean something elsewhere. Each series also has its own dash (lines) or pattern (bars: solid, two diagonals,
+  horizontal, dots, grid), its own mark, and a legend entry; no two of the six share one.
+- **The order of the categories.** `categories` in the data, when the source gives it, is the order, left to
+  right and top to bottom in the table; categories its points name that it left out follow. Without it, ISO dates
+  and times (`2026-01`, `2026-01-31`) are sorted ascending, so series that start at different times do not
+  zig-zag, and anything else keeps the order the series first name it.
+- **Limits.** At most `max-series` (6, and never more than 6, since only six are told apart) series and `max-points` (60) categories are drawn. Past that the chart is
+  not drawn, says how many there are, and the table has all of them; nothing is dropped silently.
+- **A series that names a category twice is refused**, in words, and nothing is drawn: either value could be the one meant.
+- **Edge cases.** No series, or none with a value, is "No data." and no axes. One point is a labelled bar or
+  mark. Negative values hang below a zero baseline, and the axis always includes zero. A gap breaks a line, and a point alone between gaps (or at the end of one) always gets its mark, however many categories there are.
+- **A tile's trend** is an arrow and a word, never colour alone. Up is not always good, so with no `good`
+  (`up` or `down`) it only says "up" or "down" in a neutral colour; with it, it also says "better" or
+  "worse", and only then is it coloured.
+- **A failed or 403 load is a wall, not "No data."** A failed re-read keeps the earlier data, in the chart and in the tile, and says it is the earlier number.
+- **Not here:** a donut. The issue names one; it is not built.
+- **Words.** `labels` or `registerChartLabels('sv', {…})` and `registerStatTileLabels`.
+- `chart-model` has the read, the limits, the layout and the trend with no DOM.
 
 ## `<sub-kanban>`
 
@@ -652,10 +1028,25 @@ import '@substrat-run/elements/user-menu';
 |---|---|
 | `/assistant` | `<sub-assistant>` |
 | `/assistant-model` | `AssistantModel` and its helpers, with no element |
+| `/app-shell` | `<sub-app-shell>`, and the `<sub-user-menu>` and `<sub-avatar>` it draws |
+| `/app-shell-model` | The shell's navigation helpers (`currentItem`, `groupItems`, `placementOf`) and the link rule (`safeHref`), with no element |
 | `/avatar` | `<sub-avatar>` |
 | `/user-menu` | `<sub-user-menu>`, and the `<sub-avatar>` it draws |
 | `/entity-table` | `<sub-entity-table>` |
 | `/entity-table-model` | `EntityTableModel` and the table's helpers, with no element |
+| `/filter-bar` | `<sub-filter-bar>` |
+| `/filter-bar-model` | `FilterBarModel` and the query helpers behind the table's views, filters and search, with no element |
+| `/entity-detail` | `<sub-entity-detail>`, and the `<sub-entity-table>` its related lists are |
+| `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
+| `/activity` | `<sub-activity>` |
+| `/activity-model` | `ActivityModel`, the timeline page read and the rows it draws, with no element |
+| `/row-menu` | `<sub-row-menu>`, the menu the table's `context-menu` opens |
+| `/row-menu-model` | The menu's entries, when the browser's own menu is kept, placement and long press, with no element |
+| `/chart` | `<sub-chart>` |
+| `/chart-model` | The chart's read, limits, layout, table and the tile's trend, with no element |
+| `/stat-tile` | `<sub-stat-tile>` |
+| `/attachments` | `<sub-attachments>` |
+| `/attachments-model` | `AttachmentsModel`, the upload queue and the preview list behind it, with no element |
 | `/date-input` | `<sub-date-input>` |
 | `/date-input-model` | The date input's calendar and date-reading helpers, with no element |
 | `/reference-picker` | `<sub-reference-picker>` |
@@ -678,4 +1069,36 @@ component.
 ## JSX types
 
 `import type {} from '@substrat-run/elements/jsx'` types every `wa-*` element for a React or
-Preact app. Declare the `sub-*` elements you use in your own `JSX.IntrinsicElements`.
+Preact app, as soon as it is imported. Web Awesome's own JSX types need `skipLibCheck` to compile today.
+
+The `sub-*` elements are a type you opt into, so nothing applies until your app writes one line. In
+React 18 (the version this was compiled against):
+
+```ts
+import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
+
+declare module 'react' {
+  namespace JSX {
+    interface IntrinsicElements extends SubstratElementsJsx<React.HTMLAttributes<HTMLElement> & { ref?: React.Ref<HTMLElement> }> {}
+  }
+}
+```
+
+The argument is what your framework gives every element (`className`, `id`, `ref`, `children`, event
+handlers); the type adds each `sub-*` element's own properties and, for those holding a string, number or
+boolean, their attributes, written in kebab-case (`page-size` for `pageSize`). An element's internal state
+is in neither. Objects and functions (`columns`, `source`) are properties only; React 18 sets an unknown
+property as an attribute, so hand those over through a ref.
+
+Your own entry for a tag replaces this one for that tag, and has to agree with it wherever both name a
+member (TypeScript reports a conflict as "incorrectly extends"). To keep your own entry for a tag, leave
+that tag out of the type you extend:
+
+```ts
+interface IntrinsicElements extends Omit<SubstratElementsJsx<Host>, 'sub-entity-table'> {
+  'sub-entity-table': MyEntityTableAttributes;
+}
+```
+
+The tags are read off the `HTMLElementTagNameMap` each element declares. A new element in this package adds
+one line to `SubstratElementModules` in `jsx.ts`, and a test fails without it.

@@ -134,8 +134,11 @@ export interface FirstAttemptBound {
 }
 
 /** The latest a mark may stand at `now`: the slack's edge, floored to a step (a ULID time prefix). */
-const markEdge = (now: number): string =>
+export const markEdge = (now: number): string =>
   ulidFloor(Math.floor(Math.max(0, now - EXECUTOR_MARK_SLACK_MS) / EXECUTOR_MARK_STEP_MS) * EXECUTOR_MARK_STEP_MS).slice(0, 10);
+
+/** The least id an event after a stamp written at `at` can have (a ULID time prefix). */
+export const stampFloor = (at: number): string => ulidFloor(Math.max(0, at)).slice(0, 10);
 
 /** The bound a drain at `now` reads by (one stamp read). */
 export function firstAttemptBound(stamps: ExecutorWalkStamps, deliveryId: string, eventType: string, now: number): FirstAttemptBound {
@@ -189,7 +192,7 @@ export function settleFirstAttemptWalk(stamps: ExecutorWalkStamps, bound: FirstA
     stamps.set(key, new Date(bound.now).toISOString());
     return;
   }
-  if (bound.stampedAt !== null && oldest < ulidFloor(Math.max(0, bound.stampedAt)).slice(0, 10)) {
+  if (bound.stampedAt !== null && oldest < stampFloor(bound.stampedAt)) {
     console.warn(
       `substrat: the daily executor walk found a first attempt the window missed (${bound.deliveryId}, ${bound.eventType}, event ${oldest}); this drain delivers it`,
     );

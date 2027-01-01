@@ -218,7 +218,7 @@ export function AppPeers({ teamId, scopeId }: { teamId: string; scopeId: string 
       {view.declares === null && (
         <p role="status">This version predates outgoing call declarations. Its targets are not restricted by
           <code> substrat.calls</code>; each target still enforces its own peer grants and operations.
-          Redeploy with an explicit calls declaration to restrict outgoing targets.</p>
+          Redeploy with the apps it depends on in <code>substrat.dependencies</code> to restrict outgoing targets.</p>
       )}
       {view.calls.length > 0 && (
         <>

@@ -504,6 +504,17 @@ describe('reconcilePendingHostnames', () => {
     expect(issuanceWrites).not.toHaveBeenCalled();
     expect(provisioner.check).not.toHaveBeenCalled();
   });
+
+  it('does not count a name the unbind keeps as orphaned', async () => {
+    const admin = adminOver(
+      [binding({ hostname: 'crm-h0qds9.global.substrat.run', status: 'active', customHostnameId: null, scopeId: 'dead' as HostnameBinding['scopeId'] })],
+      { listScopes: async () => [{ id: 'dead' as HostnameBinding['scopeId'] }], unbindHostname: async () => 'kept' },
+    );
+    const provisioner = { check: vi.fn(), create: vi.fn(), remove: vi.fn() } as unknown as CustomHostnameProvisioner;
+
+    const out = await reconcilePendingHostnames({ admin, actor: ACTOR, provisioner, isCustom: () => false });
+    expect(out).toMatchObject({ orphaned: 0, errors: [] });
+  });
 });
 
 /**

@@ -48,11 +48,13 @@ describe('replacementDependenciesOf', () => {
 });
 
 describe('what the reading means and does not', () => {
-  it('names a delegation that names an app, and not one that names a contract', () => {
-    expect(oldSpellingsOf({ registry: { delegations: [{ actor: 'todo' }, { actor: 'todo' }, { contract: '@todo/lists@1' }] } })).toEqual([
+  it('names a delegation that names an app on the peer channel, and not one that names a contract or serves mcp alone', () => {
+    const peer = { actor: 'todo', channels: ['mcp', 'peer'] as const };
+    expect(oldSpellingsOf({ registry: { delegations: [peer, peer, { actor: 'crm' }, { contract: '@todo/lists@1', channels: ['peer'] }] } })).toEqual([
       { spelling: 'delegations', detail: "'todo'" },
     ]);
-    expect(oldSpellingsOf({ registry: { delegations: [{ contract: '@todo/lists@1' }] } })).toEqual([]);
+    // Absent channels are `mcp` alone, where the schema refuses a contract: nothing could replace either.
+    expect(oldSpellingsOf({ registry: { delegations: [{ actor: 'todo' }, { actor: 'crm', channels: ['mcp'] }] } })).toEqual([]);
   });
 
   it('suggests no dependency for a people master no call names, which would add a call', () => {

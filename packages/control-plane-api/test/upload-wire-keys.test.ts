@@ -23,29 +23,32 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
+import { wireRolloutOf } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 
 /**
  * RFC wire-signing step 2, follow-on 3: what both uploads `api.ts` sends (the per-version push and
- * the serving upload) give a deployment for the envelope's verifier, under the control plane's
- * `WIRE_KEYS_ROLLOUT`, and the capability record each writes. Driven through the real routes and the
+ * the serving upload) give a deployment for the envelope's verifier, once the control plane holds
+ * both key lists, and the capability record each writes. Driven through the real routes and the
  * real uploader (`createWfpUploader`, Cloudflare stubbed at `fetch`), so the bindings asserted are
  * the ones in the multipart metadata Cloudflare would be sent.
  */
 
 const WIRE = /^SUBSTRAT_WIRE_/;
 
-describe('wireKeysRolloutOf: the rollout setting’s one reading', () => {
+// The withdrawal's and the withhold's setting (\`WIRE_CREDENTIAL_WITHDRAW\`, \`WIRE_LEGACY_WITHHOLD\`); the
+// uploader's own rollout setting is gone.
+describe('wireRolloutOf: the per-app rollout setting’s one reading', () => {
   it.each([undefined, null, '', '  ', 'off', ' off '])('%j is off', (value) => {
-    expect(wireKeysRolloutOf(value)).toEqual({ kind: 'off' });
+    expect(wireRolloutOf(value)).toEqual({ kind: 'off' });
   });
 
   it('`fleet` is every deployment; `canary:<vertical>` one vertical, bare or tenant-owned', () => {
-    expect(wireKeysRolloutOf('fleet')).toEqual({ kind: 'fleet' });
-    expect(wireKeysRolloutOf('canary:todo')).toEqual({ kind: 'canary', vertical: 'todo' });
-    expect(wireKeysRolloutOf(' canary: acme/crm ')).toEqual({ kind: 'canary', vertical: 'acme/crm' });
+    expect(wireRolloutOf('fleet')).toEqual({ kind: 'fleet' });
+    expect(wireRolloutOf('canary:todo')).toEqual({ kind: 'canary', vertical: 'todo' });
+    expect(wireRolloutOf(' canary: acme/crm ')).toEqual({ kind: 'canary', vertical: 'acme/crm' });
   });
 
   it.each([
@@ -57,11 +60,11 @@ describe('wireKeysRolloutOf: the rollout setting’s one reading', () => {
     ['another spelling', 'Fleet', /`off`, `canary:<vertical>` or `fleet`/],
     ['not text', 1, /not text/],
   ])('refuses %s', (_, value, reason) => {
-    expect(wireKeysRolloutOf(value)).toEqual({ refused: expect.stringMatching(reason) });
+    expect(wireRolloutOf(value)).toEqual({ refused: expect.stringMatching(reason) });
   });
 });
 
-describe('the uploader gives the deployments the rollout names their lists, audience and state, and records it', () => {
+describe('the uploader gives every deployment its lists, audience and state once both lists are set, and records it', () => {
   let dir: string;
   let host: SqliteScopeHost;
   const staff = platformActorId.parse(ulid());
@@ -113,7 +116,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     }
     return apps.get(key)!;
   };
-  const fleet = () => ({ rollout: 'fleet', routerKeys, platformKeys });
+  const fleet = () => ({ routerKeys, platformKeys });
 
   function stubCloudflare() {
     vi.stubGlobal(
@@ -213,7 +216,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     expect(await warningsOf(null, older)).toBeUndefined();
   });
 
-  it('off, unset or left out: no upload carries anything, the bindings are the ones sent with no setting at all, and each records that it gave nothing', async () => {
+  it('no list, blank lists or the option left out: no upload carries anything, the bindings are the ones sent with no setting at all, and each records that it gave nothing', async () => {
     const sent: Record<string, unknown[]> = {};
     // Whole binding objects, the version's own id and the vertical's slug aside (#3316): the values
     // two serves of different verticals never share.
@@ -221,8 +224,8 @@ describe('the uploader gives the deployments the rollout names their lists, audi
       b.name === 'SUBSTRAT_VERSION_ID' ? { ...b, text: '<version>' } : b.name === 'SUBSTRAT_VERTICAL' ? { ...b, text: '<vertical>' } : b;
     for (const [name, settings] of [
       ['none', null],
-      ['off', { rollout: 'off', routerKeys, platformKeys }],
-      ['unset', { routerKeys, platformKeys }],
+      ['blank', { routerKeys: ' ', platformKeys: '' }],
+      ['unset', {}],
     ] as const) {
       const { verticalSlug, scripts } = await serve(appWith(settings), await tenantOf(`wire-${name}`));
       const [archive, serving] = scripts;
@@ -235,25 +238,24 @@ describe('the uploader gives the deployments the rollout names their lists, audi
         });
       }
     }
-    expect(sent['off']).toEqual(sent['none']);
+    expect(sent['blank']).toEqual(sent['none']);
     expect(sent['unset']).toEqual(sent['none']);
   });
 
-  it('canary: only the named vertical’s deployments are given lists; another vertical’s upload records that it was left out', async () => {
-    const canaryTenant = await tenantOf('wire-canary');
-    const app = appWith({ rollout: `canary:${canaryTenant}/crm`, routerKeys, platformKeys });
-    const canary = await serve(app, canaryTenant);
-    const other = await serve(app, await tenantOf('wire-other'));
-    for (const script of canary.scripts) expect(wireOf(script)[WIRE_AUDIENCE_VAR]?.text, script).toBe(script);
-    for (const script of other.scripts) expect(Object.keys(wireOf(script)), script).toEqual([]);
-    const records = await recordsOf(other.verticalSlug);
-    expect(Object.values(records).map((r) => r.record.withheld)).toEqual(['not-in-rollout', 'not-in-rollout']);
+  it('no app is left out: every vertical’s deployments are given lists, and a stale rollout value is read by nothing', async () => {
+    // A control plane still holding the removed setting: the settings carry no field for it, so it changes nothing.
+    const app = appWith({ ...fleet(), ...({ rollout: 'canary:someone-else/crm' } as object) });
+    for (const name of ['wire-one', 'wire-two']) {
+      const { verticalSlug, scripts } = await serve(app, await tenantOf(name));
+      for (const script of scripts) expect(wireOf(script)[WIRE_AUDIENCE_VAR]?.text, script).toBe(script);
+      expect(Object.values(await recordsOf(verticalSlug)).map((r) => r.record.withheld), name).toEqual([null, null]);
+    }
   });
 
-  it('the in-place serve every later promote does gives the serving script its lists too, under the fleet and under a canary', async () => {
-    for (const kind of ['fleet', 'canary'] as const) {
+  it('the in-place serve every later promote does gives the serving script its lists too', async () => {
+    for (const kind of ['fleet'] as const) {
       const tenant = await tenantOf(`wire-inplace-${kind}`);
-      const app = appWith({ rollout: kind === 'fleet' ? 'fleet' : `canary:${tenant}/crm`, routerKeys, platformKeys });
+      const app = appWith(fleet());
       await serve(app, tenant);
       const second = await serve(app, tenant);
       const serving = second.scripts[1];
@@ -273,15 +275,15 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     }
   });
 
-  it('a re-upload writes the lists again from the setting: given, then taken back by an upload under `off`', async () => {
+  it('a re-upload writes the lists again from the settings: given, then taken back by an upload with no list', async () => {
     const tenant = await tenantOf('wire-again');
     const first = await serve(appWith(fleet()), tenant);
     const serving = first.scripts[1];
     expect(wireOf(serving)[WIRE_STATE_VAR]?.text).toBe('dual');
 
-    // The next version, pushed and served under `off`: plain configuration is rewritten on every
-    // upload, so the serving script now carries none, and its record says so.
-    const second = await serve(appWith({ rollout: 'off', routerKeys, platformKeys }), tenant);
+    // The next version, pushed and served with the lists deleted: plain configuration is rewritten on
+    // every upload, so the serving script now carries none, and its record says so.
+    const second = await serve(appWith({}), tenant);
     expect(Object.keys(wireOf(serving))).toEqual([]);
     expect((await recordsOf(first.verticalSlug))[serving]).toMatchObject({ versionId: second.id, record: { state: 'legacy-only', withheld: 'unconfigured' } });
   });
@@ -291,11 +293,11 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     const first = routerKeys.trim().split(',')[0]!;
     for (const [tenant, settings, reason] of [
       // The router's key listed for the platform too: it could sign as the platform.
-      ['wire-shared', { rollout: 'fleet', routerKeys, platformKeys: `${platformKeys},${first}` }, /listed for both issuers/],
+      ['wire-shared', { routerKeys, platformKeys: `${platformKeys},${first}` }, /listed for both issuers/],
       // A list missing.
-      ['wire-missing', { rollout: 'fleet', routerKeys }, /^WIRE_PLATFORM_PUBLIC_KEYS lists no key$/],
+      ['wire-missing', { routerKeys }, /^WIRE_PLATFORM_PUBLIC_KEYS lists no key$/],
       // A key that is not one.
-      ['wire-garbled', { rollout: 'fleet', routerKeys: `${routerKeys},not-a-key`, platformKeys }, /^WIRE_ROUTER_PUBLIC_KEYS: a public key /],
+      ['wire-garbled', { routerKeys: `${routerKeys},not-a-key`, platformKeys }, /^WIRE_ROUTER_PUBLIC_KEYS: a public key /],
     ] as const) {
       const { verticalSlug, scripts } = await serve(appWith(settings), await tenantOf(tenant));
       for (const script of scripts) expect(Object.keys(wireOf(script)), `${tenant} ${script}`).toEqual([]);
@@ -310,17 +312,6 @@ describe('the uploader gives the deployments the rollout names their lists, audi
       const failures = (await failuresOf(verticalSlug)).filter((f) => f.operation === 'deploy.wire-upload');
       expect(failures.map((f) => f.stage), tenant).toEqual(['lists-refused', 'lists-refused']);
     }
-  });
-
-  it('a rollout setting it cannot read gives nothing, records `rollout-refused` and says why', async () => {
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const app = appWith({ rollout: 'canary:a/crm,b/crm', routerKeys, platformKeys });
-    const { id, verticalSlug } = await push(app, await tenantOf('wire-two-canaries'));
-    expect(Object.keys(wireOf(deploymentRefFor(verticalSlug, id)))).toEqual([]);
-    expect(Object.values(await recordsOf(verticalSlug)).map((r) => r.record.withheld)).toEqual(['rollout-refused']);
-    expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
-      expect.objectContaining({ substrat: 'wire-upload', vertical: verticalSlug, withheld: 'rollout-refused', reason: 'a canary names one app' }),
-    );
   });
 
   it('a bundle uploaded without the platform’s entry is still given its lists, and recorded as unable to verify, with the reason', async () => {
@@ -366,7 +357,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
 
   it('the first push of a vertical registers it before it records, and so does its first serve: the registered-only rule never refuses an upload', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    for (const settings of [fleet(), { rollout: 'off', routerKeys, platformKeys }]) {
+    for (const settings of [fleet(), {}]) {
       // A tenant and a slug the registry has never seen.
       const tenant = await tenantOf(`wire-first-${ulid().slice(-6).toLowerCase()}`);
       const order: string[] = [];
@@ -415,35 +406,32 @@ describe('the uploader gives the deployments the rollout names their lists, audi
 });
 
 describe('wireSettingsRefusal: the walk refuses exactly the settings the uploader refuses', () => {
-  it('across rollouts and lists, it refuses when an upload inside the rollout is refused, with the uploader’s reason', async () => {
+  it('across lists, it refuses when an upload is refused, with the uploader’s reason', async () => {
     const [r, p] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
     const bundle = { entry: 'worker.js', modules: [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }] };
-    for (const rollout of [undefined, '', 'off', 'fleet', 'canary:todo', 'canary:a,b', 'signed-only']) {
-      for (const lists of [{}, { routerKeys: r.publicKey }, { routerKeys: r.publicKey, platformKeys: p.publicKey }, { routerKeys: `${r.publicKey},nope`, platformKeys: p.publicKey }]) {
-        const settings = { rollout, ...lists };
-        const refusal = await wireSettingsRefusal(settings);
-        // An upload of a deployment inside the rollout: the canary's own vertical, or any under the fleet.
-        const upload = await wireUploadFor(settings, { vertical: 'todo', deploymentRef: 'todo-serving', bundle });
-        const uploaderRefuses = upload.refusal !== null;
-        expect(refusal !== null, `${rollout} ${JSON.stringify(lists)}`).toBe(uploaderRefuses);
-        if (refusal) expect(refusal).toEqual({ withheld: upload.record.withheld, reason: upload.refusal });
-      }
+    for (const settings of [{}, { routerKeys: ' ' }, { routerKeys: r.publicKey }, { platformKeys: p.publicKey }, { routerKeys: r.publicKey, platformKeys: p.publicKey }, { routerKeys: `${r.publicKey},nope`, platformKeys: p.publicKey }]) {
+      const refusal = await wireSettingsRefusal(settings);
+      const upload = await wireUploadFor(settings, { vertical: 'todo', deploymentRef: 'todo-serving', bundle });
+      const uploaderRefuses = upload.refusal !== null;
+      expect(refusal !== null, JSON.stringify(settings)).toBe(uploaderRefuses);
+      if (refusal) expect(refusal).toEqual({ withheld: upload.record.withheld, reason: upload.refusal });
     }
+    // One list without the other is refused; neither is not.
+    expect(await wireSettingsRefusal({ routerKeys: r.publicKey })).toMatchObject({ withheld: 'lists-refused' });
+    expect(await wireSettingsRefusal({})).toBeNull();
   });
 });
 
 describe('wireUploadFor: every setting gives `dual` or nothing', () => {
-  it('across rollouts and lists, the only states are `dual` (lists given) and `legacy-only` (none)', async () => {
+  it('across lists, the only states are `dual` (lists given) and `legacy-only` (none)', async () => {
     const [r, p] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
     const bundle = { entry: 'worker.js', modules: [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }] };
-    for (const rollout of [undefined, '', 'off', 'fleet', 'canary:todo', 'canary:other', 'signed-only', 'canary:a,b']) {
-      for (const lists of [{}, { routerKeys: r.publicKey }, { routerKeys: r.publicKey, platformKeys: p.publicKey }]) {
-        const wire = await wireUploadFor({ rollout, ...lists }, { vertical: 'todo', deploymentRef: 'todo-serving', bundle });
-        const state = wire.bindings.find((b) => b.name === WIRE_STATE_VAR)?.text;
-        expect([undefined, 'dual'], `${rollout} ${JSON.stringify(lists)}`).toContain(state);
-        expect(wire.record.state).toBe(state === undefined ? 'legacy-only' : 'dual');
-        expect(wire.record.withheld === null, `${rollout}`).toBe(state !== undefined);
-      }
+    for (const lists of [{}, { routerKeys: r.publicKey }, { routerKeys: r.publicKey, platformKeys: p.publicKey }]) {
+      const wire = await wireUploadFor(lists, { vertical: 'todo', deploymentRef: 'todo-serving', bundle });
+      const state = wire.bindings.find((b) => b.name === WIRE_STATE_VAR)?.text;
+      expect([undefined, 'dual'], JSON.stringify(lists)).toContain(state);
+      expect(wire.record.state).toBe(state === undefined ? 'legacy-only' : 'dual');
+      expect(wire.record.withheld === null, JSON.stringify(lists)).toBe(state !== undefined);
     }
   });
 });

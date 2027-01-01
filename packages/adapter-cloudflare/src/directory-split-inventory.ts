@@ -80,7 +80,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('advanceStoreDriverRebuild', DRIVERS, 'registry'),
 
   row('transitionScopeOrRefusal', TENANT, 'tenant', 'none', 'Read-decide-write on the scope and its tenant’s status: both in D.'),
-  row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995): one tenant’s rows, so one object.'),
+  row('archiveScopeFamilyOrRefusal', TENANT, 'tenant', 'none', 'A scope and its children (#2995), and the kept addresses the team’s limit releases with them (#5796): one tenant’s rows, so one object.'),
   row('defineRoleOrRefusal', TENANT, 'tenant'),
   row('assignTenantRole', TENANT, 'tenant'),
   row('deleteScopeDirectory', TENANT, 'tenant'),
@@ -125,6 +125,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordMeterDayElsewhere', ROLLUPS, 'tenant', 'none', 'recordMeterDay’s row for a cut-over tenant cut back while the pass waited, or since the pass that took the day: read and written here, the first of the day standing.'),
   row('pruneMeterDays', ROLLUPS, 'tenant', 'none', 'A cut-over tenant’s object prunes its own, asked when its copy shows expired rows.'),
   row('pruneScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: the pass’s net over the directory’s samples, its lake verdict read in the same transaction as the delete; a cut-over tenant’s object prunes its own.'),
+  row('pruneTelemetry', ROLLUPS, 'both', 'none', 'The sender’s text in the failure records and grouped issues about a mail, once old, in one unit (`clearMailFailureText`); the rows are where recordOpsFailure lands them. To be removed with it.'),
   row('pruneTenantScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: one tenant’s storage samples past retention, from its alarm, after its reading of the day and once the lake holds them; pruneScopeStorage stays the net.'),
   row('recordWokenMeterDay', ROLLUPS, 'tenant', 'none', 'K-69 dual run: one tenant’s reading on its object’s first wake of a day, beside recordMeterDay’s, until the comparison retires the pass’s. A cut-over tenant’s is taken in its object.'),
   row('recordOpsFailure', ROLLUPS, 'both', 'projection',
@@ -152,6 +153,10 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
     'the split: they exist only while both are written (3b–3e), and 3f’s reverse copy replaces them.', 2),
 
   row('writeAndAudit', '`writeAndAudit`', 'both', 'none', 'Split by caller: `WRITE_AND_AUDIT_CALLERS`.'),
+  ...['markScopeSettings', 'markScopeMove'].map((m) => row(m, 'transactionSync → D', 'tenant', 'none',
+    'A scope’s delivery lock (`scope_sign_in_detached`, D, beside the row it reads): judged and written in one unit, with no admin row. ' +
+    'For a cut-over tenant that unit is its object’s (`markSettingsIn`, `markMoveIn`).')),
+  row('setEgressPolicy', 'transactionSync → D', 'tenant', 'none', 'D-91: the tenant’s own egress policy for one app, on its row with the admin row, both D.'),
 ];
 
 /**
@@ -162,11 +167,13 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
-    'finishStoreDriverRollout', 'insertVertical', 'updateVertical', 'deleteVertical', 'insertVersion', 'setVerticalServing',
+    'finishStoreDriverRollout', 'insertVertical', 'updateVertical', 'insertVersion', 'setVerticalServing',
     'recordMigrationsExtracted', 'recordWireAuth', 'setAdmission', 'admitVersion', 'rejectVersion', 'promoteChannel',
     'registerIdentityPool', 'setIssueStatus'].map((m) => row(m, 'writeAndAudit → G', 'registry')),
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
+  row('deleteVertical', 'writeAndAudit → crossing', 'both', 'projection',
+    'The registry’s rows in G. D-91: each tenant’s own egress policy for the app is removed from its row in D first, one step for each with an admin row there (deleteVerticalApart); an unreachable D refuses the delete, and the call made again takes the rest.'),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
   row('recordStoreScriptDeleted', 'writeAndAudit → G', 'registry', 'none', 'D-70 option 1: the store-script retention’s delete, its quiet record removed with the admin row, in G beside the store driver.'),
@@ -194,6 +201,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('pruneDirectoryLakeWindow', 'writeAndAudit → each object’s window (#3406)', 'both', 'none',
     'K-70: the prune to the window runs in each object over the data sets it holds, once the lake holds them.'),
   row('pruneAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping.'),
+  row('deleteShippedAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the stamp and the prune of one shipment as one delete.'),
   row('shredAdminArchiveKey', 'writeAndAudit → each object’s archive keys', 'both', 'none',
     'K-70: an owner’s archive key is held where its admin rows are written: a tenant’s in its object, the platform’s in the registry.'),
   row('createTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first',

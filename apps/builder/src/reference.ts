@@ -63,14 +63,12 @@ function builderPackageJson(): string {
 }
 
 /**
- * The scaffold's node program, less the build's door module too (`src/door.ts`, the door options
- * `substrat.entry.door` names): it is typed against the generated entry, so it compiles with the
- * worker, as the entry's routes module does.
+ * The scaffold's node program. It already leaves out the door module (`src/door.ts`, the door
+ * options `substrat.entry.door` names), since the scaffold has one too: it is typed against the
+ * generated entry, so it compiles with the worker, as the entry's routes module does.
  */
 function builderTsconfig(): string {
-	const config = JSON.parse(TSCONFIG) as { exclude: string[] };
-	config.exclude = [...config.exclude, 'src/door.ts'];
-	return `${JSON.stringify(config, null, 2)}\n`;
+	return TSCONFIG;
 }
 
 /** What `npm create substrat` computes rather than copies, so the template directory lacks them. */

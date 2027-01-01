@@ -69,6 +69,10 @@ snapshot. It uses the time the build **started** to order snapshots, so a slow
 build cannot overwrite a newer one. If 45 minutes pass from that start time
 without a replacement, the router stops serving those routes.
 
+A release that needs something the region does not run yet is not sent there. Each scope there goes on
+being served the release it already runs. A scope that has never run there is left out of the
+directory until the region can run its release.
+
 An app running in a region starts with only what the region binds for it. The region does not offer
 models (`ai`), files, mail or telemetry, and it binds none of them: the bindings are absent, not stood
 in for, so code that asks whether a binding is there degrades as it does anywhere the binding is not
@@ -119,10 +123,22 @@ transition is validated (an illegal one fails closed) and audited:
   storage stays where it is, and **un-archive** returns it to `active` with its data intact. A
   scope can be archived from `provisioning` too — that is how a failed or stuck provision is
   abandoned — and the archive records the status it left.
+- **An archived app keeps its platform address.** The name stays in the directory: it serves
+  nothing, it is left out of hostname lists unless asked for, and only the same team can bind it
+  again, to this app by un-archiving it or to another app. Custom domains, preview and environment
+  names, and names removed by hand from a live app are not kept. Platform staff can release a kept
+  name, which is logged. When a whole team has been deleted, another team can bind the name once
+  twelve months have passed since the app was archived.
+- **A team keeps at most 20 such addresses.** Archiving an app is never refused because of it: at
+  the limit, the address kept longest is released, and another team can then take it. An archive
+  releases no more addresses than it adds, and never one of its own. The dialogs that archive or
+  delete an app name what will be released first, and each release is logged. Platform staff can
+  raise the number for one team. An address that becomes active only after its app was archived is
+  kept too, without releasing another, so a team can be one over the limit for each such address.
 - **Reap** is what releases the storage. Only an archived scope can be reaped. Staff reap one by
-  hand, which is refused while the scope still holds a hostname. Reaping a deleted tenant archives and
-  reaps each of its scopes. Those reaps, and the retention sweep's, release every hostname the scope
-  still holds first. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
+  hand, which is refused while the scope still holds a hostname (a kept address does not count).
+  Reaping a deleted tenant archives and reaps each of its scopes. Those reaps, and the retention
+  sweep's, release every hostname the scope still holds first, except a kept address. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
   hosted control plane, `SCOPE_RETENTION_DAYS`, ASCII decimal digits only, from 1 to 3,650,000 days, with spaces around them allowed) and a scope has been archived longer than it, and a whole copy of an app taken since its archive stands; one without a copy stays archived and is reported to staff.
   Without a window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A setting of `0`, or
   one that is not plain digits (`1.0`, `+1`, `1e1`, `0x1e`) or is over 3,650,000, is no window: a window of 0 would erase a scope on the
@@ -142,8 +158,8 @@ transition is validated (an illegal one fails closed) and audited:
 ::: info Target architecture
 This page describes what runs today. `ctx.requestPlatform` stays. What changes is who delivers an
 intent once it has committed: a broker per tenant and app, in place of the control plane's drain
-and its periodic sweep. Until that is the path for every tenant, a scope still refuses a new intent
-when 32 are pending, and a batch has to be written against that limit.
+and its periodic sweep. Until that is the path for every tenant, a scope the broker does not serve
+refuses a new intent when 32 are pending, and a batch has to be written against that limit.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#5-delivery-the-broker).
 :::
 
@@ -177,12 +193,12 @@ const id = ctx.requestPlatform({
   `requestPlatform` throws. A stuck or runaway app cannot flood the drain, and an intent that has waited past the longest
   wait its kind has (and a day) is filed once, per scope and kind, as a staff ops failure naming the
   kind, the age and how many wait. Nothing is settled, retried or dropped by it. While a team's allowance pause holds an
-  intent (mail, a connector call or a queued peer call), it is not filed, however long it has waited. The platform can lift
-  the cap, app by app, for scopes the delivery broker serves live in production. Such a scope is
-  refused at no count, because the broker paces delivery itself. Two things must hold: the app's
-  script was uploaded with the platform's broker, and it was uploaded after the platform named the
-  app. The app that issues a tenant's sign-ins keeps the 32 while the broker carries its mail, and so
-  does a scope in shadow or in a named environment.
+  intent (mail, a connector call or a queued peer call), it is not filed, however long it has waited. The
+  cap gives way for a scope the delivery broker serves live in production: such a scope is refused at
+  no count, because the broker paces delivery itself. The app's script must have been uploaded with
+  the platform's broker, and by a platform that lifts the cap; an older script keeps the 32 until it is
+  uploaded again. The app that issues a tenant's sign-ins keeps the 32 while the broker carries its
+  mail, and so does a scope in shadow or in a named environment.
 
 Authorization is the app's; isolation is the platform's. That split is why the intent is
 enqueued *after* the app's own `ctx.check`.
@@ -192,9 +208,14 @@ scope the intent went into. The router then asks the control plane to drain in t
 background. The control plane always drains the scope the router resolved, and drains the
 named one too when both are live installs (active, not a preview or a fork) of the same
 tenant and app. It re-derives both from the directory, so the flag carries no
-authority. This usually reduces the wait to seconds without holding up the response. A
-router with no binding to send it, or whose notification fails, sends nothing more: the
-durable intent stays queued for the control plane's periodic sweep.
+authority. This usually reduces the wait to seconds without holding up the response.
+
+The flag is only a shortcut. A hosted scope also asks for itself: two seconds after the commit its
+alarm asks the control plane to drain it, and it asks again, at most 15 minutes apart, while an intent
+is pending. So a notification that fails, or work queued by a schedule with no request behind it,
+does not wait for the next pass. The periodic sweep is the net behind both. It runs an intent still
+pending an hour after it was made, one the scope never asked about, and the intents of a scope that
+holds 16 or more.
 
 **And the outcome comes back.** `ctx.platformRequests(filter)` reads this scope's own intent
 journal — newest first, filterable by `kind` and `status` — returning the same record the
@@ -239,60 +260,63 @@ each.
 A team whose background work is paused at its free allowance, or held at its serving ceiling (D-88),
 has that work wait rather than fail. Its app's schedules, connector sweeps, inbound mail delivery and
 queued mail, connector and peer calls are left due and unclaimed, so no attempt is spent. They run on
-the first pass after the hold ends. Both holds are platform switches, off by default.
+the first pass after the hold ends. A deployment turns each hold on for itself.
 
 On the hosted control plane a pass first claims its cron slot. A slot that already ran, or one that
 arrives while another pass holds the claim, does nothing, and the next slot picks up what is pending.
 The claim is a guard, not a guarantee: it ends by itself after 13 minutes, and a pass that cannot ask
 for it runs anyway.
 
-Some of this work can run from the object that owns it instead of waiting for a pass. On the hosted
-platform a scope's own alarm runs its [purges](/concepts/archive-and-trash) and the schedules
-declared `due: 'event'`, for an app pushed since that was switched on, and the scope sweeper is the
-net behind it. The platform pass can hand over a tenant's reaps and storage readings and each
-connection's sweep in the same way, each behind a switch that is off by default.
+On the hosted platform, much of this work runs from the object that owns it when it falls due, and the
+pass only checks that nothing was left:
 
-**Who ships a scope's events to Tier 2.** By default, the pass does, as listed above. Two
-platform switches can take a scope's events off it, and both are off by default. They differ in
-scope:
+- **A scope's own alarm** asks for its pending intents, as described above. It also runs the scope's
+  [purges](/concepts/archive-and-trash) and its schedules, both those with a fixed cadence and those
+  declared `due: 'event'`. The app's scope sweeper is the net behind it, and runs them itself for a
+  script uploaded before the platform did this.
+- **A tenant's own alarm** runs the tenant's reaps (expired previews, long-archived scopes and the
+  tenant itself once deleted), reads its scopes' storage, and tries again a lifecycle change or an
+  erasure that an app's deployment has not confirmed.
+- **The pass** keeps the rest. A deployment can hand over more, one kind of work at a time, among them
+  the provision reconcile and each connection's sweep.
 
-- **The scope's own wake.** A switch on the platform's deployment names the drain phases that
-  scopes own. When it names the event drain, every scope's drain object ships a batch whenever
-  the scope wakes, and the pass only checks that phase. It is not set per tenant or app.
-- **The delivery broker.** This switch is set per tenant or app. Where a tenant's app runs on the
-  delivery broker, the lake can become one more subscriber of that broker. The scope hands each
-  event to the broker, and the broker asks the platform to ship it. The ship runs through the
-  scope's drain object and seals payloads as the drain does. For an app the platform lists, the
-  broker ships from the app's own script instead: the platform still seals the payloads, and the keys
-  never leave it. The pass ships nothing itself for such a scope. It hands the scope to its drain
-  object, which leaves events younger than ten minutes to the broker and ships older ones as a
-  backstop.
+**Who ships a scope's events to Tier 2.** The pass does, as listed above, unless the
+delivery broker serves the scope and the platform has also given it that scope's lake, which it
+decides per tenant or app. The lake is then one more subscriber of the app's broker: the scope hands
+each event to the broker, and the broker asks the platform to ship it. The ship runs through the
+scope's drain object and seals payloads as the drain does. For an app the platform lists, the broker
+ships from the app's own script instead: the platform still seals the payloads, and the keys never
+leave it.
 
-  A further switch, also set per tenant or app and off by default, retires the drain for a scope
-  whose version is recorded as handing all its work to the broker. Then only the broker ships the
-  scope's events and runs its intents. The pass still runs the intents of a scope that is filling up
-  toward the cap.
+The pass ships nothing itself for such a scope. It hands the scope to its drain object, which leaves
+events younger than ten minutes to the broker and ships older ones as a backstop. For an app the
+platform names, and a script new enough to do its part, the pass normally visits such a scope for its
+events only during one hour of the day. Outside it the scope asks its drain object itself once an
+event is ten minutes old, and its own alarm prunes what was shipped more than 90 days ago.
 
-  All of this covers production. A named environment that has connections of its own needs a
-  second opt-in, also set per tenant or app, on top of the first; until it is set, its events
-  stay with the pass or the scope's own wake. A preview without connections of its own is not on
-  the broker at all.
+The platform can also retire the drain for such a scope, per tenant or app, once its version is
+recorded as handing all its work to the broker. Then only the broker ships the scope's events and runs its
+intents. The pass still runs the intents of a scope that is filling up toward the cap.
+
+All of this covers production. A named environment that has connections of its own needs a second
+opt-in, also per tenant or app, on top of the first; until then the pass ships its events. A preview
+without connections of its own is not on the broker at all.
 
 Whichever path ships them, events are marked shipped in the scope only after a send, and every
 drain reads only events not yet marked. So a path that runs later skips what another has
 already shipped. A send whose mark is lost is sent again, so the stream can receive an event
-more than once. Turning a switch off hands the scope back to the pass from its next run.
+more than once. A scope taken off the broker goes back to the pass from its next run.
 
 Because module operations run in the app's own runtime — where its code and its
-scopes' data live — an app's **schedules** run there, in that app's sweeper, not in
-the control plane (whose scope storage is empty by design). The control plane's pass does
-the platform-side work instead: it reaches each scope over the app's `/internal`
-surface to drain its intents, sample its storage, reconcile its provision and reap it. For
-each app that declares schedules, its sweeper enumerates its live scopes and invokes
-each due operation under a system actor, recording per-scope outcomes and stepping over any
-failure rather than letting it sink the pass. A schedule fires no more often than its
-cadence, tracked per scope; a fork or snapshot is skipped, so a test copy never runs real
-recurring side effects.
+scopes' data live — an app's **schedules** run there, from the scope's alarm or the app's sweeper,
+not in the control plane (whose scope storage is empty by design). The control plane does
+the platform-side work instead, in its pass or on a tenant's alarm: it reaches each scope over the
+app's `/internal` surface to drain its intents, sample its storage, reconcile its provision and reap
+it. A due operation is invoked under a system actor either way, and its outcome is recorded per scope.
+For each app that declares schedules, the sweeper still walks the app's live scopes, runs what is due
+and no alarm has taken, and steps over a scope that fails rather than letting it sink the pass. A
+schedule fires no more often than its cadence, tracked per scope; a fork or snapshot is skipped, so a
+test copy never runs real recurring side effects.
 
 ### Heavy work in a container {#container-passes}
 

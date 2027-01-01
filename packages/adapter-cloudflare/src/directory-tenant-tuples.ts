@@ -25,6 +25,7 @@ import {
   MEMBERSHIP_FENCE_SINCE_SQL,
   memberAddedAudit,
   orgChangeBound,
+  relationPrefixRange,
   RAISE_MEMBERSHIP_FENCE_SQL,
   reservedRoleRefusal,
   tenantCoverage,
@@ -82,6 +83,7 @@ import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, typ
 import { runSupportGrantOp, runSupportGrantRead, type SupportGrantOp, type SupportGrantOpResult, type SupportGrantRead } from './directory-tenant-support-grants.js';
 import { runMeterDayOp, runMeterDayRead, type MeterDayOp, type MeterDayOpResult, type MeterDayRead } from './directory-tenant-meter-days.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
+import type { KeptAddresses } from '@substrat-run/kernel';
 import type { CarriedWrite } from './directory-cutover.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
@@ -120,10 +122,10 @@ export function tenantTupleRows(sql: SqlStorage, tenantId: string, subject: stri
   return sql
     .exec(
       `SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples
-       WHERE tenant_id = ? AND subject = ? AND relation LIKE ?`,
+       WHERE tenant_id = ? AND subject = ? AND relation >= ? AND relation < ?`,
       tenantId,
       subject,
-      `${relationPrefix}%`,
+      ...relationPrefixRange(relationPrefix),
     )
     .toArray() as unknown as PermissionTupleRow[];
 }
@@ -600,10 +602,10 @@ export function runTupleRead(
   | ConnectLink[]
   | { principal: string; scopeId: string | null }
   | ReturnType<typeof runConnectionRead>
-  | ScopeRow
-  | ScopeRow[]
+  | ReturnType<typeof runScopeRead>
   | HostnameRow[]
   | HostnameRow
+  | KeptAddresses
   | RecordReadResult
   | SwitchReadResult
   | ReturnType<typeof runCopyRead>

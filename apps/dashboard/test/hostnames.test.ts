@@ -238,6 +238,20 @@ describe('Dashboard surface hostnames — mint, custom domain, unbind', () => {
     ]);
   });
 
+  it('derives a further name under this deployment’s own domain when the app’s name is outside it (#4245)', async () => {
+    const { node, appScope, appHostname } = await makeTeamWithApp();
+    await host.admin.registerVertical(staff, {
+      slug: 'callout', name: 'Callout', source: 'cli', ownerTenant: node.tenantId,
+      surfaces: [{ name: 'app', label: 'CRM' }, { name: 'eka', label: 'EKA' }],
+    });
+    const at = { node, appScopeId: appScope, baseDomain: 'test.substrat.run' };
+    await reconcileSurfaceHostnames(host, { ...at, verticalSlug: 'callout', appHostname });
+    expect(await host.admin.resolveHostname('crm-acme-eka.global.test.substrat.run')).toMatchObject({ scopeId: appScope, surface: 'eka' });
+    // A name already under the domain keeps all of itself, and a custom domain is never moved onto the platform's.
+    expect(await addAppHostname(host, { ...at, surface: 'b', appHostname: 'crm.eu.test.substrat.run' })).toMatchObject({ hostname: 'crm-b.eu.test.substrat.run' });
+    expect(await addAppHostname(host, { ...at, surface: 'c', appHostname: 'crm.acme.example' })).toMatchObject({ hostname: 'crm-c.acme.example' });
+  });
+
   it('both halves require app-management authority, before any effect', async () => {
     const { node, appScope, appHostname } = await makeTeamWithApp();
     const stranger: DashboardNode = { ...node, principal: principalId.parse(ulid()) };

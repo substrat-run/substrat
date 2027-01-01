@@ -578,11 +578,12 @@ export function scopeRepointContractSuite(adapterName: string, makeFixture: () =
           columns: ['id', 'body'],
           rows: [['n1', 'Hello']],
           objects: [],
+          objectKinds: ['index', 'trigger', 'view'],
         };
         const dest = await blank();
         await host.restoreScope(staff, t, dest, { ...planted, tables: [...planted.tables, note] });
         const back = (await everything(dest)).find((tb) => tb.name === 'repoint_notes');
-        expect(back).toEqual(note);
+        expect(back).toEqual({ ...note, objectKinds: ['index', 'trigger', 'view'] });
       });
 
       it("a spine column this kernel does not know (a newer kernel's dump) is kept, plain and untyped, through a round trip", async () => {

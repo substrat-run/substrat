@@ -1,5 +1,311 @@
 # @substrat-run/console
 
+## 0.16.38
+
+### Patch Changes
+
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [d9d02ec]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/control-plane-api@0.311.0
+  - @substrat-run/kernel@0.311.0
+
+## 0.16.37
+
+### Patch Changes
+
+- Updated dependencies [52e90ac]
+- Updated dependencies [84a5792]
+- Updated dependencies [563c3e8]
+- Updated dependencies [be46c90]
+- Updated dependencies [1bfa562]
+- Updated dependencies [c4e0120]
+- Updated dependencies [1bfa562]
+- Updated dependencies [a94594d]
+- Updated dependencies [27ce487]
+- Updated dependencies [43f73e0]
+- Updated dependencies [a832c43]
+- Updated dependencies [9a46499]
+- Updated dependencies [0387215]
+- Updated dependencies [96568a3]
+- Updated dependencies [b570c6b]
+- Updated dependencies [0f35216]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [b7b090e]
+- Updated dependencies [9819e8c]
+- Updated dependencies [be49b7a]
+- Updated dependencies [c4e0120]
+- Updated dependencies [92c4e5d]
+- Updated dependencies [c4e0120]
+- Updated dependencies [13e9fcc]
+- Updated dependencies [c4e0120]
+- Updated dependencies [ba25109]
+- Updated dependencies [386a14a]
+- Updated dependencies [08b7e0d]
+- Updated dependencies [386a14a]
+- Updated dependencies [795783f]
+- Updated dependencies [e73cf16]
+- Updated dependencies [7334328]
+- Updated dependencies [bb6d267]
+- Updated dependencies [07fc043]
+- Updated dependencies [029464d]
+- Updated dependencies [bfc2646]
+  - @substrat-run/control-plane-api@0.310.0
+  - @substrat-run/contracts@0.298.0
+  - @substrat-run/kernel@0.310.0
+
+## 0.16.36
+
+### Patch Changes
+
+- Updated dependencies [840f478]
+- Updated dependencies [93ba9b1]
+- Updated dependencies [d636999]
+- Updated dependencies [ee56590]
+- Updated dependencies [d636999]
+- Updated dependencies [69961fe]
+- Updated dependencies [d636999]
+- Updated dependencies [2f6fc25]
+- Updated dependencies [504fc4d]
+- Updated dependencies [d667002]
+- Updated dependencies [b247e2c]
+- Updated dependencies [1d8da41]
+- Updated dependencies [1d8da41]
+- Updated dependencies [157b7f9]
+- Updated dependencies [733834c]
+- Updated dependencies [0af1012]
+- Updated dependencies [7499e3b]
+- Updated dependencies [c270919]
+- Updated dependencies [000d1ab]
+- Updated dependencies [b1c6735]
+- Updated dependencies [ad22f70]
+- Updated dependencies [8346f3e]
+- Updated dependencies [bc702a3]
+- Updated dependencies [b071968]
+- Updated dependencies [f86b15e]
+- Updated dependencies [76e9c05]
+- Updated dependencies [812b9cc]
+- Updated dependencies [c633e88]
+- Updated dependencies [dc5cf75]
+- Updated dependencies [d636999]
+- Updated dependencies [6d461a0]
+- Updated dependencies [5322f5e]
+- Updated dependencies [d636999]
+- Updated dependencies [25ffc4e]
+- Updated dependencies [66a4ba3]
+- Updated dependencies [5c39fc9]
+- Updated dependencies [51b4a54]
+- Updated dependencies [59d8973]
+- Updated dependencies [46f0138]
+- Updated dependencies [d636999]
+- Updated dependencies [179d6f6]
+- Updated dependencies [509b768]
+- Updated dependencies [ad31b8b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [e8185ac]
+- Updated dependencies [1585e10]
+- Updated dependencies [d8b79cb]
+- Updated dependencies [a3b7eb6]
+- Updated dependencies [e3824db]
+- Updated dependencies [66dcf84]
+- Updated dependencies [5088364]
+- Updated dependencies [4c8a112]
+- Updated dependencies [9a32908]
+- Updated dependencies [753904b]
+- Updated dependencies [d636999]
+- Updated dependencies [6eb27f5]
+- Updated dependencies [293b1a1]
+- Updated dependencies [f019d66]
+- Updated dependencies [0a2c60b]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [1d3906b]
+- Updated dependencies [d636999]
+- Updated dependencies [b1a547b]
+- Updated dependencies [4061bd6]
+- Updated dependencies [96f0143]
+- Updated dependencies [330e1b2]
+- Updated dependencies [d636999]
+- Updated dependencies [f4dc41d]
+- Updated dependencies [d636999]
+- Updated dependencies [d636999]
+- Updated dependencies [5703d7c]
+- Updated dependencies [229670a]
+- Updated dependencies [b8e14ae]
+- Updated dependencies [83c417a]
+- Updated dependencies [8bd0a23]
+  - @substrat-run/contracts@0.297.0
+  - @substrat-run/kernel@0.309.0
+  - @substrat-run/control-plane-api@0.309.0
+
+## 0.16.35
+
+### Patch Changes
+
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [92a68ef]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [688053b]
+- Updated dependencies [a0ed486]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [544152c]
+- Updated dependencies [8be06d9]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [ef9bc49]
+- Updated dependencies [239ba7f]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [99006fc]
+- Updated dependencies [639a92a]
+  - @substrat-run/contracts@0.296.0
+  - @substrat-run/kernel@0.308.0
+  - @substrat-run/control-plane-api@0.308.0
+
+## 0.16.34
+
+### Patch Changes
+
+- Updated dependencies [3b355cc]
+- Updated dependencies [b5f3381]
+- Updated dependencies [8dab69f]
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [1fd5440]
+- Updated dependencies [8393ef7]
+- Updated dependencies [11c9349]
+- Updated dependencies [11c9349]
+- Updated dependencies [c502ccb]
+- Updated dependencies [5d9a47a]
+- Updated dependencies [7b36667]
+- Updated dependencies [fbbb258]
+- Updated dependencies [d57ed61]
+- Updated dependencies [685964d]
+- Updated dependencies [fe50058]
+- Updated dependencies [8c0d419]
+  - @substrat-run/control-plane-api@0.307.0
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
+## 0.16.33
+
+### Patch Changes
+
+- 79ed376: Dark mode follows the system by default. The top bar has an Appearance menu (System, Light, Dark), remembered in this browser; an old stored "light" from the dashboard reads as System. Dark text and the primary button's hover meet WCAG AA.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [de22772]
+- Updated dependencies [1732a4f]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [9374b9c]
+- Updated dependencies [ede3f7e]
+- Updated dependencies [10de5af]
+- Updated dependencies [39f0070]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [985a6a6]
+- Updated dependencies [ae30017]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [b99d21e]
+- Updated dependencies [1b262e0]
+- Updated dependencies [7b8491f]
+- Updated dependencies [610c984]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [02e819c]
+- Updated dependencies [721fb23]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+- Updated dependencies [10acb31]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/control-plane-api@0.306.0
+  - @substrat-run/elements@0.15.0
+
+## 0.16.32
+
+### Patch Changes
+
+- Updated dependencies [bed6fcd]
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [f2e4c81]
+- Updated dependencies [e702535]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [bcd6b68]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [2179a2f]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [81ca3be]
+- Updated dependencies [bbde748]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [ceb65f8]
+- Updated dependencies [d68703d]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [53b6465]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/control-plane-api@0.305.0
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
 ## 0.16.31
 
 ### Patch Changes

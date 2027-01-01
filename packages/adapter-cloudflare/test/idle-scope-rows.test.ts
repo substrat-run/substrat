@@ -175,7 +175,7 @@ const BUDGET: Record<Pass, RowsByTable> = {
   // The first wake after a migration pass runs the whole check once and leaves the stamp.
   'first wake': {
     sqlite_master: { read: 800, written: 0 },
-    pragma: { read: 90, written: 0 },
+    pragma: { read: 62, written: 0 },
     _substrat_migrations: { read: 500, written: 0 },
     _substrat_meta: { read: 20, written: 2 },
     _substrat_outbox: { read: 2, written: 0 },
@@ -185,7 +185,7 @@ const BUDGET: Record<Pass, RowsByTable> = {
   // else a start does. The catalogue is not read at all (the wire nonce carry asks the lookup by name
   // no more), so a table missing here is one a wake may not touch.
   wake: {
-    pragma: { read: 28, written: 0 },
+    pragma: { read: 12, written: 0 },
     _substrat_migrations: { read: 4, written: 0 },
     _substrat_meta: { read: 6, written: 0 },
     _substrat_outbox: { read: 2, written: 0 },

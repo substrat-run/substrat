@@ -130,7 +130,8 @@ connections: [
 
 - **`upsert`** — the event as it stands: `title`, `description`, `location`, `start` and `end`,
   `allDay`, `status` (`confirmed`, `tentative`, `cancelled`), `webUrl` when the feed gives a link,
-  and `modifiedAt`. Keyed by `eventId`; delivered at least once.
+  and `modifiedAt`. Keyed by `eventId`; delivered at least once, so a second delivery of the same change
+  changes nothing and emits no second event.
 - **`removed`** — a delivered event is no longer in the feed.
 
 How the feed's facts are read:

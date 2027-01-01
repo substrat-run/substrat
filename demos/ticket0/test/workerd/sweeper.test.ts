@@ -1032,8 +1032,7 @@ describe("ticket0 on workerd — the live feed tells a subscriber only what they
    * For the follower the frame reaches the turn only by walking from `aiTurn:…` up to
    * its conversation. That walk used to throw on the camelCase entity type (#1856), and
    * the fan-out read the throw as a refusal, so the follower's feed was pinned `[]`. It
-   * now carries exactly the followed turn, which is also what lets the conversation view
-   * poll at the floor (`app/src/pace.ts`). An agent never needed the walk: a scope-wide
+   * now carries exactly the followed turn. An agent never needed the walk: a scope-wide
    * grant answers before it.
    */
   it("announces an assistant turn to exactly who could poll it: the follower, not the customer, not the thread beside it (#1856)", async () => {

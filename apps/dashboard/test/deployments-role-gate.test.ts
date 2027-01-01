@@ -66,7 +66,10 @@ vi.mock('@substrat-run/oidc-rp', async (importOriginal) => ({
 // specifier would pull it back into the config that cannot compile it.
 const workerModule = '../src/worker.js';
 const { default: app, StudioAccess } = (await import(/* @vite-ignore */ workerModule)) as {
-  StudioAccess: { prototype: { allowed(team: string, subject: string): Promise<boolean> } };
+  StudioAccess: { prototype: {
+    allowed(team: string, subject: string): Promise<boolean>;
+    mayApprove(team: string, person: { subject: string } | { principal: string }): Promise<{ allowed: boolean; principal?: string }>;
+  } };
   default: { request(path: string, init: RequestInit, env: unknown, ctx?: unknown): Response | Promise<Response> };
 };
 
@@ -229,6 +232,23 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
     const member = (await host.admin.resolveIdentity(tenant, PROVIDER, subs.member))!.principal;
     await host.admin.unassignRole(staff, { principalId: member, roleKey: 'member', node });
     expect(await allowed(subs.member)).toBe(false);
+  });
+
+  it('answers who may approve a publish from the role held now: an owner or admin, by sign-in or by principal', async () => {
+    const ask = (person: { subject: string } | { principal: string }) => StudioAccess.prototype.mayApprove.call({ env }, tenant, person);
+    const principalOf = async (sub: string) => (await host.admin.resolveIdentity(tenant, PROVIDER, sub))!.principal;
+    const [owner, member] = [await principalOf(subs.owner), await principalOf(subs.member)];
+    expect(await ask({ subject: subs.owner })).toEqual({ allowed: true, principal: owner });
+    expect(await ask({ principal: owner })).toEqual({ allowed: true, principal: owner });
+    // A member manages apps, and still may not approve one.
+    for (const person of [{ subject: subs.member }, { principal: member }, { subject: subs.viewer }, { subject: 'unknown' }, { principal: principalId.parse(ulid()) }]) {
+      expect(await ask(person)).toEqual({ allowed: false });
+    }
+    const node = { tenantId: tenant, scopeId: null };
+    await host.admin.assignRole(staff, { principalId: member, roleKey: 'admin', node });
+    expect(await ask({ principal: member })).toEqual({ allowed: true, principal: member });
+    await host.admin.unassignRole(staff, { principalId: member, roleKey: 'admin', node });
+    expect(await ask({ principal: member })).toEqual({ allowed: false });
   });
 
   it('checks a legacy owner in this team without repeating inventory reads on each poll', async () => {

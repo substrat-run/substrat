@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost, type EventDrainDelegation } from './test-host.js';
@@ -140,5 +140,104 @@ describe('event-drain delegation (#1334)', () => {
     const before = seen.read.length;
     await expect(hostFor().admin.readUndrainedEvents(staff, t, gone, 10)).rejects.toThrow(/reaped/);
     expect(seen.read).toHaveLength(before);
+  });
+});
+
+/**
+ * #3540 (c): what a scope's alarm deleted under the pass's hand-over comes back on the answer of the next visit,
+ * and the host records it as its own row, beside the pass's, so the log says who deleted, how many, and up to when.
+ */
+describe('a prune visit that answers what the scope alarm deleted (#3540 c)', () => {
+  beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
+
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const through = '2026-09-01T00:00:00.000Z';
+  const at = '2026-09-17T03:00:00.000Z';
+  let answer: number | { pruned: number; alarmPruned?: { count: number; through: string; at: string; upTo: number } } = 0;
+  const acknowledged: number[] = [];
+  let ackFails = false;
+  const hostFor = () =>
+    new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      eventDrainDelegation: {
+        readUndrained: async () => [],
+        markDrained: async () => 0,
+        redrain: async () => 0,
+        prune: async () => answer as never,
+        acknowledgePruneReport: async (a) => {
+          if (ackFails) throw new Error('lost');
+          acknowledged.push(a.upTo);
+        },
+      },
+    });
+  const rows = async () =>
+    (await hostFor().admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'pruneEvents' })).map((r) => r.after);
+
+  beforeAll(async () => {
+    const host = hostFor();
+    await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'docs' });
+    await host.admin.activateScope(staff, t, s);
+  });
+
+  it('writes one row for a plain count, two when the alarm also deleted, and only the alarm\'s when the visit deleted nothing', async () => {
+    const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
+    answer = 4;
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(4);
+    expect(await rows()).toEqual([{ pruned: 4, drainedBefore: input.drainedBefore }]);
+
+    answer = { pruned: 2, alarmPruned: { count: 7, through, at, upTo: 7 } };
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(2);
+    answer = { pruned: 0, alarmPruned: { count: 5, through, at, upTo: 12 } };
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+
+    const all = await rows();
+    expect(all).toHaveLength(1 + 2 + 1);
+    expect(all).toEqual(
+      expect.arrayContaining([
+        { pruned: 2, drainedBefore: input.drainedBefore },
+        { pruned: 7, drainedBefore: through, by: 'scope-alarm', at, upTo: 7 },
+        { pruned: 5, drainedBefore: through, by: 'scope-alarm', at, upTo: 12 },
+      ]),
+    );
+    // Acknowledged once per report, after its row, naming what it saw; a plain count acknowledges nothing.
+    expect(acknowledged).toEqual([7, 12]);
+  });
+
+  it('writes the row once when the acknowledgement is lost and the report answered again, and acknowledges again', async () => {
+    const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
+    const before = (await rows()).length;
+    const acked = acknowledged.length;
+    ackFails = true;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    answer = { pruned: 0, alarmPruned: { count: 3, through, at, upTo: 15 } };
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+    ackFails = false;
+    // The scope kept it, so the next visit answers the same report: no second row, the acknowledgement sent again.
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+    expect((await rows()).slice(before)).toEqual([{ pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 }]);
+    expect(acknowledged.slice(acked)).toEqual([15]);
+    // A grown report is a new one: its row counts only what was not acknowledged.
+    answer = { pruned: 0, alarmPruned: { count: 2, through, at: '2026-09-18T03:00:00.000Z', upTo: 17 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    expect((await rows()).slice(before)).toHaveLength(2);
+    vi.restoreAllMocks();
+  });
+
+  it("records every report whose total went back, as a rewind or a move leaves it: a repeat is readable, a loss is not", async () => {
+    const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
+    const before = (await rows()).length;
+    const stamp = (n: number) => `2026-10-0${n}T03:00:00.000Z`;
+    answer = { pruned: 0, alarmPruned: { count: 10, through, at: stamp(1), upTo: 10 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    // The scope's storage was rewound: its total is lower than one already recorded. Its deletes are still deletes.
+    answer = { pruned: 0, alarmPruned: { count: 3, through, at: stamp(2), upTo: 7 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    answer = { pruned: 0, alarmPruned: { count: 8, through, at: stamp(3), upTo: 15 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    expect((await rows()).slice(before).map((r) => (r as { pruned: number }).pruned)).toEqual([10, 3, 8]);
   });
 });
