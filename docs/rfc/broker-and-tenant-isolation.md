@@ -14,7 +14,9 @@ description: "Everything that leaves a scope, and how a tenant's code is kept ap
 > says is built, or not built, was true on the day it merged; the current state is in
 > [target-architecture.md](../target-architecture.md) and only there. Its opening says nothing is
 > built and every record is proposed. Track A has since been ratified as K-74 and built in large
-> part. Tracks B, C and D have no record.
+> part. Track B is ratified for scopes as
+> [D-102](../decisions/D-102-scope-code-runs-as-a-facet-in-one-form-for-every-scope-and-existing-scopes-move-into-it-app-by-app.md),
+> so moving existing data (§6.6) is no longer parked. Track C is K-76 and K-77, and Track D's exit is D-91.
 
 **Status: proposed.** Design only. Nothing here is built. It proposes decision records, all
 `proposed`, numbered on merge (`lint:decisions` refuses gaps, so no number is reserved here). They
