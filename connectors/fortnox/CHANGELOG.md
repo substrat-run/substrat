@@ -1,5 +1,11 @@
 # @substrat-run/connector-fortnox
 
+## 0.19.0
+
+### Minor Changes
+
+- 6c4c9eb: A summary ledger binding takes `years`, off by default, to keep years before the current one up to date. A sweep says in its answer that the current financial year is not open.
+
 ## 0.18.3
 
 ### Patch Changes
