@@ -45,10 +45,17 @@ export const PAYMENT_METHOD_ENTITLEMENT = 'payment-method';
 export const NOT_BILLABLE_ENTITLEMENT = 'not-billable';
 
 /**
- * Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, the hosted
- * review runner's, a team's card on file, and staff's mark that a team is not billed.
+ * How many platform addresses a team's archived apps may keep, above the platform's own number
+ * (`KEPT_ADDRESS_LIMIT` in the kernel, #5796): the grant's `quota`. Platform-granted, so a team cannot
+ * raise its own. A grant that has expired, has no quota or names fewer than the platform's number changes nothing.
  */
-export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review', PAYMENT_METHOD_ENTITLEMENT, NOT_BILLABLE_ENTITLEMENT];
+export const KEPT_ADDRESSES_ENTITLEMENT = 'kept-addresses';
+
+/**
+ * Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, the hosted
+ * review runner's, a team's card on file, staff's mark that a team is not billed, and how many addresses it keeps.
+ */
+export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review', PAYMENT_METHOD_ENTITLEMENT, NOT_BILLABLE_ENTITLEMENT, KEPT_ADDRESSES_ENTITLEMENT];
 
 /** The key-legal tail of a possibly workspace-prefixed registry slug (`<tenant>/name` → `name`). */
 export const bareSlug = (slug: string): string => slug.split('/').pop() || slug;

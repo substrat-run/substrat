@@ -18,7 +18,7 @@ import type { Api } from './api';
 export async function retireScope(
   plane: Pick<Api, 'archiveScope' | 'reapScope' | 'deleteScopeAfterCopy'>,
   scope: Pick<Scope, 'id' | 'tenantId' | 'forkedFrom'>,
-  opts: { archived: boolean; plan: RetirePlan; withoutCopy?: { reason: string } },
+  opts: { archived: boolean; plan: RetirePlan; withoutCopy?: { reason: string }; onReleased?: (hostnames: string[]) => void },
 ): Promise<RetireOutcome> {
   if (scope.forkedFrom) {
     const choice = opts.withoutCopy ? { withoutCopy: opts.withoutCopy } : {};
@@ -27,6 +27,7 @@ export async function retireScope(
   let plan = opts.plan;
   if (!opts.archived) {
     const archived = await plane.archiveScope(scope.tenantId, scope.id, { backup: true, plan });
+    if (archived.releasedAddresses) opts.onReleased?.(archived.releasedAddresses);
     if (!archived.plan) throw new Error('the control plane did not answer the plan this archive left; nothing more was done');
     plan = archived.plan;
   }
@@ -41,6 +42,8 @@ export interface PlanRead {
 /** The archive dialog's: also what moved, if the plan it sent last was refused. */
 export interface ArchiveAsk extends PlanRead {
   changes: string[];
+  /** #5796: the team's kept addresses this archive would release, read with the plan. */
+  releases?: string[];
 }
 
 /**
@@ -48,29 +51,34 @@ export interface ArchiveAsk extends PlanRead {
  * dialog since cancelled, opened again or showing a newer plan is left as it is.
  */
 export const answerPlanRead =
-  <A extends PlanRead>(opened: A, plan: RetirePlan | null) =>
+  <A extends PlanRead>(opened: A, plan: RetirePlan | null, more?: Partial<A>) =>
   (ask: A | null): A | null =>
-    ask !== opened ? ask : plan && { ...opened, plan };
+    ask !== opened ? ask : plan && { ...opened, plan, ...more };
 
 /**
- * Archive one scope held to the plan the person was shown (#5537). Answers null when it archived. When the
+ * Archive one scope held to the plan the person was shown (#5537). Answers the kept addresses it released
+ * (#5796) when it archived. When the
  * plane refused because the plan had moved, it answers the plan as it is now and what moved, for the person
  * to confirm; any other refusal is thrown.
  */
 export async function archiveAsConfirmed(
-  plane: Pick<Api, 'archiveScope'>,
+  plane: Pick<Api, 'archiveScope' | 'keptAddresses'>,
   scope: Pick<Scope, 'id' | 'tenantId'>,
   plan: RetirePlan,
-): Promise<ArchiveAsk | null> {
+): Promise<{ released: string[] } | { moved: ArchiveAsk }> {
   try {
-    await plane.archiveScope(scope.tenantId, scope.id, { plan });
-    return null;
+    const { releasedAddresses } = await plane.archiveScope(scope.tenantId, scope.id, { plan });
+    return { released: releasedAddresses ?? [] };
   } catch (e) {
     const moved = movedPlanIn((e as { body?: unknown }).body);
     if (!moved) throw e;
-    return moved;
+    return { moved: { ...moved, releases: (await plane.keptAddresses(scope.tenantId, [scope.id])).releases } };
   }
 }
+
+/** What an archive or a retire released of the team's kept addresses, for its toast; empty when nothing. */
+export const releasedWords = (released: readonly string[]): string =>
+  released.length > 0 ? ` · released at the team's limit of kept addresses: ${released.join(', ')}` : '';
 
 /** The plan and the changes a `plan_changed` refusal carries, from the problem body as the transport keeps it (text). */
 function movedPlanIn(body: unknown): ArchiveAsk | null {

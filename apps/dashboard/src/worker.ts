@@ -5764,7 +5764,7 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. `onDataLeft` as `deleteApp`'s. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean, onDataLeft: () => void): Promise<string | null> {
+async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean, onDataLeft: () => void, onReleased: (hostnames: string[]) => void): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -5801,6 +5801,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
       node,
       appScopeId: scopeId.parse(appRow.app_scope_id),
       controlPlane: cp,
+      onReleased,
       ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
     },
     onDataLeft,
@@ -8153,8 +8154,9 @@ const routeHandlers = {
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
   'dashboard/remove-app': async (ctx, { id, exportOffered }) => {
     let dataLeft = false;
-    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true', () => { dataLeft = true; }));
-    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }), ...(dataLeft ? { dataLeft: true as const } : {}) };
+    const released: string[] = [];
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true', () => { dataLeft = true; }, (names) => released.push(...names)));
+    return { removed: true as const, ...(released.length > 0 ? { releasedAddresses: released } : {}), ...(dataKept === null ? {} : { dataKept }), ...(dataLeft ? { dataLeft: true as const } : {}) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
@@ -8245,6 +8247,8 @@ const routeHandlers = {
     revokeAppConnectLinkIn(ctx, app, provider, linkId),
   'dashboard/list-domains': async (ctx, page) => listDomainsIn(ctx, listPageQuery.parse(page)),
   'dashboard/list-kept-domains': async (ctx, page) => listKeptDomainsIn(ctx, listPageQuery.parse(page)),
+  'dashboard/get-kept-address-limit': async ({ c, node }, { archiving }) =>
+    controlPlaneFor(c.env, node.tenantId, node.principal).keptAddresses((archiving?.split(',') ?? []).map((id) => scopeId.parse(id))),
   'dashboard/add-domain': async (ctx, body) => addDomainIn(ctx, body),
   'dashboard/verify-domain': async (ctx, { hostname }) => verifyDomainIn(ctx, hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),

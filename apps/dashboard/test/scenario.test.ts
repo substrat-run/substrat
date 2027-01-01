@@ -563,7 +563,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
         // the app again (#3625: an app has one home scope per tenant).
         archiveScope: async (sid: string) => {
           archived.push(sid);
-          await host.admin.archiveScope(staff, acme.tenantId, scopeId.parse(sid));
+          return host.admin.archiveScope(staff, acme.tenantId, scopeId.parse(sid));
         },
         unbindScopeHostnames: async () => {},
         configureInstance: async (sid: string, entries: Array<{ key: string; value: string }>) => {
@@ -1393,7 +1393,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status }),
       assertNothingBoundTo: async () => {},
-      archiveScope: async (sid: string) => { calls.push(`archive ${sid}`); status = 'archived'; },
+      archiveScope: async (sid: string) => { calls.push(`archive ${sid}`); status = 'archived'; return { released: ['oldest.example.com'] }; },
       unbindScopeHostnames: async (sid: string) => void calls.push(`unbind ${sid}`),
       listSnapshots: async () => forks.map((id) => ({ id })),
       // #5537: the first copy and the app's own reap answer that some stored data stayed behind.
@@ -1403,7 +1403,10 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
 
     const [first, second] = forks;
     let dataLeft = 0;
-    await deleteApp(host, { node: acme, appScopeId, controlPlane: cp }, () => void dataLeft++);
+    const released: string[] = [];
+    await deleteApp(host, { node: acme, appScopeId, controlPlane: cp, onReleased: (names) => released.push(...names) }, () => void dataLeft++);
+    // #5796: what the archive itself answered, not what a dialog was told before.
+    expect(released).toEqual(['oldest.example.com']);
     expect(calls).toEqual([`archive ${appScopeId}`, `unbind ${appScopeId}`, `delete ${first}`, `delete ${second}`, `reap ${appScopeId}`]);
     expect(dataLeft).toBe(2);
 
@@ -1437,6 +1440,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
         calls.push(opts?.backup ? 'archive+copy' : 'archive');
         if (opts?.backup) throw new ControlPlaneError(409, 'over the budget', undefined, { body: JSON.stringify({ reason: 'backup_too_large' }) });
         status = 'archived';
+        return { released: [] };
       },
       unbindScopeHostnames: async () => { calls.push('unbind'); named = false; },
       listSnapshots: async () => (forks ? [{ id: forkId }] : []),
@@ -1656,6 +1660,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
           calls.push('archive');
           status = 'archived';
           if (down) throw new Error('its sign-in is still on');
+          return { released: [] };
         },
         unbindScopeHostnames: async () => void calls.push('unbind'),
       }) as unknown as Parameters<typeof deprovisionApp>[1]['controlPlane'];

@@ -285,6 +285,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptBindingsReader,
   createWfpScriptDeleter,
   restorePassBoxApplication,
   loaderMigrationExtractor,
@@ -694,8 +695,10 @@ import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './de
 import {
   LAKE_BEHIND_KEY,
   lakeBehindApply,
+  lakeBehindDayOf,
   lakeBehindToday,
   lakeBehindVisits,
+  lakeHourTaken,
   type LakeBehindChange,
   type LakeBehindState,
   type LakeBehindStore,
@@ -1400,7 +1403,8 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope, at?: { d
   // #3540 (c): under `on`, a marked scope outside its hour and not behind is not visited at all: its own
   // wake asks for this kick (`lakeBackstopSelects`), and its hour's visit kicks it.
   if (await passLakeKickSkipped(env, scope, at?.due)) return true;
-  await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
+  // A lost kick shipped nothing: the scope stays behind, whatever its prune answers, so the next pass kicks it again.
+  if (await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']) === 'lost') env[PASS_LAKE_NET]?.kickLost.add(scope.id);
   return true;
 }
 
@@ -1436,8 +1440,16 @@ async function passLakeKickSkipped(env: Env, rec: Scope, due: boolean | undefine
   // Its own hour is the one its prune is judged `due` in, by the phase's one instant: the prune visits it then,
   // and so does the kick, however late in the pass the clock now reads. A pass that hands no `due` reads its own.
   const ownHour = due ?? outboxPruneHour(rec.id) === new Date().getUTCHours();
-  if (ownHour || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
-  const skipped = lakeBehindVisits(await passLakeBehind(env, net), { scopeId: rec.id, hour: outboxPruneHour(rec.id) }, Date.now()) === null;
+  if (!(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
+  const at = { scopeId: rec.id, hour: outboxPruneHour(rec.id) };
+  // In its hour, kicked by the first pass of the hour only: a later one leaves it out once that pass took its hand-over.
+  const skipped = ownHour
+    ? lakeHourTaken(await passLakeBehind(env, net), at, Date.now())
+    : lakeBehindVisits(await passLakeBehind(env, net), at, Date.now()) === null;
+  // In its hour and not left out: behind from here until its prune call says it took the hand-over. A drain or a
+  // kick that throws before that call leaves it in today's set, so the next pass of the hour calls it again.
+  if (ownHour && !skipped) net.behindAdd.add(rec.id);
+  net.marked.add(rec.id);
   if (skipped) net.tally.kickSkipped();
   return skipped;
 }
@@ -2284,6 +2296,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The archive-script retention (`pruneArchiveScripts`): `off` (the default, and any other value)
    * runs nothing; `report` logs how many archive scripts the guard would let go and deletes none;
    * `delete` deletes up to `ARCHIVE_SCRIPT_DELETES_PER_PASS` of them a pass and marks each version.
+   * Either names the scripts it holds for a data class of the app's own, `ARCHIVE_SCRIPTS_READ_PER_APP` read an app.
    */
   ARCHIVE_SCRIPT_RETENTION?: string;
   /**
@@ -3552,11 +3565,12 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
 async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
-  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
-  if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000) });
+  if (pass.candidates || pass.unread || pass.failed.length || pass.held.length || pass.skipped.length) {
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates, unread: pass.unread,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -3565,7 +3579,8 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
 async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
   const pass = await pruneStoreScripts({
     admin,
@@ -3573,6 +3588,7 @@ async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> 
     drivers: STORE_DRIVERS,
     listScripts: () => listDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: dispatchNamespaceOf(env), fetch: globalFetch }),
     deleteScript,
+    readBindings,
     backups: env.SCOPE_BACKUPS ? createR2BackupStore(env.SCOPE_BACKUPS) : undefined,
     now,
   }, { mode, rotation: Math.floor(now / 900_000) });
@@ -3696,6 +3712,12 @@ function deleteVerticalScriptFor(env: Env) {
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
   });
+}
+
+/** Reads what one script of the namespace binds now, for the retentions above to judge the classes it declares. */
+function readScriptBindingsFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptBindingsReader({ accountId: env.CF_ACCOUNT_ID, namespace: dispatchNamespaceOf(env), apiToken: env.CF_API_TOKEN });
 }
 
 /**
@@ -5086,6 +5108,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         const handOff = owned && net.net.mode === 'on' ? await passLakeHandOff(env, net, rec) : false;
         // The hour recorded is the one the kernel judged `due` by (its `sweptAt`), read off a due scope.
         net.touched = true;
+        net.day ??= lakeBehindDayOf(Date.now());
+        if (handOff) net.marked.add(a.scopeId);
         if (a.due) net.pruneHour ??= outboxPruneHour(a.scopeId);
         // Outside the hour, a scope that took no hand-over in its own hour today, or whose hour had no pass,
         // gets a plain visit, as does every one where the behind set is full or cannot be read.
@@ -5094,13 +5118,20 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           net.tally.add({ scopeId: a.scopeId, owned, on: 'skipped' });
           return 0;
         }
+        // In its hour, called by the first pass of the hour only: a later pass of the hour leaves it out once that
+        // pass took its hand-over, so a resting scope is woken by the lake once a day, not once a pass of its hour.
+        if (handOff && a.due && lakeHourTaken(await passLakeBehind(env, net), { scopeId: a.scopeId, hour: outboxPruneHour(a.scopeId) }, Date.now())) {
+          net.tally.add({ scopeId: a.scopeId, owned, on: 'hour-taken' });
+          return 0;
+        }
         if (handOff && a.due) {
           // Behind until it says it took it: a call that throws leaves the scope in today's set too.
           net.behindAdd.add(a.scopeId);
           const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS, ...(a.retentionDays === undefined ? {} : { retentionDays: a.retentionDays }) }, a.drainedBefore, a.limit, a.due, a.storedMail);
           sawMail(a, taken?.settledMail);
           // Taken with a lap open a whole day or more, the alarm's hourly runs do not keep up: the pass's visits keep it for the day.
-          if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0)) {
+          // Nor does one visit clear a batch's worth of settled mail (#5709), which only a visit in the hour clears: called by the next pass of it.
+          if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0) && !mailLeft(taken.settledMail) && !net.kickLost.has(a.scopeId)) {
             net.behindAdd.delete(a.scopeId);
             net.behindRemove.add(a.scopeId);
           }
@@ -5109,6 +5140,23 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         }
         const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due, a.storedMail) : undefined;
         if (owned) sawMail(a, answer?.settledMail);
+        // Caught up: the visit pruned with no error, less than a whole batch, and says no prune lap is open. A short
+        // batch alone does not say so: the prune also stops at the rows it examines (`OUTBOX_PRUNE_SCAN`) with its lap
+        // open, and this visit took back any hand-over, so nothing but the next visit goes on with it.
+        const caughtUp = !!answer && answer.pruned !== null && answer.pruned < a.limit &&
+          typeof answer.alarm === 'object' && answer.alarm.lapDays === undefined && !net.kickLost.has(a.scopeId);
+        // A scope behind for the day that is caught up leaves the set, so the passes after it leave it to its next hour.
+        // A remove wins over an add at the pass's end: the prune is the last step of a scope's try, and a step added
+        // after it must not add the scope to the set in the same pass.
+        if (behind === 'behind' && caughtUp) net.behindRemove.add(a.scopeId);
+        if (behind === 'missed-hour') {
+          // Looked at once for its missed hour, recorded when the pass ends, so later passes leave it to its next hour.
+          // The visit goes on with an open lap and starts none: a new day's prune starts only in the scope's own hour.
+          // One not caught up stays visited for the day; a visit that throws never gets here and is behind through the
+          // pass's event-drain errors.
+          net.covered.add(outboxPruneHour(a.scopeId));
+          if (!caughtUp) net.behindAdd.add(a.scopeId);
+        }
         net.tally.add({
           scopeId: a.scopeId,
           owned,
@@ -5127,6 +5175,11 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       await (await clientFor(a.tenantId, a.scopeId, a.vertical)).acknowledgeOutboxPruneReport(a.scopeId, a.upTo);
     },
   };
+}
+
+/** Whether a visit stopped at its limit with settled mail left to clear. Mail only counted (`CLEAR_STORED_MAIL` off) is not left. */
+function mailLeft(answer: SettledMailAnswer | undefined): boolean {
+  return answer !== undefined && (answer.dueMore || (answer.stored?.mode === 'clear' && answer.stored.more));
 }
 
 /** (c) #3540: a prune's count, with what the scope's own alarm deleted under a hand-over when a visit answered it. */
@@ -5383,6 +5436,14 @@ interface PassLakeNet {
   behind?: Promise<LakeBehindState | 'unreadable'>;
   behindAdd: Set<string>;
   behindRemove: Set<string>;
+  /** Scopes whose drain object's kick was lost this pass: nothing shipped, so none of them is caught up. */
+  kickLost: Set<string>;
+  /** Missed hours whose scopes this pass visited (`missed-hour`), recorded with the set when it ends. */
+  covered: Set<number>;
+  /** The scopes this pass met that it may leave out (owned, their version marked): only these belong in the set. */
+  marked: Set<string>;
+  /** The UTC day the prune phase first met a selected scope: `pruneHour` and `covered` are its hours. */
+  day?: string;
   /** The UTC hour this pass's prune phase judged `due` by, read off a due scope and recorded in the set when it ends. */
   pruneHour?: number;
   /** Whether the prune phase reached a selected scope at all; without one the set is left as it is. */
@@ -5403,7 +5464,7 @@ function passLakeNetOf(env: Env): PassLakeNet | undefined {
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
   if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
   return net.state === 'selected'
-    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set() }
+    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set(), covered: new Set(), marked: new Set(), kickLost: new Set() }
     : undefined;
 }
 
@@ -5430,11 +5491,12 @@ function passLakeBehind(env: Env, net: PassLakeNet): Promise<LakeBehindState | '
  */
 async function finishLakeBehind(env: Env, net: PassLakeNet): Promise<{ behindSet?: Record<string, unknown> }> {
   if (net.net.mode !== 'on' || !net.touched) return {};
-  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour ?? -1 };
+  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour ?? -1, covered: [...net.covered], ...(net.day === undefined ? {} : { day: net.day }) };
   try {
+    const read = await passLakeBehind(env, net);
     const store = lakeBehindStoreOf(env);
     if (!store) return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
-    const kept = await store.applyLakeBehind(change);
+    const kept = await store.applyLakeBehind({ ...change, seen: read === 'unreadable' ? -1 : (read.seq ?? 0) });
     return { behindSet: { size: kept.scopes.length, full: kept.full, hours: kept.hours.length, added: change.add.length, removed: change.remove.length } };
   } catch {
     return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
@@ -6088,6 +6150,8 @@ async function compareIntentDrainNet(
   canary?: number,
   /** `on`: of those, the ones whose drain reached no deployment or threw (`platformRequestNetCanaryUnreached`). */
   canaryUnreached?: number,
+  /** `on`: window scopes due in their window and not taken this pass (`platformRequestNetCanaryWindowLeft`). */
+  canaryWindowLeft?: number,
 ): Promise<void> {
   const mode = net.state === 'selected' ? net.mode : 'compare';
   const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk, ...(mode === 'on' ? { mode } : {}) });
@@ -6115,7 +6179,7 @@ async function compareIntentDrainNet(
   }
   console.log(JSON.stringify({
     substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
-    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
+    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(canaryWindowLeft ? { canaryWindowLeft } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
   }));
   // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
   // overdue that the index did not list. Recorded only when there is one, so a pass that missed nothing
@@ -9152,6 +9216,16 @@ export default {
         // kick calls on demand — the sweep is the reliability backstop, the kick is the latency path.
         drainPlatformRequestsFn: platformDrain.drain,
         ...(leftToNet ? { platformRequestsLeftToNet: leftToNet } : {}),
+        // K-69 (#3540): where `LAKE_PASS_NET=on` visits a scope in its own prune hour only, its canary is taken in that
+        // hour too, so the canary's drain and the gauge's reading ride the lake's one wake of the day.
+        ...(leftToNet
+          ? {
+              platformRequestsCanaryWhen: (scope: Scope) =>
+                scope.vertical === null || !lakeBackstopSelects(env, scope.vertical)
+                  ? ('any' as const)
+                  : outboxPruneHour(scope.id) === passStartedAt.getUTCHours() ? ('window' as const) : false,
+            }
+          : {}),
         // #1524: the stored storage gauge. The kernel reads only scopes the drain above just
         // reached, so a reading lands on a DO that is already awake and never wakes an idle one.
         // K-69 (#3540): where the tenants' due-work objects can run it, it hands them to their tenant's alarm.
@@ -9244,6 +9318,10 @@ export default {
         staleScopes: {},
       });
       if (env[PASS_SETTLED_MAIL]) env[PASS_SETTLED_MAIL].failures = report.telemetry?.mailFailures;
+      // #3540 (c): a scope whose lake step threw this pass took no hand-over, whatever stage it threw at: behind for the
+      // day, so a later pass of its hour, or of any hour, calls it again rather than leaving it to a recorded hour. Only
+      // one the pass may leave: any other is called every pass anyway, and would use up the set's fixed number.
+      for (const e of report.errors) if (e.kind === 'event-drain' && env[PASS_LAKE_NET]?.marked.has(e.id)) env[PASS_LAKE_NET].behindAdd.add(e.id);
       // #3313: the day's stale-scopes report, one line on the pass that takes it (and on every pass of
       // a failing run), so the tail shows the fleet's counts without opening the console.
       const stale = staleScopesLogOf(report.staleScopes);
@@ -9258,7 +9336,7 @@ export default {
       if (intentNetRead && intentNetWalk) {
         await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft,
           intentNetFellBack === 'capped' ? 'capped' : report.platformRequestNetFellBack, report.platformRequestNetCanary,
-          report.platformRequestNetCanaryUnreached)
+          report.platformRequestNetCanaryUnreached, report.platformRequestNetCanaryWindowLeft)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())
