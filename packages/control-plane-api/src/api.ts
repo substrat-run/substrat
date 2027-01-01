@@ -14075,8 +14075,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * The scripts of the earlier majors the scope's app still serves (K-65), for a scope with no script on record: each
-   * may keep a store of it, so what has to reach every store of the scope asks these as well. One read of the registry.
+   * The scripts besides the one its app resolves to that may keep a store of a scope with no script on record, so what
+   * has to reach every store of the scope asks these as well: those of the earlier majors the app still serves (K-65),
+   * and the prod version's own, which the app resolves to while nothing of it is served in place. One read of the
+   * registry, and for an app served in place two more, for that version.
    * Ask it after the app's own deployment is resolved: a major served in between is then in the one or the other.
    * Refuses where it cannot answer for all of them. A record that holds none reads back absent, so an empty list is one
    * that could not be read (`earlierMajorsOf`), which is not "none".
@@ -14090,11 +14092,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A bare name may be registered under its team's prefix (`registeredSlugOf`). A read of the team that fails is thrown.
     const app = registered(scope.vertical) ?? (scope.vertical.includes('/') ? undefined
       : registered(`${(await c.var.admin.getTenant(actor, scope.tenantId))?.slug}/${scope.vertical}`));
-    if (!app?.earlierMajors) return scripts;
-    if (app.earlierMajors.length === 0) throw new ControlPlaneError(503, `the earlier majors '${app.slug}' serves could not be read`);
-    for (const { ref } of app.earlierMajors) {
+    if (!app) return scripts;
+    if (app.earlierMajors?.length === 0) throw new ControlPlaneError(503, `the earlier majors '${app.slug}' serves could not be read`);
+    const refs = new Set((app.earlierMajors ?? []).map((major) => major.ref));
+    const prod = app.servingRef ? (await c.var.admin.listChannels(actor, app.slug)).find((ch) => ch.channel === 'prod') : undefined;
+    const own = prod && (await c.var.admin.getVersion(actor, prod.versionId, app.slug))?.deploymentRef;
+    if (own && own !== app.servingRef) refs.add(own);
+    for (const ref of refs) {
       const script = await options.resolveVerticalRef?.(ref, { tenantId: scope.tenantId, id: scope.id });
-      if (!script) throw new ControlPlaneError(502, `'${ref}', which serves an earlier major of '${app.slug}', cannot be reached for scope ${scope.id}`);
+      if (!script) throw new ControlPlaneError(502, `'${ref}', another script of '${app.slug}', cannot be reached for scope ${scope.id}`);
       scripts.set(ref, script);
     }
     return scripts;
@@ -14102,7 +14108,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * Whether a script of `earlier` that failed is gone from the namespace, and took what it held with it, as the copy
-   * sweep judges a script the ledger names (`noLongerThere`). Nothing takes a major off the app's record for it.
+   * sweep judges a script the ledger names (`noLongerThere`). Nothing takes a script off the app's record for it.
    */
   const earlierScriptGone = (earlier: ReadonlyMap<string, unknown>): ((ref: string, e: unknown) => Promise<boolean>) => {
     const listing = listingOnce({ listScripts: options.listNamespaceScripts });
@@ -14110,7 +14116,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * Whether an erasure has rows of the scope to redact in an earlier major's script, asked before it is sent one: a
+   * Whether an erasure has rows of the scope to redact in a script of `earlierMajorScriptsOf`, asked before it is sent one: a
    * redaction migrates the store it meets, so one sent where the scope never was would make a store of it. `asked` is
    * every script this erasure asks. A store wiped once its data had gone elsewhere holds nothing, and is passed over
    * only where the script the data went to is one of them. No answer is thrown, never read as nothing.
@@ -14129,8 +14135,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * #1722: with per-script resolution, the ledger names every copy a move or a fork wrote, and
    * the route names the live store; `reapScopeScriptCopies` reaches both, under the reap claim.
    * A scope nothing routes (no pin, no bound version) may still keep its store where its vertical
-   * resolves by slug, or in an earlier major's script, so those deployments are reached too. Without
-   * per-script resolution there is only the first, and a ledgered copy or an earlier major, which the
+   * resolves by slug, or in a script of `earlierMajorScriptsOf`, so those deployments are reached too. Without
+   * per-script resolution there is only the first, and a ledgered copy or another script, which the
    * platform cannot reach, refuses the reap.
    */
   const reapScopeStorage = async (
@@ -14391,7 +14397,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return taken.backup;
   };
 
-  /** A kept copy (#1722), or an earlier major's script, holds writes a backup does not: refuse, whatever copy stands. */
+  /** A kept copy (#1722), or another script of the app, holds writes a backup does not: refuse, whatever copy stands. */
   const refuseKeptCopies = async (c: ReqCtx, tenantId: TenantId, scope: Scope, route?: string | null, of: CopyFor = 'reap'): Promise<void> => {
     route ??= await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
@@ -14412,8 +14418,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or ${copyRefusal[of].without} to lose it`,
       );
     }
-    // With no script on record the wipe reaches the earlier majors' scripts too (`wipeScopeScripts`), and a backup reads
-    // the newest alone. A team's reap takes none unless asked, and each scope's own copy then asks this again.
+    // With no script on record the wipe reaches the app's other scripts too (`wipeScopeScripts`), and a backup reads
+    // the one it resolves to alone. A team's reap takes none unless asked, and each scope's own copy then asks this again.
     if (route !== null || of === 'tenant') return;
     const majors = await earlierMajorScriptsOf(c, scope);
     const gone = earlierScriptGone(majors);
@@ -14425,7 +14431,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!holdsOwnRows(tables.map((table) => ({ name: table.name, rows: table.rowCount })))) continue;
       throw new ReapBackupRefused(
         'kept_copy',
-        `scope ${scope.id} has data in '${ref}', which serves an earlier major of its app, and a backup does not hold it. ${copyRefusal[of].not} ` +
+        `scope ${scope.id} has data in '${ref}', another script of its app, and a backup does not hold it. ${copyRefusal[of].not} ` +
           `Ask staff to keep it first. To go on without it, ${copyRefusal[of].without}: that deletes the data in '${ref}' too, and no copy of it is left`,
       );
     }
@@ -15012,8 +15018,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const receipt = await c.var.admin.shredSubject(c.get('actor'), tenantId, scopeId, subjectId, fence).catch(relayHostRefusal);
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
     };
-    // A scope nothing routes may still keep its store where its vertical resolves by slug, or in the script of an earlier
-    // major of it, so erasure reaches those deployments too, as reap does (`reapScopeStorage`).
+    // A scope nothing routes may still keep its store where its vertical resolves by slug, or in another script
+    // of it, so erasure reaches those deployments too, as reap does (`reapScopeStorage`).
     const reached = currentRef || !options.resolveVerticalRef ? undefined : await deploymentForScope(c, scope);
     const earlier = currentRef ? new Map<string, VerticalClient>() : await earlierMajorScriptsOf(c, scope);
     if (!options.resolveVerticalRef) {

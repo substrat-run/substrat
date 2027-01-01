@@ -14,11 +14,11 @@ import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
- * An install with no script on record: its erasure and its reap ask every script the app is served from, the
- * earlier majors' as well as the newest. Apps are pushed, promoted and listed through the routes; only what an
+ * An install with no script on record: its erasure and its reap ask every script of the app that may hold it, the
+ * earlier majors' and the prod version's own as well as the newest. Apps are pushed, promoted and listed through the routes; only what an
  * app itself writes is put in its stores directly.
  */
-describe('an install with no script on record, of an app that serves earlier majors', () => {
+describe('an install with no script on record, of an app with more scripts than it resolves to', () => {
   const staff = platformActorId.parse(ulid());
   const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const t = tenantId.parse(ulid());
@@ -33,6 +33,8 @@ describe('an install with no script on record, of an app that serves earlier maj
   const unresolved = new Set<string>();
   /** The only table with a row in a script, of the platform's own. */
   const onlyIn = new Map<string, string>();
+  /** Whether Cloudflare refuses an upload. */
+  let uploadsFail = false;
   /** What a script cannot say, as `<script> <what>`. */
   const silent = new Set<string>();
   /** The store of a script that was wiped once its data had gone to another, and which. */
@@ -94,9 +96,10 @@ describe('an install with no script on record, of an app that serves earlier maj
   let n = 0;
   /**
    * An app served from a script of its own for each of `versions`' majors, and an install recorded before the
-   * first. `scripts` are those, oldest first.
+   * first. `scripts` are those, oldest first, and `own` is the prod version's own. With `unserved` the first promote
+   * serves nothing when the install is recorded, and is made again after.
    */
-  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false } = {}) => {
+  const world = async (versions = ['1.0.0', '2.0.0'], { bare = false, unserved = false } = {}) => {
     const name = `desk-${++n}`;
     const pushed: string[] = [];
     let slug = '';
@@ -116,12 +119,19 @@ describe('an install with no script on record, of an app that serves earlier maj
       pushed.push(version_.id);
       slug = version_.verticalSlug;
     }
+    const promote = (versionId: string) => post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId });
+    if (unserved) {
+      uploadsFail = true;
+      await ok(await promote(pushed[0]!), 502);
+      uploadsFail = false;
+      expect(await host.admin.verticalServing(staff, slug)).toBeNull();
+    }
     const sid = scopeId.parse(ulid());
     if (bare) await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: name });
     else await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
     const scripts: string[] = [];
     for (const versionId of pushed) {
-      await ok(await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId }));
+      await ok(await promote(versionId));
       if (scripts.length === 0) await ok(await post(`/verticals/${encodeURIComponent(slug)}/listing`, { listed: true }));
       scripts.push(await servingRef(slug));
     }
@@ -129,8 +139,10 @@ describe('an install with no script on record, of an app that serves earlier maj
     expect(new Set(scripts).size).toBe(versions.length);
     const record = (await host.admin.getScopeRecord(staff, t, sid))!;
     expect([record.servingRef ?? null, record.verticalVersionId ?? null]).toEqual([null, null]);
+    const own = (await host.admin.getVersion(staff, pushed.at(-1)!, slug))!.deploymentRef!;
+    expect(scripts).not.toContain(own);
     calls.length = 0;
-    return { slug, sid, scripts };
+    return { slug, sid, scripts, own };
   };
   /** A person with a row and a login in `ref`, beside another who stays. */
   const personIn = (ref: string, sid: ScopeId) => {
@@ -159,7 +171,7 @@ describe('an install with no script on record, of an app that serves earlier maj
   };
 
   beforeAll(async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: uploadsFail ? 503 : 200 })));
     dir = mkdtempSync(join(tmpdir(), 'cp-earlier-major-'));
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
     app = createControlPlaneApi({
@@ -171,10 +183,13 @@ describe('an install with no script on record, of an app that serves earlier maj
         { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
       resolveVerticalRef: async (ref: string) => (unresolved.has(ref) ? undefined : deployment(ref)),
-      // As the control plane's own: the script the app is served from now.
+      // As the control plane's own: the script the app is served from now, or else its prod version's.
       resolveVertical: async (slug: string) => {
         const serving = await host.admin.verticalServing(staff, slug).catch(() => null);
-        return serving ? deployment(serving.ref) : undefined;
+        if (serving) return deployment(serving.ref);
+        const prod = (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod');
+        const ref = prod && (await host.admin.getVersion(staff, prod.versionId, slug))?.deploymentRef;
+        return ref ? deployment(ref) : undefined;
       },
       listNamespaceScripts: async () => (listed ? listed() : Promise.reject(new Error('no list'))),
       platformBaseDomains: ['global.substrat.run'],
@@ -214,6 +229,16 @@ describe('an install with no script on record, of an app that serves earlier maj
       const who = personIn(scripts[0]!, sid);
       await ok(await shred(sid, who));
       expect(await leftIn(scripts[0]!, sid)).toEqual([['another'], ['member', 'owner']]);
+    });
+
+    it("reaches the prod version's own script, where an install from before the app was served in place keeps its data", async () => {
+      const { sid, own } = await world(['1.0.0'], { unserved: true });
+      const who = personIn(own, sid);
+      failing.set(own, new ControlPlaneError(503, 'app unreachable'));
+      await expectOwed(await shred(sid, who), 503);
+      failing.clear();
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect(await leftIn(own, sid)).toEqual([['another'], ['member', 'owner']]);
     });
 
     it.each(['_substrat_platform_requests', '_substrat_job_runs', '_substrat_job_steps', '_substrat_idempotency', '_substrat_attachments', '_substrat_source_uploads'])(
@@ -332,6 +357,16 @@ describe('an install with no script on record, of an app that serves earlier maj
       expect(await statusOf(sid)).toBe('reaped');
     });
 
+    it("removes what the prod version's own script holds, and is refused with a copy that would not hold it", async () => {
+      const { sid, own } = await world(['1.0.0'], { unserved: true });
+      personIn(own, sid);
+      await archive(sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
+      expect(rowsOf(own, sid)).toHaveLength(2);
+      await ok(await reap(sid));
+      expect(await leftIn(own, sid)).toEqual([[], []]);
+    });
+
     it('does not end while an earlier script does not answer, and ends when it does', async () => {
       const { sid, scripts } = await world();
       personIn(scripts[0]!, sid);
@@ -400,17 +435,16 @@ describe('an install with no script on record, of an app that serves earlier maj
     });
   });
 
-  it('asks one script alone where its app serves one major, and reads the registry once to know', async () => {
-    const { sid, scripts } = await world(['1.0.0']);
+  it("asks the serving script and the prod version's own where its app serves one major, and the second only what it holds", async () => {
+    const { sid, own, scripts } = await world(['1.0.0']);
     const [script] = scripts;
     const who = personIn(script!, sid);
-    const registry = vi.spyOn(host.admin, 'listVerticals');
     await ok(await shred(sid, who));
-    expect(calls).toEqual(['sign-in read', 'sign-in append', 'redact'].map((op) => `${script} ${op}`));
-    expect(registry).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([...['sign-in read', 'tables', 'mark'].map((op) => `${own} ${op}`), ...['sign-in read', 'sign-in append', 'redact'].map((op) => `${script} ${op}`)]);
     await archive(sid);
     calls.length = 0;
     await ok(await reap(sid));
-    expect(calls).toEqual(['delete', 'sign-in read', 'sign-in clear'].map((op) => `${script} ${op}`));
+    expect(calls.filter((c) => c.startsWith(`${script} `))).toEqual(['delete', 'sign-in read', 'sign-in clear'].map((op) => `${script} ${op}`));
+    expect(calls).toContain(`${own} delete`);
   });
 });
