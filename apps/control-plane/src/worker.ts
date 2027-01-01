@@ -533,6 +533,7 @@ import {
   advanceCopyJob,
   advanceStoreMoveJob,
   copyJobThrewRetryMs,
+  openRoutedStore,
   isStoreMoveJob,
   type CopyJobRecord,
   type StoreMoveJobRecord,
@@ -7362,11 +7363,18 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     peerIntent?: unknown;
     peerCall?: unknown;
     source?: unknown;
+    awaits?: unknown;
   };
   const ids = tenantId.safeParse(body.tenantId);
   const sids = scopeId.safeParse(body.scopeId);
   if (!ids.success || !sids.success) {
     return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+  }
+  // A store a move loaded and did not open, asking for that: it has no work to drain while it is shut, so it asks nothing else.
+  if (body.awaits === true) {
+    const resolveRef = resolveVerticalRefFor(env);
+    if (!resolveRef) return refuse('unavailable', 'this control plane reaches no script; ask again');
+    return Response.json({ opened: await openRoutedStore({ admin: hostFor(env).admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: ids.data, scopeId: sids.data }) });
   }
   const kick = drainKickOf(body);
   // Runs inline: the router backgrounds this call with `ctx.waitUntil`, so completing the
