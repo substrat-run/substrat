@@ -50,6 +50,12 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   /** Scopes whose move stopped by itself, and scopes too large to move. */
   const stopped = new Set<string>();
   const tooLarge = new Set<string>();
+  /** The rollbacks by wakes registered, how many were registered afresh, and the scope's refusal when it gives one. */
+  const rollingBack = new Map<string, Record<string, unknown>>();
+  let asks = 0;
+  let rollbackRefused: string | null = null;
+  /** Scopes served by a version built before the rollback by wakes. */
+  const older = new Set<string>();
   const STOP = { at: '2026-12-16T01:00:00.000Z', reason: 'tries', detail: 'ask again in a quiet hour, or withdraw the move', rows: 1_000, bytes: 1_000_000 } as const;
   const registration = (s: string) => ({
     scopeId: s,
@@ -65,7 +71,22 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
       registered.set(s, 0);
       return { registered: registration(s) };
     },
-    facetMoveState: async (s: string) => ({ class: moved.has(s) ? 'supervised' : 'object', registration: registered.has(s) ? registration(s) : null }),
+    facetMoveState: async (s: string) => ({
+      class: moved.has(s) ? 'supervised' : 'object',
+      registration: registered.has(s) ? registration(s) : null,
+      // A version built before the rollback by wakes says nothing of one.
+      ...(older.has(s) ? {} : { rollback: rollingBack.has(s) ? { registration: rollingBack.get(s), progress: { phase: 'copying', run: 'idle', try: 1, copy: 1, pages: 4 } } : null }),
+    }),
+    requestFacetRollback: async (s: string) => {
+      calls.push(`request rollback ${s}`);
+      if (rollbackRefused) return { refused: rollbackRefused };
+      if (!rollingBack.has(s)) rollingBack.set(s, { scopeId: s, requestedAt: `2026-12-16T00:00:0${asks++}.000Z`, attempts: 0 });
+      return { registered: rollingBack.get(s) };
+    },
+    withdrawFacetRollback: async (s: string) => {
+      calls.push(`withdraw rollback ${s}`);
+      return rollbackRefused ? { refused: rollbackRefused } : { withdrawn: rollingBack.delete(s) };
+    },
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
       if (sealed.has(s)) return { refused: 'sealed' };
@@ -84,7 +105,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const post = (s: string, path: string) => app.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers: auth });
   const audited = async (s: string, tenant = t) =>
     (await host.admin.auditLog(staff, { tenantId: tenant, scopeId: s }))
-      .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollBackScopeFacet'].includes(r.action))
+      .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollBackScopeFacet', 'requestScopeFacetRollback', 'withdrawScopeFacetRollback'].includes(r.action))
       .map((r) => [r.action, r.after]);
   /** The same rows as a set: two rows of one request share a timestamp, so their order is not asserted. */
   const auditedSet = async (s: string, tenant = t) => (await audited(s, tenant)).map((r) => JSON.stringify(r)).sort();
@@ -131,7 +152,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     moved.add(named);
     expect(await (await post(named, 'facet-rollback')).json()).toEqual({ class: 'object', attempt: 1, pages: 3, batches: 1 });
     const state = await app.request(`/tenants/${t}/scopes/${named}/facet-move`, { headers: auth });
-    expect(await state.json()).toEqual({ class: 'object', registration: null });
+    expect(await state.json()).toEqual({ class: 'object', registration: null, rollback: null });
     expect(calls).toEqual([`request ${named}`, `withdraw ${named}`, `rollback ${named}`]);
     expect(await audited(named)).toEqual(
       expect.arrayContaining([
@@ -297,7 +318,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   it("refuses the tenant's own credential at every write door, asking nothing", async () => {
     calls.length = 0;
     moved.add(other);
-    for (const path of ['facet-move', 'facet-rollback']) {
+    for (const path of ['facet-move', 'facet-rollback', 'facet-rollback/request', 'facet-rollback/withdraw']) {
       expect((await app.request(`/tenants/${t}/scopes/${other}/${path}`, { method: 'POST', headers: asTenant })).status).toBe(403);
     }
     for (const action of ['request', 'rollback']) {
@@ -305,6 +326,71 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
       expect(res.status).toBe(403);
     }
     expect(calls).toEqual([]);
+    moved.delete(other);
+  });
+
+  it("registers one rollback by the scope's own wakes however often it is asked, shows how far it came, and withdraws it, for an app the selection does not name", async () => {
+    calls.length = 0;
+    moved.add(other);
+    const before = (await auditedSet(other)).length;
+    const first = await post(other, 'facet-rollback/request');
+    expect(first.status).toBe(202);
+    const asked = await first.json();
+    expect(asked).toMatchObject({ registered: { scopeId: other, attempts: 0 } });
+    expect(await (await post(other, 'facet-rollback/request')).json()).toEqual(asked);
+    const state = await (await app.request(`/tenants/${t}/scopes/${other}/facet-move`, { headers: auth })).json();
+    expect(state).toMatchObject({ class: 'supervised', rollback: { registration: asked.registered, progress: { phase: 'copying', pages: 4 } } });
+    rollingBack.set(other, { ...asked.registered, attempts: 3, lastError: 'busy', stopped: STOP });
+    const page = await (await app.request(`/facet-moves/progress?vertical=acme%2Fother&tenantId=${t}`, { headers: auth })).json();
+    expect(page.scopes).toEqual([{ tenantId: t, scopeId: other, standing: 'supervised', rollback: { attempts: 3, lastError: 'busy', stopped: STOP.detail } }]);
+    expect(await (await post(other, 'facet-rollback/withdraw')).json()).toEqual({ withdrawn: true });
+    expect(await (await post(other, 'facet-rollback/withdraw')).json()).toEqual({ withdrawn: false });
+    expect(calls).toEqual([...Array(2).fill(`request rollback ${other}`), ...Array(2).fill(`withdraw rollback ${other}`)]);
+    const rows = await auditedSet(other);
+    expect(rows).toHaveLength(before + 8);
+    expect(rows).toEqual(expect.arrayContaining(rowsOf(
+      ['requestScopeFacetRollback', { outcome: 'asked' }],
+      ['requestScopeFacetRollback', { outcome: 'registered' }],
+      ['withdrawScopeFacetRollback', { outcome: 'asked' }],
+      ['withdrawScopeFacetRollback', { outcome: 'withdrawn' }],
+      ['withdrawScopeFacetRollback', { outcome: 'not-registered' }],
+    )));
+    moved.delete(other);
+  });
+
+  it('refuses a rollback by wakes in words where none can run, asking nothing and leaving no row', async () => {
+    calls.length = 0;
+    const before = (await audited(other)).length;
+    const refusal = async (path: string) => {
+      const res = await post(other, `facet-rollback/${path}`);
+      return [res.status, await res.json()] as const;
+    };
+    expect(await refusal('request')).toMatchObject([409, { reason: 'not-moved', detail: expect.stringMatching(/nothing to roll back/) }]);
+    registered.set(other, 0);
+    expect(await refusal('request')).toMatchObject([409, { reason: 'move-registered', detail: expect.stringMatching(/has not finished: withdraw it/) }]);
+    registered.delete(other);
+    // A version built before the door, which answers the older calls and would not run a rollback by wakes.
+    moved.add(other);
+    older.add(other);
+    for (const path of ['request', 'withdraw']) {
+      expect(await refusal(path)).toMatchObject([409, { reason: 'rollback-by-wakes-unsupported', detail: expect.stringMatching(/built before that was possible/) }]);
+    }
+    older.delete(other);
+    expect(calls).toEqual([]);
+    expect(await audited(other)).toHaveLength(before);
+
+    // The scope's own refusals, each in words and in the log.
+    for (const [path, reason, words] of [
+      ['request', 'not-moved', /has not finished/],
+      ['request', 'no-class', /no supervisor class/],
+      ['withdraw', 'sealed', /past its seal.*will finish/],
+      ['withdraw', 'held', /holds the scope now/],
+    ] as const) {
+      rollbackRefused = reason;
+      expect(await refusal(path)).toMatchObject([409, { reason, detail: expect.stringMatching(words) }]);
+      expect(await audited(other)).toContainEqual([path === 'request' ? 'requestScopeFacetRollback' : 'withdrawScopeFacetRollback', { outcome: reason }]);
+    }
+    rollbackRefused = null;
     moved.delete(other);
   });
 

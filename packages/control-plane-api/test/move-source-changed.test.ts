@@ -1280,13 +1280,14 @@ describe('a move whose source changes after its copy was read', () => {
       const { slug, v1, v2 } = await pushed();
       const sid = await scopeOn(slug, v1);
       const real = Date.now;
+      let later: { mockRestore(): void } | undefined;
       atBind = async (land) => {
         marks.clear();
-        const later = vi.spyOn(Date, 'now').mockImplementation(() => real() + UNDER_MARK_MS);
-        setTimeout(() => later.mockRestore(), 5);
+        later = vi.spyOn(Date, 'now').mockImplementation(() => real() + UNDER_MARK_MS);
         return land();
       };
-      const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 });
+      // Ahead until the promote has answered: the refusal reads the clock when its own work gets there, not on a timer.
+      const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 }).finally(() => later?.mockRestore());
       await refusedWith(res, sid, /longer than a move may/);
     });
   });
@@ -1360,15 +1361,16 @@ describe('a move whose source changes after its copy was read', () => {
       const real = Date.now;
       let slow: string | undefined;
       let reads = 0;
+      let later: { mockRestore(): void } | undefined;
       // The first install the promote comes to: its target's second read is the one before the write.
       signIn.before = (ref, op, sid) => {
         if (ref === from || op !== 'read') return;
         slow ??= sid;
         if (sid !== slow || ++reads !== 2) return;
-        const later = vi.spyOn(Date, 'now').mockImplementation(() => real() + SCOPE_COPY_LEASE_MS);
-        setTimeout(() => later.mockRestore(), 5);
+        later = vi.spyOn(Date, 'now').mockImplementation(() => real() + SCOPE_COPY_LEASE_MS);
       };
-      const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 });
+      // Ahead until the promote has answered, the next install's move included: time still runs, so its lease holds.
+      const res = await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: v2 }).finally(() => later?.mockRestore());
       const body = (await res.json()) as { installsNotMoved?: unknown };
       expect([res.status, body.installsNotMoved], JSON.stringify(body)).toEqual([200, [{ scopeId: slow, reason: expect.stringMatching(/longer than a move may/), intact: true }]]);
       const next = installs.find((sid) => sid !== slow)!;

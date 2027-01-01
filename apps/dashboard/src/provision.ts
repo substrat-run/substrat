@@ -641,6 +641,8 @@ export async function deprovisionApp(
      * snapshot copies are gone: a record that outlives a failed step is what lets the next Delete finish it.
      */
     keepRecord?: boolean;
+    /** Told the kept addresses this delete's archive released because of the team's limit (#5796), if any. */
+    onReleased?: (hostnames: string[]) => void;
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
@@ -662,7 +664,7 @@ export async function deprovisionApp(
     // would be skipped and the delete would answer done over an app still serving.
     if (listed.entries.length > 0) {
       const cur = await readArchivable(input.controlPlane, input.appScopeId);
-      early = await archiveConnected(input.controlPlane, input.appScopeId, cur, input.backupFirst).then(
+      early = await archiveConnected(input, input.controlPlane, cur).then(
         () => ({}),
         async (e: unknown) => {
           if (isInstallBound(e)) throw e;
@@ -725,14 +727,14 @@ export async function deprovisionApp(
   //    forever. Skip the transition when it no longer applies, but still release any
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
-    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId), input.backupFirst);
+    if (early === null) await archiveConnected(input, input.controlPlane, await readArchivable(input.controlPlane, input.appScopeId));
     else if ('failed' in early) throw early.failed;
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);
   } else {
     const staff = platformActorId.parse(ulid());
     const cur = await host.admin.getScopeRecord(staff, input.node.tenantId, input.appScopeId);
     if (cur && ARCHIVABLE_STATUSES.has(cur.status)) {
-      await host.admin.archiveScope(staff, input.node.tenantId, input.appScopeId);
+      tellReleased(input, await host.admin.archiveScope(staff, input.node.tenantId, input.appScopeId));
     }
     for (const h of await host.admin.listHostnames(staff, { scopeId: input.appScopeId })) {
       await host.admin.unbindHostname(staff, h.hostname);
@@ -746,10 +748,17 @@ export async function deprovisionApp(
  * exception: archiving it also turns its sign-in client off, and a repeat finishes what an attempt
  * could not. Before the hostname goes, since that client still sends people there.
  */
-async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead, backupFirst?: boolean): Promise<void> {
+async function archiveConnected(input: Parameters<typeof deprovisionApp>[1], cp: TenantNarrowedControlPlane, cur: ScopeRead): Promise<void> {
   const unfinished = cur?.status === 'archived' && (await cp.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
-  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId, backupFirst ? { backup: true } : undefined);
+  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) {
+    tellReleased(input, await cp.archiveScope(input.appScopeId, input.backupFirst ? { backup: true } : undefined));
+  }
 }
+
+/** Nothing is told of an archive that released nothing. */
+const tellReleased = (input: Pick<Parameters<typeof deprovisionApp>[1], 'onReleased'>, { released }: { released: string[] }): void => {
+  if (released.length > 0) input.onReleased?.(released);
+};
 
 type ScopeRead = Awaited<ReturnType<TenantNarrowedControlPlane['scopeStatus']>>;
 
@@ -859,7 +868,7 @@ export async function deleteApp(
       // Nothing was changed: the app is still running, with its record, names and sign-in.
       if (!isTooLargeToCopy(e)) throw e;
       // Offline at once, plainly: the copy is made after this, so nothing can be written between it and the wipe.
-      await cp.archiveScope(input.appScopeId);
+      tellReleased(input, await cp.archiveScope(input.appScopeId));
       return deleteArchivedApp(host, input, cp, left);
     }
     return wipeApp(input, cp, left);

@@ -16,10 +16,12 @@
 // STATEMENT that does something is untouched and keeps whatever it names. Only `const`
 // declarations of one plain name are wrapped, and one whose initializer awaits is left as it is.
 //
+// The expressions the build repeats are first made one instance each (`share-schemas.mjs`).
+//
 // Run after `tsc`, over `dist/*.js`, and safe to run twice.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { parse } from '@babel/parser';
+import { shareSchemas } from './share-schemas.mjs';
 
 const MARK = '/* @__PURE__ */';
 const dist = new URL('../dist/', import.meta.url);
@@ -71,19 +73,22 @@ function initializersToWrap(source) {
   return ranges;
 }
 
+const before = new Map(
+  readdirSync(dist)
+    .filter((entry) => entry.endsWith('.js'))
+    .map((entry) => [entry, readFileSync(new URL(entry, dist), 'utf8')]),
+);
+const { files, replaced, shared } = shareSchemas(before);
+
 let wrapped = 0;
-for (const entry of readdirSync(dist)) {
-  if (!entry.endsWith('.js')) continue;
-  const path = fileURLToPath(new URL(entry, dist));
-  const source = readFileSync(path, 'utf8');
+for (const [entry, source] of files) {
   const ranges = initializersToWrap(source);
-  if (ranges.length === 0) continue;
   let out = source;
   // From the end, so an edit does not move the ones before it.
   for (const [start, end] of ranges.sort((a, b) => b[0] - a[0])) {
     out = `${out.slice(0, start)}${MARK} (() => ${out.slice(start, end)})()${out.slice(end)}`;
   }
-  writeFileSync(path, out);
+  if (out !== before.get(entry)) writeFileSync(new URL(entry, dist), out);
   wrapped += ranges.length;
 }
-console.log(`annotate-pure: marked ${wrapped} top-level initializers in dist`);
+console.log(`annotate-pure: marked ${wrapped} top-level initializers in dist, and ${replaced} repeated schemas share ${shared} instances`);

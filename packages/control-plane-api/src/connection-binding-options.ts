@@ -23,7 +23,7 @@ export function connectionBindingOptions(provider: string, connection?: { releas
           kind: z.enum(['ledger', 'supplier-invoice']).optional(),
           // A ledger binding's form: the monthly sums, or the whole SIE file.
           form: z.enum(['summary', 'sie']).optional(),
-          // How many years before the current one a `form: 'sie'` binding keeps.
+          // How many years before the current one a ledger binding keeps.
           years: z.union([z.literal('all'), z.number().int().min(0).max(100)]).optional(),
           // How far back a supplier-invoice binding's first pass reads: days, or every invoice.
           // A changed value re-binds, and a re-bound landing starts its first pass again.
@@ -67,7 +67,7 @@ export function connectionBindingOptions(provider: string, connection?: { releas
 export function bindingOptionsRefusal(provider: string, options: { kind?: string | null; form?: string | null; years?: unknown; firstPass?: unknown; writeback?: unknown }): string | undefined {
   if (provider !== 'fortnox') return undefined;
   if (options.form != null && (options.kind ?? 'ledger') !== 'ledger') return `form applies to a ledger binding, not to '${options.kind}'`;
-  if (options.years != null && options.form !== 'sie') return "years applies to a binding with form 'sie': the summary form lands the current year";
+  if (options.years != null && (options.kind ?? 'ledger') !== 'ledger') return `years applies to a ledger binding, not to '${options.kind}'`;
   if (options.firstPass != null && options.kind !== 'supplier-invoice') return `firstPass applies to a supplier-invoice binding, not to '${options.kind ?? 'ledger'}'`;
   if (options.writeback != null && options.kind !== 'supplier-invoice') return `writeback applies to a supplier-invoice binding, not to '${options.kind ?? 'ledger'}'`;
   return undefined;

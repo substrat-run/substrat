@@ -32,9 +32,10 @@ import {
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
 import { FORK_DELETE_COPY_DAYS, type InstallReview, type RetirePlan } from '@substrat-run/control-plane-api/browser';
+import { KeptReleases } from '../patterns/KeptReleases';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
-import { bulkRetireApart, mayDeleteWithoutCopy, retireOutcomeWords, retireScope, WITHOUT_COPY_PHRASE, type RetireOutcome } from '../lib/retire';
+import { bulkRetireApart, mayDeleteWithoutCopy, releasedWords, retireOutcomeWords, retireScope, WITHOUT_COPY_PHRASE, type RetireOutcome } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
@@ -159,7 +160,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // (terminal, they never block the delete). The retire dialog target + its hostnames,
   // plus a type-to-confirm guard because retiring a primary scope reaps it.
   const [boundScopes, setBoundScopes] = useState<Scope[]>([]);
-  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[]; plan: RetirePlan } | null>(null);
+  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[]; plan: RetirePlan; releases: string[] } | null>(null);
   const [retireInput, setRetireInput] = useState('');
   // #5537: a fork whose copy was just refused, and why. Set by that refusal alone, so deleting without a copy is
   // never offered first and never happens by itself.
@@ -185,7 +186,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   } | null>(null);
   // Bulk retire: every selected scope with the hostnames each will release, armed by
   // typing the count (the Scopes-view convention for storage-wiping bulk actions).
-  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]>; plans: Map<ScopeId, RetirePlan> } | null>(null);
+  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]>; plans: Map<ScopeId, RetirePlan>; releases: string[] } | null>(null);
   const [bulkArmed, setBulkArmed] = useState('');
 
   // What every mutation control on the page is disabled by. Both halves matter: a bulk
@@ -286,7 +287,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
    * action repeats down a table, a plain name where it does not.
    */
   // `notClean`: words for a write that landed but is not a plain success (#5537), shown instead of `title`.
-  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string, notClean?: () => { title: string; detail: string } | null) {
+  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string | (() => string), notClean?: () => { title: string; detail: string } | null) {
     setBusy(key);
     try {
       // Read again after a refusal too: a write can fail after a step that landed (a retire's archive).
@@ -294,7 +295,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       onChanged();
       const words = outcome.ok ? (notClean?.() ?? null) : null;
       if (words) toastAfter(outcome.stale, words.title, words.detail, 'danger');
-      else if (outcome.ok) toastAfter(outcome.stale, title, detail);
+      else if (outcome.ok) toastAfter(outcome.stale, title, typeof detail === 'function' ? detail() : detail);
       else onToast('Refused', (outcome.error as Error).message, 'danger');
     } finally {
       setBusy(null);
@@ -309,8 +310,9 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     try {
       // #4696: the plan this confirmation is about (the family, its states, every name), which the plane holds the retire to.
       const plan = await api.retirePlan(s.tenantId, s.id);
+      const { releases } = await api.keptAddresses(s.tenantId, [s.id]);
       setRetireInput('');
-      setRetire({ scope: s, hostnames: plan.hostnames.map((h) => h.hostname), plan });
+      setRetire({ scope: s, hostnames: plan.hostnames.map((h) => h.hostname), plan, releases });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -323,11 +325,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     if (!retire) return;
     const s = retire.scope;
     let left: RetireOutcome = 'done';
+    let released: string[] = [];
     await run(
       'retire',
       async () => {
         try {
-          left = await retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan });
+          left = await retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan, onReleased: (names) => { released = names; } });
         } catch (e) {
           const offer = mayDeleteWithoutCopy(s, e);
           if (offer) {
@@ -335,12 +338,17 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             setNoCopyReason('');
             setNoCopy({ scope: s, plan: retire.plan, why: (e as Error).message, unanswered: offer === 'unanswered' });
           }
+          // The archive landed and its reap did not: what the archive released stays released.
+          if (released.length > 0) throw new Error(`${(e as Error).message}${releasedWords(released)}`);
           throw e;
         }
       },
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
-      s.slug,
-      () => retireOutcomeWords(left, s.slug),
+      () => `${s.slug}${releasedWords(released)}`,
+      () => {
+        const words = retireOutcomeWords(left, s.slug);
+        return words && { ...words, detail: `${words.detail}${releasedWords(released)}` };
+      },
     ).then(() => setRetire(null));
   }
 
@@ -459,8 +467,13 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         hostnames.set(s.id, plan.hostnames.map((h) => h.hostname));
         plans.set(s.id, plan);
       }
+      // #5796: each team's whole selection at once, since together they can pass a limit that each alone does not.
+      const releases: string[] = [];
+      for (const tenantId of new Set(selectedScopes.map((s) => s.tenantId))) {
+        releases.push(...(await api.keptAddresses(tenantId, selectedScopes.filter((s) => s.tenantId === tenantId).map((s) => s.id))).releases);
+      }
       setBulkArmed('');
-      setBulkRetire({ scopes: selectedScopes, hostnames, plans });
+      setBulkRetire({ scopes: selectedScopes, hostnames, plans, releases });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -479,12 +492,13 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     let stranded = 0;
     let unconfirmed = 0;
     let uncopied = 0;
+    const released: string[] = [];
     for (const s of bulkRetire.scopes) {
       try {
         const plan = bulkRetire.plans.get(s.id);
         // Every scope in the selection had its plan read when the dialog opened; one without is not retired.
         if (!plan) throw new Error(`no confirmed plan for ${s.id}`);
-        const left = await retireScope(api, s, { archived: s.status === 'archived', plan });
+        const left = await retireScope(api, s, { archived: s.status === 'archived', plan, onReleased: (names) => released.push(...names) });
         if (left === 'stranded') stranded++;
         else if (left === 'unconfirmed') unconfirmed++;
         else ok++;
@@ -502,7 +516,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     const stale = await loadDetail(vertical.slug);
     setBulkBusy(false);
     const apart = bulkRetireApart({ failed, stranded, unconfirmed, uncopied });
-    toastAfter(stale, `${ok} scope${ok === 1 ? '' : 's'} retired`, apart ?? undefined, apart ? 'danger' : 'success');
+    toastAfter(stale, `${ok} scope${ok === 1 ? '' : 's'} retired${releasedWords(released)}`, apart ?? undefined, apart ? 'danger' : 'success');
   }
 
   const versionById = (id: string) => versions.find((v) => v.id === id);
@@ -1306,6 +1320,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             ) : (
               <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>No hostnames bound.</div>
             )}
+            <KeptReleases releases={retire.releases} />
             <Input
               label={`Type ${retire.scope.slug} to confirm`}
               mono
@@ -1458,6 +1473,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                 );
               })}
             </div>
+            <KeptReleases releases={bulkRetire.releases} />
             <Input
               label={`Type ${bulkRetire.scopes.length} to confirm`}
               mono

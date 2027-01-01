@@ -65,7 +65,7 @@ it('a delete that left some stored data behind says so beside the deletion', asy
     listApps: async () => ({ entries, nextCursor: null }),
     removeApp: async () => {
       entries = [];
-      return { removed: true, dataLeft: true };
+      return { removed: true, dataLeft: true, releasedAddresses: ['oldest.example.com'] };
     },
   };
   window.history.replaceState(null, '', `/acme/apps/${app.app_scope_id}/settings`);
@@ -77,4 +77,6 @@ it('a delete that left some stored data behind says so beside the deletion', asy
 
   expect(container.textContent).toContain(`${app.name} deleted`);
   expect(container.textContent).toContain('Some of its stored data could not be deleted; we have recorded it.');
+  // #5796
+  expect(container.textContent).toContain('oldest.example.com is no longer kept for it.');
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import { ControlPlaneError, type RetirePlan } from '@substrat-run/control-plane-api/browser';
-import { bulkRetireApart, mayDeleteWithoutCopy, retireOutcomeOf, retireOutcomeWords, retireScope, type RetireOutcome } from '../src/lib/retire';
+import { bulkRetireApart, mayDeleteWithoutCopy, releasedWords, retireOutcomeOf, retireOutcomeWords, retireScope, type RetireOutcome } from '../src/lib/retire';
 import { afterWrite } from '../src/lib/write-cycle';
 
 /** #4696: every console retirement is held to the plan the person confirmed. */
@@ -36,6 +36,15 @@ describe('retireScope', () => {
     const archived = plane();
     await retireScope(archived.p, primary, { archived: true, plan: planOf('p1', ['a']) });
     expect(archived.calls).toEqual([['reap', { backup: true, plan: planOf('p1', ['a']), releaseNames: true }]]);
+  });
+
+  it('says which kept addresses the archive released, also when the reap then fails (#5796)', async () => {
+    const { p } = plane({ archiveAnswer: { plan: planOf('p2'), releasedAddresses: ['old.example.com'] } });
+    p.reapScope = async () => { throw new Error('no copy'); };
+    const released: string[] = [];
+    await expect(retireScope(p, primary, { archived: false, plan: planOf('p1'), onReleased: (names) => released.push(...names) })).rejects.toThrow('no copy');
+    expect(releasedWords(released)).toContain('old.example.com');
+    expect(releasedWords([])).toBe('');
   });
 
   it('a refused archive, or one answering no plan, releases nothing and reaps nothing', async () => {

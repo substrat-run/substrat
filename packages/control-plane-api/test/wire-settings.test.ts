@@ -323,6 +323,14 @@ describe('createWfpWireSettingsApi', () => {
     expect(seen[1]!.body).toEqual({ bindings: asBindings(wanted), keep_bindings: SECRET_BINDING_TYPES });
   });
 
+  it('ends a read’s request when its signal does', async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ result: { bindings: others() } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const { signal } = new AbortController();
+    await api().read(SCRIPT, signal);
+    expect(fetch.mock.calls[0]![1]!.signal).toBe(signal);
+  });
+
   it('a failure names the script and the status, never the body, which holds binding values', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ errors: [{ message: `bad ${SECRET_VALUE}` }] }), { status: 500 })));
     await expect(api().read(SCRIPT)).rejects.toThrow(/^the settings of 'acme-crm' could not be read \(500\)$/);

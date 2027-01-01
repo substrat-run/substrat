@@ -210,6 +210,45 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
       },
     );
 
+    it('a window scope is due an hour early in its window, any other at the full day, and one outside its window not at all', async () => {
+      // The control plane names a scope's own prune hour where the lake's net visits only then. `atEdge` was read at :59 of
+      // its hour yesterday and this pass is at :00 (23h01m ago): due. `anyEarly`, read 23.5h ago with no window, is not
+      // (the lake's net unset for its app, as before); `anyDue`, 24h ago, is. `outside` was never read but is not in its window.
+      const [atEdge, anyEarly, anyDue, outside] = [sid(), sid(), sid(), sid()];
+      const { host } = gaugeHost({
+        scopes: [atEdge, anyEarly, anyDue, outside],
+        tried: { [atEdge]: ago(DAY - 59 * 60_000), [anyEarly]: ago(DAY - DAY / 48), [anyDue]: ago(DAY + 1) },
+      });
+      const asked: string[] = [];
+      const r = reader();
+      const when = (s: { id: string }) => (s.id === atEdge ? 'window' : s.id === outside ? false : 'any') as 'window' | 'any' | false;
+      const report = await sweep(host, {
+        drainRetries: false,
+        drainPlatformRequestsFn: async (_t, s) => (asked.push(s), drained),
+        platformRequestsLeftToNet: () => true,
+        platformRequestsCanaryWhen: when,
+        storageGauge: { read: r.read, now: () => new Date(NOW).toISOString() },
+      });
+      expect(asked.sort()).toEqual([atEdge, anyDue].sort());
+      expect(r.asked.sort()).toEqual([atEdge, anyDue].sort());
+      expect(report).toMatchObject({ platformRequestNetLeft: 2, platformRequestNetCanary: 2, storage: { read: 2, recorded: 2 } });
+    });
+
+    it('counts the window scopes due in their window that a full batch left for tomorrow', async () => {
+      const [a, b, c] = [sid(), sid(), sid()];
+      const { host } = gaugeHost({ scopes: [a, b, c], tried: { [a]: ago(2 * DAY), [b]: ago(DAY - 60_000), [c]: ago(DAY / 2) } });
+      const r = reader();
+      const report = await sweep(host, {
+        drainRetries: false,
+        drainPlatformRequestsFn: async () => drained,
+        platformRequestsLeftToNet: () => true,
+        platformRequestsCanaryWhen: () => 'window',
+        storageGauge: { read: r.read, batch: 1, now: () => new Date(NOW).toISOString() },
+      });
+      // `a` is taken; `b` was due too and waits a day; `c` was read half a day ago, so it was not due.
+      expect(report).toMatchObject({ platformRequestNetCanary: 1, platformRequestNetCanaryWindowLeft: 1 });
+    });
+
     it('walks every scope, and says why, when the attempts cannot be read or there is no gauge to time it', async () => {
       const [a, b] = [sid(), sid()];
       const { host } = gaugeHost({ scopes: [a, b] });
