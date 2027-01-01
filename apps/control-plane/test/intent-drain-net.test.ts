@@ -146,12 +146,12 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
       return [archived.s, moved.s, deselected.s].filter((s) => rows.some((r) => r.scopeId === s));
     };
     expect(await held()).toEqual([archived.s, moved.s, deselected.s]);
-    // The setting selects another app: none of the three is walked, and each row goes.
+    // The setting selects another app: none of the three is walked, and each row goes, the moved one as deselected.
     const log = vi.spyOn(console, 'log');
     await worker.scheduled({} as ScheduledController, { ...env, INTENT_DRAIN_NET: 'compare:acme/other' } as never);
     expect(await held()).toEqual([]);
     const line = lines(log).find((l) => l.mode === 'compare')!;
-    expect((line.gone as number) >= 2 && (line.deselected as number) >= 1).toBe(true);
+    expect((line.gone as number) >= 1 && (line.deselected as number) >= 2).toBe(true);
     // Off: a row a setting left is cleared all the same, a few a pass.
     await index().noteScope({ tenantId: t, scopeId: deselected.s, script: deselected.script }, Date.now(), old);
     log.mockClear();

@@ -47,7 +47,7 @@ export async function beginIntentNetDay(
   const reserved = pass.on && !pass.read.capped ? pass.read.rows + STORAGE_GAUGE_BATCH : 0;
   let answer;
   try {
-    answer = await index.beginScopeDuePass({ at: pass.at, calls: reserved });
+    answer = await index.beginScopeDuePass({ at: pass.at, calls: reserved, on: pass.on });
   } catch (err) {
     console.error('intent drain net: the day could not be read or counted', err);
     return { ...(pass.on ? { fellBack: 'uncounted' as const } : {}), asked, mayCorrect, end: idle };

@@ -35,8 +35,8 @@ it('has its limits unless told otherwise: ten thousand calls and ten thousand wr
     const index = open();
     const plant = (counts: Record<string, number>) => index.record({ at: NOON, source: SCOPE_DUE_DAY_SOURCE, counts });
     await plant({ calls: 9_999, indexWrites: 9_999 });
-    expect(await index.beginScopeDuePass({ at: NOON, calls: 1 })).toEqual({ state: 'trusted' });
-    expect(await index.beginScopeDuePass({ at: NOON, calls: 1 })).toEqual({ state: 'calls-limit' });
+    expect(await index.beginScopeDuePass({ at: NOON, calls: 1, on: true })).toEqual({ state: 'trusted' });
+    expect(await index.beginScopeDuePass({ at: NOON, calls: 1, on: true })).toEqual({ state: 'calls-limit' });
     expect(await index.noteScope(ref(1), 1, NOON)).toBe('kept');
     expect(await index.noteScope(ref(2), 1, NOON)).toBe('refused');
   });
@@ -86,14 +86,14 @@ it('refuses notes and clears past the writes limit and changes no row; a refused
     // Nothing to change: answered as on any day.
     expect(await index.noteScope(ref(2), 11, null)).toBe('cleared');
     expect(await index.noteScope(ref(1), 9, NOON)).toBe('stale');
-    expect(await index.beginScopeDuePass({ at: NOON, calls: 1 })).toEqual({ state: 'trusted' });
+    expect(await index.beginScopeDuePass({ at: NOON, calls: 1, on: true })).toEqual({ state: 'trusted' });
     for (let i = 0; i < 3; i++) expect(await index.noteScope(ref(2), 11, NOON - HOUR)).toBe('refused');
     expect(await index.overdueScopes({ now: NOON })).toEqual(rows);
-    expect(await index.beginScopeDuePass({ at: NOON, calls: 1 })).toEqual({ state: 'incomplete' });
+    expect(await index.beginScopeDuePass({ at: NOON, calls: 1, on: true })).toEqual({ state: 'incomplete' });
     // The setting off: its clears go on, and are not counted.
     expect(await index.noteScope(ref(1), 11, null, undefined, true)).toBe('cleared');
     // Three notes refused, one change of the mark.
-    expect(await countsOf(index, NOON)).toEqual({ calls: 1, indexWrites: 1, incomplete: 1 });
+    expect(await countsOf(index, NOON)).toEqual({ calls: 1, indexWrites: 1, incomplete: 1, limitWalks: 1 });
   });
 });
 
@@ -106,20 +106,20 @@ it('an incomplete index stays so over a restart, a new day and the retention, an
     const index = open();
     await index.record({ at: later, source: 'nudge', counts: { reports: 1 } });
     expect(await countsOf(index, NOON)).toEqual({});
-    const first = await index.beginScopeDuePass({ at: later, calls: 5 });
+    const first = await index.beginScopeDuePass({ at: later, calls: 5, on: true });
     expect(first).toEqual({ state: 'incomplete', claim: later });
     // A second pass begun before the first ended: the first's walk no longer vouches for the index, though both began in one millisecond.
-    const second = await index.beginScopeDuePass({ at: later, calls: 5 });
+    const second = await index.beginScopeDuePass({ at: later, calls: 5, on: true });
     expect(await index.completeScopeDue(first.claim!)).toBe(false);
     // Nor does the second's, once a note was refused during it.
     await open({ scopeDueWritesPerDay: 0 }).noteScope(ref(2), 1, NOON);
     expect(await index.completeScopeDue(second.claim!)).toBe(false);
-    const third = await open().beginScopeDuePass({ at: later + 1, calls: 5 });
+    const third = await open().beginScopeDuePass({ at: later + 1, calls: 5, on: true });
     expect(third.state).toBe('incomplete');
     expect(await open().completeScopeDue(third.claim!)).toBe(true);
-    expect(await index.beginScopeDuePass({ at: later + 2, calls: 5 })).toEqual({ state: 'trusted' });
-    // No pass that walked reserved a call.
-    expect((await countsOf(index, later)).calls).toBe(5);
+    expect(await index.beginScopeDuePass({ at: later + 2, calls: 5, on: true })).toEqual({ state: 'trusted' });
+    // No pass that walked reserved a call; each is counted as a walk.
+    expect(await countsOf(index, later)).toEqual({ calls: 5, incomplete: 1, limitWalks: 3 });
   });
 });
 
@@ -127,11 +127,13 @@ it('calls are reserved before they are made and corrected on the same day after;
   await withIndex(async (open) => {
     const index = open({ scopeDueCallsPerDay: 100 });
     const lateAt = Date.parse('2026-12-03T23:59:00.000Z');
-    expect(await index.beginScopeDuePass({ at: lateAt, calls: 90 })).toEqual({ state: 'trusted' });
+    expect(await index.beginScopeDuePass({ at: lateAt, calls: 90, on: true })).toEqual({ state: 'trusted' });
     // Two more begin before it ends: the one that finds the day under its limit is let through whole, the next is not.
-    expect(await index.beginScopeDuePass({ at: lateAt, calls: 90 })).toEqual({ state: 'trusted' });
-    expect(await index.beginScopeDuePass({ at: lateAt, calls: 90 })).toEqual({ state: 'calls-limit' });
-    expect((await countsOf(index, lateAt)).calls).toBe(180);
+    expect(await index.beginScopeDuePass({ at: lateAt, calls: 90, on: true })).toEqual({ state: 'trusted' });
+    expect(await index.beginScopeDuePass({ at: lateAt, calls: 90, on: true })).toEqual({ state: 'calls-limit' });
+    expect(await countsOf(index, lateAt)).toEqual({ calls: 180, limitWalks: 1 });
+    // A pass that walks by its own setting is no limit's doing.
+    expect(await index.beginScopeDuePass({ at: lateAt, calls: 0, on: false })).toEqual({ state: 'trusted' });
     // Nor are the calls that correct rows, which share the limit.
     expect(await index.reserveScopeDueCalls({ at: lateAt, calls: 1 })).toBe(false);
     // The first ends after midnight and corrects the day it began on; the second is killed and never does.
@@ -140,6 +142,6 @@ it('calls are reserved before they are made and corrected on the same day after;
     expect(await index.reserveScopeDueCalls({ at: lateAt, calls: 2 })).toBe(true);
     expect((await countsOf(index, lateAt)).calls).toBe(95);
     expect(await countsOf(index, lateAt + 2 * 60_000)).toEqual({});
-    expect(await index.beginScopeDuePass({ at: lateAt + 2 * 60_000, calls: 90 })).toEqual({ state: 'trusted' });
+    expect(await index.beginScopeDuePass({ at: lateAt + 2 * 60_000, calls: 90, on: true })).toEqual({ state: 'trusted' });
   });
 });

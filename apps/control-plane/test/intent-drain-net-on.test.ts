@@ -104,7 +104,7 @@ async function writtenIn(stub: DurableObjectStub, key: string, run: () => Promis
 }
 
 /** One pass with `settings`; the intents calls each of this file's scopes was sent, and the net's line. */
-async function pass(settings: Record<string, unknown>, pending: (s: string) => unknown[] = () => [], dead?: string) {
+async function pass(settings: Record<string, unknown>, pending: (s: string) => unknown[] = () => [], dead: readonly string[] = []) {
   const asked = new Map<string, number>();
   const b = {
     ...env,
@@ -119,7 +119,7 @@ async function pass(settings: Record<string, unknown>, pending: (s: string) => u
           if (url.pathname === '/internal/platform-requests') {
             const s = url.searchParams.get('scopeId') ?? '';
             asked.set(s, (asked.get(s) ?? 0) + 1);
-            if (s === dead) return new Response('down', { status: 503 });
+            if (dead.includes(s)) return new Response('down', { status: 503 });
             const requests = pending(s);
             return Response.json({ requests, next: null, pending: requests.length });
           }
@@ -350,7 +350,8 @@ describe('the net at its daily limits', () => {
     const trusted = await pass(on, pending);
     expect({ asked: trusted.asked(stuck.id), mine: trusted.mine, fellBack: fellBack(trusted) }).toEqual({ asked: 1, mine: 1, fellBack: [] });
     // Two calls: the note sent after the walk, and this ask.
-    expect(await counted(Date.now())).toEqual({ calls: 2, indexWrites: 1 });
+    expect(await counted(Date.now())).toEqual({ calls: 2, indexWrites: 1, limitWalks: 1 });
+    expect(await counted(first + 12 * HOUR)).toEqual({ incomplete: 1, indexWrites: SCOPE_DUE_WRITES_PER_DAY, limitWalks: 2 });
     await noteOf(stuck, null);
   }, 30_000);
 
@@ -360,23 +361,38 @@ describe('the net at its daily limits', () => {
     await used({ indexWrites: SCOPE_DUE_WRITES_PER_DAY });
     expect(await noteOf(scopes[4]!, Date.now())).toBe('refused');
     await standAt(first + 3 * DAY + HOUR);
-    expect(renoted(await pass(on, undefined, dead.id))).toEqual([{ complete: true, noted: 1, unknown: 1, unreadable: 0 }]);
+    expect(renoted(await pass(on, undefined, [dead.id]))).toEqual([{ complete: true, noted: 1, unknown: 1, unreadable: 0 }]);
     const noted = (await counted(Date.now())).calls!;
     const work = (s: string) => (s === dead.id ? [oldIntent()] : []);
     // Silent for a day: passes early, late and on the next day, each asking it alone.
     for (const [day, hour, calls] of [[3, 2, noted + 1], [3, 23, noted + 2], [4, 2, 1]] as const) {
       await standAt(first + day * DAY + hour * HOUR);
-      const silent = await pass(on, work, dead.id);
+      const silent = await pass(on, work, [dead.id]);
       expect({ asked: silent.asked(dead.id), mine: silent.mine, calls: (await counted(Date.now())).calls }).toEqual({ asked: 1, mine: 1, calls });
     }
+    // It moves to another version while still silent. Its row, and an ordinary overdue one of a scope that does the same,
+    // stand: the passes go on asking both. (A record's version is moved in the directory itself, as a promote moves it.)
+    const other = scopes[9]!;
+    await noteOf(other, Date.now() - 2 * HOUR);
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    const moved = ulid();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`UPDATE scopes SET vertical_version_id = ? WHERE scope_id IN (?, ?)`, moved, dead.id, other.id);
+    });
+    for (let i = 0; i < 2; i++) {
+      const silent = await pass(on, work, [dead.id, other.id]);
+      expect({ asked: [dead.id, other.id].map(silent.asked), gone: silent.line[0]!.gone }).toEqual({ asked: [1, 1], gone: 0 });
+    }
+    expect((await pass(on, work, [dead.id])).asked(other.id)).toBe(1);
+    const before = (await counted(Date.now())).calls!;
     // Back, with the work that waited: this pass drains it, and its row is cleared (the ask, and the call that clears it).
     const back = await pass(on, work);
     expect(back.mine).toBe(1);
     expect(back.line).toEqual([expect.objectContaining({ staleRows: 1, forwarded: 1 })]);
-    expect((await counted(Date.now())).calls).toBe(3);
+    expect((await counted(Date.now())).calls).toBe(before + 2);
     // Left like the rest, and no longer counted.
     expect((await pass(on, work)).mine).toBe(0);
-    expect((await counted(Date.now())).calls).toBe(3);
+    expect((await counted(Date.now())).calls).toBe(before + 2);
   }, 30_000);
 
   it('at the calls limit, and when the day cannot be counted, the pass walks every scope and says why; at the limit it corrects no row either', async () => {

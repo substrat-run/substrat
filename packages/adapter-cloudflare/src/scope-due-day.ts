@@ -14,6 +14,9 @@
  * - `indexWrites`: the notes and clears that changed a scope's row, counted in the transaction that changed it. Never
  *   over its limit.
  *
+ * While a limit holds, every pass walks every scope and the net's own counts stand still, though such a day costs what a
+ * day without the net costs. `limitWalks` counts those passes, whichever limit it was.
+ *
  * At the writes limit a note is refused, and from the first refusal the index is INCOMPLETE: a scope may hold work no row
  * lists. That is one row of the same table, kept under a day that never comes ({@link INCOMPLETE_DAY}), so neither an
  * eviction nor the 90-day retention drops it, and a new day's budget does not lift it. Only a whole walk does, and only
@@ -31,6 +34,7 @@ export const SCOPE_DUE_WRITES_PER_DAY = 10_000;
 const CALLS = 'calls';
 const WRITES = 'indexWrites';
 const INCOMPLETE = 'incomplete';
+const WALKED = 'limitWalks';
 /** Later than any day, so the retention (`day < ?`) never takes the row, and no day's reading shows it. */
 const INCOMPLETE_DAY = '9999-12-31';
 /** The mark's value while no walk has claimed it. A claim is a time, so always above it. */
@@ -107,11 +111,15 @@ export function markScopeDueIncomplete(sql: SqlStorage, at: number): void {
   add(sql, dayOf(at), INCOMPLETE, 1);
 }
 
-/** A pass begins: may it leave scopes to the net, making at most `calls` calls. `calls` 0 (a pass that walks anyway) reserves nothing. */
-export function beginScopeDuePass(sql: SqlStorage, pass: { at: number; calls: number }, limits: Required<ScopeDueDayLimits>): ScopeDuePassAnswer {
+/**
+ * A pass begins: may it leave scopes to the net, making at most `calls` calls. `calls` 0 (a pass that walks anyway)
+ * reserves nothing. `on`: a pass that would leave scopes, so that an answer other than `trusted` is counted as a walk.
+ */
+export function beginScopeDuePass(sql: SqlStorage, pass: { at: number; calls: number; on: boolean }, limits: Required<ScopeDueDayLimits>): ScopeDuePassAnswer {
   if (!isCount(pass?.at) || !isCount(pass.calls)) throw new Error(`not a scope due pass: ${JSON.stringify(pass)}`);
   const held = read(sql, INCOMPLETE_DAY, INCOMPLETE);
   if (held > 0) {
+    if (pass.on) add(sql, dayOf(pass.at), WALKED, 1);
     // With no write left today the walk could note nothing: it is not asked to, and the mark stays.
     if (scopeDueWritesUsed(sql, Date.now(), limits.scopeDueWritesPerDay)) return { state: 'incomplete' };
     // Later than any claim before it, so two passes never hold the same one and the earlier one's is void.
@@ -119,7 +127,9 @@ export function beginScopeDuePass(sql: SqlStorage, pass: { at: number; calls: nu
     mark(sql, claim);
     return { state: 'incomplete', claim };
   }
-  return { state: pass.calls === 0 || reserveScopeDueCalls(sql, pass, limits) ? 'trusted' : 'calls-limit' };
+  if (pass.calls === 0 || reserveScopeDueCalls(sql, pass, limits)) return { state: 'trusted' };
+  if (pass.on) add(sql, dayOf(pass.at), WALKED, 1);
+  return { state: 'calls-limit' };
 }
 
 /** Count `calls` on the day of `at` before they are made. False, and nothing counted: the day's are used. */

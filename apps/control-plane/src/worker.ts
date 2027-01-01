@@ -1027,7 +1027,7 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /**
    * #3540: a due note for this scope, handed over by the pass that read it from the index and drained the
    * scope itself (what an index-driven net's own drain would have noted), or a clear for a row no drain
-   * object would clear (its scope gone, archived or moved, its app no longer selected, the setting off).
+   * object would clear (its scope gone or archived, its app no longer selected, the setting off).
    * Sent from this object's storage, as its own drains' notes are, so the two never disagree about what
    * the index holds. `uncounted`: a clear made with the setting off, outside the day's count of index writes.
    */
@@ -6114,9 +6114,9 @@ async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: str
  * #3540: one pass's comparison of its walk with the index's overdue rows, read before the walk, and the
  * `intent-drain-net` line. A row whose scope the walk drained is brought up to what that drain found, by
  * the scope's drain object, as the drain an index-driven net asks for would bring it. A row whose scope the
- * walk did not reach is cleared when the directory no longer holds the scope as active, holds it on
- * another script than the row says, or holds it for an app the setting no longer selects: no drain object
- * would clear any of those. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
+ * walk did not reach is cleared when the directory no longer holds the scope as active, or holds it for an
+ * app the setting no longer selects: no drain object would clear either. Any other such scope gave no answer,
+ * and its row stays, whatever version it is on by now. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
  */
 async function compareIntentDrainNet(
   env: Env,
@@ -6155,7 +6155,7 @@ async function compareIntentDrainNet(
     }
     const rec = await admin.getScopeRecord(SWEEP_ACTOR, row.tenantId as TenantId, row.scopeId as ScopeId).catch(() => 'unknown' as const);
     if (rec === 'unknown') continue;
-    const fate = unreachedRowFate(rec, row, net);
+    const fate = unreachedRowFate(rec, net);
     if (fate !== 'keep') clears.push({ row, fate });
   }
   const corrections = cmp.forward.length + clears.length;

@@ -278,18 +278,15 @@ describe('the drain object’s note', () => {
 });
 
 describe('a row the walk did not reach', () => {
-  it('is cleared when its scope is gone, not active or moved, or of an app no longer selected, and kept otherwise', () => {
+  it('is cleared when its scope is gone or not active, or of an app no longer selected, and kept otherwise, on another script too', () => {
     const net = intentDrainNetOf('compare:acme/crm');
-    const row = { script: 'serve-a|v1' };
-    const scope = { status: 'active', vertical: 'acme/crm', servingRef: 'serve-a', verticalVersionId: 'v1' };
-    expect(unreachedRowFate(scope, row, net)).toBe('keep');
-    expect(unreachedRowFate(null, row, net)).toBe('gone');
-    expect(unreachedRowFate({ ...scope, status: 'archived' }, row, net)).toBe('gone');
-    expect(unreachedRowFate({ ...scope, status: 'suspended' }, row, net)).toBe('gone');
-    expect(unreachedRowFate({ ...scope, servingRef: 'serve-b' }, row, net)).toBe('gone');
-    expect(unreachedRowFate({ ...scope, verticalVersionId: 'v2' }, row, net)).toBe('gone');
-    expect(unreachedRowFate({ ...scope, vertical: 'acme/other' }, row, net)).toBe('deselected');
-    expect(unreachedRowFate(scope, row, intentDrainNetOf(undefined))).toBe('deselected');
+    const scope = { status: 'active', vertical: 'acme/crm' };
+    expect(unreachedRowFate(scope, net)).toBe('keep');
+    expect(unreachedRowFate(null, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, status: 'archived' }, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, status: 'suspended' }, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, vertical: 'acme/other' }, net)).toBe('deselected');
+    expect(unreachedRowFate(scope, intentDrainNetOf(undefined))).toBe('deselected');
   });
 });
 

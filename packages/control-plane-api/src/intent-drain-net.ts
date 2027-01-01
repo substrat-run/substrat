@@ -67,7 +67,7 @@ export function intentDrainNetSelects(net: IntentDrainNet, vertical: string | nu
 
 /**
  * Which script serves a scope, as far as its own record tells: its serving ref and the version it is
- * bound to. A move between scripts changes one or both, and the index's reader then drops the scope's row.
+ * bound to. A move between scripts changes one or both, and the scope's next drain then notes its row again.
  */
 export function scopeScriptKey(scope: { servingRef?: string | null; verticalVersionId?: string | null }): string {
   return `${scope.servingRef ?? ''}|${scope.verticalVersionId ?? ''}`;
@@ -75,17 +75,18 @@ export function scopeScriptKey(scope: { servingRef?: string | null; verticalVers
 
 /**
  * What the pass's reader does with a row whose scope its walk did not reach, from the scope's directory
- * record: `gone` when the directory holds no such scope, holds it as anything but active (archived,
- * suspended, deleted) or on another script than the row says; `deselected` when it is there, on that
- * script, for an app the setting no longer selects; else `keep`. No drain object clears the first two
- * kinds, since none drains such a scope for this setting, so the reader clears them.
+ * record: `gone` when the directory holds no such scope, or holds it as anything but active (archived,
+ * suspended, deleted); `deselected` when it is active for an app the setting no longer selects; else `keep`.
+ * No drain object clears the first two kinds, since none drains such a scope for this setting, so the reader
+ * clears them. An active scope of a selected app is one the pass asked and got no answer from, and its row may be
+ * all that says it has work, so it stays, on whatever script the scope is now: a scope that moves while it is
+ * silent is asked until it answers, and its row then takes the new script.
  */
 export function unreachedRowFate(
-  rec: { status: string; vertical?: string | null; servingRef?: string | null; verticalVersionId?: string | null } | null | undefined,
-  row: { script: string },
+  rec: { status: string; vertical?: string | null } | null | undefined,
   net: IntentDrainNet,
 ): 'keep' | 'gone' | 'deselected' {
-  if (!rec || rec.status !== 'active' || scopeScriptKey(rec) !== row.script) return 'gone';
+  if (!rec || rec.status !== 'active') return 'gone';
   return intentDrainNetSelects(net, rec.vertical) ? 'keep' : 'deselected';
 }
 
@@ -309,7 +310,7 @@ export interface IntentDrainNetComparison {
     staleRows: number;
     /** Rows of scopes the walk reached whose note it would change (another oldest time, or another script). */
     outdated: number;
-    /** Rows of scopes the walk did not reach: their records are read, and a scope gone or moved has its row dropped. */
+    /** Rows of scopes the walk did not reach: their records are read, and a scope gone, not active or no longer selected has its row dropped. */
     unreached: number;
   };
   /** Notes to hand to the drain objects of the scopes the walk reached, as the drain an index-driven net asks for would. */

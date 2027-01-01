@@ -414,13 +414,17 @@ of 10 000:
 - `indexWrites`: one per note or clear that changed a scope's row, added in that row's own transaction,
   whichever object sent it. It is never over its limit: past it both are refused and no row changes.
 
+While a limit holds, a pass that would leave scopes walks every one of them instead, which costs what a day
+without the net costs, and the two counts stand still. `limitWalks` counts those passes, whichever limit it
+was, so a day at a limit reads as how many passes the net was off.
+
 A refused clear only has its scope asked again. A refused note leaves a scope with work that no row
 lists, so from the first one the index is **incomplete**: every pass walks every scope (`fellBack:
 incomplete`), also after the day has turned. The mark is a row of the same table, so a restart of the
 object does not lift it. Only a whole walk does: it claims the mark before it starts, has every active
 scope of the named apps with work pending noted again, and ends the mark if no note was refused and no
 other walk began meanwhile. A scope whose intents that walk could not tell is noted as due since ever, so
-the next passes ask it, each ask a call in the count, until it answers; with more than 50 of those the passes go on walking. Each walk
+the next passes ask it, each ask a call in the count, until it answers, also when its version changes meanwhile; with more than 50 of those the passes go on walking. Each walk
 of an incomplete index logs what it did as `renoted`. With the setting unset nothing is counted, and the
 clears of what it left behind go on uncounted.
 
