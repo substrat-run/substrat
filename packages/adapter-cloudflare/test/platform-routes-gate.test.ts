@@ -117,7 +117,7 @@ describe('the control plane routes the supervisor holds', () => {
   it('reaches only the one object of the deployment from a route it names as answered there, and only to read it', () => {
     for (const [route, [host, stub, name, method]] of Object.entries(ANSWERED_FOR_THE_DEPLOYMENT)) {
       const block = (source as string).split(/\n  app\.(?=get|post)/).find((b) => b.startsWith(`get('${route}'`)) ?? '';
-      expect([...block.matchAll(/\bhost\.(\w+)\(/g)].map((m) => m[1]), route).toEqual([host]);
+      expect([...block.matchAll(/\bhost\.(\w+)(?:!|\?\.)?\(/g)].map((m) => m[1]), route).toEqual([host]);
       const body = (at: string) => (hostSource as string).split(`${at}(`).find((_, i, all) => i > 0 && /(?:async|private) $/.test(`${all[i - 1]!.slice(-8)}`))?.split('\n  }')[0] ?? '';
       expect(body(host), host).toMatch(new RegExp(`\\{\\n    return this\\.${stub}\\(\\)\\.${method}\\(\\);$`));
       expect(body(stub), stub).toContain(`idFromName(${name})`);
