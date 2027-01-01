@@ -44,8 +44,11 @@ async function movedScope() {
 
 /** Run the supervisor's alarm now, whatever it was set for. */
 async function wake(s: ScopeId) {
-  await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + 86_400_000));
-  expect(await runDurableObjectAlarm(supervisor(s))).toBe(true);
+  // Again where the supervisor's own alarm was running: its end takes the alarm set here before it is run by hand.
+  await vi.waitFor(async () => {
+    await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + 86_400_000));
+    expect(await runDurableObjectAlarm(supervisor(s))).toBe(true);
+  }, { timeout: 5_000, interval: 50 });
 }
 
 it('a facet a rollback emptied drops what its alarm was armed for and asks for no further wake', async () => {
@@ -76,6 +79,6 @@ it('a facet whose migration failed keeps its record and asks again', async () =>
   await runInDurableObject(supervisor(s), (_i, state) => state.facets.abort('scope', new Error('a fresh facet, which migrates again')));
   await wake(s);
   // The recovery wait, a quarter of an hour: not the hourly cadence, and not none. Read first: a probe arms the supervisor too.
-  expect(Math.round(((await alarmOf(s))! - Date.now()) / 60_000)).toBe(15);
+  await vi.waitFor(async () => expect(Math.round(((await alarmOf(s))! - Date.now()) / 60_000)).toBe(15), { timeout: 5_000, interval: 50 });
   expect(await facet(s).fixtureGet(PURGE_ALARM_KEY)).toMatchObject({ schedules: true });
 });
