@@ -38,11 +38,13 @@ function networkService(n) {
 /**
  * @param {Record<string, any>} cfg  `localConfigFor`'s answer
  * @param {string} dir  where `config.capnp` and the files it embeds are written
- * @param {{ cluster?: boolean, workerJs?: Uint8Array, internet?: string[], secrets?: string[], networks?: { name: string, allow: string[], deny?: string[], trustBrowserCas?: boolean, denyFile?: boolean }[] }} [opts]  with `cluster`: a `cluster` block whose bucket and key
+ * @param {{ cluster?: boolean, workerJs?: Uint8Array, internet?: string[], secrets?: string[], networks?: { name: string, allow: string[], deny?: string[], trustBrowserCas?: boolean, denyFile?: boolean }[], externals?: { name: string, address: string }[], sockets?: string[] }} [opts]  with `cluster`: a `cluster` block whose bucket and key
  *   come from the environment; with `workerJs`: a bundle the caller made (a suite whose entry needs its own bundling rules) written
  *   in place of the one `cfg.main` would give; `internet`: what the worker's own network reaches, `local` alone by default;
  *   `secrets`: names read from the instance's environment at start (`fromEnvironment`), never written to this file;
  *   `networks`: named network services bound to the worker under their name (`allow` must be ["public"], `deny` the region's private range and, in a proof, its other nodes' addresses, on top of EGRESS_DENY; with `denyFile` the deny list is the constant of `node-deny.capnp`, made by contracts' `nodeDenyFile` and delivered to the node, and the config does not carry it)
+ *   `externals`: another local listener the worker calls as a service binding `APP_<name>`, the request's own Host kept;
+ *   `sockets`: the addresses the worker listens on, `127.0.0.1:0` alone by default (a port the `-s http=` flag then sets)
  * @returns {Promise<string>} the path of `config.capnp`
  */
 export async function writeCapnp(cfg, dir, opts = {}) {
@@ -60,6 +62,7 @@ export async function writeCapnp(cfg, dir, opts = {}) {
   }
   for (const name of opts.secrets ?? []) bindings.push(`(name = ${q(name)}, fromEnvironment = ${q(name)})`);
   for (const n of opts.networks ?? []) bindings.push(`(name = ${q(n.name)}, service = ${q(`net-${n.name}`)})`);
+  for (const x of opts.externals ?? []) bindings.push(`(name = ${q(`APP_${x.name}`)}, service = ${q(`ext-${x.name}`)})`);
   for (const l of cfg.worker_loaders ?? []) bindings.push(`(name = ${q(l.binding)}, workerLoader = ())`);
   const classes = new Map();
   for (const m of cfg.migrations ?? []) {
@@ -86,9 +89,9 @@ const config :Workerd.Config = (
       ) ),
     ( name = "do-storage", disk = (writable = true) ),
     # Loopback only: the worker reaches the local issuer and nothing else, never the internet.
-${(opts.networks ?? []).map(networkService).join('')}    ( name = "internet", network = (allow = [${(opts.internet ?? ['local']).map(q).join(', ')}]) )
+${(opts.externals ?? []).map((x) => `    ( name = ${q(`ext-${x.name}`)}, external = (address = ${q(x.address)}, http = ()) ),\n`).join('')}${(opts.networks ?? []).map(networkService).join('')}    ( name = "internet", network = (allow = [${(opts.internet ?? ['local']).map(q).join(', ')}]) )
   ],
-  sockets = [ ( name = "http", address = "127.0.0.1:0", http = (), service = "main" ) ]${
+  sockets = [ ${(opts.sockets ?? ['127.0.0.1:0']).map((a, i) => `( name = ${q(i === 0 ? 'http' : `http${i}`)}, address = ${q(a)}, http = (), service = "main" )`).join(',\n    ')} ]${
     opts.cluster ? `,\n  cluster = ( address = "127.0.0.1:0" )` : ''
   }
 );

@@ -24,9 +24,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TODO = join(ROOT, 'demos', 'todo');
-/** The scratch copy of Todo the environment runs; gitignored build output (`.workerd-uploaded/`). */
-const PROJECT = join(TODO, '.workerd-uploaded', 'local-env');
+/** The scratch copy of an app the environment runs; gitignored build output (`.workerd-uploaded/`). */
+const projectOf = (app = 'todo') => join(ROOT, 'demos', app, '.workerd-uploaded', 'local-env');
 
+import { APPS, PEOPLE, routerSockets, writeRouterConfig } from './apps.mjs';
 import { CONFIG, ISSUER } from './config.mjs';
 import { assertHome, childEnv, isOurs, writeMarker } from './safety.mjs';
 const WORKERD_VERSION = '1.20261217.1';
@@ -38,6 +39,9 @@ const paths = (home = CONFIG.home) => ({
   owner: join(home, 'owner.json'),
   build: join(home, 'build'),
   config: join(home, 'build', 'config.capnp'),
+  appConfig: (app) => join(home, 'build', app, 'config.capnp'),
+  routerDir: join(home, 'router'),
+  routerConfig: join(home, 'build', 'router', 'config.capnp'),
   node: (n) => join(home, 'nodes', n),
   outbox: join(home, 'outbox'),
 });
@@ -53,6 +57,7 @@ const writeJson = (file, value) => {
 const keeperTag = () => `keeper ${CONFIG.home}`;
 const nodeTag = (name) => `do-storage=${P.node(name)}`;
 const s3Tag = () => join(CONFIG.home, 's3', 'data');
+const routerTag = () => `do-storage=${P.routerDir}`;
 const alive = (pid, tag) => isOurs(pid, tag);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -62,16 +67,23 @@ function workerdBin() {
   return dir;
 }
 
-/** Todo, copied and declared `new-supervised`, its generated entry rendered and its facet packaged. */
-async function prepareProject(cluster) {
+/**
+ * An app (Todo, or with `--apps` another), copied and declared `new-supervised`, its generated entry rendered and
+ * its facet packaged. With `routed`, its node also checks the router's signature (`ROUTER_SECRET`), and its config
+ * is written beside the other app's rather than at the top of the build folder.
+ */
+async function prepareProject(app, cluster, routed) {
+  const PROJECT = projectOf(app);
+  const SOURCE = join(ROOT, 'demos', app);
   rmSync(PROJECT, { recursive: true, force: true });
   mkdirSync(PROJECT, { recursive: true });
-  for (const d of ['src', 'spec']) cpSync(join(TODO, d), join(PROJECT, d), { recursive: true });
-  const pkg = JSON.parse(readFileSync(join(TODO, 'package.json'), 'utf8'));
+  for (const d of ['src', 'spec']) cpSync(join(SOURCE, d), join(PROJECT, d), { recursive: true });
+  const pkg = JSON.parse(readFileSync(join(SOURCE, 'package.json'), 'utf8'));
   const { client: _c, conformance: _k, ...substrat } = pkg.substrat;
   const { build: _b, assets: _a, ...runtimeNeeds } = substrat.runtimeNeeds;
   // Todo declares a refresh token for a peer call as the person; this copy has no peer to call.
-  const { refreshTokens: _t, ...entry } = substrat.entry;
+  // Nor does an app that was pushed with its own routes facet or the platform host: both are switched off here, as they are by default.
+  const { refreshTokens: _t, platformHost: _p, routesFacet: _r, ...entry } = substrat.entry;
   const out = {
     name: `${pkg.name}-local-env`,
     version: pkg.version,
@@ -90,12 +102,17 @@ async function prepareProject(cluster) {
   const secret = readJson(P.owner, {}).secret;
   // The move of a scope into a facet and back, which the platform switches on per app (scope-facets.md §6).
   const cfg = localConfigFor(PROJECT, secret, { SUBSTRAT_SCOPE_FACET_MOVE: 'on' }, await bundleScopeFacet(PROJECT));
+  if (routed) cfg.vars = { ...cfg.vars, ROUTER_SECRET: secret };
   // API only: no web app is built here. `writeCapnp` is the one translation to workerd's own config.
   const { writeCapnp } = await import('./capnp.mjs');
-  await writeCapnp(cfg, P.build, { cluster: cluster ?? false });
+  await writeCapnp(cfg, routed ? join(P.build, app) : P.build, { cluster: cluster ?? false });
+  return cfg;
 }
 
 async function start() {
+  const cluster = process.argv.includes('--cluster');
+  const apps = appsOption(process.argv);
+  if (apps.length > 0 && cluster) throw new Error('--apps and --cluster are two environments: the cluster is Todo alone, on two nodes');
   const state = readJson(P.state, null);
   if (state && alive(state.keeper, keeperTag())) return console.log('already running; see `status`');
   workerdBin();
@@ -104,14 +121,32 @@ async function start() {
   mkdirSync(P.node('a'), { recursive: true });
   mkdirSync(P.node('b'), { recursive: true });
   mkdirSync(P.outbox, { recursive: true });
-  const cluster = process.argv.includes('--cluster');
   if (!existsSync(P.owner)) {
     const { localUlid } = await import(pathToFileURL(join(ROOT, 'packages', 'cli', 'dist', 'serve.js')).href);
     const secret = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
     writeJson(P.owner, { owner: localUlid(), secret });
   }
-  await prepareProject(cluster);
-  writeJson(P.control, { cluster, want: cluster ? { a: true, b: true } : { a: true, b: false } });
+  if (apps.length === 0) await prepareProject('todo', cluster, false);
+  else {
+    const { secret } = readJson(P.owner, {});
+    const { LOCAL_NODE } = await import(pathToFileURL(join(ROOT, 'packages', 'cli', 'dist', 'serve.js')).href);
+    const cfgs = [];
+    for (const app of apps) cfgs.push(await prepareProject(app, false, true));
+    mkdirSync(P.routerDir, { recursive: true });
+    const { writeCapnp } = await import('./capnp.mjs');
+    await writeRouterConfig({
+      dir: join(P.build, 'router'),
+      entry: join(dirname(fileURLToPath(import.meta.url)), 'router-entry.mjs'),
+      apps,
+      node: LOCAL_NODE,
+      ports: Object.fromEntries(apps.map((a, i) => [a, CONFIG.nodes[nodeOf(i)].public])),
+      routerPort: CONFIG.routerPort,
+      secret,
+      compat: cfgs[0],
+      writeCapnp,
+    });
+  }
+  writeJson(P.control, { cluster, apps, want: cluster || apps.length > 1 ? { a: true, b: true } : { a: true, b: false } });
   const tsx = join(TODO, 'node_modules', '.bin', 'tsx');
   const logFd = (await import('node:fs')).openSync(P.log, 'a');
   const keeper = spawn(tsx, [fileURLToPath(import.meta.url), 'keeper', CONFIG.home], {
@@ -135,6 +170,18 @@ async function start() {
   throw new Error(`not ready in 120 s; see ${P.log}`);
 }
 
+/** The apps `--apps` names, in order: the first is served by node a, the second by node b. */
+function appsOption(argv) {
+  const at = argv.indexOf('--apps');
+  if (at < 0) return [];
+  const names = (argv[at + 1] ?? '').split(',').filter(Boolean);
+  if (names.length === 0 || names.length > 2 || new Set(names).size !== names.length || names.some((n) => !APPS.includes(n))) {
+    throw new Error(`--apps takes one or two of ${APPS.join(', ')}, comma separated`);
+  }
+  return names;
+}
+const nodeOf = (i) => (i === 0 ? 'a' : 'b');
+
 /** Signal `pid` only while it is still the process `tag` names: a pid the system has reused is left alone. */
 function signal(pid, tag, sig = 'SIGTERM') {
   if (!isOurs(pid, tag)) return false;
@@ -151,6 +198,7 @@ const named = (state) => [
   [state?.keeper, keeperTag()],
   ...Object.entries(state?.nodes ?? {}).map(([n, v]) => [v?.pid, nodeTag(n)]),
   [state?.s3?.pid, s3Tag()],
+  [state?.router?.pid, routerTag()],
 ];
 
 async function stop() {
@@ -184,10 +232,15 @@ function status() {
   const running = alive(s.keeper, keeperTag());
   const lines = [`environment: ${running ? 'running' : 'stopped'}  (data: ${CONFIG.home})`];
   if (running) {
-    lines.push(`sign-in:     ${ISSUER}  (people: ada, bjorn, cleo)`);
+    const served = readJson(P.control, {}).apps ?? [];
+    lines.push(`sign-in:     ${ISSUER}  (people: ${served.length > 0 ? served.map((a) => `${a}: ${PEOPLE[a]}`).join('; ') : PEOPLE.todo})`);
     for (const [n, node] of Object.entries(s.nodes ?? {})) {
       const up = alive(node.pid, nodeTag(n));
       lines.push(`node ${n}:      ${up ? `pid ${node.pid}, ${rssMb(node.pid)} MB of ${CONFIG.memMb}` : 'down'}  http://127.0.0.1:${CONFIG.nodes[n].public}${node.cluster ? `  cluster 127.0.0.1:${CONFIG.nodes[n].cluster}` : ''}`);
+    }
+    if (s.router) {
+      const apps = readJson(P.control, {}).apps ?? [];
+      lines.push(`router:      ${alive(s.router.pid, routerTag()) ? `pid ${s.router.pid}` : 'down'}  ${apps.map((a) => `http://${a}.localhost:${CONFIG.routerPort}`).join('  ')}`);
     }
     lines.push(`disk:        ${diskMb()} MB of ${CONFIG.diskMb}`);
     const idle = Math.round((Date.now() - (s.lastRequest ?? Date.now())) / 60000);
@@ -202,7 +255,7 @@ async function reset() {
   if (!existsSync(CONFIG.home)) return console.log('reset: nothing to remove');
   await stop();
   rmSync(CONFIG.home, { recursive: true, force: true });
-  rmSync(PROJECT, { recursive: true, force: true });
+  for (const app of APPS) rmSync(projectOf(app), { recursive: true, force: true });
   console.log('reset: data folder and scratch copy removed');
 }
 
@@ -230,18 +283,26 @@ async function nodeCommand(name, verb) {
 async function keeper() {
   const log = (m) => process.stdout.write(`${new Date().toISOString()} ${m}\n`);
   const cli = (f) => import(pathToFileURL(join(ROOT, 'packages', 'cli', 'dist', f)).href);
-  const { localPlatform, localRouter, loadState, LOCAL_CLIENT_ID } = await cli('serve.js');
+  const { localPlatform, localRouter, loadState, localClientIds, LOCAL_CLIENT_ID } = await cli('serve.js');
+  const apps = readJson(P.control, {}).apps ?? [];
   const { owner, secret } = readJson(P.owner, {});
 
   // The issuer: a real OIDC provider, in this process, on loopback only.
   const issuerDir = join(ROOT, 'packages', 'dev-issuer');
   const { createDevIssuer } = await import(pathToFileURL(join(issuerDir, 'dist', 'index.js')).href);
   const { serve } = createRequire(join(issuerDir, 'package.json'))('@hono/node-server');
-  const { PERSONAS } = await import(pathToFileURL(join(TODO, 'src', 'personas.ts')).href);
-  const issuerServer = serve({ fetch: createDevIssuer({ personas: PERSONAS }).fetch, port: CONFIG.issuerPort, hostname: '127.0.0.1' });
+  // Every served app's cast, one list: the issuer is shared, as `substrat serve` shares it between peers.
+  const personas = new Map();
+  for (const app of apps.length > 0 ? apps : ['todo']) {
+    for (const p of (await import(pathToFileURL(join(ROOT, 'demos', app, 'src', 'personas.ts')).href)).PERSONAS) personas.set(p.sub, p);
+  }
+  // `<app>.localhost` is no loopback name to the issuer, so its redirect is named, and nothing else.
+  const allowedRedirectPrefixes = apps.map((a) => `http://${a}.localhost:${CONFIG.routerPort}/`);
+  const issuerServer = serve({ fetch: createDevIssuer({ personas: [...personas.values()], allowedRedirectPrefixes }).fetch, port: CONFIG.issuerPort, hostname: '127.0.0.1' });
 
   const nodes = {};
   const routers = [];
+  let routerChild;
   let clusterCfg;
   let storeStop;
   let stopping = false;
@@ -252,10 +313,12 @@ async function keeper() {
     log(`stopping: ${why}`);
     for (const r of routers) r.close();
     issuerServer.close();
+    routerChild?.kill('SIGTERM');
     for (const n of Object.values(nodes)) n.child.kill('SIGTERM');
     const deadline = Date.now() + 15_000;
     while (Object.keys(nodes).length > 0 && Date.now() < deadline) await sleep(200);
     for (const n of Object.values(nodes)) n.child.kill('SIGKILL');
+    routerChild?.kill('SIGKILL');
     try {
       await storeStop?.();
     } catch {
@@ -287,8 +350,9 @@ async function keeper() {
   const spawnNode = (name, cluster) => {
     const n = CONFIG.nodes[name];
     const args = ['serve', '--experimental', '-d', `do-storage=${P.node(name)}`, '-s', `http=127.0.0.1:${n.inner}`];
+    const config = apps.length > 0 ? P.appConfig(apps[name === 'a' ? 0 : 1]) : P.config;
     if (cluster) args.push('--cluster-addr', `127.0.0.1:${n.cluster}`, '--cluster-advertise', `127.0.0.1:${n.cluster}`);
-    args.push(P.config, 'config');
+    args.push(config, 'config');
     const env = childEnv(cluster?.env ?? {});
     const child = spawn(workerdBin(), args, { stdio: ['ignore', 'inherit', 'inherit'], env });
     child.on('exit', (code, sig) => {
@@ -325,26 +389,56 @@ async function keeper() {
     await ready(CONFIG.nodes.b.inner); // not ready until every node asked for answers
   }
 
-  const { state, fresh } = loadState(join(CONFIG.home, 'serve-state.json'));
-  state.owner = owner;
-  const platform = localPlatform({
-    origin: `http://127.0.0.1:${CONFIG.nodes.a.inner}`,
-    secret,
-    outboxDir: P.outbox,
-    children: state.children,
-    saveChildren: () => {},
-    log,
-  });
-  const personas = await platform.bootstrap({ owner, fresh, issuer: ISSUER, clientId: LOCAL_CLIENT_ID, clientSecret: secret, sharedIssuer: false, contractBindings: [] });
-  writeJson(join(CONFIG.home, 'serve-state.json'), state);
-  log(`bootstrapped: ${personas ? personas.map((p) => p.name).join(', ') : 'no world'}`);
+  /** The platform's router, in its own workerd, in front of the apps: a request to the router counts as use. */
+  const startRouter = async () => {
+    const args = ['serve', '--experimental', '-d', `do-storage=${P.routerDir}`, P.routerConfig, 'config'];
+    routerChild = spawn(workerdBin(), args, { stdio: ['ignore', 'inherit', 'inherit'], env: childEnv({}) });
+    routerChild.on('exit', (code, sig) => {
+      log(`router exited (${sig ?? code})`);
+      if (!stopping) void shutdown('the router exited', 1);
+    });
+    saveState({ router: { pid: routerChild.pid } });
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${CONFIG.routerPort}/`, { redirect: 'manual' });
+        if (r.status > 0) break;
+      } catch {
+        // not yet
+      }
+      if (Date.now() > deadline) throw new Error('the router did not answer in 60 s');
+      await sleep(300);
+    }
+    log(`router started, pid ${routerChild.pid}, on ${routerSockets(CONFIG.routerPort).join(' and ')}`);
+  };
+
+  // One platform per served app, each over its own node and its own state; alone, as always, Todo on node a.
+  const clients = localClientIds(apps.length > 0 ? apps : ['todo']);
+  const platforms = {};
+  for (const [i, app] of (apps.length > 0 ? apps : ['todo']).entries()) {
+    const file = join(CONFIG.home, apps.length > 0 ? `serve-state-${app}.json` : 'serve-state.json');
+    const { state, fresh } = loadState(file);
+    state.owner = owner;
+    const platform = localPlatform({
+      origin: `http://127.0.0.1:${CONFIG.nodes[nodeOf(i)].inner}`,
+      secret,
+      outboxDir: P.outbox,
+      children: state.children,
+      saveChildren: () => {},
+      log,
+    });
+    const seeded = await platform.bootstrap({ owner, fresh, issuer: ISSUER, clientId: apps.length > 0 ? clients.get(app) : LOCAL_CLIENT_ID, clientSecret: secret, sharedIssuer: apps.length > 1, contractBindings: [] });
+    writeJson(file, state);
+    log(`bootstrapped ${app}: ${seeded ? seeded.map((p) => p.name).join(', ') : 'no world'}`);
+    platforms[nodeOf(i)] = platform;
+  }
 
   let draining = Promise.resolve();
-  const drain = () => {
-    draining = draining.then(() => platform.drain()).catch((e) => log(`drain: ${e.message}`));
+  const drain = (name) => () => {
+    draining = draining.then(() => platforms[name]?.drain()).catch((e) => log(`drain: ${e.message}`));
   };
   const listen = (name) => {
-    const router = localRouter(CONFIG.nodes[name].inner, drain);
+    const router = localRouter(CONFIG.nodes[name].inner, drain(name));
     router.prependListener('request', touch);
     router.prependListener('upgrade', touch);
     routers.push(router);
@@ -355,6 +449,7 @@ async function keeper() {
   };
   await listen('a');
   await listen('b');
+  if (apps.length > 0) await startRouter();
   saveState({ ready: true });
   log('ready');
 
@@ -381,7 +476,7 @@ async function keeper() {
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
-const usage = 'usage: local-env <start [--cluster]|stop|reset|status|node <a|b> <stop|kill|start>|prove>';
+const usage = 'usage: local-env <start [--cluster|--apps todo,tock]|stop|reset|status|node <a|b> <stop|kill|start>|prove>';
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     if (cmd !== undefined && cmd !== 'prove') assertHome(CONFIG.home, { repo: ROOT, mayCreate: cmd === 'start' });

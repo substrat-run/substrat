@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG } from './config.mjs';
+import { PERSON_OF } from './apps.mjs';
 
 const TENANT = '01JZ00000000000000000DEV01';
 const SCOPE = '01JZ00000000000000000DEV02';
@@ -161,6 +162,8 @@ export async function prove() {
   const state = JSON.parse(readFileSync(join(CONFIG.home, 'state.json'), 'utf8') || '{}');
   if (!state.ready) throw new Error('the environment is not running: `local-env start` first');
   const clustered = state.nodes?.a?.cluster === true;
+  const apps = JSON.parse(readFileSync(join(CONFIG.home, 'control.json'), 'utf8')).apps ?? [];
+  if (apps.length > 0) return proveApps(apps);
 
   // 1. Sign in as a person and call operations as them, the scope a facet.
   if ((await scopeClass()) !== 'supervised') {
@@ -296,4 +299,34 @@ async function failover(ada, a, b) {
   await round('b', 'kill');
   await round('a', 'kill');
   console.log(`\n${results.filter((r) => r.ok && !r.skipped).length} passed, ${results.filter((r) => r.skipped).length} skipped`);
+}
+
+/** `start --apps`: each app at its own name behind the platform's router, signed in at the local issuer. */
+async function proveApps(apps) {
+  const at = (host, path = '') => `http://${host}:${CONFIG.routerPort}${path}`;
+  const nodeOf = (i) => (i === 0 ? 'a' : 'b');
+  for (const [i, app] of apps.entries()) {
+    const base = at(`${app}.localhost`);
+    const anon = await fetch(`${base}/api/me`);
+    check(`${app}.localhost answers through the router`, anon.ok && (await anon.json()).status !== undefined, `status ${anon.status}`);
+    const person = await signIn(base, PERSON_OF[app]);
+    const me = await person.call(`${base}/api/me`);
+    const who = me.ok ? await me.json() : {};
+    check(`${app}: signed in through the local issuer as ${PERSON_OF[app]}`, me.ok && who.status !== 'needs-setup', JSON.stringify(who).slice(0, 80));
+    if (app === 'todo') {
+      const made = await person.call(`${base}/api/lists`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'through the router' }) });
+      const list = made.ok ? await made.json() : null;
+      check('todo: an operation as that person (create list), read back', made.ok && (await (await person.call(`${base}/api/lists/${list.id}`)).json()).id === list.id, `status ${made.status}`);
+    }
+    // A request that skips the router carries no signature, and the app refuses what it did not get signed.
+    const forged = await fetch(`http://127.0.0.1:${CONFIG.nodes[nodeOf(i)].inner}/api/me`, { headers: { 'x-substrat-tenant': '01JZ00000000000000000DEV01', 'x-substrat-scope': '01JZ00000000000000000DEV02', 'x-substrat-surface': 'app' } });
+    check(`${app}: a forged route header with no signature is refused`, forged.status === 400, `status ${forged.status}`);
+  }
+  for (const host of ['nope.localhost', '127.0.0.1']) {
+    const r = await fetch(at(host, '/'));
+    check(`${host} has no route`, r.status === 404, `status ${r.status}`);
+  }
+  const v6 = await fetch(`http://[::1]:${CONFIG.routerPort}/`);
+  check('the router answers on [::1] as on 127.0.0.1', v6.status === 404, `status ${v6.status}`);
+  console.log(`\n${results.filter((r) => r.ok && !r.skipped).length} passed`);
 }
