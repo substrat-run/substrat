@@ -7,6 +7,9 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * The body of a route whose default is an ACT (#1724 review).
@@ -35,7 +38,7 @@ describe('a route whose default is an act reads its body strictly (#1724)', () =
     return scripts.get(ref)!;
   };
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       exportScope: async (sid: string) => {
         calls.push(`export ${ref} ${sid}`);
         return storeOf(ref).get(sid) ?? [];
@@ -52,7 +55,7 @@ describe('a route whose default is an act reads its body strictly (#1724)', () =
         storeOf(ref).set(sid, tables);
         return { tables: tables.length };
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   const post = (path: string, body?: string) => app.request(path, { method: 'POST', headers: auth, body });
   // Cut short on the wire, not JSON at all, JSON that is not an object, and the wrong types.

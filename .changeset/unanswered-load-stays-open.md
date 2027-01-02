@@ -4,4 +4,4 @@
 '@substrat-run/contract-tests': patch
 ---
 
-A move of an install whose load the app did not answer stays open until its lease is over. The move itself can be made again at once.
+Where the app did not answer a move's load, the copy it was to load stays on record until the move's lease is over. The next move can begin at once.

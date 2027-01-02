@@ -105,6 +105,9 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).rejects.toThrow(FINALLY);
     const carrying = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, carriesAttachmentText: true }));
     await expect(host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
+    // As an older door hands on a load whose move it does not know. The refusal says what to do about it.
+    const awaiting = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, loadStamp: 'l', awaits: 'm' }));
+    await expect(host.withPlatformProof(awaiting).restoreScopeLocal(s, tables, { tenantId: t, loadStamp: 'l' })).rejects.toThrow(/older @substrat-run\/vertical-host .* update both to the same release/);
     expect((await host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).tables).toBe(tables.length);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
     // The subjects the directory has erased, owed by the load, are held to the body the same way: the signed list

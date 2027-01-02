@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { judgeMoveSeal, type LoadMarker, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
+import { judgeMoveSeal, type LoadMarker, type MoveAwaits, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
 import { identityCarry, type CarryOp, type CarryStorage, type Marks, type Tables } from '../../platform-entry/identity-carry.js';
 import { signInRecordsAnswer, type SignInRecordsCalls, type SignInRecordsOp } from '../../src/sign-in-records.js';
 
@@ -28,6 +28,8 @@ export class SignInStores {
   readonly without = new Map<string, () => Response>();
   /** Scripts whose scope stores cannot be sealed. */
   readonly unsealed = new Set<string>();
+  /** Of those, the ones whose stores are newer than the routes in front of them: they say that they are not shut. */
+  readonly unsealedNewer = new Set<string>();
   readonly #seals = new Map<string, { seal: MoveSeal | null; loadStamp: string | null }>();
   /** Runs before a call reaches the store; a throw is the call's own. */
   before: ((ref: string, op: SignInRecordsOp, scopeId: string) => void) | undefined;
@@ -94,18 +96,43 @@ export class SignInStores {
     };
   }
 
+  /** The load each store is shut from, as `<script> <scope>`. */
+  readonly #awaits = new Map<string, MoveAwaits>();
+
+  /** A move's load, or another: the store awaits the move it names, or none. */
+  loaded(ref: string, scopeId: string, opts?: { awaits?: string; loadStamp?: string }): void {
+    if (opts?.awaits && opts.loadStamp) this.#awaits.set(`${ref} ${scopeId}`, { moveId: opts.awaits, loadStamp: opts.loadStamp });
+    else this.#awaits.delete(`${ref} ${scopeId}`);
+  }
+
+  readonly #shutSince = new Map<string, number>();
+
+  /** The store's marker with what it awaits, which a wipe or another load has ended, and since when it is shut. `gone`: it was wiped. */
+  marked(ref: string, scopeId: string, { gone, ...marker }: LoadMarker & { gone?: boolean }): LoadMarker {
+    const key = `${ref} ${scopeId}`;
+    const [awaits, held] = [this.#awaits.get(key), this.#seals.get(key)];
+    const awaited = awaits && awaits.loadStamp === marker.loadStamp ? awaits.moveId : null;
+    const left = held?.seal?.left === true && held.loadStamp === marker.loadStamp;
+    if (!gone && !left && awaited === null) this.#shutSince.delete(key);
+    else if (!this.#shutSince.has(key)) this.#shutSince.set(key, Date.now());
+    return { ...marker, awaits: awaited, ...(this.unsealed.has(ref) && !this.unsealedNewer.has(ref) ? {} : { shutSince: this.#shutSince.get(key) ?? null }) };
+  }
+
   /** The seal of a script's own scope stores, judged as a scope's store judges it. */
-  sealsOf(ref: string, markerOf: (scopeId: string) => LoadMarker): { moveSeal: (scopeId: string, call: MoveSealCall) => Promise<MoveSealAnswer | 'unfenced'> } {
+  sealsOf(ref: string, markerOf: (scopeId: string) => LoadMarker & { gone?: boolean }): { moveSeal: (scopeId: string, call: MoveSealCall) => Promise<MoveSealAnswer | 'unfenced'> } {
     return {
       moveSeal: async (scopeId, call) => {
         if (this.unsealed.has(ref)) return 'unfenced';
         const key = `${ref} ${scopeId}`;
         // A load ends what the store was held for.
-        const marker = markerOf(scopeId);
+        const now = markerOf(scopeId);
+        const marker = this.marked(ref, scopeId, now);
         const held = this.#seals.get(key);
         const judged = judgeMoveSeal(held && held.loadStamp === marker.loadStamp ? held.seal : null, marker, call, Date.now());
         if ('refused' in judged) return judged;
+        if (judged.opened) this.#awaits.delete(key);
         this.#seals.set(key, { seal: judged.seal, loadStamp: marker.loadStamp });
+        this.marked(ref, scopeId, now);
         return { done: true };
       },
     };
