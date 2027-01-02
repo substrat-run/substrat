@@ -151,6 +151,7 @@ describe('Notes inside Todo', () => {
     const read = async () => (await platform('plugins/read-subject', { ...ref, subjectId: who })).body;
     const erase = (over: object = {}) => platform('plugins/redact-subject', { ...ref, subjectId: who, ...over });
 
+    expect((await read()).undeclared).toEqual([expect.stringMatching(/notes/)]);
     expect((await read()).events).toEqual([expect.objectContaining({ type: 'notes.note-added', payload: expect.objectContaining({ author_id: ownerId }) })]);
     for (const wrong of [{ home: other.home }, { tenantId: other.at.tenantId }, { tenantId: other.at.tenantId, home: other.home }]) expect((await erase(wrong)).status).toBe(409);
     carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = {};

@@ -48,7 +48,7 @@ import {
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { base64UrlToBytes, bytesToBase64Url } from '@substrat-run/contracts/scope-store-envelope';
-import { erasureColumnOf, erasureTableOf, FILE_EVENT_TYPES, subjectMatchOf, type ModuleErasurePlan } from './module-erasure.js';
+import { erasureColumnOf, erasureTableOf, FILE_EVENT_TYPES, subjectMatchOf, undeclaredOf, type ModuleErasurePlan } from './module-erasure.js';
 import { isAppStarter } from './process.js';
 import type { ScopedSql } from './scope-host.js';
 import { isRedactedPayloadText } from './subject-redaction.js';
@@ -184,7 +184,7 @@ function readableEntities(plans: readonly ModuleErasurePlan[]) {
 }
 
 /** What a page says about the entities it cannot read: the same on every page. */
-function unreachedOf(plans: readonly ModuleErasurePlan[]): Pick<SubjectReadPage, 'unreachedEntities' | 'hookEntities'> {
+function unreachedOf(plans: readonly ModuleErasurePlan[]): Pick<SubjectReadPage, 'unreachedEntities' | 'hookEntities' | 'undeclared'> {
   const unreachedEntities: UnreachedEntity[] = [];
   const hookEntities: UnreachedEntity[] = [];
   for (const plan of plans) {
@@ -193,7 +193,8 @@ function unreachedOf(plans: readonly ModuleErasurePlan[]): Pick<SubjectReadPage,
       if (entity.mode === 'custom') hookEntities.push({ module: plan.moduleId, entityType: entity.entityType });
     }
   }
-  return { unreachedEntities, hookEntities };
+  const undeclared = undeclaredOf(plans);
+  return { unreachedEntities, hookEntities, ...(undeclared.length > 0 ? { undeclared } : {}) };
 }
 
 /** The entity a file event's record is an instance of, when it is declared with a single-column key. */

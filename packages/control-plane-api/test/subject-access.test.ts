@@ -262,10 +262,13 @@ describe('the subject access package carries file events (D-74)', () => {
     const { package: pkg, receipt } = await assembleSubjectAccess({
       tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
       reference: 'DSAR-9', salt: 'salt',
-      pages: [page({ unreachedEntities: [shared!, app!], nextCursor: 'e:x' }), page({ unreachedEntities: [shared!, app!] }), page({ unreachedEntities: [plugin!], hookEntities: [hooked!] })],
+      pages: [page({ unreachedEntities: [shared!, app!], undeclared: ['@app/todo'], nextCursor: 'e:x' }), page({ unreachedEntities: [shared!, app!], undeclared: ['@app/todo'] }), page({ unreachedEntities: [plugin!], hookEntities: [hooked!], undeclared: ['@app/<notes>'] })],
     });
     expect([receipt.unreachedEntities, receipt.hookEntities]).toEqual([[shared, app, plugin], [hooked]]);
     expect(pkg.unreached.entities).toEqual([shared, app, plugin, hooked]);
+    // A module that does not say which of its records are a person's is named too, on the page as well.
+    expect([receipt.undeclared, pkg.unreached.undeclared]).toEqual([['@app/todo', '@app/<notes>'], ['@app/todo', '@app/<notes>']]);
+    expect(renderSubjectAccessHtml(pkg)).toContain('everything in @app/&lt;notes&gt;, which does not say');
   });
 
   it("carries the subject's runs with their end event masked as an event is, counted, and on the page", async () => {

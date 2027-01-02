@@ -185,6 +185,10 @@ export function moduleErasurePlan(registration: ModuleRegistration): ModuleErasu
   };
 }
 
+/** The modules that keep tables and say of none of their records whether it is a person's: neither an erasure nor an access read looks there. */
+export const undeclaredOf = (plans: readonly ModuleErasurePlan[]): string[] =>
+  plans.filter((p) => p.declaration.entities.length === 0 && !p.hook).map((p) => p.moduleId);
+
 /** The statements a hook may run. Everything else — DDL, PRAGMA, ATTACH, VACUUM, WITH — is refused. */
 const HOOK_VERBS = new Set(['select', 'update', 'delete', 'insert', 'replace']);
 
@@ -622,7 +626,7 @@ function remainderOf(sql: ScopedSql, plans: readonly ModuleErasurePlan[], subjec
   // outbox indexes; `null` once a reached entity has no single-column key, as its files are not counted.
   const onRecords: { entityType: string; where: string; params: SqlValue[] }[] = [];
   let eventsCountable = true;
-  const undeclared = plans.filter((p) => p.declaration.entities.length === 0 && !p.hook).map((p) => p.moduleId);
+  const undeclared = undeclaredOf(plans);
   if (undeclared.length > 0) out.undeclared = undeclared;
   for (const plan of plans) {
     for (const entity of plan.declaration.entities) {
