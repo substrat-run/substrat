@@ -201,6 +201,22 @@ describe('a version that runs every scope in a facet is refused while scopes are
     expect(went.status, await went.clone().text()).toBe(200);
   });
 
+  it('counts one that names its app so in a facet as well, for a version of facets alone and for one of the object form alone', async () => {
+    const w = await world('bare-in-facet', 'both', 0);
+    const s = await scopeOn(w.name, w.ref);
+    inFacet.add(s);
+    const before = uploads.length + 2;
+    for (const [version, form] of [['0.2.0', 'alone'], ['0.3.0', 'object']] as const) {
+      const next = await push(w.name, version, form);
+      await refusedWith(await promote(w.slug, next.id), '1 install of this app lives in a facet', FACET_SCOPES_NEED_CLASS_REASON);
+    }
+    expect([uploads.length, await prodOf(w.slug)]).toEqual([before, w.now.id]);
+    // One of that name served from elsewhere is none of this script's.
+    await host.admin.setScopeServingRef(staff, t, s, 'elsewhere');
+    const went = await promote(w.slug, (await push(w.name, '0.4.0', 'object')).id);
+    expect(went.status, await went.clone().text()).toBe(200);
+  });
+
   it('serves it where no scope is in the object form: a script with none, and one whose version runs them all in facets', async () => {
     const w = await world('fresh', 'object', 0);
     const alone = await push(w.name, '0.2.0', 'alone');

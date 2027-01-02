@@ -21242,7 +21242,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * An in-place serve onto `ref`, which has run `scriptClasses`, of a version declaring `targetClasses`:
-   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside.
+   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside. One of the team's
+   * may name the app without the team's prefix (#417); what it is served from says it is this script's.
    */
   const inPlaceFacetRefusal = async (
     admin: HostAdmin,
@@ -21253,9 +21254,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     targetClasses: readonly string[] | null | undefined,
   ): Promise<SubstratError | null> => {
     if (declaresSupervisedClass(targetClasses) || !declaresSupervisedClass(scriptClasses)) return null;
+    const names = slug.includes('/') ? [slug, slug.slice(slug.indexOf('/') + 1)] : [slug];
     const scopes = (
-      await admin.listScopes(actor, { vertical: slug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
-    ).filter((s) => s.servingRef === ref);
+      await Promise.all(names.map((vertical) => admin.listScopes(actor, { vertical, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })))
+    ).flat().filter((s) => s.servingRef === ref);
     return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
   };
 
