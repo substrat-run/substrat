@@ -625,9 +625,14 @@ export function scopeMoveSetSql(set: ScopeMoveSet, moved: boolean): { sql: strin
   return { sql: parts.join(', '), args };
 }
 
-/** The scope-local conditions of a move (#1722): the binding the caller read, and its erasure epoch with no reap claimed. */
+/**
+ * The scope-local conditions of a move (#1722): the binding the caller read, and its erasure epoch with no reap claimed.
+ * An activation's (`activateScopeOnIn`): the script and the app the scope has to be on still.
+ */
 export interface ScopeMoveCondition {
   expectedVersionId?: string | null;
+  onScript?: string | null;
+  onApp?: string;
   expectedErasureEpoch?: number;
 }
 
@@ -671,12 +676,16 @@ export function moveScopeIn(
   const moved = store.sql.exec(
     `UPDATE scopes SET ${setSql} WHERE scope_id = ? AND tenant_id = ?
      ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
+     ${cond.onScript === undefined ? '' : 'AND serving_ref IS ?'}
+     ${cond.onApp === undefined ? '' : 'AND vertical IS ?'}
      ${cond.expectedErasureEpoch === undefined ? '' : 'AND COALESCE(erasure_epoch, 0) = ? AND reap_claimed_at IS NULL'}
      ${confirm?.copies ? COPY_MOVE_LIVE_PREDICATE : ''}`,
     ...args,
     scopeId,
     tenantId,
     ...(cond.expectedVersionId === undefined ? [] : [cond.expectedVersionId]),
+    ...(cond.onScript === undefined ? [] : [cond.onScript]),
+    ...(cond.onApp === undefined ? [] : [cond.onApp]),
     ...(cond.expectedErasureEpoch === undefined ? [] : [cond.expectedErasureEpoch]),
     ...(confirm?.copies ? copyMoveLiveParams(confirm.move, at) : []),
   );
@@ -699,6 +708,30 @@ export function moveScopeIn(
     }
   }
   return true;
+}
+
+/** An activation that records the scope's version with it: the move of its version, and its admin row. */
+export interface ScopeActivation {
+  set: Required<Pick<ScopeMoveSet, 'versionId' | 'vertical'>>;
+  cond: ScopeMoveCondition;
+  audit: ScopeAdminEntry;
+  clearSignIn?: SignInClear;
+}
+
+/** `null`: the scope is not what the caller read any more, and nothing was written. */
+export type ActivationOutcome = TransitionOutcome | null;
+
+/**
+ * provisioning → active with the scope's version, in one unit: the transition judged, the version written where
+ * `moveScopeIn`'s conditions hold, then the transition's writes. What only the directory holds (what the app
+ * serves, the version's bundle) is judged by the caller in the same exclusive step.
+ */
+export function activateScopeOnIn(store: ScopeStore, tenantId: string, scopeId: string, on: ScopeActivation, at: string): ActivationOutcome {
+  const judged = judgeTransitionIn(store.sql, tenantId, scopeId, ['provisioning'], 'active', 'activateScope');
+  if (!judged.ok) return judged;
+  if (!moveScopeIn(store, tenantId, scopeId, on.set, on.cond, null, on.audit, on.clearSignIn)) return null;
+  applyTransitionIn(store, tenantId, scopeId, judged.status, 'active', at);
+  return judged;
 }
 
 // -- fencing, reaping, erasure ----------------------------------------------
@@ -875,6 +908,8 @@ export type ScopeOp =
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null; audit?: ScopeAdminEntry | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
   | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
+  // New, so an object from before refuses it rather than activate the scope without its version.
+  | ({ kind: 'activateOn'; scopeId: string; on: ScopeActivation; at: string } & OwnedOnWire)
   // `judged` (#4401): sent where the object holds the bindings; one that predates it archives as before. `release`
   // (#5796) likewise where it holds the hostnames.
   | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string; judged?: JudgedBinding[]; release?: ScopeAdminEntry } & OwnedOnWire)
@@ -939,6 +974,8 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       return null;
     case 'transition':
       return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
+    case 'activateOn':
+      return activateScopeOnIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.on, op.at);
     case 'archiveFamily':
       return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at, op.judged, op.release);
     case 'expiresAt': {

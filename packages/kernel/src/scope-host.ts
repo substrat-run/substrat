@@ -327,6 +327,7 @@ import type { AccessSummaryResult } from './access-summary.js';
 import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type { ArchiveScopeOutcome, HostnameUnbindOutcome, KeptAddresses } from './held-hostnames.js';
+import type { ScopeActivationVersion } from './promote-review.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -5294,8 +5295,13 @@ export interface HostAdmin {
    * Deliberately a separate call rather than a flag on `provisionScope`: the two
    * happen against DIFFERENT systems, and the gap between them is a real state that
    * something has to be able to observe and retry.
+   *
+   * `opts.version` records the version the scope runs in the same write that activates it, so a scope has no version
+   * while it has never started, and none comes up without the one it was given. The write lands only while the scope
+   * and what its app serves are what the caller read (`ScopeActivationVersion`). Otherwise nothing is written and the
+   * refusal is `isActivationRace`. A scope that is active already is left as it is, its version too.
    */
-  activateScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  activateScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { version?: ScopeActivationVersion }): Promise<void>;
 
   /** active → suspended. Reversible containment (incident, dispute). */
   suspendScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;

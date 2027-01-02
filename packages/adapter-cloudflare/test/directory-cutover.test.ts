@@ -2004,6 +2004,31 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await directory.markScopeSettings(t, world.scope)).toMatchObject({ servingRef: 'script-b' });
   });
 
+  it('activates a cut-over tenant’s scope with its version in the object’s one unit, or writes neither where its app serves another by then', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    const scope = ulid();
+    expect(await directory.provisionScope(t, scope, scopeRecord('activated'), NOW)).toBe(true);
+    const app = scopeRecord('activated').vertical as string;
+    const serve = (versionId: string) => runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT OR IGNORE INTO verticals (slug, name, source, created_at) VALUES (?, 'App', 'cli', ?)`, app, NOW);
+      state.storage.sql.exec(`UPDATE verticals SET serving_ref = 'script', serving_version_id = ? WHERE slug = ?`, versionId, app);
+    });
+    const held = (stub: DurableObjectStub) => runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT status, vertical_version_id AS version FROM scopes WHERE scope_id = ?`, scope).one());
+    const route = (await runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT serving_ref AS ref FROM scopes WHERE scope_id = ?`, scope).one())).ref as string | null;
+    const activate = (versionId: string) => directory.activateScopeOn(t, scope, versionId, app,
+      { versionId: null, servingRef: route, serving: { vertical: app, ref: 'script', versionId } }, entry(t, 'bindScopeVersion') as never);
+    await serve('v2');
+    expect(await activate('v1')).toBeNull();
+    expect(await held(tenantObject(t))).toEqual({ status: 'provisioning', version: null });
+    expect(await activate('v2')).toMatchObject({ ok: true, status: 'provisioning' });
+    expect(await held(tenantObject(t))).toEqual({ status: 'active', version: 'v2' });
+    // The fallback copy follows, the row whole.
+    await vi.waitFor(async () => expect(await held(directory)).toEqual({ status: 'active', version: 'v2' }));
+  });
+
   it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
     const { directory, world } = await verified();
     const t = world.t;

@@ -707,6 +707,8 @@ import {
   setScopeSignInIn,
   signInOfRow,
   transitionScopeIn,
+  activateScopeOnIn,
+  type ActivationOutcome,
   ownedOnWire,
   type FamilyArchiveOutcome,
   type ReapClaim,
@@ -2590,6 +2592,8 @@ export const REPLIED_METHODS = [
   // #3638: a bind judged by a named environment's checkpoints in its write. New, so a DO from before
   // refuses it rather than commit the bind unjudged with the acknowledgement dropped.
   'bindScopeVersionJudged',
+  // New, so a DO from before refuses it rather than activate a scope without the version it was sent.
+  'activateScopeOn',
   'recordStoreDriverReleaseAndAudit',
   'beginStoreDriverRolloutAndAudit',
   'finishStoreDriverRolloutAndAudit',
@@ -6712,6 +6716,40 @@ export class ControlPlaneDO extends DurableObject {
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
     return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
+  }
+
+  /**
+   * `HostAdmin.activateScope` with a version: the version and the status in one unit, where the scope and what its
+   * app serves are what the caller read. `null` where one of them moved: nothing was written.
+   */
+  activateScopeOn(
+    tenantId: string, scopeId: string, versionId: string, vertical: string,
+    expected: { versionId: string | null; servingRef: string | null; serving?: ExpectedServing },
+    audit: AdminEntryInput,
+  ): Promise<ActivationOutcome> {
+    const at = new Date().toISOString();
+    const on = {
+      set: { versionId, vertical },
+      cond: { expectedVersionId: expected.versionId, onScript: expected.servingRef, onApp: vertical },
+      audit: audit as unknown as ScopeAdminEntry,
+      // #4134: as a move does, since the version now served may still take a detached delivery's late write.
+      clearSignIn: { audit: detachedClearEntry(audit) as unknown as ScopeAdminEntry, ifDetached: { flipUntil: this.signInFlipUntil(tenantId) } },
+    };
+    // This directory's own, in the unit that writes: a release serves before it lists the installs to move, so it
+    // either makes this fail or finds the install active. A cut-over tenant's write is a call away, in one exclusive
+    // step with this (`scopeStep`), so no serve starts between the two.
+    const judged = () => {
+      this.assertNotBundlePruned(versionId);
+      return expected.serving === undefined || this.servesNow(expected.serving);
+    };
+    const write = this.scopesCutOver(tenantId)
+      ? this.scopeStep(tenantId, async () => judged()
+          ? this.scopeFirst<ActivationOutcome>(tenantId, { kind: 'activateOn', scopeId, on, at, ...ownedOnWire(this.besideScope(tenantId)) })
+          : null)
+      : this.ctx.storage.transactionSync(() => judged() ? activateScopeOnIn(this.scopeStore(), tenantId, scopeId, on, at) : null);
+    return Promise.resolve(this.armingReconciles(write, [
+      scopeId, ...this.contractTargetsOf(tenantId, [scopeId]), ...this.environmentsBoundFrom(tenantId, [scopeId]),
+    ], { wrote: (o) => o?.ok === true }));
   }
 
   /**

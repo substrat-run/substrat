@@ -14,10 +14,12 @@ import type { Api } from './api';
  *                   unusable until something confirms the vertical built it
  *   3. instance   — the VERTICAL provisions, because only it can create a usable scope
  *                   DO: the class bundles the modules and lives in its deployment (K-31)
- *   4. activate   — the confirmation. `getScope` refuses anything not active, so a row
+ *   4. version    — the app's prod version, where it has one: before the scope is in use, so
+ *                   that none comes up with no version on record
+ *   5. activate   — the confirmation. `getScope` refuses anything not active, so a row
  *                   whose vertical never ran is inert rather than misleading
- *   5. hostname   — bound, not yet serving
- *   6. activate   — the hostname, last, because it must never resolve before the thing
+ *   6. hostname   — bound, not yet serving
+ *   7. activate   — the hostname, last, because it must never resolve before the thing
  *                   behind it exists (K-26)
  *
  * Directory BEFORE vertical, which is the correction: the earlier order wrote the row

@@ -502,6 +502,7 @@ import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { readUnboundInstalls } from './unbound-installs.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
+import { activateInstall, activationOf, neverStartedRefusal, notBoundBecause } from './activate-install.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -516,7 +517,7 @@ import { mintConnectorReconnect } from './connector-oauth-reconnect.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON, type InstallNotMoved } from '@substrat-run/control-plane-client';
-import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
+import { adoptServingForProvisioning, provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
@@ -13519,7 +13520,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // status the transition graph forbids. The graph is enforced below the seam;
   // an illegal transition surfaces as a 409.
   const transitions = {
-    activate: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.activateScope(a, t, s),
+    activate: activateInstall,
     suspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.suspendScope(a, t, s),
     unsuspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy) => admin.unsuspendScope(a, t, s, { copy }),
     archive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.archiveScope(a, t, s),
@@ -13600,6 +13601,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!body.success) return refuseStatus(c, 400, `the ${action} body is not one: nothing was changed`);
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         if (rec?.status === heldAs && (await c.var.admin.scopeStoresFencedAt(c.get('actor'), tenantId, scopeId)) === null) {
+          const neverStarted = neverStartedRefusal(rec);
+          if (neverStarted) return refuse(c, 'conflict', neverStarted);
           const acked = body.data.acknowledge ?? {};
           const deployment = await deploymentForScope(c, rec).catch(() => undefined);
           const noMigrations = () => hasNoMigrations(c.var.admin, c.get('actor'), rec, deployment);
@@ -19446,6 +19449,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
+    // An app may have begun to serve in place after the row was written. Only the script the app is seated in below.
+    const seated = await adoptServingForProvisioning(c.var.host, c.get('actor'), row, { ref: vertical.scriptRef });
+    if (typeof seated === 'string') return refuse(c, 'conflict', seated);
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
@@ -19517,7 +19523,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // retry moments later heals. `provisionInstance` is idempotent at the far end
       // (K-31), so ride the window out on a short backoff.
       let at: ScopeMark | null = null;
-      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), row, 'provision', (opts, mark) => {
+      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), seated, 'provision', (opts, mark) => {
         at = mark;
         return vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
@@ -19532,13 +19538,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...switches,
         }, opts);
       }));
-      // #1172: the hook has just run, so record what it ran against — WHEN the scope is
-      // already bound to a version. Often it is not: this route does not bind, and the
-      // usual install order binds afterwards (adopt-serving), in which case there is
-      // nothing truthful to record yet and the sweep's first pass reconciles once. That
-      // is the right trade — a receipt written before a bind would name no version, and
-      // one guessed from the serving pointer would claim a hook ran against code this
-      // scope was not running.
+      // #1172: the hook has just run, so record what it ran against — WHEN the scope was already bound to a
+      // version. A first install gets its version with its activation, and no receipt: a release may land
+      // between the two, and a receipt would name a guess. The sweep's first pass reconciles it once.
       const provisioned = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
       // #1674: this route is idempotent (K-31), so an already-bound scope that was wiped can
       // come back through it, re-seated live by the deployment — and the receipt below means
@@ -19572,7 +19574,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { ...outcome, ...(at ? { routedBy: { ref: (at as ScopeMark).servingRef } } : {}) },
         );
       }
-      return c.json(instance, 201);
+      const now = provisioned ?? seated;
+      const boundVersionId = now.verticalVersionId ?? null;
+      return c.json({
+        ...instance, boundVersionId,
+        ...(boundVersionId ? {} : { notBound: notBoundBecause(now, await activationOf(c.var.admin, c.get('actor'), now)) }),
+      }, 201);
     } catch (e) {
       // Propagate the vertical's own status rather than collapsing it to a 500. A
       // 403 means the platform secrets do not match — a deployment error someone
