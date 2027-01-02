@@ -627,7 +627,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(after.alarm).toBeGreaterThanOrEqual(before + 14 * 60_000);
   });
 
-  it('K-69: a healthy wake writes what it wrote before: the wake key once and nothing else', async () => {
+  it('K-69: a healthy wake writes the wake key once and nothing else, and a run with nothing due writes nothing', async () => {
     const s = scopeId.parse(ulid());
     await provision(s);
     await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
@@ -636,7 +636,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
       await state.storage.put(SCOPE_WAKE_KEY, { ...w, due: { ...w.due, intents: Date.now() - 1 } });
     });
     const writes: string[] = [];
-    await runInDurableObject(stubOf(s), async (instance, state) => {
+    const run = () => runInDurableObject(stubOf(s), async (instance, state) => {
       type Methods = Record<string, (...a: unknown[]) => unknown>;
       const counted = [
         [state.storage as unknown as Methods, ['put', 'delete', 'setAlarm', 'deleteAlarm']],
@@ -657,8 +657,12 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
         for (const [on, names] of counted) for (const name of names) delete on[name];
       }
     });
+    await run();
     // MEASURED on origin/main before the change, and the same after: one put of the wake key; the alarm was
     // already armed at or before the next look, so no setAlarm.
+    expect(writes).toEqual(['put scope-wake']);
+    // The alarm again before that look is due, as due work of another kind runs it: the record stands as it was.
+    await run();
     expect(writes).toEqual(['put scope-wake']);
   });
 
