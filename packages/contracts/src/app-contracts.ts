@@ -147,7 +147,7 @@ export const contractMemberName = z.string().regex(/^[a-z][a-zA-Z0-9.-]*$/, 'a m
 const memberName = contractMemberName;
 
 /** One JSON Schema of a contract, held to the comparable subset (§4) with the keyword named. */
-const contractSchema = z.record(z.string(), z.unknown()).superRefine((schema, ctx) => {
+export const contractSchema = z.record(z.string(), z.unknown()).superRefine((schema, ctx) => {
   const problem = contractSchemaOutsideSubset(schema);
   if (problem) {
     ctx.addIssue({

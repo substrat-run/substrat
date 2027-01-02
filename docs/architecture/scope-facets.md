@@ -1986,7 +1986,7 @@ supervisor of §1 stands in front of an app's. **No deployed app defines it**: a
 `roles`, what each of the host's roles is worth here) gets two more Text modules in its one release:
 `substrat-plugin-facet.txt`, the facet `substrat push` packages from the versions the app pins, and
 `substrat-plugin-facts.txt`, its name, version, protocol, roles, that map, and each contract it offers with the operation
-behind every member and the keys those check. The push and the control plane
+behind every member, what it answers, and the keys those check. The push and the control plane
 judge them by one function (`pluginInsideProblems` in contracts): both or neither, the facts repeat what the release
 says, the protocol is known, a mapped role is the app's own and one a person may hold, and the facet is within its
 limit. The push also refuses an app whose door maps the same roles otherwise, and one whose own files read a
@@ -2021,7 +2021,11 @@ contract's keys as its ceiling, which the plugin's scope counts only while it is
 in the settings and not in the script is unavailable, and never looked for as another app. In the first version a
 plugin and its host have the same owner; another owner waits until the host's own code runs isolated too.
 
-Not done: the door does not hold an answer to the contract's output schema, a person's erasure does not reach the
+The answer is
+another app's data: the door hands it on only as the contract declares it, a row or a page of rows, by the output the
+plugin's facts carry for each member.
+
+Not done: a person's erasure does not reach the
 plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
 door's question, which no router signed, so the plugin is shut there. Before any plugin is installed anywhere, the control
 plane must refuse the home's record of a plugin (`substrat:plugin:…`) at every door that takes a caller's settings.
