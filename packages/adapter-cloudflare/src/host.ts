@@ -401,6 +401,7 @@ import {
   studioBuilderAdmission,
   studioInstallConfirmation,
   isMaskedDump,
+  type ScopePlugin,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -500,6 +501,9 @@ import {
   directAccessRefusal,
   parentlessScopeRefusal,
   provisionedParent,
+  pluginMoveRefusal,
+  pluginReapRefusal,
+  scopePluginsOf,
   type ChildScopeCaller,
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
@@ -1493,7 +1497,7 @@ export interface ControlPlaneStub {
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number, own?: readonly string[] | null): Promise<'recorded' | 'reaping' | 'missing' | 'invalid' | `moving:${string}`>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
   claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string; scopeId?: string }): Promise<ScopeScriptCopyRow[]>;
-  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string, unlessEnvironment?: boolean): Promise<'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}`>;
+  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string, unlessEnvironment?: boolean): Promise<'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}` | `plugin:${string}`>;
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
     deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
@@ -1535,6 +1539,8 @@ export interface ControlPlaneStub {
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean | string>;
+  /** D-84: false for a scope the tenant does not hold, or one reaped; a refusal is thrown. */
+  recordScopePlugin(tenantId: string, scopeId: string, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null, audit: AdminEntry): Promise<boolean>;
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
   recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string, versionId?: string): Promise<boolean>;
   /** K-67: one sign-in delivery at a time per scope (`SIGN_IN_HOLD_MS`); #4134: none for a version the scope does not serve. */
@@ -12685,6 +12691,9 @@ export class CloudflareScopeHost implements ScopeHost {
         if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
+        // D-84: refused before anything is copied. The move's own write judges it again.
+        const plugin = opts?.role === 'destination' ? pluginMoveRefusal(scopeId, (await this.cp.getScopeRecord(tenantId, scopeId))?.plugins, { versionId: null, servingRef: null }, {}, true) : undefined;
+        if (plugin) throw substratError('conflict', plugin);
         const result = await this.cp.recordScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
           ...(opts?.leaseMs !== undefined || opts?.unlessMoving ? [opts.leaseMs] : []), ...(opts?.unlessMoving ? [opts.unlessMoving] : []));
         if (result.startsWith('moving:')) return { movingUntil: result.slice('moving:'.length) };
@@ -12703,6 +12712,7 @@ export class CloudflareScopeHost implements ScopeHost {
       beginScopeScriptReap: async (_actor, tenantId, scopeId, opts) => {
         const result = await this.cp.beginScopeScriptReap(tenantId, scopeId, opts?.expiredBy, opts?.unlessEnvironment);
         if (result.startsWith('environment:')) throw environmentReapRefusal(result.slice('environment:'.length));
+        if (result.startsWith('plugin:')) throw substratError('conflict', result.slice('plugin:'.length));
         if (result === 'missing') throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         if (result === 'not-due') throw substratError('precondition_failed', `scope ${scopeId} is no longer due to expire (pinned or renewed since it was listed); not reaped`);
         if (result === 'pending') throw substratError('precondition_failed', `scope ${scopeId} has a copy move in flight; retry reap after it settles`);
@@ -12952,7 +12962,7 @@ export class CloudflareScopeHost implements ScopeHost {
           const breaks = await this.bindBreaks(actor, mapScope(scope), bound, servingRef);
           if (breaks.length > 0) throw substratError('precondition_failed', bindExportBreakRefusal(breaks));
         }
-        if (!await this.cp.setScopeServingRef(scopeId, servingRef, opts?.expectedErasureEpoch, opts?.confirmMove,
+        if (!await this.directory('setScopeServingRef', scopeId, servingRef, opts?.expectedErasureEpoch, opts?.confirmMove,
           this.adminEntry(actor, 'setScopeServingRef', { tenantId, scopeId },
             { servingRef: scope.serving_ref ?? null },
             { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }))) {
@@ -12979,6 +12989,19 @@ export class CloudflareScopeHost implements ScopeHost {
             { expiresAt: scope.expires_at ?? null }, { expiresAt }));
         if (typeof set === 'string') throw environmentPinRefusal(set.slice('environment:'.length));
         if (!set) throw substratError('conflict', `scope ${scopeId} is being reaped; its expiry can no longer be moved`);
+      },
+      scopePlugins: async (actor, tenantId, scopeId) => {
+        const row = await this.cp.getScopeRecord(tenantId, scopeId);
+        const found = row !== undefined && row.status !== 'reaped';
+        const held = found ? scopePluginsOf(row.plugins) : [];
+        await this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, found ? 1 : 0);
+        if (!found) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        return held;
+      },
+      recordScopePlugin: async (actor, tenantId, scopeId, plugin, before, after) => {
+        if (!await this.directory('recordScopePlugin', tenantId, scopeId, plugin, before, after, this.adminEntry(actor, 'recordScopePlugin', { tenantId, scopeId }, before, after))) {
+          throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        }
       },
       recordScopeSignIn: async (actor, tenantId, scopeId, signIn, hold, versionId) => {
         const next = signIn === null ? null : scopeSignIn.parse(signIn);
@@ -14115,6 +14138,9 @@ export class CloudflareScopeHost implements ScopeHost {
               `unbind it before reaping (reap wipes storage and cannot be undone)`,
           );
         }
+        // D-84: nor is an app reaped over the data of a plugin inside it. Before anything is wiped, as for a child.
+        const plugin = pluginReapRefusal(scopeId, rec.plugins);
+        if (plugin) throw substratError('conflict', plugin);
         // #2995: a child does not outlive its parent, and a hosted child's bytes live in its vertical's
         // deployment, which this host does not reach: whoever reaps the parent reaps each child first,
         // through the same sequence (`reapChildrenFirst` in control-plane-api). Refused before anything

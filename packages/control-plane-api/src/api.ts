@@ -119,6 +119,7 @@ import {
   PRE_PROMOTE_COPY_SKIPPED_REASON,
   PRE_PROMOTE_NO_COPY_REASON,
   type PromoteCopySkip,
+  type ScopePlugin,
   type ScopeStatus,
   heldScopeAcknowledgement,
   type HeldScopeAcknowledgement,
@@ -398,6 +399,9 @@ import {
   peerBindingName,
   samePeerVertical,
   type KeptCopy,
+  assertNoPluginInside,
+  PLUGIN_DATA_FIRST,
+  PLUGIN_INSIDE_REASON,
 } from '@substrat-run/kernel';
 import { DEV_ACTOR_HEADER, TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -406,7 +410,7 @@ import { buildIdSchema, mintBuildToken } from './build-token.js';
 import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
-import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
+import { configKeysRefusal, issuerOnlyConfigKeyOf } from './issuer-config.js';
 import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
@@ -795,7 +799,8 @@ import {
   reservedModuleName,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
-import { PLUGIN_NOT_CARRIED_REASON, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs } from './plugin-in-upload.js';
+import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
+import { deletePlugin, installPlugin, pluginOnOffer, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -2185,7 +2190,9 @@ const owedReasonOf = (err: unknown, status: number): string =>
   err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` :
   err instanceof OtherScriptSilent ? `${status}: script '${err.ref}' ${err.why}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
-    : err instanceof RunningVersionNotOnRecord ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
+    : err instanceof RunningVersionNotOnRecord ? err.message
+    : err instanceof SubstratError && err.extensions['reason'] === PLUGIN_INSIDE_REASON ? "the app holds a plugin's data, which an erasure does not reach yet"
+    : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
 /** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
 const owedRung = (attempts: number): number => Date.parse(nextOwedErasureAt('2000-01-01T00:00:00.000Z', attempts)) - Date.parse('2000-01-01T00:00:00.000Z');
@@ -5403,6 +5410,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     try {
       // #2995: every child before any parent, whose reap is refused while a child of it is not reaped.
       const scopes = childrenFirst(await c.var.admin.listScopes(actor, { tenantId }));
+      await assertNoPluginInside(c.var.admin, actor, scopes, PLUGIN_DATA_FIRST);
       await refuseTooManyScripts(c, scopes);
       // Before anything of any scope goes: a kept copy is someone's decision to keep it, and the reap would wipe it.
       for (const scope of scopes) {
@@ -13574,9 +13582,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3177: an issuer applies what it is handed, so a key only the platform writes needs a
     // credential minted to write it. The refusal names the prefix, never the value.
     const p = c.get('principal');
-    // K-71: a staff-only key is refused from every other credential, the dashboard's included.
-    const staffOnly = p.kind === 'staff' ? undefined : staffOnlyConfigKeyOf(input.entries.map((e) => e.key));
-    if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    // K-71: a staff-only key is refused from every other credential, the dashboard's included; D-84: a plugin's record from all.
+    const refused = configKeysRefusal(input.entries.map((e) => e.key), { staff: p.kind === 'staff' });
+    if (refused) return refuse(c, 'forbidden', `forbidden: ${refused}`);
     if (options.requireIssuerConfigClaim && p.kind === 'tenant' && !p.issuerConfig) {
       const held = input.entries.map((e) => issuerOnlyConfigKeyOf(e.key)).find((k) => k !== undefined);
       if (held) return refuse(c, 'forbidden', `forbidden: '${held}' is issuer-only config, and this credential may not deliver it`);
@@ -13611,6 +13619,79 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw e;
     }
     return c.json({ applied: input.entries.length, enforces, ...(input.remove ? { removed } : {}) });
+  });
+
+  // D-84 (`plugin-install.ts`): the plugin inside an app's home scope. Staff only, by default-deny: on neither
+  // BUILDER_ROUTES nor TENANT_ROUTES. The read says what is recorded, what the app itself says of it, and what an
+  // install would be, which is what a person reviews; the install names that plugin and version again. All three
+  // writes hold the scope against a move, which would leave the plugin's data behind.
+  const pluginScopeOf = async (c: Context<{ Variables: Vars }>) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeIdSchema.parse(c.req.param('scopeId')));
+    if (!scope) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${c.req.param('scopeId')})`);
+    return scope;
+  };
+  const pluginOfferFor = async (c: ReqCtx, scope: Scope, held: readonly ScopePlugin[]): Promise<PluginOnOffer | null> => {
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const pair = scope.vertical ? options.pluginPairs?.get(scope.vertical) : undefined;
+    if (!scope.vertical || !pair || !options.fetchVerticalModules) return null;
+    const { name, facts } = await pluginForUpload(pluginReleases(admin, actor, options.fetchVerticalModules), scope.vertical, pair, { modules: [] });
+    const { versionId } = await runningVersionOf(admin, actor, scope);
+    const plugin = (await admin.listVersions(actor, pair.app)).find((v) => v.version === pair.version);
+    return pluginOnOffer({
+      scope, pair, facts, name, held,
+      hostManifest: versionId ? await admin.versionManifest(actor, scope.vertical, versionId) : null,
+      pluginManifest: plugin ? await admin.versionManifest(actor, pair.app, plugin.id) : null,
+      boundElsewhere: (await admin.peerBindings(actor, scope.tenantId, scope.id)).flatMap((b) => b.contracts ?? []),
+    });
+  };
+  const atPlugin = async <T,>(c: ReqCtx, scope: Scope, run: (at: Parameters<typeof removePlugin>[0]) => Promise<T>): Promise<T> =>
+    whileNotMoving(deliveryDeps(c), scope.tenantId, scope.id, async () => {
+      // Read under the mark: where the scope runs may have changed while this waited.
+      const now = (await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.id)) ?? scope;
+      const vertical = await verticalForScope(c, now);
+      if (!vertical) throw new ControlPlaneError(501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), now));
+      return run({ admin: c.var.admin, actor: c.get('actor'), scope: now, app: vertical });
+    });
+  app.get('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
+    const scope = await pluginScopeOf(c);
+    const held = await c.var.admin.scopePlugins(c.get('actor'), scope.tenantId, scope.id);
+    // The record is answered whatever else cannot be read: staff need it most when something is wrong with the rest.
+    const told = (e: unknown) => ({ error: messageOfThrow(e) });
+    const vertical = held.length > 0 ? await verticalForScope(c, scope).catch(() => undefined) : undefined;
+    const plugins = await Promise.all(held.map(async (p) => ({
+      ...p,
+      there: vertical
+        ? await vertical.pluginState({ tenantId: scope.tenantId, home: scope.id, plugin: p.plugin, scopeId: p.scopeId }).catch(told)
+        : null,
+    })));
+    return c.json({ plugins, offer: await pluginOfferFor(c, scope, held).catch(told) });
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
+    const body = await readJsonBody(c, z.object({ plugin: z.string().min(1), version: z.string().min(1) }).strict());
+    const scope = await pluginScopeOf(c);
+    const installed = await atPlugin(c, scope, async (at) => {
+      const offer = await pluginOfferFor(c, at.scope, await at.admin.scopePlugins(at.actor, at.scope.tenantId, at.scope.id));
+      if (!offer) throw substratError('conflict', `no plugin is named for '${scope.vertical}' (${PLUGINS_INSIDE_SETTING}), so its script carries none`);
+      if (offer.plugin !== body.plugin || offer.version !== body.version) {
+        throw substratError('conflict', `'${scope.vertical}' is to carry '${offer.plugin}' at ${offer.version}, not '${body.plugin}' at ${body.version}: nothing was installed`);
+      }
+      return installPlugin(at, offer);
+    });
+    return c.json(installed, 201);
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins/remove', async (c) => {
+    const { plugin } = await readJsonBody(c, z.object({ plugin: z.string().min(1) }).strict());
+    return c.json(await atPlugin(c, await pluginScopeOf(c), (at) => removePlugin(at, plugin)));
+  });
+  // The platform keeps no copy of a plugin's data yet, so a person names the plugin and its scope twice: `withoutCopy` is both, as `withoutCopyOf` writes them.
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins/delete-data', async (c) => {
+    const { plugin, scopeId, withoutCopy } = await readJsonBody(c, z.object({ plugin: z.string().min(1), scopeId: scopeIdSchema, withoutCopy: z.string() }).strict());
+    if (withoutCopy !== withoutCopyOf(plugin, scopeId)) {
+      throw substratError('validation_failed', `no copy of this data is kept: write '${withoutCopyOf(plugin, scopeId)}' as \`withoutCopy\` to delete it for good. Nothing was deleted`);
+    }
+    await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin, scopeId));
+    return c.json({ deleted: plugin });
   });
 
   // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):
@@ -15306,6 +15387,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<SubjectShredReceipt> => {
     const tenantId = scope.tenantId;
     const scopeId = scope.id;
+    // D-84: the plugin's data is out of this erasure's reach yet, so it is owed rather than called complete.
+    await assertNoPluginInside(c.var.admin, c.get('actor'), [scope], 'an erasure does not reach it yet, so this one is not complete; nothing was erased');
     const actors = new Set([...(given ?? []), ...found]);
     /** What a script's mark removes is on the owed row before it does: a later try cannot ask that script again. */
     const keepActors = async (more: readonly string[]): Promise<void> => {
@@ -16869,6 +16952,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (scope.status === 'reaped') {
       return refuse(c, 'conflict', `scope ${scopeId} is reaped — its storage is gone and cannot be read`);
     }
+    await assertNoPluginInside(c.var.admin, actor, [scope], 'a subject access request does not reach it yet, so the answer would not be complete; nothing was read');
     try {
       // A scope store may hold the subject, and no driver can answer `substrat.access` yet (P3). An
       // incomplete answer that does not say it is incomplete is the failure worth avoiding, so the
@@ -17646,6 +17730,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
       }
     }
+    // D-84: before a copy is taken or a name released. The claim ahead of the wipe judges it again.
+    await assertNoPluginInside(c.var.admin, actor, family, PLUGIN_DATA_FIRST);
     try {
       await refuseTooManyScripts(c, family);
     } catch (e) {
@@ -17942,6 +18028,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `global scopes individually, or wait for a per-jurisdiction path.`,
       );
     }
+    await assertNoPluginInside(c.var.admin, actor, scopes, 'a tenant export does not read it yet, so the file would lack it; nothing was read');
 
     const full = c.req.query('full') === 'true';
     try {
@@ -19765,8 +19852,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const input = provisionInstanceBody.parse(await c.req.json());
     // K-71: an install's config is checked as a configure is, before anything is minted or bound.
-    const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
-    if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    const refused = configKeysRefusal(Object.keys(input.config ?? {}), { staff: c.get('principal').kind === 'staff' });
+    if (refused) return refuse(c, 'forbidden', `forbidden: ${refused}`);
     const misnamed = await ownerNamingRefusal(
       c.get('principal'),
       { tenantId: input.tenantId, owner: input.owner, studioSeat: { scopeId: input.scopeId, ownerEmail: input.ownerEmail } },
@@ -21504,19 +21591,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (bundle.bindings.some((b) => b.name === PLATFORM_SCOPE_LOADER_BINDING)) {
       throw pluginNotCarried(slug, pair, `this release binds '${PLATFORM_SCOPE_LOADER_BINDING}' itself, the name the platform loads the plugin through`);
     }
-    return pluginForUpload(
-      {
-        admin,
-        actor,
-        fetchModules: options.fetchVerticalModules,
-        judge: (app, version, manifestJson, modules) =>
-          judgeUploadBytes(admin, actor, app, version, { entry: storedDeployManifest.parse(JSON.parse(manifestJson)).entry, modules }, 'plugin'),
-      },
-      slug,
-      pair,
-      bundle,
-    );
+    const plugin = await pluginForUpload(pluginReleases(admin, actor, options.fetchVerticalModules), slug, pair, bundle);
+    // Another major is another plugin to the scopes the one before has: they would be shut by this upload.
+    if (script.ran) {
+      for (const scope of await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended', 'archived'] })) {
+        const runs = isPrimaryScope(scope) ? (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state !== 'removed' && p.plugin !== plugin.name) : undefined;
+        if (runs) throw pluginNotCarried(slug, pair, `scope ${scope.id} runs '${runs.plugin}', which that version would shut: remove it there first, and its data stays`);
+      }
+    }
+    return plugin;
   };
+  const pluginReleases = (admin: HostAdmin, actor: PlatformActorId, fetchModules: NonNullable<typeof options.fetchVerticalModules>): PluginReleaseDeps => ({
+    admin,
+    actor,
+    fetchModules,
+    judge: (app, version, manifestJson, modules) =>
+      judgeUploadBytes(admin, actor, app, version, { entry: storedDeployManifest.parse(JSON.parse(manifestJson)).entry, modules }, 'plugin'),
+  });
 
   /**
    * The same judgement where nothing is uploaded yet: a promote asks it before the channel moves, and a
@@ -28811,6 +28902,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               (await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId)) === hostApp;
           if (hostApp !== undefined && held) {
             throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+          }
+        }
+        // D-84: the app asks the plugin inside it for what that answers, so another install bound to it is never asked.
+        const asked = targetScopeId === null ? [] : contracts ?? (await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.contracts ?? [];
+        if (asked.length > 0) {
+          const inside = (await c.var.admin.scopePlugins(actor, tenantId, scopeId)).find((p) => p.state !== 'removed' && p.contracts.some((contract) => asked.includes(contract)));
+          if (inside) {
+            throw new ControlPlaneError(409, `${inside.contracts.filter((contract) => asked.includes(contract)).join(', ')} is answered by the plugin '${inside.plugin}' inside this app: it is taken out first`);
           }
         }
         try {

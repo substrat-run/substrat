@@ -1,3 +1,4 @@
+import { assertNoPluginInside, PLUGIN_DATA_FIRST } from './scope-plugins.js';
 import { SubstratError, type PlatformActorId, type Scope, type ScopeId, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { assertReapLeavesNoneManaged } from './managed-tenants.js';
 import type { HostAdmin } from './scope-host.js';
@@ -188,6 +189,8 @@ export async function reapTenantThroughScopes(
 ): Promise<void> {
   await assertReapLeavesNoneManaged(admin, actor, tenantId);
   const scopes = await admin.listScopes(actor, { tenantId });
+  // D-84: judged over all of them, so a tenant is never half gone while staff look at one app's plugin.
+  await assertNoPluginInside(admin, actor, scopes, PLUGIN_DATA_FIRST);
   for (const listed of scopes) {
     if (listed.status === 'reaped') continue;
     // In the alarm, a parent's reap can finish a child that was still live in this listing.

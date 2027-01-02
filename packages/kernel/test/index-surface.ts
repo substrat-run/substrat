@@ -475,6 +475,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PLATFORM_REQUEST_REDACTION_SQL',
   'PLATFORM_REQUEST_ROW_BYTES_SQL',
   // #3314: how long a pre-promote snapshot lives; the contract suite asserts its expiry against it.
+  'PLUGIN_DATA_FIRST',
+  'PLUGIN_INSIDE_REASON',
   'PRE_PROMOTE_SNAPSHOT_TTL_MS',
   'PROCESS_APPROVAL_DENIED_NOTE',
   'PROCESS_APPROVER_REFUSED_NOTE',
@@ -820,6 +822,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertModuleIdNotReserved',
   'assertNoCallerPurge',
   // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
+  'assertNoPluginInside',
   'assertNoSchemaLoss',
   'assertNoSecret',
   // A tenant is not reaped while a script still holds a removed app's sign-in records.
@@ -1651,6 +1654,8 @@ export const INDEX_VALUE_EXPORTS = [
   'platformRequestRedactionQuery',
   'plausibleCapabilitySecret',
   'plausibleSessionToken',
+  'pluginMoveRefusal',
+  'pluginReapRefusal',
   // #3314: the expiry both adapters stamp on a pre-promote snapshot, so the two cannot differ.
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
@@ -2005,6 +2010,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
   'scopeOwesSwitch',
+  'scopePluginsOf',
+  'scopePluginsWith',
   'scopeRetentionDays',
   'scopeRoleHolders',
   'scopeRoleTupleOf',

@@ -54,7 +54,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'listVerticalOwners', 'listVerticals', 'readVersion', 'insertVersion', 'verticalScopeStores',
   'readVersionMigrations', 'setVerticalServing', 'setEarlierMajorServing', 'readMigrationsExtracted',
   'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'deploymentPlatformHost', 'recordWireWalk', 'wireDownChannel', 'outsideConnectorReleases', 'studioAdmission', 'studioAdmittedScopes', 'passReceiptPrior', 'storeDriverAttestation', 'storeDriverGoodRollout', 'wireWalkPasses', 'setScopeServingRef', 'setScopeExpiresAt', 'recordScopeSignIn', 'beginScopeSignIn', 'abandonScopeSignIn', 'markScopeSettings', 'markScopeMove', 'releaseScopeMark',
-  'keepAlivePendingScopeCopy', 'deploymentPage', 'versionSummary', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion', 'setVersionRetirement', 'markVersionBundlePruned', 'clearVersionBundlePruned',
+  'keepAlivePendingScopeCopy', 'recordScopePlugin', 'deploymentPage', 'versionSummary', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion', 'setVersionRetirement', 'markVersionBundlePruned', 'clearVersionBundlePruned',
   'bindScopeVersionJudged', 'bindScopeVersion', 'servesNow', 'putTenantStoreAndAudit', 'putBlobStoreAndAudit',
   'recordStoreDriverReleaseAndAudit', 'beginStoreDriverRolloutAndAudit', 'finishStoreDriverRolloutAndAudit',
   'importDumpAndAudit', 'commitStagedRestoreAndAudit', 'registerIdentityPoolAndAudit',

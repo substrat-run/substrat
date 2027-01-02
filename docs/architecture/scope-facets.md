@@ -1998,12 +1998,13 @@ needed:
 
 `definePluginScopeDO` (`packages/adapter-cloudflare/src/plugin-scope.ts`) stands in front of a plugin's facet as the
 supervisor of §1 stands in front of an app's. **No deployed app has one**: the upload puts a plugin in an app's script only
-where `PLUGINS_INSIDE` names the pair (below), which is set nowhere, and nothing asks for an install.
+where `PLUGINS_INSIDE` names the pair (below), which is set nowhere, and an install needs that first.
 
 - **It is a class of its own, and holds only what a plugin is lent.** There is no alarm, socket, broker, sweeper,
-  directory or egress gate in it, whatever the app turns on. The facet has no network, its env is two constants, and a
+  directory or egress gate in it, whatever the app turns on. The facet has no network, its env is constants that name it, and a
   call carries no handle. So no clock runs a plugin's code, and what would need one (a schedule, a purge, a job that
-  continues) does not run.
+  continues) does not run. `ctx.requestPlatform` refuses in a plugin's scope, since no drain reads one: the operation
+  fails, instead of storing a request nothing would answer.
 - **Which plugin a scope is for is a fact from its birth.** A provision records the plugin and its major
   (`<app>@<major>`), the tenant and the home scope in the object's own table, once. The same again changes nothing. Another
   plugin, another major, another tenant or another home is refused. The facet's storage never holds the record.
@@ -2059,14 +2060,17 @@ scope and its host run one kernel. The app's release and its digest do not chang
   setting names it, whatever that upload is for: a promote, or one that only repairs the script (a store attached, a
   re-wrap). Promoting the version the app already runs is the direct way. The clean-up of stored releases keeps the named one,
   and deletes none while the setting cannot be read. The plugin's own app cannot be deleted while a pair names it.
-  Another major of a plugin does not open the scopes of this one.
+  Another major of a plugin does not open the scopes of this one, so an upload that would bring one while a scope of the app
+  runs the major before it is refused, and names the scope. (That reads the directory once for each home scope of an app whose
+  script has held a plugin: for an app with very many installs it needs an index first.)
 - **A script that ran the class keeps it**, with no plugin too: then the plugin is shut and its data stays. So it is when the
   pair leaves the setting, and when the app goes back to a release from before plugins. The second is recorded as an
   operational failure, since nobody asked for the plugin to stop. A release the platform puts no entry in front of could
   not keep the class, and is refused. The class's name is the platform's: a push that declares it is refused.
 - **This is one way per script.** From the first upload with a plugin the script has the class for good, and a control plane from
   before this code does not export it, so it can no longer upload that app. Name no pair in an environment before the
-  control plane you would step back to has this code.
+  control plane you would step back to has this code. An older one does not read where a plugin is installed either, and would delete
+  or move the scope that holds it.
 - **Not taken in:** a new major of a listed app is refused while the app is named, and for good once its script has held a plugin,
   since it would be served from another script and leave the plugin's data behind. An upload that only repairs a script, and a
   release into an earlier major, bring no plugin the script did not have. An environment and a version's own script get none.
@@ -2087,6 +2091,46 @@ call: the scope's object checks the export, the load and the deletion itself, an
   until then. Both are refused, with nothing changed, unless the caller names the home and the tenant the plugin's own
   object holds.
 
+**Who installs it, and what the directory keeps.** Platform staff, on the app's home scope in the control plane
+(`plugin-install.ts`); no builder's and no tenant's credential reaches these routes.
+
+- **`GET …/scopes/:scopeId/plugins`** answers what is recorded, what the app itself says of each, and what an install would be:
+  the plugin and its version, its roles, what each of the app's roles is worth in it, the contracts, and every reason it
+  cannot be installed here. That is what a person reviews. The contracts are the ones the app's running version uses and the
+  plugin offers, and each use must fit the offer. A contract another install answers for this app today is a reason too.
+- **`POST …/plugins`** names that plugin and version again, and is refused for any other. The app's script must carry that very
+  version. One that was taken out comes back with the data it had.
+- **`POST …/plugins/remove`** shuts it and keeps its data. **`POST …/plugins/delete-data`** deletes the data of one taken out,
+  for good. The platform keeps no copy of a plugin's data yet, so the caller names the plugin and its scope, and writes both again
+  as `withoutCopy` (`notes@0 <scope id>`); anything else is refused.
+- **The record is one column of the row of the scope it is installed into**, `scopes.plugins`: a list, each `installing`,
+  `installed` or `removed`. Today that scope is an app's home scope, and a child scope is refused. One plugin runs there at a time;
+  the list is what a second one would need. A plugin's scope has no row of its own, so no sweep, drain, listing or bill meets it, and
+  every route answers its id as one that never was. What walks the host's scope must therefore ask for the record, and says so where it
+  cannot reach the plugin. Text there that does not read refuses whatever asked; it never counts as no plugin.
+- **A contract is answered from one place.** An install refuses a contract another install answers, and while a plugin inside answers
+  one, no install is bound for it (409): the plugin is taken out first.
+- **The record is written before the app is asked, both ways**: `installing` on the way in, which a reconcile neither opens nor
+  closes, and `removed` on the way out, which one closes again. The entry is cleared only once the plugin's own object says that it
+  holds nothing. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
+  refused. The contracts and the app's operation in the record are those of the install, and they hold until an install again
+  renews them, whatever a later release of either app says.
+- **Every provision and reconcile of the app carries the record**, and the app puts each plugin back as it says: after an
+  update, a load of the home scope's copy, or a new script. A plugin that cannot be put back is logged and stays shut. It never
+  fails the app. A fork, a preview or any other new scope has no record, so no two scopes name one plugin's data.
+- **While a scope has a plugin's data, taken out or not, it stays where it is.** It is not moved to another script, since
+  the plugin's object would stay behind, and neither it nor its tenant is deleted, by a person or by a deadline, until staff deleted the
+  data (`plugin_inside`). That is judged before the first scope, child or copy is touched, and again in the directory's own
+  write. A deadline that meets it tells staff once a day and asks again. A scope that changes form (§6) keeps its script, so it may.
+- **What does not reach a plugin's data yet refuses** instead of passing it over: a person's erasure, which stays owed, a
+  subject access request and a tenant's export.
+- **Install nothing before the control plane you would step back to has this code.**
+
+Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,
+its export and the snapshot before a promote have none of the plugin's data, though a promote may bring a plugin's version that migrates
+it. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
+an erasure, a reap or a move.
+
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
 anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the
 login is (`identity.person`, as a dependent would), on every call, so access taken away holds from the next one. The
@@ -2099,10 +2143,10 @@ The answer is
 another app's data: the door hands it on only as the contract declares it, a row or a page of rows, by the output the
 plugin's facts carry for each member.
 
-Not done: a person's erasure does not reach the
-plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
-door's question (`askPersonForPlugin`), which no router signed, so the plugin is shut there: give no app with that setting a plugin. Before any plugin is installed anywhere, the control
-plane must refuse the home's record of a plugin (`substrat:plugin:…`) at every door that takes a caller's settings.
+Not done: where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
+door's question (`askPersonForPlugin`), which no router signed, so the plugin is shut there: give no app with that setting a plugin. The home's record of a plugin
+(`substrat:plugin:…`) is refused from every caller, staff included, at each door that takes settings for an instance: `/configure`, an
+install's `config` and a managed tenant's (`configKeysRefusal`).
 
 `scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
 removal inside Todo's own generated entry, in the script the upload makes of it (`withPlatformEntry`); after `pnpm build`, `pnpm --filter @substrat-run/demo-todo dev:plugin-inside`

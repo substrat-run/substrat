@@ -3,9 +3,9 @@
  * through Todo and Notes, with a session, are `demos/todo/test/workerd-plugin-inside/`'s.
  */
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { PLATFORM_PLUGINS_KEY, pluginInstalled, principalId, scopeId, tenantId, type CarriedPlugin } from '@substrat-run/contracts';
+import { carriedPlugin, PLATFORM_PLUGINS_KEY, pluginInstalled, pluginSetting, principalId, scopeId, tenantId, type CarriedPlugin } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { callPluginAsPerson, type PluginDoorHost } from '../src/plugin-inside.js';
+import { callPluginAsPerson, pluginRecord, type PluginDoorHost } from '../src/plugin-inside.js';
 
 const [ada, bob] = [principalId.parse(ulid()), principalId.parse(ulid())];
 const at = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
@@ -74,4 +74,13 @@ it('hands on what the contract declares, one or a page of them, and nothing else
   for (const answers of [null, 'text', { id: 7 }, { id: 'n1', html: '<b>' }, { ...page, total: 2 }, { entries: [{ id: 7 }], nextCursor: null }]) {
     await expect(call(known, { answers }).answer, JSON.stringify(answers)).rejects.toMatchObject({ code: 'internal' });
   }
+});
+
+it('records a plugin once in a home scope, and one plugin for a contract', () => {
+  const pad = carriedPlugin('pad@1')!;
+  const beside = (held: object) => () => pluginRecord(pad, { [pluginSetting('held')]: JSON.stringify({ ...installed, ...held }) }, installed);
+  expect(JSON.parse(beside({})())).toEqual(installed);
+  expect(beside({ scopeId: ulid() })).toThrow(/has 'pad@1' in another scope already/);
+  expect(beside({ plugin: 'memo@1', scopeId: ulid() })).toThrow(`${PAD} is answered here by 'memo@1' already`);
+  expect(JSON.parse(beside({ plugin: 'memo@1', scopeId: ulid(), contracts: ['@acme/memo@1'] })())).toEqual(installed);
 });

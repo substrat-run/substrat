@@ -360,6 +360,8 @@ import {
   scopeDumpRows,
   scopeMovingOf,
   pluginSetting,
+  scopePlugin,
+  type ScopePlugin,
   pluginsInstalledIn,
 } from '@substrat-run/contracts';
 import { pluginHere, pluginRecord, type PluginScopeVerbs } from './plugin-inside.js';
@@ -1284,6 +1286,8 @@ const provisionBody = z.object({
    * bound markers as they are; an empty list tombstones every one.
    */
   contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
+  /** D-84: the plugins the directory records on this scope, sent only when it records one. */
+  plugins: z.array(scopePlugin).optional(),
   /** The caller's word that the scope exists already: answered 409 where this deployment holds nothing of it. */
   existing: z.literal(true).optional(),
 });
@@ -1335,6 +1339,8 @@ const reconcileBody = z.object({
    * bound markers as they are; an empty list tombstones every one.
    */
   contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
+  /** D-84: the plugins the directory records on this scope, sent only when it records one. */
+  plugins: z.array(scopePlugin).optional(),
   /**
    * #2263: the caller accepts the OWNERLESS reconcile when the vertical keeps no owner of record
    * (no `resolveOwner` at all): the declared tuples seated, the recorded-off positions
@@ -1612,6 +1618,8 @@ const pluginProvisionBody = pluginOfHomeBody
     contracts: z.array(z.string().min(1)).min(1),
     /** This app's operation that says who a login is. */
     resolve: z.string().min(1),
+    /** The plugin's version the install was reviewed at: refused where the script carries another. */
+    version: z.string().min(1).optional(),
     /** The caller's word that the scope exists already, as on `/internal/provision`. */
     existing: z.literal(true).optional(),
   })
@@ -4472,14 +4480,16 @@ export function mountPlatformSurface<Env extends object>(
   // which the door answers the contracts. Safe to repeat, and what an update, a restore or a new script of the
   // app's needs. Nobody is seated: the scope's owner is a principal no login has (the scope's own id), and a
   // person holds what the host says of them on each call.
-  app.post('/internal/plugins/provision', async (c) => {
-    const body = pluginProvisionBody.parse(await c.req.json());
+  const seatPlugin = async (env: Env, on: VerticalScopeHost, body: z.infer<typeof pluginProvisionBody>): Promise<string> => {
     const { tenantId, scopeId, home, plugin, app: host, contracts, resolve } = body;
-    const view = pluginView(await signedHostFor(c), plugin);
+    const view = pluginView(on, plugin);
     const settings = pluginSettings();
     const at = { tenantId, scopeId: home };
     const carried = pluginHere(plugin);
-    const record = pluginRecord(carried, await settings.read(c.env, at), { plugin, scopeId, app: host, contracts, resolve });
+    if (body.version !== undefined && body.version !== carried.version) {
+      throw substratError('conflict', `this app's script carries '${plugin}' at ${carried.version}, not ${body.version}: nothing was installed`);
+    }
+    const record = pluginRecord(carried, await settings.read(env, at), { plugin, scopeId, app: host, contracts, resolve });
     await view.provisionScopeLocal({
       tenantId,
       scopeId,
@@ -4490,9 +4500,34 @@ export function mountPlatformSurface<Env extends object>(
       contractBindings: [{ callerScopeId: home, vertical: host, contracts, person: contracts }],
       ...(body.existing ? { existing: true } : {}),
     });
-    await settings.write(c.env, at, pluginSetting(plugin), record);
-    return c.json({ tenantId, scopeId, home, plugin, version: carried.version }, 201);
+    await settings.write(env, at, pluginSetting(plugin), record);
+    return carried.version;
+  };
+  app.post('/internal/plugins/provision', async (c) => {
+    const body = pluginProvisionBody.parse(await c.req.json());
+    const version = await seatPlugin(c.env, await signedHostFor(c), body);
+    return c.json({ tenantId: body.tenantId, scopeId: body.scopeId, home: body.home, plugin: body.plugin, version }, 201);
   });
+
+  /**
+   * The plugins the directory records on a home scope, put back as it says with every provision and reconcile of it:
+   * a restore brings the home's own record back as it was then, and a new version of a plugin brings its roles. One
+   * that is out stays out, and one whose install has not finished is left to that install. What a plugin refuses is logged and is
+   * no failure of its app's.
+   */
+  const reseatPlugins = async (env: Env, home: { tenantId: TenantId; scopeId: ScopeId }, plugins: readonly ScopePlugin[] | undefined): Promise<void> => {
+    for (const { state, ...held } of plugins ?? []) {
+      try {
+        if (state === 'installed') {
+          await seatPlugin(env, deps.hostFor(env), { ...held, tenantId: home.tenantId, home: home.scopeId, existing: true });
+        } else if (state === 'removed' && pluginsInstalledIn(await pluginSettings().read(env, home)).some((p) => p.plugin === held.plugin)) {
+          await pluginSettings().write(env, home, pluginSetting(held.plugin), '');
+        }
+      } catch (e) {
+        console.warn(`the plugin '${held.plugin}' was not put back in scope ${home.scopeId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  };
 
   app.get('/internal/plugins/state', async (c) => {
     const { scopeId, plugin } = pluginScopeRef.parse(c.req.query());
@@ -4591,6 +4626,7 @@ export function mountPlatformSurface<Env extends object>(
         message: `this app did not reserve scope ${body.scopeId}'s owner seat for the requested address — its onProvision hook must pass ownerEmail on`,
       });
     }
+    await reseatPlugins(c.env, body, body.plugins);
     // #1902: onto the platform-supplied sweeper's roster, so the scope's schedules run. Last, so
     // only a scope whose provision got this far — the vertical's hook included — is swept; the
     // platform retries a failed provision, and the note is idempotent like the rest of it.
@@ -4703,6 +4739,7 @@ export function mountPlatformSurface<Env extends object>(
           // D-83: what the environment's own connection seals with. An install's keys stay as they are.
           ...(body.environment && body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
         });
+        await reseatPlugins(c.env, body, body.plugins);
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
         const noted = await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
@@ -4771,6 +4808,7 @@ export function mountPlatformSurface<Env extends object>(
      * The platform's sweeper is noted here for the same reason (#1902): a scope provisioned
      * before its vertical's upload carried a sweeper joins the roster on its next reconcile.
      */
+    await reseatPlugins(c.env, body, body.plugins);
     const parent = reconciled?.parentScopeId === undefined ? undefined : scopeIdOf.parse(reconciled.parentScopeId);
     await deps.onProvision?.(c.env, {
       tenantId: body.tenantId,

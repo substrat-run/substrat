@@ -293,7 +293,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type HeldScopeCopy, type HeldScopeUnverified, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type HeldScopeCopy, type HeldScopeUnverified, type PersonProfile, type ProcessRunStatus, type ScopePlugin, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -3755,6 +3755,26 @@ export interface HostAdmin {
    * Optional, with `recordScopeSignIn`: a host that records none has none to read.
    */
   scopeSignIn?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeSignIn | null>;
+
+  /**
+   * D-84: the plugins recorded on an app's home scope (`scopes.plugins`), removed ones whose data is kept included.
+   * Audited as a read of the scope's record. `not_found` for a scope the tenant does not hold, or one reaped.
+   */
+  scopePlugins(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<ScopePlugin[]>;
+
+  /**
+   * D-84: change what the directory records of one plugin, from `before` to `after` (null for none), audited.
+   * `conflict` where it no longer records `before`. Only an app's own home scope holds one: a child scope or a fork
+   * is refused. While a scope records a plugin, `reapScope` refuses it and so does every move to another script.
+   */
+  recordScopePlugin(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    plugin: string,
+    before: ScopePlugin | null,
+    after: ScopePlugin | null,
+  ): Promise<void>;
 
   /** Keep a preview alive only while the same copy move and scope state are pending.
    * Returns false when another poll changed the expiry or the move was settled. Audited on change. */

@@ -13,6 +13,7 @@
  * intent, the sweep records a receipt.
  */
 import {
+  isSubstratError,
   mayHoldBound,
   retiredKeysOf,
   storedDeployManifest,
@@ -21,6 +22,7 @@ import {
   type ModuleId,
   type PlatformActorId,
   type ScopeId,
+  type ScopePlugin,
   type SwitchedOffInUnit,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -184,10 +186,15 @@ export interface SwitchCarry {
    * A deployment built before the field strips it, and its markers stay as they were.
    */
   contractBindings?: ContractBindingTo[];
+  /**
+   * D-84: the plugins the directory records on the scope, which its app puts back with the call: what a restore or a
+   * new version of one needs. Absent when it records none.
+   */
+  plugins?: ScopePlugin[];
 }
 
 /** The slice of `HostAdmin` that `switchCarryFor` reads. */
-export type SwitchCarryAdmin = Pick<HostAdmin, 'listSystemSwitches' | 'tenantHeldSystemModules' | 'peerSwitchCarry' | 'contractBindingsTo'>;
+export type SwitchCarryAdmin = Pick<HostAdmin, 'listSystemSwitches' | 'tenantHeldSystemModules' | 'peerSwitchCarry' | 'contractBindingsTo' | 'scopePlugins'>;
 
 /**
  * Read the record for one scope, for `SwitchCarry`. The fleet read, narrowed to this scope
@@ -200,10 +207,15 @@ export async function switchCarryFor(
   actor: PlatformActorId,
   node: { tenantId: TenantId; scopeId: ScopeId },
 ): Promise<SwitchCarry> {
-  const [rows, peers, contractBindings] = await Promise.all([
+  const [rows, peers, contractBindings, plugins] = await Promise.all([
     admin.listSystemSwitches(actor, { position: 'off', tenantId: node.tenantId, scopeId: node.scopeId }),
     admin.peerSwitchCarry(actor, node),
     admin.contractBindingsTo(actor, node.tenantId, node.scopeId),
+    // A deleted scope has no row while its copy is loaded back, and was deleted only once no plugin had data in it.
+    admin.scopePlugins(actor, node.tenantId, node.scopeId).catch((e: unknown) => {
+      if (isSubstratError(e) && e.code === 'not_found') return [];
+      throw e;
+    }),
   ]);
   const switchedOff = rows.map((r) => r.moduleId);
   const tenantHeld = switchedOff.length ? await admin.tenantHeldSystemModules(actor, node.tenantId, switchedOff) : [];
@@ -218,6 +230,7 @@ export async function switchCarryFor(
     ...(peers.tenantHeldPeers.length ? { tenantHeldPeers: peers.tenantHeldPeers } : {}),
     ...(Object.keys(switchFences).length ? { switchFences } : {}),
     contractBindings,
+    ...(plugins.length ? { plugins } : {}),
   };
 }
 

@@ -38,6 +38,17 @@ tracking: ["#3535"]
 > lapse. A changed byte is a new release and needs its own. A build the platform makes itself is approved
 > automatically, so no person's review is asked for it. This changes nothing in where a plugin runs. What is
 > built is in [target-architecture.md](../target-architecture.md), and only there.
+>
+> **Amendment proposed 2027-01-02, for the owner: where the directory keeps a plugin inside its host.** The plugin's scope
+> has the host's scope as its parent, as decided here, and its own object says so from its birth. The directory does not give it
+> a row, as [K-64](./K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md) gives a child scope: the row of the scope it is installed into lists it. A child's row would have
+> every walk over scopes call the app's own class for it, in an object that does not exist. With the list nothing meets it by accident,
+> and whatever must reach it reads the list or refuses.
+>
+> **In the same amendment: what a deletion does in the first version.** This record says a plugin is deleted with its parent, and
+> that an uninstall deletes its data once that was offered for export. There is no export of a plugin's data yet. So until there is, an
+> uninstall keeps the data, the parent's deletion is refused while it is there, and staff delete it first, by name. Nothing is installed
+> outside a test environment meanwhile.
 
 
 **A plugin is a module, not an app.** Its owner publishes and releases it on its own. The owner

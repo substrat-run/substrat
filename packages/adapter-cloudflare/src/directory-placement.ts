@@ -362,6 +362,8 @@ const SCOPE_COLUMNS = [
   'expires_at TEXT', 'serving_ref TEXT', 'archived_at TEXT', 'archived_from_status TEXT', 'scope_type TEXT',
   // K-67: the sign-in a scope's instance was delivered.
   'sign_in_issuer TEXT', 'sign_in_client_id TEXT',
+  // D-84: the plugins inside the app whose home scope it is.
+  'plugins TEXT',
 ];
 export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column: string])[] = [
   ...SCOPE_COLUMNS.map((c) => ['scopes', c] as const),

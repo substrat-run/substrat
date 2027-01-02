@@ -207,7 +207,7 @@ export function definePluginScopeDO(
         this.#loaded = null;
       }
       return this.ctx.facets.get(FACET, () => {
-        const constants = { SUBSTRAT_VERTICAL: held.plugin.slice(0, held.plugin.lastIndexOf('@')), SUBSTRAT_VERSION_ID: version };
+        const constants = { SUBSTRAT_VERTICAL: held.plugin.slice(0, held.plugin.lastIndexOf('@')), SUBSTRAT_VERSION_ID: version, SUBSTRAT_INSIDE_HOST: '1' };
         const worker = this.env.SCOPE_LOADER.get(id, () => ({
           compatibilityDate: SCOPE_FACET_COMPATIBILITY_DATE,
           compatibilityFlags: ['nodejs_compat'],

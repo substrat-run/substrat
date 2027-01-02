@@ -17,6 +17,7 @@ import { ulid, ulidFloor } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 import { GAUGE_HANDOFF_FRESH_MS } from '../src/constants.js';
 import { tellCopyFailures } from '../src/copy-failure.js';
+import { createR2BackupStore } from '@substrat-run/control-plane-api';
 import { warmControlPlane } from './do-warmup.js';
 
 const actor = platformActorId.parse(ulid());
@@ -1474,6 +1475,56 @@ describe('K-69 tenant due work', () => {
         expect(await run(6)).toEqual({ ...failingRun, _substrat_access_log: 9 });
         expect(await told(one.s)).toHaveLength(1);
       });
+    });
+  });
+
+  it('an app past its retention that holds a plugin is left whole, and is asked again a day later (D-84)', async () => {
+    const { h, t, s } = await provision(false);
+    await h.admin.recordScopePlugin(actor, t, s, 'notes@0', null, {
+      plugin: 'notes@0', scopeId: scopeId.parse(ulid()), app: 'todo', contracts: ['@notes/notepad@1'], resolve: 'todo/people/resolve', state: 'removed',
+    });
+    await h.admin.archiveScope(actor, t, s);
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_i, state) => {
+      state.storage.sql.exec('UPDATE scopes SET archived_at = ? WHERE scope_id = ?', new Date(Date.now() - 3 * 86_400_000).toISOString(), s);
+    });
+    // It has the copy a retention reap waits for, so the plugin alone stands in the way.
+    const held = new Map<string, { body: string; customMetadata?: Record<string, string> }>();
+    const bucket = {
+      put: async (key: string, body: string, o?: { customMetadata?: Record<string, string> }) => void held.set(key, { body, ...o }),
+      get: async (key: string) => { const o = held.get(key); return o ? { ...o, text: async () => o.body } : null; },
+      delete: async (key: string | string[]) => [key].flat().forEach((k) => held.delete(k)),
+      list: async ({ prefix, delimiter }: { prefix?: string; delimiter?: string } = {}) => ({
+        objects: [...held].filter(([k]) => k.startsWith(prefix ?? '') && !(delimiter && k.slice(prefix?.length ?? 0).includes(delimiter))).map(([key, o]) => ({ key, size: o.body.length, customMetadata: o.customMetadata })),
+        truncated: false,
+      }),
+    };
+    const copy = createR2BackupStore(bucket).begin({ vertical: null, header: { tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), stores: [] }, erasureEpoch: 0 });
+    await copy.put('stage', 0, { kind: 'page', tables: [] });
+    await copy.commit({ stageId: 'stage', entries: 1, tables: 0, storeEntries: [] });
+    await fire(t, [{ kind: 'retention', unit: s, dueAt: Date.now() - 1 }], { SCOPE_RETENTION_DAYS: '1', SCOPE_BACKUPS: bucket });
+    expect((await h.admin.listOpsFailures(actor, {})).filter((f) => f.scopeId === s)).toEqual([expect.objectContaining({ operation: 'scope.retention-reap', stage: 'plugin-inside', message: expect.stringMatching(/'notes@0'/) })]);
+    // Refused before the claim, so the scope is whole.
+    expect(await h.admin.getScopeRecord(actor, t, s)).toMatchObject({ status: 'archived' });
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const row = await state.storage.get<{ nextAt: number; heldReason?: string }>(`row:retention:${s}`);
+      expect([row!.nextAt > Date.now() + 23 * 3_600_000, row!.heldReason]).toEqual([true, 'plugin-inside']);
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  it('a team past its deadline whose app holds a plugin is left whole, told of, and asked again a day later (D-84)', async () => {
+    const { h, t, s } = await provision(false);
+    await h.admin.recordScopePlugin(actor, t, s, 'notes@0', null, {
+      plugin: 'notes@0', scopeId: scopeId.parse(ulid()), app: 'todo', contracts: ['@notes/notepad@1'], resolve: 'todo/people/resolve', state: 'installed',
+    });
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+    await fire(t, [{ kind: 'tenant', unit: t, dueAt: Date.now() - 1 }], { TENANT_RETENTION_DAYS: '0' });
+    expect(await h.admin.listOpsFailures(actor, { operation: 'tenant.reap', tenantId: t })).toEqual([expect.objectContaining({ stage: 'plugin-inside', scopeId: null, message: expect.stringMatching(/'notes@0'/) })]);
+    expect([(await h.admin.getTenant(actor, t))?.status, (await h.admin.getScopeRecord(actor, t, s))?.status]).toEqual(['deleting', 'active']);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const row = await state.storage.get<{ nextAt: number; heldReason?: string }>(`row:tenant:${t}`);
+      expect([row!.nextAt > Date.now() + 23 * 3_600_000, row!.heldReason]).toEqual([true, 'plugin-inside']);
+      await state.storage.deleteAlarm();
     });
   });
 

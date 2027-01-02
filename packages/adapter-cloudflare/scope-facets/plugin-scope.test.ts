@@ -151,13 +151,13 @@ describe('a plugin inside its host app (#3535)', () => {
 
   it('holds nothing of the platform: no network, no environment, no handle, and no alarm for anything it asks', async () => {
     const { s, invoke } = await pluginScope();
-    // What a supervised scope hands the platform: an event for the broker, a request for the drain, a purge for the sweeper.
-    await invoke('facets/request', { slug: 'acme' });
+    // What a supervised scope hands the platform: a request for the drain, which reads no plugin's scope, and a purge for the sweeper.
+    await expect(invoke('facets/request', { slug: 'acme' })).rejects.toThrow(/a plugin inside its host app asks the platform for nothing yet/);
     await invoke('bins/add', { binId: 'b1' });
     await invoke('bins/trash', { binId: 'b1' });
     await at(s).servePlugin(PLUGIN, 'wakeNow', []);
-    // Its env is the two constants naming the plugin and its version, never the app's.
-    expect(await at(s).servePlugin(PLUGIN, 'reach', [])).toEqual({ envKeys: ['SUBSTRAT_VERTICAL', 'SUBSTRAT_VERSION_ID'], ambientEnvKeys: [], switches: null, handle: false });
+    // Its env is the constants naming the plugin, its version and where it is, never the app's.
+    expect(await at(s).servePlugin(PLUGIN, 'reach', [])).toEqual({ envKeys: ['SUBSTRAT_VERTICAL', 'SUBSTRAT_VERSION_ID', 'SUBSTRAT_INSIDE_HOST'], ambientEnvKeys: [], switches: null, handle: false });
     expect(await at(s).servePlugin(PLUGIN, 'egressFetch', ['https://example.com/', {}])).toMatchObject({ error: expect.stringMatching(/not permitted to access the internet/) });
     expect(await alarmOf(s)).toBeNull();
   });

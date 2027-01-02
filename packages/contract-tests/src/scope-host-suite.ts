@@ -23,6 +23,7 @@ import {
   platformRequestId,
   principalId,
   scopeId,
+  scopePlugin,
   tenantId,
   SCOPE_QUERY_ROW_MAX,
   LIST_PAGE_MAX,
@@ -7910,6 +7911,48 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t1, s))?.expiresAt).toBe(old);
       expect((await host.admin.auditLog(staff, { scopeId: s, action: 'setScopeExpiresAt' })).map((e) => e.after))
         .toEqual([{ expiresAt: next }, { expiresAt: old }]);
+    });
+
+    it('a home scope that holds a plugin is neither reaped nor moved to another script (D-84)', async () => {
+      const s = scopeId.parse(ulid());
+      const [serving, other] = [`serving-${s.toLowerCase()}`, `version-${s.toLowerCase()}`];
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      await host.admin.setScopeServingRef(staff, t1, s, serving);
+      const installed = scopePlugin.parse({
+        plugin: 'notes@0', scopeId: ulid(), app: 'todo', contracts: ['@notes/notepad@1'], resolve: 'todo/people/resolve', state: 'installed',
+      });
+      const removed = { ...installed, state: 'removed' as const };
+
+      expect(await host.admin.scopePlugins(staff, t1, s)).toEqual([]);
+      await host.admin.recordScopePlugin(staff, t1, s, 'notes@0', null, installed);
+      expect(await host.admin.scopePlugins(staff, t1, s)).toEqual([installed]);
+      // Two staff at once: the second wrote from what it read before the first.
+      await expect(host.admin.recordScopePlugin(staff, t1, s, 'notes@0', null, removed)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(host.admin.recordScopePlugin(staff, t2, s, 'notes@0', null, installed)).rejects.toMatchObject({ code: 'not_found' });
+      // A scope made from this one points at no plugin's data, and takes none.
+      const fork = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: fork, kind: 'preview', forkedFrom: s, forkedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+      expect(await host.admin.scopePlugins(staff, t1, fork)).toEqual([]);
+      await expect(host.admin.recordScopePlugin(staff, t1, fork, 'notes@0', null, installed)).rejects.toMatchObject({ code: 'conflict' });
+
+      // A removed plugin's data is still in the script, so it holds the scope as an installed one does.
+      await host.admin.recordScopePlugin(staff, t1, s, 'notes@0', installed, removed);
+      const held = { code: 'conflict', message: expect.stringMatching(/'notes@0'/) };
+      await expect(host.admin.recordScopeScriptCopy(staff, t1, s, other, ulid(), { role: 'destination' })).rejects.toMatchObject(held);
+      await expect(host.admin.setScopeServingRef(staff, t1, s, other)).rejects.toMatchObject(held);
+      await host.admin.setScopeServingRef(staff, t1, s, serving);
+      await host.admin.archiveScope(staff, t1, s);
+      // A hosted reap claims the scope and then wipes, before it asks for the row.
+      await expect(host.admin.beginScopeScriptReap(staff, t1, s)).rejects.toMatchObject(held);
+      await expect(host.admin.reapScope(staff, t1, s, { force: true })).rejects.toMatchObject(held);
+
+      await host.admin.recordScopePlugin(staff, t1, s, 'notes@0', removed, null);
+      await host.admin.beginScopeScriptReap(staff, t1, s);
+      await expect(host.admin.recordScopePlugin(staff, t1, s, 'notes@0', null, installed)).rejects.toMatchObject({ code: 'conflict' });
+      await host.admin.reapScope(staff, t1, s);
+      expect((await host.admin.auditLog(staff, { scopeId: s, action: 'recordScopePlugin' })).map((e) => [e.before, e.after]))
+        .toEqual([[null, installed], [installed, removed], [removed, null]]);
+      await expect(host.admin.scopePlugins(staff, t1, s)).rejects.toMatchObject({ code: 'not_found' });
     });
 
     const lapsedMoveConditions = ['expired lease', 'claimed entry', 'mixed entries'] as const;

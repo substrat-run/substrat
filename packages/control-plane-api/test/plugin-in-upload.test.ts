@@ -1,3 +1,4 @@
+import { deletePlugin, installPlugin, removePlugin } from '../src/plugin-install.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -110,8 +111,8 @@ describe('an app\'s serving script and the plugin it holds', () => {
       bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
       digests: { manifest: 'm', permission: 'p', migration: 'dd9143d490485b4b64144aeafda010bb' }, migrations: [],
       registry: { permissions: [{ key: 'note:read', description: 'Read', declaredBy: [name] }], roles: [role], entityGrants: [] },
-      ...more,
       ...(Object.keys(plugin).length > 0 ? { model: { entities: {}, plugin: true, uses: { '@substrat/identity.person@1': { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } } } } } : {}),
+      ...more,
     }));
     fd.set('tenant', tenant);
     fd.set('worker.js', new Blob([code], { type: 'application/javascript+module' }), 'worker.js');
@@ -308,5 +309,208 @@ describe('an app\'s serving script and the plugin it holds', () => {
     } finally {
       scripts.set(ref, stored);
     }
+  });
+
+  describe('installed in a home scope', () => {
+    const PAD = '@acme/pad@1';
+    const ROW = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false };
+    const ASKS = { type: 'object', properties: {}, additionalProperties: false };
+    const [WHO, LIST] = [{ input: { type: 'object' }, output: { type: 'object' } }, { input: ASKS, output: ROW }];
+    const BOARD = 'acme/board=acme/pad@1.0.0';
+    const registry = (offers: object[]) => ({ permissions: [{ key: 'note:read', description: 'Read', declaredBy: ['pad'] }], roles: [role], entityGrants: [], ...(offers.length ? { offers } : {}) });
+    const pad = (version: string) => push('pad', version, 'export default {}', {
+      [PLATFORM_PLUGIN_FACET_MODULE]: 'PAD',
+      [PLATFORM_PLUGIN_FACTS_MODULE]: JSON.stringify({
+        protocol: PLUGIN_FACET_PROTOCOL, plugin: 'pad', version, roles: [role], hostRoles: { member: ['writer'] },
+        offers: [{ contract: PAD, operations: { list: { operation: 'pad/list', output: ROW } }, permissions: ['note:read'] }],
+      }),
+    }, 'acme', {
+      registry: registry([{ contract: PAD, operations: ['list'], permissions: ['note:read'], declaredBy: ['pad'] }]),
+      model: { entities: {}, plugin: true, uses: { '@substrat/identity.person@1': { operations: { resolve: WHO } } }, offers: { [PAD]: { operations: { list: { operation: 'pad/list', ...LIST } } } } },
+    });
+    const board = (version: string, row: object = ROW) => push('board', version, `${CAN_HOLD}//${version}`, {}, 'acme', {
+      model: { entities: {}, uses: { [PAD]: { operations: { list: { input: ASKS, output: row } } } }, offers: { '@substrat/identity.person@1': { operations: { resolve: { operation: 'board/who', ...WHO } } } } },
+    });
+
+    /** The app's own side: one plugin scope, as its object holds it, and what the app was asked, in order. */
+    const there = { plugin: null as string | null, carried: 'yes', deleted: false };
+    const asked: [string, unknown][] = [];
+    let down = false;
+    const app = {
+      ...answers,
+      pluginState: async () => ({ ...there }),
+      provisionPlugin: async (at: { plugin: string }, _installed: unknown, opts: unknown) => {
+        if (down) throw new Error('the app is down');
+        asked.push(['install', opts]);
+        there.plugin = at.plugin;
+      },
+      removePlugin: async () => void asked.push(['remove', null]),
+      deletePluginScope: async () => { asked.push(['delete', null]); there.deleted = true; },
+    } as unknown as VerticalClient;
+    const home = scopeId.parse(ulid());
+    const call = async (path: string, body?: object, setting = BOARD) => {
+      const res = await plane(setting, { resolveVertical: async () => app, resolveVerticalRef: async () => app }).request(`/tenants/${t}/scopes/${home}/${path}`, {
+        method: body ? 'POST' : 'GET', headers: json, ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: (await res.json()) as any, };
+    };
+    const recorded = async () => (await host.admin.scopePlugins(staff, t, home)).map((p) => [p.plugin, p.state]);
+    const PAD_ONE = { plugin: 'pad@1', version: '1.0.0' };
+    const gone = (at: string) => ({ plugin: 'pad@1', scopeId: at, withoutCopy: `pad@1 ${at}` });
+
+    let runs: VerticalVersion;
+    beforeAll(async () => {
+      await pad('1.0.0');
+      runs = await board('1.0.0');
+      expect((await promote(runs, BOARD)).status).toBe(200);
+      await host.provisionScope(staff, { tenantId: t, scopeId: home, vertical: 'acme/board' } as never);
+      await host.admin.activateScope(staff, t, home);
+      await host.admin.bindScopeVersion(staff, t, home, runs.id);
+      await host.admin.setScopeServingRef(staff, t, home, uploaded().ref);
+    });
+
+    it('is what staff reviewed, finished by the same call when the app was down, and out only step by step', async () => {
+      const { offer } = (await call('plugins')).body;
+      expect(offer).toEqual({ ...PAD_ONE, app: 'acme/pad', roles: [expect.objectContaining(role)], hostRoles: { member: ['writer'] }, contracts: [PAD], resolve: 'board/who', problems: [] });
+      for (const other of [{ ...PAD_ONE, version: '1.0.1' }, { ...PAD_ONE, plugin: 'pad@2' }]) expect((await call('plugins', other)).status).toBe(409);
+      expect((await call('plugins', PAD_ONE, 'off')).status, 'no pair names the app').toBe(409);
+      expect([await recorded(), asked]).toEqual([[], []]);
+
+      down = true;
+      expect((await call('plugins', PAD_ONE)).status).toBeGreaterThanOrEqual(500);
+      down = false;
+      expect(await recorded(), 'known before the app was asked').toEqual([['pad@1', 'installing']]);
+      const first = (await host.admin.scopePlugins(staff, t, home)).map((p) => ({ ...p, state: 'installed' }));
+      expect(first).toEqual([{ plugin: 'pad@1', scopeId: expect.any(String), app: 'acme/board', contracts: [PAD], resolve: 'board/who', state: 'installed' }]);
+      expect(await call('plugins', PAD_ONE)).toEqual({ status: 201, body: first[0] });
+      expect(asked).toEqual([['install', { version: '1.0.0' }]]);
+
+      expect((await call('plugins/delete-data', gone(first[0]!.scopeId))).status, 'it still runs').toBe(409);
+      expect((await call('plugins/remove', { plugin: 'pad@1' })).body).toEqual({ ...first[0], state: 'removed' });
+      // Back in, with the scope and the data it had.
+      expect((await call('plugins', PAD_ONE)).body).toEqual(first[0]);
+      expect(asked.at(-1)).toEqual(['install', { version: '1.0.0', existing: true }]);
+    });
+
+    it('goes with every reconcile of the app, and holds the app where it is', async () => {
+      const sentTo = vi.spyOn(app as unknown as { reconcileInstance(i: object): Promise<unknown> }, 'reconcileInstance');
+      expect((await call('provision', {})).status).toBe(200);
+      expect(sentTo.mock.calls[0]![0]).toMatchObject({ plugins: [{ plugin: 'pad@1', state: 'installed' }] });
+
+      // Another major of the plugin would shut the one that runs.
+      await pad('2.0.0');
+      const major = await promote(runs, 'acme/board=acme/pad@2.0.0');
+      expect([major.status, await major.text()]).toEqual([409, expect.stringMatching(/runs 'pad@1', which that version would shut/)]);
+
+      await host.admin.archiveScope(staff, t, home);
+      const reap = await call('reap', { backup: false });
+      expect([reap.status, reap.body]).toEqual([409, expect.objectContaining({ reason: 'plugin_inside' })]);
+      await host.admin.unarchiveScope(staff, t, home);
+    });
+
+    it('is never passed over in silence by what does not reach its data yet, nor met half way', async () => {
+      // Another scope of the tenant's, which a teardown must not take on its way to the refusal.
+      const other = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: 'acme/board', kind: 'preview', forkedFrom: home, forkedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() } as never);
+      const inside = { status: 409, body: expect.objectContaining({ reason: 'plugin_inside' }) };
+      const who = ulid();
+      expect(await call(`subjects/${who}/access`, { reference: 'case 1', requesterVerified: true })).toEqual(inside);
+      const erasure = await call(`subjects/${who}/shred`, {});
+      expect([erasure.status, JSON.stringify(erasure.body)]).toEqual([202, expect.stringMatching(/holds a plugin's data, which an erasure does not reach yet/)]);
+      const tenant = async (path: string, init: RequestInit) => {
+        const res = await plane(BOARD).request(`/tenants/${t}/${path}`, { headers: json, ...init });
+        return { status: res.status, body: await res.json() };
+      };
+      expect(await tenant('export', {})).toEqual(inside);
+      expect((await tenant('delete', { method: 'POST', body: '{}' })).status).toBe(200);
+      expect(await tenant('reap', { method: 'POST', body: '{}' })).toEqual(inside);
+      expect((await host.admin.getScopeRecord(staff, t, other))!.status).not.toBe('reaped');
+      expect((await tenant('status', { method: 'PATCH', body: JSON.stringify({ status: 'active' }) })).status).toBe(200);
+    });
+
+    it('has a scope no other door knows', async () => {
+      const [{ scopeId: inside }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
+      const api = plane(BOARD, { resolveVertical: async () => app, resolveVerticalRef: async () => app });
+      const paths = [...new Set(api.routes.filter((r) => r.method === 'GET' && r.path.startsWith('/tenants/:tenantId/scopes/:scopeId')).map((r) => r.path))];
+      expect(paths.length).toBeGreaterThan(40);
+      const [rest, never] = [ulid(), ulid()];
+      const ask = async (path: string, scope: string) => {
+        const res = await api.request(path.replace(':tenantId', t).replace(':scopeId', scope).replace(/:[A-Za-z]+/g, rest), { headers: json });
+        return [path, res.status, (await res.text()).replaceAll(scope, '<scope>')];
+      };
+      // Each answers it as an id nothing ever had.
+      for (const path of paths) expect(await ask(path, inside)).toEqual(await ask(path, never));
+    });
+
+    it('is listed when what it would be cannot be read', async () => {
+      const { status, body } = await call('plugins', undefined, 'acme/board=acme/pad@9.9.9');
+      expect([status, body.plugins.map((p: { plugin: string }) => p.plugin), body.offer]).toEqual([200, ['pad@1'], { error: expect.stringMatching(/9\.9\.9/) }]);
+    });
+
+    it.each([
+      // what was there, what stops half way, the record then, and what the removal after it asks the app
+      ['an install', null, 'install', 'installing', ['remove']],
+      ['an install the app never heard of', null, 'unborn', 'installing', []],
+      ['an install over one taken out', 'removed', 'install', 'installing', ['remove']],
+      // Recorded first: a reconcile would otherwise open again what the record still calls installed.
+      ['a removal', 'installed', 'remove', 'removed', ['remove']],
+    ] as const)('has a record from which %s that stopped is finished or undone', async (_what, was, stops, then, next) => {
+      const scope = { ...(await host.admin.getScopeRecord(staff, t, home))!, id: scopeId.parse(ulid()) };
+      await host.provisionScope(staff, { tenantId: t, scopeId: scope.id, vertical: 'acme/board' } as never);
+      const offer = { ...PAD_ONE, app: 'acme/pad', roles: [], hostRoles: {}, contracts: [PAD], resolve: 'board/who', problems: [] };
+      const [inside, calls] = [{ born: false, deleted: false }, [] as string[]];
+      let failing: string | null = null;
+      const step = (name: string, done: () => void) => async () => {
+        if (name === 'install' && failing !== 'unborn') inside.born = true;
+        if (failing === name || (failing === 'unborn' && name === 'install')) throw new Error('the app stopped');
+        calls.push(name);
+        done();
+      };
+      const at = {
+        admin: host.admin, actor: staff, scope,
+        app: {
+          pluginState: async () => ({ plugin: inside.born ? 'pad@1' : null, deleted: inside.deleted }),
+          provisionPlugin: step('install', () => {}),
+          removePlugin: step('remove', () => {}),
+          deletePluginScope: step('delete', () => { inside.deleted = true; }),
+        } as never,
+      };
+      if (was) await installPlugin(at, offer);
+      if (was === 'removed') await removePlugin(at, 'pad@1');
+      const before = (await host.admin.scopePlugins(staff, t, scope.id))[0];
+
+      failing = stops;
+      await expect(stops === 'remove' ? removePlugin(at, 'pad@1') : installPlugin(at, offer)).rejects.toThrow('the app stopped');
+      const [held] = await host.admin.scopePlugins(staff, t, scope.id);
+      expect([held!.state, held!.scopeId]).toEqual([then, before?.scopeId ?? held!.scopeId]);
+      // Whatever its state, it holds the scope.
+      await expect(host.admin.recordScopeScriptCopy(staff, t, scope.id, 'another-script', ulid(), { role: 'destination' })).rejects.toThrow(/'pad@1'/);
+      await expect(host.admin.beginScopeScriptReap(staff, t, scope.id)).rejects.toThrow(/'pad@1'/);
+
+      failing = null;
+      calls.length = 0;
+      await removePlugin(at, 'pad@1');
+      expect(calls).toEqual(next);
+      await deletePlugin(at, 'pad@1', held!.scopeId);
+      expect(await host.admin.scopePlugins(staff, t, scope.id)).toEqual([]);
+    });
+
+    it('leaves the scope free once its data is deleted, and is not put into an app that reads another shape', async () => {
+      await call('plugins/remove', { plugin: 'pad@1' });
+      const [{ scopeId: held }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
+      for (const short of [{ plugin: 'pad@1', scopeId: held, withoutCopy: 'pad@1' }, { plugin: 'pad@1', withoutCopy: `pad@1 ${held}` }]) {
+        expect((await call('plugins/delete-data', short)).status, 'no copy is kept, so both are named twice').toBe(400);
+      }
+      expect((await call('plugins/delete-data', gone(ulid()))).status).toBe(404);
+      expect((await call('plugins/delete-data', gone(held))).body).toEqual({ deleted: 'pad@1' });
+      expect([await recorded(), asked.slice(-2).map(([what]) => what)]).toEqual([[], ['remove', 'delete']]);
+
+      const reads = await board('1.1.0', { ...ROW, properties: { id: { type: 'number' } } });
+      expect((await promote(reads, BOARD)).status).toBe(200);
+      const { offer } = (await call('plugins')).body;
+      expect(offer.problems).toEqual([expect.stringMatching(/what the app uses of @acme\/pad@1 is not what the plugin offers: list\./)]);
+      expect((await call('plugins', PAD_ONE)).status).toBe(409);
+      expect(await recorded()).toEqual([]);
+    });
   });
 });

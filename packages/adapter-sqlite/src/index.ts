@@ -883,6 +883,11 @@ import {
   environmentServeChangeAudit,
   environmentBindRefusalIn,
   environmentPinRefusalIn,
+  pluginMoveRefusal,
+  pluginReapRefusal,
+  scopePluginsOf,
+  scopePluginsWith,
+  type PluginHolderRow,
   environmentReapRefusalIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerRecordingIn,
@@ -12629,8 +12634,8 @@ export class SqliteScopeHost implements ScopeHost {
     // a reap refuses while one is bound, and a forced one releases them itself.
     const assertReapable = (tenantId: TenantId, scopeId: ScopeId, opts?: { force?: boolean }): void => {
       const rec = this.directory
-        .prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?')
-        .get(scopeId) as { tenant_id: string; status: string } | undefined;
+        .prepare('SELECT tenant_id, status, plugins FROM scopes WHERE scope_id = ?')
+        .get(scopeId) as { tenant_id: string; status: string; plugins: string | null } | undefined;
       if (!rec || rec.tenant_id !== tenantId) {
         throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
       }
@@ -12639,6 +12644,8 @@ export class SqliteScopeHost implements ScopeHost {
           `scope ${scopeId} is ${rec.status}, not archived — only an archived scope may be reaped`,
         );
       }
+      const plugin = pluginReapRefusal(scopeId, rec.plugins);
+      if (plugin) throw substratError('conflict', plugin);
       // A serving scope always holds ≥1 bound hostname; a truly-dead one has been
       // unbound. A platform name the archive keeps (`heldHostnameSql`) is not one: it stays
       // with the reaped scope. The dashboard delete path unbinds AT archive, but a bare console
@@ -15066,6 +15073,10 @@ export class SqliteScopeHost implements ScopeHost {
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
+        // D-84: refused before anything is copied. The move's own write judges it again.
+        const row = this.directory.prepare('SELECT plugins FROM scopes WHERE tenant_id = ? AND scope_id = ?').get(tenantId, scopeId) as { plugins: string | null } | undefined;
+        const plugin = opts?.role === 'destination' ? pluginMoveRefusal(scopeId, row?.plugins, { versionId: null, servingRef: null }, {}, true) : undefined;
+        if (plugin) throw substratError('conflict', plugin);
         // No await from here to the insert, so no other move is recorded in between.
         if (opts?.unlessMoving) {
           const open = this.directory.prepare(COPY_OPEN_MOVES_SQL).all(tenantId, scopeId, new Date().toISOString()) as { move_id: string; lease_until: string }[];
@@ -15166,6 +15177,10 @@ export class SqliteScopeHost implements ScopeHost {
           const named = claimed ? null : environmentReapRefusalIn(switchSqlOf(this.directory), tenantId, scopeId);
           if (named) throw named;
         }
+        // D-84: whoever claims wipes next, so a scope that holds a plugin's data is not claimed.
+        const plugin = pluginReapRefusal(scopeId, (this.directory.prepare('SELECT plugins FROM scopes WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL')
+          .get(tenantId, scopeId) as { plugins: string | null } | undefined)?.plugins);
+        if (plugin) throw substratError('conflict', plugin);
         const result = this.directory.prepare(
           `UPDATE scopes SET reap_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
            WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
@@ -15545,6 +15560,24 @@ export class SqliteScopeHost implements ScopeHost {
           { script: r.script, keptAt: r.keptAt, revision: r.revisionBefore, ...(r.tables ? { tables: r.tables } : {}), ...(r.signInRecords ? { signInRecords: r.signInRecords } : {}) },
           { action: r.action, liveScript: r.liveScript, revision: r.revisionAfter, ...(r.outcome ? { outcome: r.outcome } : {}) },
         );
+      },
+      scopePlugins: async (actor, tenantId, scopeId) => {
+        const row = this.directory.prepare('SELECT status, plugins FROM scopes WHERE scope_id = ? AND tenant_id = ?').get(scopeId, tenantId) as
+          { status: string; plugins: string | null } | undefined;
+        const found = row !== undefined && row.status !== 'reaped';
+        const held = found ? scopePluginsOf(row.plugins) : [];
+        this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, found ? 1 : 0);
+        if (!found) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        return held;
+      },
+      recordScopePlugin: async (actor, tenantId, scopeId, plugin, before, after) => {
+        this.directoryWriteAndAudit(() => {
+          const row = this.directory.prepare("SELECT plugins, parent_scope_id, forked_from, reap_claimed_at FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'")
+            .get(scopeId, tenantId) as PluginHolderRow | undefined;
+          if (!row) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+          this.directory.prepare('UPDATE scopes SET plugins = ? WHERE scope_id = ?').run(scopePluginsWith(scopeId, row, plugin, before, after), scopeId);
+          return true;
+        }, () => this.recordAdmin(actor, 'recordScopePlugin', { tenantId, scopeId }, before, after));
       },
       setScopeExpiresAt: async (actor, tenantId, scopeId, expiresAt) => {
         const scope = this.directory
@@ -19394,7 +19427,10 @@ export class SqliteScopeHost implements ScopeHost {
     return this.directoryWriteAndAudit(() => {
       judge?.();
       // A move onto another script takes the reconcile receipt with it: it says what was seated in the copy left.
-      const route = (this.directory.prepare('SELECT serving_ref FROM scopes WHERE scope_id = ?').get(scopeId) as { serving_ref: string | null } | undefined)?.serving_ref;
+      const at = () => this.directory.prepare('SELECT serving_ref AS servingRef, vertical_version_id AS versionId, plugins FROM scopes WHERE scope_id = ?').get(scopeId) as
+        { servingRef: string | null; versionId: string | null; plugins: string | null } | undefined;
+      const from = at();
+      const route = from?.servingRef;
       const moved = this.directory.prepare(
         `UPDATE scopes SET ${set} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -19411,6 +19447,9 @@ export class SqliteScopeHost implements ScopeHost {
         ...(cond?.confirmMove === undefined ? [] : copyMoveLiveParams(cond.confirmMove, now)),
         ...(cond?.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)));
       if (moved.changes === 0) return false;
+      // D-84: a throw rolls the move back.
+      const plugin = from && pluginMoveRefusal(scopeId, from.plugins, from, at()!, cond?.confirmMove !== undefined);
+      if (plugin) throw substratError('conflict', plugin);
       this.directory.prepare(
         `UPDATE scopes SET provisioned_version_id = NULL, retirements_finished_version_id = NULL, bound_shapes = NULL
          WHERE scope_id = ? AND (? = 1 OR serving_ref IS NOT ?)`,
@@ -19681,6 +19720,8 @@ export class SqliteScopeHost implements ScopeHost {
     // directories one schema (`lint:spine-ddl`).
     this.ensureColumn(this.directory, 'scopes', 'sign_in_issuer', 'sign_in_issuer TEXT');
     this.ensureColumn(this.directory, 'scopes', 'sign_in_client_id', 'sign_in_client_id TEXT');
+    // D-84: the plugins inside the app whose home scope this is, JSON. Null on every existing row.
+    this.ensureColumn(this.directory, 'scopes', 'plugins', 'plugins TEXT');
     // #3530 step 4: an environment's own serving script, NULL on every row (no script of its own).
     // Written out, not looped over the kernel's list: lint:spine-ddl reads each call.
     this.ensureColumn(this.directory, 'app_environments', 'serving_ref', 'serving_ref TEXT');

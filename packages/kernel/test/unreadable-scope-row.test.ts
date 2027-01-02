@@ -85,6 +85,7 @@ function hostWith(good: Scope[], bad: Row[], opts: { readable?: boolean } = {}) 
   const reads = { strict: 0, readable: 0 };
   const listing = (): ScopeListing => readableScopes([...good.map((s) => ({ scope_id: s.id, tenant_id: s.tenantId, vertical: s.vertical })), ...bad], scopeOf);
   const admin = {
+    scopePlugins: async () => [],
     listScopes: async () => {
       reads.strict += 1;
       const l = listing();

@@ -1840,6 +1840,22 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await claimed()).toEqual(expect.any(String));
   });
 
+  it('records a plugin in a cut-over tenant’s object, which then refuses to move its home scope to another script (D-84)', async () => {
+    const { directory, world } = await verified();
+    const [t, scope] = [world.t, world.scope];
+    await flip(directory, t, 'on');
+    const installed = { plugin: 'notes@0', scopeId: ulid(), app: 'todo', contracts: ['@notes/notepad@1'], resolve: 'todo/people/resolve', state: 'installed' };
+    const first = entry(t, 'recordScopePlugin');
+    expect(await directory.recordScopePlugin(t, scope, 'notes@0', null, installed as never, first as never)).toBe(true);
+    for (const stub of [tenantObject(t), directory]) {
+      const rows = await runInDurableObject(stub as DurableObjectStub, (_i, state) => state.storage.sql.exec('SELECT plugins FROM scopes WHERE scope_id = ?', scope).toArray());
+      expect(JSON.parse(String(rows[0]?.['plugins']))).toEqual([installed]);
+    }
+    expect(await adminIds(directory, [first.id])).toEqual([first.id]);
+    expect(await directory.reply('setScopeServingRef', [scope, 'serving-of-another-script', undefined, undefined, entry(t, 'setScopeServingRef') as never]))
+      .toMatchObject({ failure: { code: 'conflict', message: expect.stringMatching(/'notes@0'/) } });
+  });
+
   it('records a scope’s sign-in in a cut-over tenant’s object, its hold judged there beside the row, and records null after a record the object never made (#4133)', async () => {
     const { directory, world } = await verified();
     const t = world.t;

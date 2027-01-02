@@ -25,6 +25,7 @@ import {
   toWireFailure,
   type ErrorCode,
   type ListPage,
+  type ScopePlugin,
   type ScopeStatus,
   type WireFailure,
 } from '@substrat-run/contracts';
@@ -46,6 +47,10 @@ import {
   unjudgedBindingRefusal,
   type JudgedBinding,
   moveMarkOf,
+  pluginMoveRefusal,
+  pluginReapRefusal,
+  scopePluginsWith,
+  type PluginHolderRow,
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import { confirmCopyMoveIn } from './directory-tenant-copies.js';
@@ -323,9 +328,9 @@ export type FamilyArchiveOutcome =
 /** A transition's refusal, read in the same synchronous turn as the write that follows it. */
 export function judgeTransitionIn(sql: SqlStorage, tenantId: string, scopeId: string, from: readonly string[], to: ScopeStatus, action: string): TransitionOutcome {
   const row = sql
-    .exec('SELECT tenant_id, status, vertical, stores_fenced_at, parent_scope_id FROM scopes WHERE scope_id = ?', scopeId)
+    .exec('SELECT tenant_id, status, vertical, stores_fenced_at, parent_scope_id, plugins FROM scopes WHERE scope_id = ?', scopeId)
     .toArray()[0] as
-    | { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null; parent_scope_id: string | null }
+    | { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null; parent_scope_id: string | null; plugins: string | null }
     | undefined;
   if (!row || row.tenant_id !== tenantId) {
     return { ok: false, code: 'not_found', message: `unknown scope for tenant: (${tenantId}, ${scopeId})` };
@@ -356,6 +361,8 @@ export function judgeTransitionIn(sql: SqlStorage, tenantId: string, scopeId: st
         message: `scope ${scopeId} holds child ${child.scope_id}, which is not reaped: a child is reaped before its parent`,
       };
     }
+    const plugin = pluginReapRefusal(scopeId, row.plugins);
+    if (plugin) return { ok: false, code: 'conflict', message: plugin };
   }
   if (!from.includes(row.status)) {
     return {
@@ -589,6 +596,30 @@ export function keepAliveScopeIn(
   return written;
 }
 
+/**
+ * D-84: one plugin's entry on its app's home scope row, changed from `before` to `after` (`HostAdmin.recordScopePlugin`),
+ * judged and written in the caller's transaction. False for a scope the tenant does not hold, or one reaped.
+ */
+export function recordScopePluginIn(
+  store: ScopeStore, tenantId: string, scopeId: string, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null, audit: ScopeAdminEntry | null,
+): boolean {
+  const row = store.sql.exec("SELECT plugins, parent_scope_id, forked_from, reap_claimed_at FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'", scopeId, tenantId)
+    .toArray()[0] as PluginHolderRow | undefined;
+  if (!row) return false;
+  store.sql.exec('UPDATE scopes SET plugins = ? WHERE scope_id = ?', scopePluginsWith(scopeId, row, plugin, before, after), scopeId);
+  touchedScope(store, scopeId);
+  if (audit) store.admin(audit);
+  return true;
+}
+
+/** D-84: a scope that holds a plugin is not moved to another script, judged in the move's own transaction. Throws. */
+export function refusePluginMoveIn(sql: SqlStorage, scopeId: string, set: ScopeMoveSet, copied: boolean): void {
+  const row = sql.exec('SELECT plugins, vertical_version_id, serving_ref FROM scopes WHERE scope_id = ?', scopeId)
+    .toArray()[0] as { plugins: string | null; vertical_version_id: string | null; serving_ref: string | null } | undefined;
+  const why = row && pluginMoveRefusal(scopeId, row.plugins, { versionId: row.vertical_version_id, servingRef: row.serving_ref }, set, copied);
+  if (why) throw substratError('conflict', why);
+}
+
 /** What a scope move sets: its route (#286), its binding (with the vertical), or both (#2347). */
 export interface ScopeMoveSet {
   versionId?: string;
@@ -667,6 +698,7 @@ export function moveScopeIn(
    */
   clearSignIn?: SignInClear,
 ): boolean {
+  refusePluginMoveIn(store.sql, scopeId, set, confirm !== null);
   // Judged here, since time passes between the caller's own reading and this write.
   if (confirm?.move.marked && !moveMarkStandsIn(store.sql, tenantId, scopeId, confirm.move.moveId, Date.now())) return false;
   const { sql: setSql, args } = scopeMoveSetSql(set, confirm !== null);
@@ -771,7 +803,7 @@ export function fenceScopeStoresIn(
   return written;
 }
 
-export type ReapClaim = 'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}`;
+export type ReapClaim = 'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}` | `plugin:${string}`;
 
 /** The kernel's rules over this store's SQL, for the environments that live beside its scopes once cut over. */
 const kernelSqlOf = (sql: SqlStorage): SwitchSql => ({
@@ -781,11 +813,20 @@ const kernelSqlOf = (sql: SqlStorage): SwitchSql => ({
   },
 });
 
+/** D-84: a scope that holds a plugin's data is not claimed: whoever claims wipes next. Read in the claim's own turn. */
+export function pluginClaimRefusalIn(sql: SqlStorage, tenantId: string, scopeId: string): `plugin:${string}` | undefined {
+  const row = sql.exec('SELECT plugins FROM scopes WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL', tenantId, scopeId).toArray()[0] as { plugins: string | null } | undefined;
+  const why = pluginReapRefusal(scopeId, row?.plugins);
+  return why === undefined ? undefined : `plugin:${why}`;
+}
+
 /**
  * A reaper's claim on a scope (#3314): only with no copy move pending (`copiesPending`, the directory's
  * ledger, read in the same step), and with `expiredBy` only while the expiry is set and due.
  */
 export function claimScopeReapIn(store: ScopeStore, tenantId: string, scopeId: string, expiredBy: string | undefined, copiesPending: boolean): ReapClaim {
+  const plugin = pluginClaimRefusalIn(store.sql, tenantId, scopeId);
+  if (plugin) return plugin;
   if (!copiesPending) {
     const written = store.sql.exec(
       `UPDATE scopes SET reap_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -917,6 +958,7 @@ export type ScopeOp =
   // environment's preview is refused in this unit, answered as `environment:<name>`.
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null; judgeEnvironment?: boolean }
   | { kind: 'signIn'; scopeId: string; signIn: ScopeSignIn | null; audit: ScopeAdminEntry | null }
+  | { kind: 'plugin'; scopeId: string; plugin: string; before: ScopePlugin | null; after: ScopePlugin | null; audit: ScopeAdminEntry | null }
   | { kind: 'keepAlive'; scopeId: string; status: string; expectedExpiresAt: string | null; expiresAt: string | null; audit: ScopeAdminEntry | null }
   | {
       kind: 'move';
@@ -985,6 +1027,8 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     }
     case 'signIn':
       return setScopeSignInIn(store, tenantId, op.scopeId, op.signIn, op.audit);
+    case 'plugin':
+      return recordScopePluginIn(store, tenantId, op.scopeId, op.plugin, op.before, op.after, op.audit);
     case 'keepAlive':
       return keepAliveScopeIn(store, tenantId, op.scopeId, op.status, op.expectedExpiresAt, op.expiresAt, op.audit);
     case 'move':
