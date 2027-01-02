@@ -769,6 +769,8 @@ import {
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
   platformHostDecision,
+  hasSweeper,
+  platformSelfVisitDecision,
   platformSweeperDecision,
   ownReservedModule,
   reservedModuleName,
@@ -1026,6 +1028,8 @@ export interface ControlPlaneApiOptions {
    * rows send their calls through AI Gateway. Unset: the route answers 501.
    */
   modelReconciliation?: { readonly reader: ModelCostReader; readonly gatewayProviders: readonly string[] };
+  /** K-69: whether an app's sweeper is retired by `VERTICAL_SWEEP_NET`, so its scopes write no pulse. Unset: none is. */
+  sweeperRetired?: (app: string) => boolean;
   /**
    * K-69's safety net (#3540): what `GET /tenant-due/evidence` reads, the tallies the tenant due index
    * keeps of the reserve's rescues and the nudge's re-checks. Unset: the route answers 501.
@@ -20192,7 +20196,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const parsed = json ? storedDeployManifest.parse(JSON.parse(json)) : null;
     // #1232: freshness rides the same read — the manifest is already in hand, and a
     // sibling route would cost a second full parse for a field sitting beside this one.
-    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null });
+    // K-69: and whether a sweeper passes its scopes. With none, each scope runs its own work and writes no
+    // pulse, so a quiet sweep record says nothing of it.
+    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null, ...(parsed ? { sweeper: hasSweeper(parsed, options.sweeperRetired?.(slug)) } : {}) });
   });
 
   /**
@@ -24071,6 +24077,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
             platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply, platformLakePruneJudged: lakePruneJudged.supply,
+            platformSelfVisit: platformSelfVisitDecision({ modules }),
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
             platformScopeFacet: facetSupply.supply, platformBrokerFacet: brokerFacetSupply.supply }),

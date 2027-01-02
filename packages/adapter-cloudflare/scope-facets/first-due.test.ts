@@ -151,7 +151,70 @@ afterAll(() => {
   delete (globalThis as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)];
 });
 afterEach(() => {
-  for (const key of ['firstDue', 'version', 'net', 'pulse', 'routed', 'olderSweeper'] as const) delete script()[key];
+  for (const key of ['firstDue', 'version', 'net', 'pulse', 'routed', 'olderSweeper', 'noSweeper'] as const) delete script()[key];
+});
+
+describe('a facet no sweeper visits (K-69)', () => {
+  it.each([
+    ['none is bound', { noSweeper: true }],
+    ['the one bound is retired', { net: 'retired' }],
+  ])('visits itself through its supervisor once noted, where %s: its schedule, and the first attempt its tail missed, with no pass', async (_why, off) => {
+    Object.assign(script(), { ...off, firstDue: null, failures: 0, drainFails: 0, delivered: [] });
+    const key = Symbol.for(SCOPE_DUE_HOST_KEY);
+    const slot = globalThis as Record<symbol, unknown>;
+    const hostFor = slot[key];
+    slot[key] = (env: FirstDueFacetEnv) => firstDueFacetHost(env.FIRST_DUE_FACET_SCOPE);
+    try {
+      const s = scopeId.parse(ulid());
+      await host.provisionScopeLocal({
+        tenantId: tenant,
+        scopeId: s,
+        owner,
+        roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+        ownerRoleKey: 'boss',
+      });
+      expect(await host.noteServedLocal(tenant, s)).toEqual({ noted: false });
+      const ticks = () => sql(s, `SELECT id FROM _substrat_outbox WHERE type = 'sched.ticked'`);
+      await vi.waitFor(async () => expect(await ticks()).toHaveLength(1), { timeout: 5_000, interval: 50 });
+      await vi.waitFor(async () => expect(await held(s)).toMatchObject({ passDefers: true, retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } }), { timeout: 5_000, interval: 50 });
+      await settled(s);
+      const lost = await lose(s, 2 * GRACE);
+      await fire(s);
+      expect(deliveredTimes(lost)).toBe(1);
+      expect(await held(s)).toMatchObject({ retries: true });
+      expect(await ticks()).toHaveLength(2);
+      // And its supervisor's alarm lost, with the first attempts never handed over: the next daily size reading has both back.
+      await settled(s);
+      const later = await lose(s, 2 * GRACE);
+      const { retries: _r, firstAttempts: _f, ...rest } = (await held(s))!;
+      await facet(s).fixturePut(PURGE_ALARM_KEY, rest satisfies PurgeAlarmState);
+      await unarm(s);
+      expect(await host.databaseSizeLocal(s)).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(deliveredTimes(later)).toBe(1), { timeout: 5_000, interval: 50 });
+      // Held, each ask costs its alarm one run and takes nothing over; the lift runs what came due.
+      await settled(s);
+      const lifecycle = (to: 'active' | 'suspended', n: number) =>
+        host.setLifecycleLocal(s, { scope: 'active', tenant: to, at: new Date().toISOString(), revision: { epoch: 0, scope: n, tenant: n } } as Parameters<typeof host.setLifecycleLocal>[1], tenant);
+      await lifecycle('suspended', 1);
+      await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule'`, new Date(Date.now() - DAY).toISOString());
+      const before = (await ticks()).length;
+      let runs = 0;
+      await runInDurableObject(supervisor(s), (i) => {
+        const at = i as unknown as { alarm(info?: unknown): Promise<void> };
+        const alarm = at.alarm.bind(i);
+        at.alarm = (info) => (runs++, alarm(info));
+      });
+      await host.databaseSizeLocal(s);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(runs).toBeGreaterThan(0);
+      expect(runs).toBeLessThanOrEqual(3);
+      expect(await ticks()).toHaveLength(before);
+      await lifecycle('active', 2);
+      await vi.waitFor(async () => expect(await ticks()).toHaveLength(before + 1), { timeout: 5_000, interval: 50 });
+    } finally {
+      slot[key] = hostFor;
+    }
+  });
 });
 
 describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)", () => {
