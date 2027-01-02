@@ -9,7 +9,7 @@ const manifest = moduleManifest.parse({
   kernelContract: '^0.0.1',
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   ...manifestOperations(gateOperations, { permissions: { 'gate:try': 'Try the network', 'gate:land': 'Keep what a connector got' } }),
-  ...manifestEntities(gateEntities, {}),
+  ...manifestEntities(gateEntities, { attachmentTargets: [{ entityType: 'note', readPermission: 'gate:land' }] }),
   entitlementKey: 'gate',
 });
 

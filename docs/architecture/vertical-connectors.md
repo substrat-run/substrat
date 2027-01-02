@@ -365,6 +365,8 @@ entrypoint). The app's source does not change.
   seconds, ends a call the code has not answered in 14 minutes (what the control plane waits), sends nothing for a connection answered from a recording, and drops a sweep's word that nothing
   landed once the sweep has reached its scope.
 - The target ends with the call: a request still open is ended, and one the code kept is refused.
+- A file crosses between the isolate and the script, and one message there holds at most 32 MiB. A larger one is
+  uploaded as a stream, and a connector cannot open one it landed.
 - The one change an app can meet: a connector that calls the global `fetch` rather than `ctx.fetch` has no
   network there.
 

@@ -41,6 +41,15 @@ export const connectors = defineConnectors({
         lines.push(await attempt(url, init, ctx.fetch as never));
         lines.push(`beside: ${await attempt(url, init)}`);
       }
+      if (ctx.scope.options.files) {
+        // A file it holds, and one it hands on as it comes in from the provider.
+        const answer = (await ctx.fetch(ORDERS)) as unknown as Response;
+        const length = Number(ctx.scope.options.files);
+        for (const body of [new TextEncoder().encode('held'), { stream: answer.body as never, length }]) {
+          const { id } = await ctx.attachments.upload({ entity: { entityType: 'note', entityId: 'n1' }, filename: 'a.txt', contentType: 'text/plain', visibility: 'internal', body });
+          lines.push(`file: ${new TextDecoder().decode((await ctx.attachments.open(id))?.body)}`);
+        }
+      }
       if (kept && ctx.scope.options.afterEnd) {
         const before = kept;
         lines.push(`kept fetch: ${await refused(before.fetch(ORDERS))}`, `kept land: ${await refused(before.land({ line: 'from an ended call' }))}`);

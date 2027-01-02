@@ -43,6 +43,8 @@ const STAFF = ulid();
 const ROUTER_SECRET = 'test-router-secret';
 const PLATFORM_SECRET = 'test-platform-secret';
 const PROVIDER = 'gate.crm';
+/** `one`'s tenant, known before its install: the script is started with its file store. */
+const ONE = ulid();
 const [PLANE, ROUTER, EGRESS] = ['substrat-control-plane-test', 'substrat-router-test', 'substrat-vertical-egress-test'] as const;
 /** What the control plane is switched on with, beside TEST's own settings. */
 const PLANE_SWITCHES = { SCOPE_FACETS: SLUG, ROUTES_FACETS: 'on', PLATFORM_HOST: 'on', FACET_EGRESS_APPS: SLUG, EGRESS_GATE_SERVICE: EGRESS, CREDENTIAL_RESOLVER: 'on', GATED_FENCE: 'on' };
@@ -177,6 +179,8 @@ async function asUploaded(name: string, { metadata, modules }: Upload): Promise<
     modules: await Promise.all(ordered.map(async (m) => ({ type: m.type.startsWith('text/plain') ? ('Text' as const) : ('ESModule' as const), path: m.name, contents: await m.text() }))),
     compatibilityDate: metadata.compatibility_date,
     compatibilityFlags: metadata.compatibility_flags,
+    // `one`'s file store, which the platform makes and binds at an install.
+    r2Buckets: [`ATTACHMENTS__${ONE}`],
     bindings: Object.fromEntries([...of('plain_text'), ...of('secret_text')].map((b) => [b.name, b.text!])),
     durableObjects: Object.fromEntries(of('durable_object_namespace').map((b) => [b.name, { className: b.class_name!, useSQLite: true }])),
     workerLoaders: Object.fromEntries(of('worker_loader').map((b) => [b.name, {}])),
@@ -233,8 +237,8 @@ async function connected(t: string, s: string, owner: string): Promise<string> {
  * A tenant with the app installed, its provider connected under its own secrets, and its owner signed in. With
  * `of`, a preview beside that install instead: a scope of the same tenant on the same release, connected to nothing.
  */
-async function installed(of?: Install): Promise<Install> {
-  const [t, s, owner] = [of ? tenantId.parse(of.t) : tenantId.parse(ulid()), scopeId.parse(ulid()), principalId.parse(ulid())];
+async function installed(of?: Install, tenant: string = ulid()): Promise<Install> {
+  const [t, s, owner] = [tenantId.parse(of?.t ?? tenant), scopeId.parse(ulid()), principalId.parse(ulid())];
   const seated = await post('https://console.test/__seat', [
     ...(of ? [] : [['admin', 'createTenant', STAFF, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' }]]),
     ['host', 'provisionScope', STAFF, { tenantId: t, scopeId: s, vertical: SLUG, ...(of ? { kind: 'preview', forkedFrom: of.s, forkedAt: new Date().toISOString() } : { kind: 'served' }) }],
@@ -368,7 +372,7 @@ beforeAll(async () => {
   // The script every install is served by: the last one the promote wrote.
   script = [...uploads.keys()].at(-1)!;
   await mf.setOptions(options([...platformWorkers, await asUploaded(script, uploads.get(script)!)]));
-  one = await installed();
+  one = await installed(undefined, ONE);
   other = await installed();
 }, 180_000);
 afterAll(async () => {
@@ -450,8 +454,8 @@ describe.each(doors)("a %s's call out of an app on the platform's host", (door) 
 });
 
 /** One turn of the connection's sweep, its binding naming these calls: what the app's connector landed in the scope. */
-async function swept(at: Install, options: { tries?: Ask[]; afterEnd?: true }): Promise<{ answer: { found: number; failed: unknown[]; landed: number }; lines: string[] }> {
-  const named = { tries: JSON.stringify(options.tries ?? []), ...(options.afterEnd ? { afterEnd: 'yes' } : {}) };
+async function swept(at: Install, options: { tries?: Ask[]; afterEnd?: true; files?: number }): Promise<{ answer: { found: number; failed: unknown[]; landed: number }; lines: string[] }> {
+  const named = { tries: JSON.stringify(options.tries ?? []), ...(options.afterEnd ? { afterEnd: 'yes' } : {}), ...(options.files ? { files: String(options.files) } : {}) };
   const binding = { scopeId: at.s, operation: 'gate/land', permission: 'gate:land', options: named, declared: named, boundAt: new Date().toISOString() };
   const seated = await post('https://console.test/__seat', [['admin', 'putConnectorState', at.c, verticalConnectorBindingKey(at.s), binding, { tenantId: at.t }]], {});
   expect(seated.status, await seated.text()).toBe(200);
@@ -507,6 +511,12 @@ describe("the app's own connector code, run by the platform for its connection",
       expect(back.status, await back.text()).toBe(200);
     }
     expect((await swept(one, { tries: [orders()] })).lines[0]).toBe(SENT);
+  });
+
+  it('keeps a file it holds and one it streams from the provider, and reads both back', async () => {
+    const { answer, lines } = await swept(one, { files: 'from the provider'.length });
+    expect(answer.failed).toEqual([]);
+    expect(lines.slice(0, 2)).toEqual(['file: held', 'file: from the provider']);
   });
 
   it("shares no memory with another connection's, of the same tenant and scope", async () => {
