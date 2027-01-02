@@ -469,6 +469,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
+import { arrivingRefusal, supervisedFormRefusal as formRefusal } from './supervised-form.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, routeOfScope, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal, type ReadScriptBindingsFn } from './uncarried-state.js';
@@ -21229,11 +21230,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     bundle: VerticalBundle,
     inPlace?: InPlaceUpload,
     scopeForm?: ScopeFormChange,
+    /** The version the script runs now, for an upload in place. */
+    runs?: { ref: string; versionId: string } | null,
   ): Promise<WireUpload> => {
     // Track B, the end form: what this script binds as SCOPE is the script's own state, never the caller's to
     // remember. Held against a change of it for the whole upload, except by the change itself. A script that never ran
     // the supervisor class, and is sent none, has one form.
-    const upload = () => deployInScriptForm(deploy, admin, actor, slug, ref, kind, bundle, inPlace, scopeForm);
+    const upload = () => deployInScriptForm(deploy, admin, actor, slug, ref, kind, bundle, inPlace, scopeForm, runs);
     const oneForm = !endFormBindings(bundle.bindings) && !inPlace?.priorDoClasses.includes(SUPERVISED_SCOPE_CLASS);
     return scopeForm || oneForm ? upload() : withScriptForm({ admin, actor }, ref, `an upload of '${slug}'`, false, upload);
   };
@@ -21256,6 +21259,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     given: VerticalBundle,
     inPlace: InPlaceUpload | undefined,
     scopeForm: ScopeFormChange | undefined,
+    runs: { ref: string; versionId: string } | null | undefined,
   ): Promise<WireUpload> => {
     const formed = await bundleForScript(endFormDeps(admin, actor), slug, ref, given, scopeForm);
     let bundle = formed.bundle;
@@ -21323,8 +21327,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
-    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
     await formed.rightBefore();
+    // Judged on the bundle as the script takes it. A change of the script's form asks every scope itself, and so does an
+    // upload that its record gives the end form.
+    if (!scopeForm && !bundle.supervisorAsScope && bundle.versionId) {
+      const alone = bundle.supplyScopeFacet === true && !bundle.doClasses.includes(SUPERVISED_SCOPE_CLASS);
+      const held = await supervisedFormRefusal(admin, actor, slug, runs, bundle.versionId, alone);
+      if (held) throw held;
+    }
+    // After every refusal: the script goes on running the host its record names until the upload.
+    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
     await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
     return wire;
   };
@@ -21752,8 +21764,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const on = await routeOfScope({ admin, actor }, { ...s, vertical: slug });
       if (on === null || on === ref) scopes.push(s);
     });
-    return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
+    return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes)) ?? arrivingRefusal({ admin, actor }, slug, ref, scopes);
   };
+
+  /** A version uploaded in place over what `script` runs, where that serves every scope from a facet (`supervised-form.ts`). */
+  const supervisedFormRefusal = (
+    admin: HostAdmin, actor: PlatformActorId, slug: string, script: { ref: string; versionId: string } | null | undefined, versionId: string, alone?: boolean,
+  ): Promise<SubstratError | null> => formRefusal({
+    admin, actor,
+    ...(options.fetchVerticalModules ? { fetchModules: options.fetchVerticalModules } : {}),
+    ...(options.resolveVerticalRef ? { clientFor: options.resolveVerticalRef } : {}),
+  }, slug, script, versionId, alone);
+
+  /** The same before anything moves, where nothing is formed yet: a script whose form is on record is judged by that record. */
+  const earlySupervisedFormRefusal = async (
+    admin: HostAdmin, actor: PlatformActorId, slug: string, script: { ref: string; versionId: string } | null | undefined, versionId: string,
+  ): Promise<SubstratError | null> =>
+    script && !(await admin.scriptScopeForm?.(actor, script.ref)) ? supervisedFormRefusal(admin, actor, slug, script, versionId) : null;
 
   /**
    * The script a promote to prod would replace: the app's serving script, or an earlier major's for a release
@@ -21785,9 +21812,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     earlierMajor?: number,
   ): Promise<SubstratError | null> => {
+    const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
+    const form = await earlySupervisedFormRefusal(admin, actor, slug, script, versionId);
+    if (form) return form;
     const target = await versionClassesOf(admin, actor, slug, versionId);
     if (declaresSupervisedClass(target)) return null;
-    const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
     if (!script) return null;
     return (await inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target)) ?? objectFormRefusal(admin, actor, slug, script, versionId);
   };
@@ -22223,6 +22252,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? { priorDoClasses: prior.doClasses, priorMigrationTag: prior.migrationTag }
         : undefined,
       opts.scopeForm,
+      prior,
     );
     const servedBefore = prior?.versionId ?? null;
     // #5254: a script the directory has no serving record of, which the runtime holds already at another tag.
@@ -22514,7 +22544,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // stands in a facet and this version has no supervisor class. Under the environment's serve lease,
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
     // And nothing in the object form on the environment's own script, when this version runs every scope in a facet (`objectFormRefusal`).
-    const held = (await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses)) ?? (base ? await objectFormRefusal(admin, actor, slug, { ...base, ref }, versionId, name) : null);
+    const held = (await earlySupervisedFormRefusal(admin, actor, slug, base, versionId)) ?? (await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses)) ?? (base ? await objectFormRefusal(admin, actor, slug, { ...base, ref }, versionId, name) : null);
     if (held) throw held;
     // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved. What it leaves
     // is read here too, since the serve below records the script it leaves as an earlier major's, without its classes.
@@ -22632,6 +22662,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       },
       base ? { priorDoClasses: base.doClasses, priorMigrationTag: base.migrationTag } : undefined,
       scopeForm,
+      base,
     );
     await recordWireUpload(admin, actor, versionId, wire);
     const addedClasses = base ? doClasses.some((cls) => !base.doClasses.includes(cls)) : false;

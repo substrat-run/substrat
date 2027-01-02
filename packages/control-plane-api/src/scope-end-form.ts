@@ -84,6 +84,8 @@ interface Standing {
   tenantId: TenantId;
   scopeId: ScopeId;
   copy: boolean;
+  /** A move that names this script is open for it: it may be on its way here. */
+  open: boolean;
   /** When each move that names this scope and this script began, off the copy ledger. */
   moves: readonly number[];
 }
@@ -122,7 +124,7 @@ export async function standingsOn({ admin, actor }: Pick<EndFormDeps, 'admin' | 
   // A kept sign-in record is no scope's store.
   const entries = held.copies.filter((c) => c.scriptRef === ref && c.moveId !== SIGN_IN_RECORDS_MOVE_ID);
   const movesOf = (id: ScopeId) => entries.filter((c) => c.scopeId === id).map((c) => movedAt(c.moveId));
-  const add = (at: { tenantId: TenantId; scopeId: ScopeId }, copy: boolean) => asked.set(at.scopeId, { tenantId: at.tenantId, scopeId: at.scopeId, copy, moves: movesOf(at.scopeId) });
+  const add = (at: { tenantId: TenantId; scopeId: ScopeId }, copy: boolean) => asked.set(at.scopeId, { tenantId: at.tenantId, scopeId: at.scopeId, copy, open: entries.some((c) => c.scopeId === at.scopeId && c.state === 'pending'), moves: movesOf(at.scopeId) });
   // `done` was wiped. Every other copy is counted, a stranded one too: its rows are still there.
   for (const c of entries) if (c.state !== 'done') add(c, true);
   const bare = await namedBare(admin, actor, slug, ref);

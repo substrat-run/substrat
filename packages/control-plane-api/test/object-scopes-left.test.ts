@@ -314,8 +314,13 @@ describe('a version that runs every scope in a facet is refused while scopes are
     expect(uploads.length).toBe(before);
   });
 
-  it('refuses an environment\'s serve over its own script, before anything is uploaded', async () => {
-    const w = await world('env', 'object', 0);
+  it.each([
+    ['its install is an object', 'env', 'object', 'alone', '1 install of this app is still in the object form', OBJECT_SCOPES_LEFT_REASON, 0],
+    ['its own delivery broker is an object', 'env-broker', 'broker', 'host', '1 delivery broker of this app is still in the object form', OBJECT_BROKERS_LEFT_REASON, 1],
+  ] as const)('refuses an environment\'s serve over its own script while %s, before anything is uploaded', async (_, name, form, to, text, reason, brokers) => {
+    broker = { form: 'object', moving: null };
+    const w = await world(name, form, 0);
+    const { doClasses } = (await host.admin.verticalServing(staff, w.slug))!;
     const ref = `${w.ref}-staging`;
     const s = await scopeOn(w.slug, ref, { kind: 'preview', slug: previewScopeSlug(w.slug, 'staging') });
     await host.admin.bindScopeVersion(staff, t, s, w.now.id);
@@ -324,14 +329,17 @@ describe('a version that runs every scope in a facet is refused while scopes are
     const env = { tenantId: t, vertical: w.slug, name: 'staging' };
     const claim = ulid();
     expect(await host.admin.claimEnvironmentServe(staff, env, claim, 60_000)).toBe(true);
-    await host.admin.setEnvironmentServing(staff, env, { ref, versionId: w.now.id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null, claim);
+    await host.admin.setEnvironmentServing(staff, env, { ref, versionId: w.now.id, doClasses, migrationTag: 'v1' }, null, claim);
     await host.admin.releaseEnvironmentServe(staff, env, claim);
-    const next = await push(w.name, '0.2.0', 'alone');
+    const next = await push(w.name, '0.2.0', to);
     const before = uploads.length;
+    brokerAsked.length = 0;
     const res = await app.request(`${at(w.slug)}/environments/staging/serve`, {
       method: 'POST', headers: json, body: JSON.stringify({ versionId: next.id, acknowledge: await acknowledged(w.slug, next.id, w.now.id) }),
     });
-    await refusedWith(res, '1 install of this app is still in the object form');
+    await refusedWith(res, text, reason);
+    // The environment's broker, never production's.
+    expect(brokerAsked).toEqual(Array.from({ length: brokers }, () => [t, { do: 'state' }, 'staging']));
     expect(uploads.length).toBe(before);
   });
 

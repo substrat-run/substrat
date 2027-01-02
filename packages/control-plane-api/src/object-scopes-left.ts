@@ -22,19 +22,22 @@ export interface ObjectScopesLeftDeps {
 
 /**
  * Whether a version runs its scopes in facets alone. `unread` when its push did not record it and its stored
- * bundle does not read. One whose manifest is missing or unreadable is not one: the serve refuses it for that.
+ * bundle does not read. One whose manifest is missing is not one, nor one whose manifest does not read, where it is the
+ * version to be served: the serve refuses it for that. `running`: the version a script runs, where that says nothing.
  */
-export async function facetsAlone({ admin, actor, fetchModules }: ObjectScopesLeftDeps, slug: string, versionId: string): Promise<boolean | 'unread'> {
+export async function facetsAlone({ admin, actor, fetchModules }: ObjectScopesLeftDeps, slug: string, versionId: string, running?: 'running'): Promise<boolean | 'unread'> {
   const json = await admin.versionManifest(actor, slug, versionId);
   if (!json) return false;
   const recorded = facetFormsOf(json).scopes;
   if (recorded.form !== 'unknown') return recorded.form === 'supervised';
-  if (recorded.from === 'unreadable') return false;
+  if (recorded.from === 'unreadable') return running ? 'unread' : false;
   const version = await admin.getVersion(actor, versionId, slug);
   if (facetFormsOf(json, version?.createdAt).scopes.form === 'object') return false;
   if (!version?.deploymentRef || !fetchModules) return 'unread';
   try {
-    return (await fetchModules(version.deploymentRef)).some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE);
+    const modules = await fetchModules(version.deploymentRef);
+    // A bundle that reads as nothing says nothing of the version.
+    return modules.length === 0 ? 'unread' : modules.some((m) => m.name === PLATFORM_SCOPE_FACET_MODULE);
   } catch {
     return 'unread';
   }
