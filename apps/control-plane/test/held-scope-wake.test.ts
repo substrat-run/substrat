@@ -27,6 +27,9 @@ let slug = '';
 let request: Record<string, unknown> | undefined;
 let wake: ScopeWakeState | null = null;
 let failures = 0;
+/** What the scope's store answers the list while a move holds it, and how often it was asked then. */
+let refusal: { status: number; reason: string } | undefined;
+let refused = 0;
 let began = 0;
 /** What the next kicks meet in place of their drain object, each once. */
 const lostTo: Error[] = [];
@@ -87,6 +90,10 @@ const bindings = (): Record<string, unknown> => ({
     const asked = new Request(input as string, init);
     const { pathname } = new URL(asked.url);
     if (pathname === '/internal/platform-requests') {
+      if (refusal) {
+        refused += 1;
+        return Response.json({ type: 'about:blank', title: 'x', detail: 'x', ...refusal }, { status: refusal.status, headers: { 'content-type': 'application/problem+json' } });
+      }
       return Response.json({ requests: request ? [request] : [], next: null, pending: request ? 1 : 0 });
     }
     if (pathname === '/internal/platform-requests/settle') {
@@ -120,6 +127,8 @@ beforeEach(() => {
   lostTo.length = 0;
   stubs = 0;
   taken = 0;
+  refusal = undefined;
+  refused = 0;
   asks.length = 0;
   tries.length = 0;
   alarms.clear();
@@ -285,4 +294,27 @@ it('a failed request staff make pending again is kicked once more later when its
   expect(await answer.json()).toEqual({ moved: true });
   await waitOnExecutionContext(ctx);
   await vi.waitFor(() => expect({ stubs, taken }).toEqual({ stubs: 2, taken: 1 }));
+});
+
+it.each([
+  // Asked for once: read then, and at each quarter of the hour.
+  ['not opened for an hour', { status: 409, reason: 'scope_moved' }, HOUR, 4],
+  ['still for the seconds its route changes', { status: 503, reason: 'scope_moving' }, 50_000, 2],
+] as const)('a request in a store a move holds (%s) is no failed try, and runs within seconds of the ask the store then makes', async (_name, answer, ms, lists) => {
+  const { t, s } = await installed();
+  refusal = answer;
+  leavesARequest(t, s);
+  wake = null;
+  await drainScopeAnswer(bindings() as never, { tenantId: t, scopeId: s, platformRequests: true });
+  await passes(t, s, ms);
+  expect({ refused, tries, attempts: request?.attempts }).toEqual({ refused: lists, tries: [], attempts: 0 });
+  refusal = undefined;
+  failures = 1;
+  // As the store does when it is opened (`wakeForLoadedWork`).
+  const opened = Date.now() - began;
+  wake = wakeAfterCommit(null, { tenantId: t, scopeId: s }, { newestIntent: request!.id as string, undrainedEvents: false }, Date.now());
+  await passes(t, s, MINUTE);
+  // Its first try fails as any may, and the next comes within the minute.
+  expect({ tries: tries.length, left: request }).toEqual({ tries: 2, left: undefined });
+  expect(tries[0]! - opened).toBeLessThanOrEqual(5_000);
 });

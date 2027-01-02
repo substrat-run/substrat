@@ -25,6 +25,8 @@ import {
   type CapabilityRecord,
 } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { VerticalClient } from '@substrat-run/control-plane-api';
+import { mountPlatformSurface, type PlatformSurfaceDeps } from '@substrat-run/vertical-host';
 import { OWNER_CLAIM_LABEL, OWNER_CLAIM_TTL_MS, mintOwnerClaimLink, sha256Hex } from '@substrat-run/vertical-auth';
 import { mountOwnerClaim } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { MEMBER_INVITE_LABEL, MEMBER_INVITE_TTL_MS, mountInviteRoutes } from '@substrat-run/vertical-auth/invite-routes';
@@ -471,5 +473,28 @@ describe('member invite link as a become capability (#1686)', () => {
     expect(ok.status).toBe(200);
     expect(await identity().resolvePrincipal(s, 'sub-legacy')).toBe(principal);
     expect(await capabilities()).toEqual([]);
+  });
+});
+
+describe('setting a scope up where its store was wiped', () => {
+  it('a wiped store refuses provision and records no seat', async () => {
+    const roles = [{ key: 'owner', permissions: [permissionKey.parse('perm:read')], source: 'vertical' as const }];
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+    const signIn = (t: string) => env.AUTH.get(env.AUTH.idFromName(t));
+    const app = new Hono<{ Bindings: object }>();
+    mountPlatformSurface(app, {
+      platformSecret: () => 'seat-secret', hostFor: () => host, roles, ownerRoleKey: 'owner',
+      onProvision: async (_e, b) => void (await signIn(b.tenantId).setPendingOwner(b.scopeId, b.owner)),
+      ownerSeat: (_e, r) => signIn(r.tenantId).ownerSeat(r.scopeId),
+    } satisfies PlatformSurfaceDeps<object>);
+    const client = new VerticalClient({ platformSecret: 'seat-secret', fetch: (async (i: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(i, init), {})) as typeof fetch });
+    const setUp = async (wiped: boolean) => {
+      const at = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+      await host.provisionScopeLocal({ ...at, roles, ownerRoleKey: 'owner' });
+      if (wiped) expect(await host.wipeCarriedLocal(at.scopeId, null, { to: 'elsewhere', at: new Date().toISOString() })).toBe(true);
+      const said = await client.provisionInstance({ ...at, slug: 'acme', name: 'Acme' } as Parameters<VerticalClient['provisionInstance']>[0]).then(() => 'taken', (e: { status?: number }) => e.status);
+      return [said, (await client.ownerSeat(at.tenantId, at.scopeId)).state, await signIn(at.tenantId).resolvePrincipal(at.scopeId, 'somebody') === at.owner];
+    };
+    expect([await setUp(false), await setUp(true)]).toEqual([['taken', 'unclaimed', true], [409, 'unknown', false]]);
   });
 });

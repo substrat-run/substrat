@@ -2,7 +2,7 @@ import { namesSpineTable, type PlatformActorId, type Scope } from '@substrat-run
 import { VIRTUAL_TABLE_SHADOW_SUFFIXES, isPrimaryScope, type HostAdmin, type LoadMarker, type ScopeCopyRole } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies } from './scope-copy-cleanup.js';
 import { holdsData } from './scope-held.js';
-import { accountedFor } from './scope-move-seal.js';
+import { accountedFor, leftWithoutData } from './scope-move-seal.js';
 import { onlyInKeptCopy, recordsRefuseAMove, scriptKeepsNoSignInStore, signInRecordsIn, signsInAnyone } from './sign-in-move.js';
 import type { SignInRecords } from './sign-in-records.js';
 import { isScopeNotHeld, type VerticalClient } from './vertical-client.js';
@@ -136,24 +136,32 @@ export async function leftCopyIn(
   const silent = `'${script}' does not say whether sign-in records of scope ${scope.id} are there. If it does not when asked again: push the app again, ` +
     'built with a current kernel, and move the scope onto that version';
   if (!data && !recordsRefuse) {
+    // A move refuses this one too (`refuseOverChangedCopy`): it is marked as kept once no request comes here by an earlier route.
+    if (at !== 'unfenced' && copies.some((c) => c.scriptRef === script && c.role === 'source' && c.state === 'eligible'
+      && c.loadStamp !== null && c.loadStamp === at.loadStamp && c.revision !== at.revision)) {
+      return nothing(`the copy of scope ${scope.id} in '${script}' changed after the scope was moved off it, and is not marked as kept yet: it can be resolved in some minutes`, signInRecords);
+    }
     return nothing(held === 'not-known' ? silent : `'${script}' holds nothing of scope ${scope.id} that has to be resolved: a move onto it goes through`, signInRecords);
   }
   const named = copies.filter((c) => c.scriptRef === script);
   // With no data to let go, the served store's own rows say where the scope lives, and someone has to sign in there.
   const recordsProven = records === null || !primary || (!onlyInKeptCopy(records, servedHeld) && (data || signsInAnyone(servedHeld)));
+  // Left behind on purpose, by an install that had not come up: it need not come up first, nor the served store hold
+  // anything, for that copy to go.
+  const givenUp = leftWithoutData(copies, script, at);
   const refusal =
-    scope.status === 'provisioning' ? `scope ${scope.id} has not come up yet`
+    scope.status === 'provisioning' && !givenUp ? `scope ${scope.id} has not come up yet`
     : named.some((c) => c.state === 'pending') ? `a move of scope ${scope.id} that has not ended names '${script}'`
     : at === 'unfenced' ? `'${script}' keeps no marker of what it holds, so nothing there can be held to what you were shown: push the app again, built with a current kernel, and move the scope onto that version`
     : held === 'not-known' ? silent
     : servedTables === null ? `'${route}', which scope ${scope.id} is served from, could not say what it holds`
-    : !holdsOwnRows(servedTables) ? `'${route}', which scope ${scope.id} is served from, holds no rows of the app's own, at most the platform's, so the copy in '${script}' may be the only one`
+    : !givenUp && !holdsOwnRows(servedTables) ? `'${route}', which scope ${scope.id} is served from, holds no rows of the app's own, at most the platform's, so the copy in '${script}' may be the only one`
     : records && primary && servedRecords === 'not-known' ? `'${route}', which scope ${scope.id} is served from, could not say which sign-in records it holds`
-    : !recordsProven ? `the script scope ${scope.id} runs on ('${route}') holds no sign-in records of the people who sign in to it, and '${script}' does`
+    : !givenUp && !recordsProven ? `the script scope ${scope.id} runs on ('${route}') holds no sign-in records of the people who sign in to it, and '${script}' does`
     : null;
   return {
     left: {
-      marker: at === 'unfenced' || held === 'not-known' ? null : { ...at, signInRecords: records?.digest ?? null },
+      marker: at === 'unfenced' || held === 'not-known' ? null : { loadStamp: at.loadStamp, revision: at.revision, signInRecords: records?.digest ?? null },
       discards: [...(data ? ['data' as const] : []), ...(records ? ['sign-in-records' as const] : [])],
       tables, servedTables, compare: COMPARE, entries: named.map(({ moveId, state, role }) => ({ moveId, state, role })),
     },

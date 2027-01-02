@@ -14,6 +14,9 @@ import {
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * #2347: who may read a rebind review. Exactly who may make the rebind it answers: a confined
@@ -43,7 +46,7 @@ describe('the rebind review read (#2347)', () => {
   const scripts = new Map<string, Map<string, ScopeDumpTable[]>>();
   const ensure = (ref: string) => scripts.get(ref) ?? (scripts.set(ref, new Map()), scripts.get(ref)!);
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null }),
       listScopeTables: async () => [],
       loadMarker: async () => 'unfenced',
@@ -51,7 +54,7 @@ describe('the rebind review read (#2347)', () => {
         ensure(ref).set(sc, tables);
         return { tables: tables.length };
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   const read = (t: TenantId, sc: string, target: string, headers: Record<string, string>) =>
     app.request(`/tenants/${t}/scopes/${sc}/rebind-review?vertical=${encodeURIComponent(target)}`, { headers });

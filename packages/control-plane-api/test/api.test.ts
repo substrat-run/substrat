@@ -35,6 +35,9 @@ import { fakeBucket } from './fake-r2-bucket.js';
 import { createR2DirectoryBackupStore } from '../src/r2-backups.js';
 import type { PlatformRetention } from '../src/platform-runtime.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * The transport contract (control-plane.md §4.5). These drive the HTTP surface
@@ -2389,7 +2392,7 @@ describe('control-plane API', () => {
       return scripts.get(ref)!;
     };
     const deployment = (ref: string): VerticalClient =>
-      ({
+      marked(ref, ({
         exportScope: async (sid: string) => {
           calls.push(`export ${ref} ${sid}`);
           return storeOf(ref).get(sid) ?? [];
@@ -2435,7 +2438,7 @@ describe('control-plane API', () => {
           calls.push(`delete ${ref} ${input.scopeId}`);
           storeOf(ref).delete(input.scopeId);
         },
-      }) as unknown as VerticalClient;
+      }) as unknown as VerticalClient);
     let dapp: ReturnType<typeof createControlPlaneApi>;
     let withMoveTimes: (moveSealTimes: { sealMs: number; flipMs: number }) => typeof dapp;
     const dj = (path: string, method: string, body?: unknown) =>
@@ -8420,7 +8423,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
   };
   const dispatchCalls: string[] = [];
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => { dispatchCalls.push('export'); return ensure(ref).get(sc) ?? []; },
       // A deployment that predates the load stamp (#1722): a move off it keeps its source.
       exportScopeStamped: async (sc: string) => {
@@ -8435,7 +8438,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         ensure(ref).set(sc, tables);
         return { tables: tables.length };
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-adopt-'));

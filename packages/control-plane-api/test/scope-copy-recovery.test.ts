@@ -79,7 +79,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       loadMarker: async (sid: string): Promise<LoadMarker> => {
         await hooks.marker?.(ref, sid);
         const { loadStamp, revision } = storeOf(ref, sid);
-        return { loadStamp, revision };
+        return { loadStamp, revision, awaits: null };
       },
       ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[],
@@ -560,6 +560,16 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const again = await go();
       expect(again.status, await again.clone().text()).toBe(200);
       expect(storeOf(to, sid).tables).toEqual(notes('kept'));
+    });
+
+    it.each(PATHS)('%s stays open where the next try was refused', async (...path) => {
+      const { sid, to, go } = await failed(path, 503);
+      hooks.restore = async (ref) => { if (ref === to) throw new ControlPlaneError(422, 'from the app'); };
+      expect((await go()).status).toBeGreaterThanOrEqual(400);
+      delete hooks.restore;
+      const copies = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.scriptRef === to);
+      expect(copies.map((c) => c.state).sort()).toEqual(['pending', 'retained']);
+      await expectOwed(await shred(sid, ulid()), 412);
     });
 
     it.each(PATHS)('%s: one the app refused is over at once', async (...path) => {

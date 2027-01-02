@@ -332,6 +332,7 @@ export const SUPERVISED_READS: ReadonlySet<string> = new Set([
   'lifecycle',
   'migrationFailure',
   'peerDoorState',
+  'refuseUnlessServed',
   'scheduleLastRun',
   'scopeTypeHere',
   'systemDoorState',
@@ -1600,7 +1601,11 @@ export function defineScopeSupervisorDO(
         );
       }
       console.warn(JSON.stringify({ supervisor: 'signed-platform-refused', method, reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
-      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope`);
+      // Two packages of the app update apart, so the routes in front may leave out a field this supervisor compares.
+      const older = verdict.reason === 'call'
+        ? ". What the app's routes handed on is not what was signed: where the app runs an older @substrat-run/vertical-host than its @substrat-run/adapter-cloudflare, update both to the same release and push the app again"
+        : '';
+      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope${older}`);
     }
 
     // -- a relayed message, signed -----------------------------------------------------------

@@ -566,7 +566,7 @@ describe('a person erased, in the script an app runs on and one a move left', ()
   };
   const swept = async (served: Script, left: Script, t: TenantId, sc: ScopeId) => (await leftRecordsOf({
     admin: host.admin, actor: staff, copy: { tenantId: t, scopeId: sc, scriptRef: left.ref, moveId: 'M1' }, holder: left.client,
-    primary: true, resolveRef: async () => served.client, route: served.ref,
+    primary: true, resolveRef: async () => served.client, route: served.ref, routeNow: async () => served.ref,
   })).state;
 
   it.each([
