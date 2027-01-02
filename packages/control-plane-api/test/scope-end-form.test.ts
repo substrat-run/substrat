@@ -79,6 +79,7 @@ describe('a script turned to the end form, and back', () => {
   const unproven = new Set<string>();
   /** A release that begins a scope it has no record of in the object form, whatever its facet holds. */
   let beginsEmpty = false;
+  const emptied = new Set<string>();
   /** How many reconciles with the word that the scope exists an isolate of the end form still takes, and every scope's other calls until then. */
   let lateIsolate = 0;
   /** The script goes back to answering as the other form with the last reconciles. */
@@ -100,7 +101,7 @@ describe('a script turned to the end form, and back', () => {
       const said = states.get(s);
       if (said === 'throw') throw new ControlPlaneError(502, 'the deployment did not answer');
       const held = facets.has(`${ref} ${s}`);
-      const cls = endForm(ref) || lateIsolate > 0 ? (held ? 'supervised' : 'none') : held && objects.has(`${ref} ${s}`) ? 'supervised' : 'object';
+      const cls = endForm(ref) || lateIsolate > 0 ? (held ? 'supervised' : 'none') : held && objects.has(`${ref} ${s}`) && !emptied.has(`${ref} ${s}`) ? 'supervised' : 'object';
       return { class: cls, registration: null, rollback: null, ...(endForm(ref) ? {} : { keptCopy: null }), ...said };
     },
     switchHolds: async () => {
@@ -120,7 +121,8 @@ describe('a script turned to the end form, and back', () => {
       if (endForm(ref) && input.existing && !facets.has(key)) throw new ControlPlaneError(409, 'nothing of this scope is held here');
       if (!endForm(ref)) {
         if (input.existing && !objects.has(key)) throw new ControlPlaneError(409, 'the object form does not hold this scope');
-        if (beginsEmpty && !objects.has(key)) facets.delete(key);
+        // Its facet's rows stand, and the object form serves it.
+        if (beginsEmpty && !objects.has(key)) emptied.add(key);
         objects.add(key);
       } else if (!facets.has(key)) {
         facets.add(key);
@@ -182,6 +184,7 @@ describe('a script turned to the end form, and back', () => {
     holds = [];
     ownerless = false;
     beginsEmpty = false;
+    emptied.clear();
     lateIsolate = 0;
     staleLate = false;
     stale = 0;
@@ -607,7 +610,7 @@ describe('a script turned to the end form, and back', () => {
       expect(await res.json()).toMatchObject({ outcome: 'unfinished', left: [`${born} (unread)`] });
       expect(await recorded(w.ref)).toBe('returning');
       await refusedWith(await promote(w.slug, w.two.id), 'has not finished');
-      await refusedWith(await change(w.slug, w.ref, 'supervised'), 'on its way back');
+      await refusedWith(await change(w.slug, w.ref, 'supervised'), 'ask for that again first');
       states.clear();
       puts.length = 0;
       expect((await change(w.slug, w.ref, 'object')).status).toBe(200);
@@ -630,9 +633,23 @@ describe('a script turned to the end form, and back', () => {
       onPut = async () => { beginsEmpty = true; reconciled.length = 0; };
       const res = await change(w.slug, w.ref, 'object', app, 2);
       const { left } = (await res.json()) as { left: string[] };
-      expect([res.status, left]).toEqual([202, [`${reconciled[0]!.scopeId} (object)`]]);
+      expect([res.status, left]).toEqual([202, [expect.stringContaining(`${reconciled[0]!.scopeId} (object: `)]]);
       expect(reconciled).toHaveLength(1);
       expect(await recorded(w.ref)).toBe('returning');
+      // And the way out of that: turned again over the two, by name, and every one answers from its facet.
+      puts.length = 0;
+      await refusedWith(await change(w.slug, w.ref, 'supervised'), /2 scopes .*`born: 2`/);
+      states.set(w.scopes[0]!, 'throw');
+      await refusedWith(await change(w.slug, w.ref, 'supervised', app, 2), 'not read');
+      states.clear();
+      // One that was there before the turn is not among them.
+      objects.delete(`${w.ref} ${w.scopes[0]}`);
+      await refusedWith(await change(w.slug, w.ref, 'supervised', app, 2), '1 of 4 scopes are not in a facet');
+      expect(puts).toEqual([]);
+      objects.add(`${w.ref} ${w.scopes[0]}`);
+      const again = await change(w.slug, w.ref, 'supervised', unselected, 2);
+      expect([again.status, await again.json()]).toEqual([200, { script: w.ref, outcome: 'supervised', scopes: 4, left: [] }]);
+      expect([boundTo(w.ref), await recorded(w.ref)]).toEqual([END, 'supervised']);
     });
 
     it('only once no isolate of the end form answers any more: one that took every call before it left no record', async () => {
