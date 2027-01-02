@@ -133,6 +133,7 @@ describe('the relay holds a proven caller to its own scope', () => {
   const RETIRED: readonly (readonly [route: RelayRoute, instead: string, body?: object])[] = [
     ['/internal/email/send', '`requestEmail`', { to: 'someone@example.com', subject: 'Hi', html: '<p>hi</p>', text: 'hi' }],
     ['/internal/connections/connect-url', '`requestConnect`', { provider: 'fortnox' }],
+    ['/internal/connections/connect-links', '`requestConnectLink`', { provider: 'fortnox' }],
   ];
 
   it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
@@ -352,7 +353,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       ['/internal/connections/upsert', { tenantId: t, scopeId: s, provider: PROVIDER, secret: { apiToken: 'NO-CREDENTIAL' }, grants: [], createdBy: admin }],
       ['/internal/connections/bind', { tenantId: t, scopeId: s, connectionId: ulid(), options: {}, boundBy: admin }],
       ['/internal/connections/unbind', { tenantId: t, scopeId: s, connectionId: ulid(), unboundBy: admin }],
-      ['/internal/connections/connect-links', { tenantId: t, scopeId: s, provider: 'fortnox', createdBy: admin }],
       ['/internal/connections/connect-links/revoke', { tenantId: t, scopeId: s, linkId: ulid() }],
       ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'request', createdBy: admin }],
     ];
@@ -389,7 +389,7 @@ describe('the relay holds a proven caller to its own scope', () => {
 
     it('a write still needs the credential, proven or not; with it, the same proven write goes through to the relay', async () => {
       const before = await hostFor().admin.openConnection(tA, vertical, PROVIDER);
-      expect(await statuses(writes(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual(Array(6).fill(403));
+      expect(await statuses(writes(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual(writes(tA, sA).map(() => 403));
       // Nothing was stored on the proof alone: the connection is as it was.
       expect((await hostFor().admin.openConnection(tA, vertical, PROVIDER))?.secret).toEqual(before?.secret);
       const credentialed = await statuses(writes(tA, sA).slice(1, 3).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));

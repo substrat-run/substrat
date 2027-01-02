@@ -444,7 +444,6 @@ import {
   relayWriteIntentHandlers,
   type RelayWriteIntentDeps,
   type ConnectLinkSendDeps,
-  relayConnectLinkMint,
   relayConnectLinkList,
   relayConnectLinkRevoke,
   ConnectUrlRelayError,
@@ -10877,8 +10876,8 @@ export default {
     // directory row the signed state names: the dashboard's callback consumes it before
     // storing (single-use), and revoking it kills the URL. Same gate and same derivation as
     // connect-url; list and revoke are confined to the named scope by the store's own key.
-    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the mint
-    // and the revoke are writes, and keep it.
+    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the revoke
+    // is a write, and keeps it. The mint is retired (K-58 step 7).
     const connectLinkRelay =
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
@@ -10894,16 +10893,9 @@ export default {
           throw e;
         }
       };
-    relayRoute(
+    retiredRelay(
       '/internal/connections/connect-links',
-      connectLinkRelay((host, body, env) =>
-        relayConnectLinkMint(host, CONNECTION_RELAY_ACTOR, body, {
-          ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
-          connectState: connectStateKeysOf(env),
-          flows: connectFlowsFor(),
-        }),
-        { read: false },
-      ),
+      'an app has a connect link made and mailed by writing it from its operation (`requestConnectLink`)',
     );
     relayRoute(
       '/internal/connections/connect-links/list',

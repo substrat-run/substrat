@@ -1241,7 +1241,6 @@ it.each([
   ['/internal/drain-scope', 'intents', () => ({ tenantId: ulid(), scopeId: ulid() })],
   ['/internal/drain-scope', 'exports', () => ({ tenantId: ulid(), scopeId: ulid(), platformRequests: false, exports: true })],
   ['/internal/connections/upsert', 'upsert', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'scrive', secret: { apiToken: 'tok' }, createdBy: ulid() })],
-  ['/internal/connections/connect-links', 'link mint', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'fortnox', createdBy: ulid(), linkId: ulid() })],
   ['/internal/connections/connect-links/list', 'link list', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'fortnox', createdBy: ulid(), linkId: ulid() })],
   ['/internal/connections/connect-links/revoke', 'link revoke', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'fortnox', createdBy: ulid(), linkId: ulid() })],
 ] as const)('%s (%s) fails closed when the platform secret is not configured', async (route, _case, body) => {
