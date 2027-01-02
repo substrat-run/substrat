@@ -132,10 +132,12 @@ function refusalText({ scopes, copies, arriving, unread }: Held): string | null 
  */
 export async function supervisedFormRefusal(
   deps: SupervisedFormDeps, slug: string, script: { readonly ref: string; readonly versionId: string } | null | undefined, versionId: string,
+  /** Whether `versionId` is of that form, where the caller holds its bundle; else it is read. */
+  alone?: boolean,
 ): Promise<SubstratError | null> {
   if (!script || script.versionId === versionId) return null;
   const running = await servesFacetsAlone(deps, slug, script.versionId);
-  if (running === false || (await servesFacetsAlone(deps, slug, versionId)) === true) return null;
+  if (running === false || (alone ?? (await servesFacetsAlone(deps, slug, versionId))) === true) return null;
   const text = refusalText(await heldOn(deps, slug, script.ref, running === true));
   return text ? substratError('conflict', text, { reason: FACET_SCOPES_NEED_CLASS_REASON }) : null;
 }
