@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import {
   FACET_SCOPES_NEED_CLASS_REASON, PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, scopeId, SUPERVISED_SCOPE_CLASS, tenantId,
   type ScopeId, type TenantId,
@@ -33,6 +33,8 @@ describe('a script that serves every scope from a facet takes only a version tha
   const asked: string[] = [];
   /** What a scope's script answers of its form; one that is not named does not answer. */
   const stands = new Map<string, 'object' | 'supervised'>();
+  /** What the mark on a scope's store names, where it has one. */
+  const marks = new Map<string, string>();
   const deployment = {
     exportScope: async () => [],
     exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
@@ -51,6 +53,9 @@ describe('a script that serves every scope from a facet takes only a version tha
       if (!cls) throw new ControlPlaneError(501, 'no facet moves');
       return { class: cls, registration: null };
     },
+    readTombstoneTable: async (s: string) => ({
+      columns: ['key', 'value'], rows: marks.has(s) ? [[CARRIED_AWAY_KEY, JSON.stringify({ to: marks.get(s), at: '2026-12-26T00:00:00.000Z' })]] : [],
+    }),
   } as unknown as VerticalClient;
 
   beforeAll(() => {
@@ -181,15 +186,20 @@ describe('a script that serves every scope from a facet takes only a version tha
     expect(asked).toEqual([]);
   });
 
-  it('refuses it over the copy of an install served elsewhere, and serves it once the script holds neither', async () => {
+  it('refuses it over the copy of an install served elsewhere, and while one is on its way, and serves it once the copy was emptied', async () => {
     const w = await world('supervised', 0);
     const s = await install(w.t, w.slug, `${w.ref}-elsewhere`);
     const move = ulid();
     await host.admin.recordScopeScriptCopy(staff, w.t, s, w.ref, move, { role: 'source' });
-    await host.admin.settleScopeScriptCopy(staff, w.t, s, w.ref, move, 'eligible', { loadStamp: null, revision: null });
     const object = await push(w.tenant, 'object');
-    await refused(w, object, 'the script holds 1 old copy of installs that were moved to another script.');
-    await host.admin.settleScopeScriptCopy(staff, w.t, s, w.ref, move, 'done', { loadStamp: null, revision: null });
+    await refused(w, object, 'a move of 1 install to or from this script is under way');
+    await host.admin.settleScopeScriptCopy(staff, w.t, s, w.ref, move, 'retained', { loadStamp: null, revision: null });
+    for (const mark of [undefined, 'scope-class:object']) {
+      if (mark) marks.set(s, mark);
+      await refused(w, object, 'the script holds 1 old copy of installs that were moved to another script.');
+    }
+    // Emptied, and its entry kept for the sign-in records the script still has.
+    marks.set(s, 'another-script');
     await served(w.slug, object);
   });
 

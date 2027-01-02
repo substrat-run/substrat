@@ -9,8 +9,9 @@ import {
   FACET_SCOPES_NEED_CLASS_REASON, PLATFORM_SCOPE_FACET_MODULE, storedDeployManifest, substratError, SUPERVISED_SCOPE_CLASS,
   type PlatformActorId, type SubstratError,
 } from '@substrat-run/contracts';
-import { isLiveCopyState, SIGN_IN_RECORDS_MOVE_ID, type HostAdmin } from '@substrat-run/kernel';
+import { isLiveCopyState, SIGN_IN_RECORDS_MOVE_ID, type HostAdmin, type ScriptHolds } from '@substrat-run/kernel';
 import { SCOPE_FACET_PUSHES_SINCE } from './facet-usage.js';
+import { CLASS_MOVE_MARK_PREFIX, storeCarriedAwayTo } from './scope-copy-cleanup.js';
 import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -45,27 +46,63 @@ export async function servesFacetsAlone({ admin, actor, fetchModules }: Supervis
   }
 }
 
-/** What a script holds: the scopes served from it, copies it still has of others, and those that could not be told. */
-interface Held { scopes: number; copies: number; unread: number }
+/** What a script holds: the scopes served from it, copies it still has of others, those on their way to it, and those that could not be told. */
+interface Held { scopes: number; copies: number; arriving: number; unread: number }
+
+const readHolds = (admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string) =>
+  admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: HELD_ROWS }).catch(() => null);
+
+/** Scopes outside `judged` that a move brings to `ref`, or has brought there since `judged` was read. */
+function arrivingOn(held: ScriptHolds, ref: string, judged: ReadonlySet<string>): Set<string> {
+  return new Set([
+    ...held.scopes.filter((s) => s.servingRef === ref && s.status !== 'reaped').map((s) => s.id),
+    ...held.copies.filter((c) => c.state === 'pending' && c.moveId !== SIGN_IN_RECORDS_MOVE_ID).map((c) => c.scopeId),
+  ].filter((id) => !judged.has(id)));
+}
+
+const moving = (n: number) => `a move of ${counted(n, 'install', 'installs')} to or from this script is under way. Nothing was moved or changed. Try again once it is done`;
+
+/**
+ * Why a version that takes the supervisor class off `ref` may not be served yet, though every install `judged` may stay: one
+ * is on its way there and may arrive in a facet. Read after `judged`, so one that arrived between the two is found too.
+ */
+export async function arrivingRefusal({ admin, actor }: SupervisedFormDeps, slug: string, ref: string, judged: readonly { readonly id: string }[]): Promise<SubstratError | null> {
+  const held = await readHolds(admin, actor, slug, ref);
+  const arriving = held ? arrivingOn(held, ref, new Set(judged.map((s) => s.id))).size : 0;
+  if (held && arriving === 0) return null;
+  const text = held ? moving(arriving) : 'whether an install is on its way to this script could not be read. Nothing was moved or changed. Try again';
+  return substratError('conflict', `A version without the class cannot serve scopes that live in facets (the class is SupervisedScopeDO), and ${text}.`, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+}
 
 async function heldOn({ admin, actor, clientFor }: SupervisedFormDeps, slug: string, ref: string, known: boolean): Promise<Held> {
-  const held = await admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: HELD_ROWS }).catch(() => null);
-  if (!held) return { scopes: 0, copies: 0, unread: 1 };
+  const held = await readHolds(admin, actor, slug, ref);
+  if (!held) return { scopes: 0, copies: 0, arriving: 0, unread: 1 };
   const served = held.scopes.filter((s) => s.servingRef === ref && s.status !== 'reaped');
   const here = new Set<string>(served.map((s) => s.id));
+  const arriving = arrivingOn(held, ref, here);
   const left = new Map(held.copies
-    .filter((c) => isLiveCopyState(c.state) && c.moveId !== SIGN_IN_RECORDS_MOVE_ID && !here.has(c.scopeId))
+    .filter((c) => isLiveCopyState(c.state) && c.moveId !== SIGN_IN_RECORDS_MOVE_ID && !here.has(c.scopeId) && !arriving.has(c.scopeId))
     .map((c) => [c.scopeId, { tenantId: c.tenantId, id: c.scopeId }]));
-  if (known) return { scopes: served.length, copies: left.size, unread: 0 };
-
-  // The version's form is not known, so each scope is asked, and only one that says it is in no facet is let go.
-  const found: Held = { scopes: 0, copies: 0, unread: 0 };
-  const asked = [...served.map((s) => ({ on: { tenantId: s.tenantId, id: s.id }, as: 'scopes' as const })), ...[...left.values()].map((on) => ({ on, as: 'copies' as const }))];
+  const found: Held = { scopes: known ? served.length : 0, copies: 0, arriving: arriving.size, unread: 0 };
+  // Where the version's form is not known each scope is asked too, and only one that says it is in no facet is let go.
+  const asked = [
+    ...(known ? [] : served.map((s) => ({ on: { tenantId: s.tenantId, id: s.id }, as: 'scopes' as const }))),
+    ...[...left.values()].map((on) => ({ on, as: 'copies' as const })),
+  ];
   for (let i = 0; i < asked.length; i += ASKED_AT_ONCE) {
     await Promise.all(asked.slice(i, i + ASKED_AT_ONCE).map(async ({ on, as }) => {
-      const state = await Promise.resolve(clientFor?.(ref, on)).then((client) => client?.facetMoveState(on.id)).catch(() => undefined);
-      if (!state || (state.class === 'none' && as === 'scopes')) found.unread += 1;
-      else if (state.class !== 'object' && state.class !== 'none') found[as] += 1;
+      const client = await Promise.resolve(clientFor?.(ref, on)).catch(() => undefined);
+      if (!known) {
+        const state = await Promise.resolve(client?.facetMoveState(on.id)).catch(() => undefined);
+        if (!state || (state.class === 'none' && as === 'scopes')) { found.unread += 1; return; }
+        if (state.class === 'object' || state.class === 'none') return;
+      }
+      // An entry may outlast its copy, for the sign-in records the script still has: the store's own mark says whether it was emptied.
+      if (as === 'copies' && client) {
+        const to = await storeCarriedAwayTo(client, on.id).catch(() => null);
+        if (to !== null && !to.startsWith(CLASS_MOVE_MARK_PREFIX)) return;
+      }
+      found[as] += 1;
     }));
   }
   return found;
@@ -73,14 +110,15 @@ async function heldOn({ admin, actor, clientFor }: SupervisedFormDeps, slug: str
 
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-function refusalText({ scopes, copies, unread }: Held): string | null {
-  if (scopes + copies + unread === 0) return null;
+function refusalText({ scopes, copies, arriving, unread }: Held): string | null {
+  if (scopes + copies + arriving + unread === 0) return null;
   const holds = [
     ...(scopes ? [counted(scopes, 'install', 'installs')] : []),
     ...(copies ? [`${counted(copies, 'old copy', 'old copies')} of installs that were moved to another script`] : []),
   ].join(' and ');
   const keep = 'Serve a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "supervised".';
   const why = 'The version the script runs serves every scope from a facet, and this version does not serve scopes that way alone';
+  if (!holds && arriving) return `${why}, and ${moving(arriving)}.`;
   return holds
     ? `${why}: the script holds ${holds}${unread ? `, and ${unread} more could not be read` : ''}. Nothing was moved or changed. ${keep}`
     : `Whether the version the script runs serves every scope from a facet could not be read, nor where ${counted(unread, 'install', 'installs')} on it ${unread === 1 ? 'stands' : 'stand'}, ` +
@@ -89,7 +127,8 @@ function refusalText({ scopes, copies, unread }: Held): string | null {
 
 /**
  * Why `versionId` may not be uploaded in place over what `script` runs now, or null. Judged from the two versions'
- * forms and what the directory says the script holds; a scope is asked only where the running version's form cannot be read.
+ * forms and what the directory says the script holds. A scope is asked only where the running version's form cannot be read,
+ * and a copy only whether it was emptied.
  */
 export async function supervisedFormRefusal(
   deps: SupervisedFormDeps, slug: string, script: { readonly ref: string; readonly versionId: string } | null | undefined, versionId: string,

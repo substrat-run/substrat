@@ -469,7 +469,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { supervisedFormRefusal as formRefusal } from './supervised-form.js';
+import { arrivingRefusal, supervisedFormRefusal as formRefusal } from './supervised-form.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
@@ -21638,7 +21638,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopes = (
       await admin.listScopes(actor, { vertical: slug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
     ).filter((s) => s.servingRef === ref);
-    return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
+    return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes)) ?? arrivingRefusal({ admin, actor }, slug, ref, scopes);
   };
 
   /** A version uploaded in place over what `script` runs, where that serves every scope from a facet (`supervised-form.ts`). */

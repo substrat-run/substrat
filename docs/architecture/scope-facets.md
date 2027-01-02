@@ -281,7 +281,9 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    version of this spelling and holds a scope or a copy of one, a promote, a release into an earlier major
    and an environment serve onto it take a version of the same spelling only (409,
    `facet_scopes_need_class`). The form is read from what the push recorded, else from the stored bundle.
-   Scopes are asked only where the running version's form cannot be read.
+   Scopes are asked only where the running version's form cannot be read, and a copy only whether it was
+   emptied. A version that takes the supervisor class off a script is refused too while a move of an
+   install to that script is open.
 3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
    time, a list) that sent an existing scope to the new class would open that class's own empty

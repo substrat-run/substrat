@@ -238,6 +238,39 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(puts.length).toBe(putsBefore);
   });
 
+  it('refuses while a move of an install to the script is open, and while one arrives between the two reads, and serves it after', async () => {
+    const w = await world('arriving', 1);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: w.slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, `${w.slug}-elsewhere`);
+    const move = ulid();
+    await host.admin.recordScopeScriptCopy(staff, t, s, w.ref, move, { role: 'target' });
+    const putsBefore = puts.length;
+    const refused = async () => {
+      const res = await promote(w.slug, w.without.id);
+      const body = (await res.json()) as { error: string; reason?: string };
+      expect([res.status, body.reason], body.error).toEqual([409, FACET_SCOPES_NEED_CLASS_REASON]);
+      expect(body.error).toContain('a move of 1 install to or from this script is under way');
+      expect(puts.length).toBe(putsBefore);
+    };
+    await refused();
+    await host.admin.settleScopeScriptCopy(staff, t, s, w.ref, move, 'done', { loadStamp: null, revision: null });
+
+    const { scriptHolds } = host.admin;
+    const spy = vi.spyOn(host.admin, 'scriptHolds').mockImplementationOnce(async (...a) => {
+      await host.admin.setScopeServingRef(staff, t, s, w.ref);
+      return scriptHolds.apply(host.admin, a);
+    });
+    try {
+      await refused();
+    } finally {
+      spy.mockRestore();
+    }
+    const res = await promote(w.slug, w.without.id);
+    expect(res.status, await res.clone().text()).toBe(200);
+  });
+
   it('refuses while a move is registered (moving), and counts every install that is in or moving', async () => {
     const w = await world('rollback-moving', 3);
     registered.add(w.scopes[0]!);
