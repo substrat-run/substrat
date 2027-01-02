@@ -1,7 +1,8 @@
 import { besideParent, familyNow } from './support/family.js';
+import { closeThrowaway } from './helpers/close-throwaway.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -369,8 +370,7 @@ describe('a move whose source changes after its copy was read', () => {
   });
   afterAll(async () => {
     vi.unstubAllGlobals();
-    await host.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeThrowaway(host, dir);
   });
 
   const write = (ref: string, sid: ScopeId, id: string) => {
@@ -476,6 +476,31 @@ describe('a move whose source changes after its copy was read', () => {
       await made;
       expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(`child ${late} of scope ${w.parent} is still being set up`)]);
       for (const sid of [w.parent, ...w.children]) expect(await versionOf(sid)).toBe(w.v1);
+    });
+
+    it.each([
+      ['is judging its parent', 'the same version'], ['is judging its parent', 'a later one'], ['is moving the child', 'the same version'], ['is moving the child', 'a later one'],
+    ])('and two binds at once leave it beside its parent: one %s while another to %s runs whole', async (at, next) => {
+      const w = await boundFamily();
+      const child = w.children[0]!;
+      const last = next === 'the same version' ? w.v2 : w.v3;
+      hooks.scope = at === 'is judging its parent' ? w.parent : child;
+      let other: Awaited<ReturnType<typeof sent>> | undefined;
+      hooks.listing = async () => {
+        delete hooks.listing;
+        other = await sent(w.bind(last));
+      };
+      const slow = await sent(w.bind());
+      // The later one may meet a move still open of the scope, which it is told. What it says it did, it did.
+      const same = async () => (await routed(w.parent)) === (await routed(child));
+      if (other!.status === 200) expect([await same(), await versionOf(w.parent)]).toEqual([true, last]);
+      if (slow.status === 200) expect(await same()).toBe(true);
+      expect([slow.status, other!.status].filter((status) => status === 200).length, JSON.stringify([slow, other])).toBeGreaterThan(0);
+      for (const { status } of [slow, other!]) expect([200, 409, 412]).toContain(status);
+      const again = await sent(w.bind(last));
+      expect(again.status, JSON.stringify(again.body)).toBe(200);
+      expect([await same(), await versionOf(w.parent), await versionOf(child)]).toEqual([true, last, last]);
+      for (const sid of [w.parent, child]) expect(storeOf(await routed(sid), sid).ids).toEqual(['first']);
     });
 
     it('a child asked for alone goes to where its parent is, and nowhere else', async () => {
