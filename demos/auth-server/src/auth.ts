@@ -74,7 +74,19 @@ import { betterAuthRateLimit, limitClientAuth, type AuthRateLimits } from './rat
  *  module imports no runtime-specific (node-only) drizzle driver types. */
 export type AuthDatabase = ReturnType<typeof drizzleAdapter>;
 
+/** The requests asking for a verification mail while signed in: the one case where a failed send is reported. */
+const signedInResends = new WeakSet<Request>();
+
+/** The routes that send a mail to the address they are given: the library's, and this server's own (GitHub, BankID, invitations). */
+const MAIL_SENDING_PATHS = new Set(['/request-password-reset', '/forget-password', '/send-verification-email', '/github-email/send', '/bankid/email/send', '/invitation/create']);
+
 export interface AuthDeps {
+  /**
+   * Set where mail cannot be sent (a region that offers none). Called, before the account is looked up, by every
+   * route that would send a mail, and throws the refusal. Requirement: the answer must be the same whatever
+   * address was named, so the refusal itself says nothing about whether an account exists.
+   */
+  refuseMail?: () => void;
   /** `drizzleAdapter(db, { provider: 'sqlite', schema })` — built by the caller. */
   database: AuthDatabase;
   /** The session-signing / private-key-encryption secret (per-instance, persisted). */
@@ -895,7 +907,16 @@ function betterAuthFor(deps: AuthDeps) {
       sendOnSignIn: deps.requireEmailVerification ?? false,
       autoSignInAfterVerification: deps.requireEmailVerification ?? false,
       sendVerificationEmail: async ({ user, url }, request) => {
-        await deps.transport.send(verifyEmail({ to: user.email, from: deps.sender, url, style: mailStyle(request?.headers) }));
+        try {
+          await deps.transport.send(verifyEmail({ to: user.email, from: deps.sender, url, style: mailStyle(request?.headers) }));
+        } catch (error) {
+          // A failed send never changes the answer. The request that asks for the mail without being signed in is
+          // answered the same whether the address has an account or not, so the failure is logged and recorded by the
+          // transport (no address, no content) and not thrown. Only a person signed in, resending to their own address,
+          // is told.
+          if (request && signedInResends.has(request)) throw error;
+          log.warn('verification mail not sent', { reason: error instanceof Error ? error.name : 'send failed' });
+        }
       },
     },
     plugins: [
@@ -1227,6 +1248,10 @@ function betterAuthFor(deps: AuthDeps) {
        * the moment it tries to become a code, not merely on the way in.
        */
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === '/send-verification-email' && ctx.request && (await getSessionFromCtx(ctx))) signedInResends.add(ctx.request);
+        if (deps.refuseMail && (MAIL_SENDING_PATHS.has(ctx.path) || (deps.requireEmailVerification && ctx.path === '/sign-up/email'))) {
+          try { deps.refuseMail(); } catch (e) { throw new APIError('SERVICE_UNAVAILABLE', { code: 'REGION_DOES_NOT_OFFER_MAIL', message: e instanceof Error ? e.message : 'This region does not offer outgoing mail.' }); }
+        }
         const callbackMethod = callbackProviderOf(ctx.path, ctx.params);
         if (deps.recordSignIn && callbackMethod) {
           diagnoseSignInCallback(ctx.context, callbackMethod, ctx.request, deps.fetchSignInDiagnostic);

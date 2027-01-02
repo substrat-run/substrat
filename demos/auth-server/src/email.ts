@@ -4,8 +4,10 @@ import {
   type EmailAddress,
   type EmailMessage,
   type EmailTransport,
+  type SendResult,
   type SendEmailBinding,
 } from '@substrat-run/adapter-email';
+import { regionLacks, regionRefusal } from '@substrat-run/contracts';
 import type { Locale } from './locale-wire.js';
 import type { ClientTheme } from './theme-wire.js';
 
@@ -22,6 +24,8 @@ export interface EmailEnv {
   EMAIL?: SendEmailBinding;
   /** The sender address (e.g. `no-reply@send.substrat.net`); the domain must be onboarded. */
   EMAIL_FROM?: string;
+  /** What the region this runs in does not offer (#4648); absent on Cloudflare. */
+  SUBSTRAT_REGION_UNAVAILABLE?: string;
 }
 
 /**
@@ -30,6 +34,9 @@ export interface EmailEnv {
  * accepts and drops — a missing binding must not crash a password-reset request.
  */
 export function transportFor(env: EmailEnv): EmailTransport {
+  // A region with no mail refuses in its own words rather than accepting and dropping: a person
+  // who asked for a password reset is told, not left waiting for a mail that never comes.
+  if (regionMailRefused(env)) return new RefusingEmailTransport();
   return env.EMAIL ? new CloudflareEmailTransport(env.EMAIL) : new MockEmailTransport();
 }
 
@@ -223,4 +230,16 @@ function escapeHtml(s: string): string {
 /** Escape for an attribute value (double-quoted `href`). */
 function escapeAttr(s: string): string {
   return escapeHtml(s).replace(/"/g, '&quot;');
+}
+
+/** Whether this env belongs to a region that offers no mail, and has no binding of its own to send with. */
+export function regionMailRefused(env: EmailEnv): boolean {
+  return !env.EMAIL && regionLacks(env, 'mail');
+}
+
+/** The transport of a region that offers no mail: every send is refused with the region's words. */
+export class RefusingEmailTransport implements EmailTransport {
+  async send(_message: EmailMessage): Promise<SendResult> {
+    throw regionRefusal('mail');
+  }
 }

@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
-import { scopeId, tenantId, z, type ModelUsageLine } from '@substrat-run/contracts';
+import { REGION_UNAVAILABLE_BINDING, scopeId, tenantId, z, type ModelUsageLine } from '@substrat-run/contracts';
 import { foldModelUsage } from '@substrat-run/kernel';
 import { listCostOfUnits } from '@substrat-run/model-providers';
 import { createModelHost, MODEL_MAX_STEPS, stepTokensOf, type ModelIntent } from '../src/model.js';
@@ -125,6 +125,24 @@ describe('run', () => {
       /SCALEWAY_API_KEY is not set on the platform/,
     );
     expect(guarded).toBe(0);
+  });
+
+  it("a region that offers no AI answers every model call with its own words, before the guard and any provider (#4648)", async () => {
+    let guarded = 0;
+    const lines: ModelUsageLine[] = [];
+    const host = hostWith(mockModel({ input: 1, output: 1 }), {
+      env: { ANTHROPIC_API_KEY: 'k', [REGION_UNAVAILABLE_BINDING]: 'ai' },
+      guard: () => void guarded++,
+      record: (l) => void lines.push(l),
+    });
+    const refusal = { code: 'unavailable', message: 'This region does not offer an AI model.', extensions: { reason: 'region_does_not_offer_ai' } };
+    await expect(host.run({ spec: 'claude-opus-5', attribution, prompt: 'hi' })).rejects.toMatchObject(refusal);
+    await expect(host.transcribe({ spec: 'whisper', attribution } as never)).rejects.toMatchObject(refusal);
+    await expect(host.decide({ spec: 'claude-opus-5', attribution } as never)).rejects.toMatchObject(refusal);
+    expect([guarded, lines.length]).toEqual([0, 0]);
+    // a region lacking only mail leaves the model alone
+    const other = hostWith(mockModel({ input: 1, output: 1 }), { env: { ANTHROPIC_API_KEY: 'k', [REGION_UNAVAILABLE_BINDING]: 'mail' } });
+    await expect(other.run({ spec: 'claude-opus-5', attribution, prompt: 'hi' })).resolves.toBeDefined();
   });
 
   it('refuses a local row: a hosted runtime cannot dial localhost', async () => {

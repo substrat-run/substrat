@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SubstratError } from './errors.js';
 import { hostname, routeTarget } from './routing.js';
 
 export const FLEET_DIRECTORY_PATH = '/internal/region-directory';
@@ -94,21 +95,54 @@ async function controlKey(purpose: string, regionId: string, secret: string): Pr
  * itself: an app that asks "is the binding there?" and degrades must keep finding it absent, and a
  * script on Cloudflare never has this value.
  *
- * `ai` is `env.AI`, `files` the per-tenant attachment bucket, `mail` `env.EMAIL`, and `telemetry`
- * the Analytics Engine datasets (`SUBSTRAT_SCOPE_WORK`, `SUBSTRAT_BROKER_TELEMETRY`).
+ * Two lists, kept apart. {@link REGION_CAPABILITIES} is the fixed vocabulary callers ask with, and
+ * only ever grows. {@link REGION_UNAVAILABLE} is what a region lacks today, a subset of it: it
+ * shrinks as an adapter lands for a capability, and no caller changes when it does.
+ *
+ * `ai` is `env.AI` and a model reached over HTTP, `files` the per-tenant attachment bucket, `mail`
+ * `env.EMAIL` and the platform's mail relay, and `telemetry` the Analytics Engine datasets
+ * (`SUBSTRAT_SCOPE_WORK`, `SUBSTRAT_BROKER_TELEMETRY`).
  */
 export const REGION_UNAVAILABLE_BINDING = 'SUBSTRAT_REGION_UNAVAILABLE';
-export const REGION_UNAVAILABLE = ['ai', 'files', 'mail', 'telemetry'] as const;
-export type RegionUnavailable = (typeof REGION_UNAVAILABLE)[number];
+export const REGION_CAPABILITIES = ['ai', 'files', 'mail', 'telemetry'] as const;
+export type RegionCapability = (typeof REGION_CAPABILITIES)[number];
+/** @deprecated The name this type had when it was the lacking list's element; use `RegionCapability`. */
+export type RegionUnavailable = RegionCapability;
+export const REGION_UNAVAILABLE: readonly RegionCapability[] = ['ai', 'files', 'mail', 'telemetry'];
 
 /** The value a region sets on a facet's env: the capabilities it does not offer, comma separated. */
 export const regionUnavailableValue = (): string => REGION_UNAVAILABLE.join(',');
 
 /**
- * Whether this env says its region does not offer `what`. False for an env without the value, which is
- * every script on Cloudflare, and for a name it does not know.
+ * Whether this env says its region does not offer `what`. Whole names only (`mail` never says `ai`).
+ * False for an env without the value, which is every script on Cloudflare, and for a name it does not know.
  */
-export function regionLacks(env: unknown, what: RegionUnavailable): boolean {
+export function regionLacks(env: unknown, what: RegionCapability): boolean {
   const value = (env as Record<string, unknown> | null | undefined)?.[REGION_UNAVAILABLE_BINDING];
-  return typeof value === 'string' && value.split(',').includes(what);
+  return typeof value === 'string' && value.split(',').some((name) => name.trim() === what);
+}
+
+/** What each capability is called in the sentence a refused call answers with. */
+const REGION_REFUSAL_NOUN: Record<RegionCapability, string> = {
+  ai: 'an AI model',
+  files: 'file storage',
+  mail: 'outgoing mail',
+  telemetry: 'usage figures',
+};
+
+/** The stable `reason` a refusal carries, one per capability. */
+export const regionRefusalReason = (what: RegionCapability): string => `region_does_not_offer_${what}`;
+
+/**
+ * The refusal a call answers with where a region does not offer what it asks for, in place of a
+ * `TypeError` on an undefined binding or a fetch with nowhere to go: the `unavailable` problem,
+ * its `reason` stable and per capability.
+ */
+export function regionRefusal(what: RegionCapability): SubstratError {
+  return new SubstratError('unavailable', `This region does not offer ${REGION_REFUSAL_NOUN[what]}.`, { reason: regionRefusalReason(what) });
+}
+
+/** Throws {@link regionRefusal} when `env` says its region lacks `what`; returns otherwise. The one call a refusing place makes. */
+export function regionGuard(env: unknown, what: RegionCapability): void {
+  if (regionLacks(env, what)) throw regionRefusal(what);
 }

@@ -56,7 +56,7 @@ import {
   type StepTokens,
 } from '@substrat-run/model-providers';
 import { createWorkersAI } from 'workers-ai-provider';
-import { modelAttribution, modelUsageLine, type ModelAttribution, type ModelUsageLine, type z } from '@substrat-run/contracts';
+import { modelAttribution, modelUsageLine, regionGuard, type ModelAttribution, type ModelUsageLine, type z } from '@substrat-run/contracts';
 import {
   checkDecisionRequest,
   clefQuestionsOf,
@@ -402,6 +402,8 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
   };
 
   const run = async (request: ModelRequest): Promise<ModelRun> => {
+    // A region with no model to reach says so before anything is parsed, guarded or charged.
+    regionGuard(options.env, 'ai');
     // Parse the attribution FIRST — before the guard, and long before anything
     // billable. It used to be validated only when the line was built, which is after
     // `generateText` has returned: a sixth key therefore bought a model call and then
@@ -492,6 +494,7 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
   };
 
   const transcribe = async (request: TranscriptionRequest): Promise<Transcription> => {
+    regionGuard(options.env, 'ai');
     // The same order as `run`: everything that can be refused for free is refused before the guard.
     const attribution = modelAttribution.parse(request.attribution);
     if (!(request.audio instanceof Uint8Array) || request.audio.byteLength === 0) {
@@ -572,6 +575,7 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
   };
 
   const decide = async <const Q extends DecisionQuestions>(request: DecisionRequest<Q>): Promise<Decision<Q>> => {
+    regionGuard(options.env, 'ai');
     // The same order as `run`: everything that can be refused for free is refused before the guard.
     const attribution = modelAttribution.parse(request.attribution);
     checkDecisionRequest(request.state, request.questions);

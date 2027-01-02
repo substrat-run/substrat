@@ -68,7 +68,7 @@ import {
 import { hopBankIdTransport } from './bankid-transport-hop.js';
 import type { EmailTransport } from '@substrat-run/adapter-email';
 import { IntentEmailTransport } from './email-intent.js';
-import { emailTransportFor } from './email-provider.js';
+import { emailTransportFor, activeEmailProvider } from './email-provider.js';
 import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, settledBefore, clearsStoredMail, clearDueRecipients, MAIL_CLEAR_INTERVAL_MS, type IssuerSettle } from './platform-requests.js';
 import {
   DELIVERY_HANDOFF_KEY,
@@ -85,7 +85,8 @@ import {
   type ToldDeliveryMode,
 } from './broker-handoff.js';
 import { brokerName, intentStateOf, MAIL_PERSON_DAYS, type IntentState } from '@substrat-run/kernel';
-import { transportFor, senderFor, emailBrandOf } from './email.js';
+import { transportFor, senderFor, emailBrandOf, regionMailRefused, RefusingEmailTransport } from './email.js';
+import { regionRefusal } from '@substrat-run/contracts';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { isResourcesEntry, parseResourcesEntry, syncPlatformResources } from './resources.js';
@@ -230,6 +231,8 @@ export interface AuthServerDoEnv {
    *  self-heal is asked from the worker. `CONTROL_PLANE_URL` only says the feature exists here. */
   ROUTER_SECRET?: string;
   PLATFORM_SECRET?: string;
+  /** What the region this runs in does not offer (#4648); absent on Cloudflare. */
+  SUBSTRAT_REGION_UNAVAILABLE?: string;
   CONTROL_PLANE_URL?: string;
   /** A Cloudflare mTLS-certificate binding (`mtls_certificates` in wrangler.jsonc) holding the
    *  BankID RP client certificate — the worker's only way to present one, since workerd's
@@ -389,6 +392,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // The Username-Password connection's own setting (#3344), read per request like the rest;
       // the deprecated `REQUIRE_EMAIL_VERIFICATION` key only until the connection has a value.
       requireEmailVerification: databaseConnectionSettings(this.ctx.storage.sql, cfg).requireEmailVerification,
+      // Refused only where there is no transport at all: an issuer with its own provider enabled still sends.
+      ...(regionMailRefused(this.env) && !activeEmailProvider(this.ctx.storage.sql) ? { refuseMail: () => { throw regionRefusal('mail'); } } : {}),
       // The machine-client ceiling, on the same per-request read: narrowing it takes the dropped
       // scopes out of the next token minted. A refused value reads as none (`machineScopesOf`).
       machineScopes: machineScopesOf(cfg[MACHINE_SCOPES]).scopes,
@@ -633,7 +638,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // The issuer's own provider first (`email-provider.ts`): an administrator who set up their
     // organisation's Microsoft 365 here chose where this issuer's mail comes from, hosted or not.
     return emailTransportFor(this.ctx.storage.sql, () =>
-      this.instanceMeta() ? new IntentEmailTransport({ sql: this.ctx.storage.sql }) : transportFor(this.env),
+      // A region with no mail decides first: its configured instance would otherwise queue an intent nobody drains.
+      regionMailRefused(this.env) ? new RefusingEmailTransport() : this.instanceMeta() ? new IntentEmailTransport({ sql: this.ctx.storage.sql }) : transportFor(this.env),
     );
   }
 
