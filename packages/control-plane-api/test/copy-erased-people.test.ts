@@ -136,7 +136,7 @@ describe("the people erased from a scope are marked in a copy's sign-in store", 
     }
   });
 
-  it('where they are not marked yet, the erasure asked again marks them in the install and in its preview', async () => {
+  it('an erasure asked again marks the install and its preview again', async () => {
     const who = await erase(prod);
     const fork = await preview(versions[0]!, 'pr-3');
     const at = [['notes-serving', prod], [`notes-${versions[0]!.toLowerCase()}`, fork]] as const;

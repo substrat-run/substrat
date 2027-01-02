@@ -556,7 +556,7 @@ describe('a person erased, in the script an app runs on and one a move left', ()
     await copy.store(t, 'setScopeConfig', sc, [{ key: 'GREETING', value: 'hello' }]);
     await copy.store(t, 'setPendingOwner', sc, 'P-owner');
     expect(await copy.store(t, 'resolvePrincipal', sc, 'sub|owner')).toBe('P-owner');
-    // Invited again, the same login is somebody new, and being told once more of who was erased leaves them as they are.
+    // Told once more of who was erased, the store leaves everybody else as they are.
     await copy.store(t, 'bindNewcomer', sc, 'sub|ann', 'P-ann-anew');
     await copy.store(t, 'savePersonSeated', sc, 'P-ann-anew', ['reader']);
     await told();
