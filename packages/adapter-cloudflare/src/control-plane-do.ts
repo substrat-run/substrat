@@ -702,6 +702,9 @@ import {
   scopeMoveSetSql,
   scopeRefusalError,
   setMigrationStateIn,
+  recordScopePluginIn,
+  pluginClaimRefusalIn,
+  refusePluginMoveIn,
   setScopeExpiresAtIn,
   recordedSignInIn,
   setScopeSignInIn,
@@ -873,6 +876,7 @@ import type {
   PeerInstanceResolution,
   VerticalResolution,
   ErrorCode,
+  ScopePlugin,
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
@@ -1017,6 +1021,8 @@ export interface ScopeRow {
   /** K-67: added by `SCOPE_COLUMNS_ADDED`; the sign-in the instance was delivered, or null. */
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  /** D-84: the plugins this home scope holds (`recordScopePlugin`), JSON. */
+  plugins?: string | null;
   created_at: string;
 }
 
@@ -2380,6 +2386,8 @@ const SCOPE_COLUMNS_ADDED = [
   // existing row, which records none: nothing is backfilled, a scope's next delivery records it.
   'sign_in_issuer TEXT',
   'sign_in_client_id TEXT',
+  // D-84: the plugins inside the app whose home scope this is (`recordScopePlugin`), JSON. Null on every existing row.
+  'plugins TEXT',
 ] as const;
 
 /**
@@ -2507,6 +2515,9 @@ export const REPLIED_METHODS = [
   'createOrg',
   'registerIdentityPool',
   'linkIdentity',
+  // D-84: refuse what the scope no longer records, and a scope that holds a plugin moved to another script, with conflict.
+  'recordScopePlugin',
+  'setScopeServingRef',
   // #1748: refuses an expiry outside its bounds with validation_failed.
   'createFindingRule',
   // D-92 Q3: refuses a window out of bounds or an app with no other developer (validation_failed),
@@ -8603,8 +8614,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** Point a scope's routing at the serving script its data now lives in (#286). False when a
-   *  conditional move lost its compare-and-set: the host throws, since a refusal thrown here
-   *  would cross the RPC boundary without its code. */
+   *  conditional move lost its compare-and-set; a scope that holds a plugin refuses (D-84). */
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number,
     confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntryInput): Promise<boolean> {
     return this.moveScopeRow({ servingRef }, scopeId, { expectedErasureEpoch, confirmMove }, audit);
@@ -8636,6 +8646,15 @@ export class ControlPlaneDO extends DurableObject {
     const pinned = audit.tenantId ? environmentPinnedNameIn(this.kernelSql, audit.tenantId, scopeId, expiresAt) : null;
     if (pinned !== null) return `environment:${pinned}`;
     return armed(this.writeAndAudit(() => setScopeExpiresAtIn(this.scopeStore(), scopeId, expiresAt, null), audit));
+  }
+
+  /** D-84: one plugin's entry on its app's home scope row (`HostAdmin.recordScopePlugin`), judged in the write. */
+  recordScopePlugin(tenantId: string, scopeId: string, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null, audit: AdminEntryInput): boolean | Promise<boolean> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () =>
+        this.scopeFirst<boolean>(tenantId, { kind: 'plugin', scopeId, plugin, before, after, audit: audit as unknown as ScopeAdminEntry }));
+    }
+    return this.writeAndAudit(() => recordScopePluginIn(this.scopeStore(), tenantId, scopeId, plugin, before, after, null), audit);
   }
 
   /**
@@ -9196,6 +9215,7 @@ export class ControlPlaneDO extends DurableObject {
     const written = this.writeAndAudit(() => {
       const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
       judge?.(tenant);
+      refusePluginMoveIn(this.sql, scopeId, set, cond.confirmMove !== undefined);
       const marked = cond.confirmMove?.marked ? cond.confirmMove.moveId : undefined;
       if (marked !== undefined && !moveMarkStandsIn(this.sql, tenant ?? '', scopeId, marked, Date.now())) return false;
       const moved = this.sql.exec(
@@ -9713,6 +9733,8 @@ export class ControlPlaneDO extends DurableObject {
       const env = claimed?.reap_claimed_at ? null : environmentPreviewOfScopeIn(this.kernelSql, tenantId, scopeId);
       if (env) return `environment:${env.name}`;
     }
+    const plugin = pluginClaimRefusalIn(this.sql, tenantId, scopeId);
+    if (plugin) return plugin;
     const written = this.sql.exec(
       `UPDATE scopes SET reap_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
        WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL

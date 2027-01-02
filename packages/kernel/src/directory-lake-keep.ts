@@ -137,6 +137,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setScopeExpiresAt: both(['expiresAt'], ['expiresAt']),
   // K-67: an issuer is a hostname and a client id is the issuer's, so the lake keeps neither.
   recordScopeSignIn: NONE,
+  recordScopePlugin: both(['plugin', 'state'], ['plugin', 'state']),
   setScopeServingRef: both(['servingRef'], ['servingRef', 'acknowledged']),
   bindScopeVersion: both(
     ['servingRef', 'version', 'versionId'],

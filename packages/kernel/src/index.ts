@@ -1989,6 +1989,7 @@ export {
   type ArchiveScopeOutcome, type HeldHostnameRow, type HostnameUnbindOutcome, type KeptAddresses,
 } from './held-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
+export { pluginMoveRefusal, pluginReapRefusal, scopePluginsOf, scopePluginsWith, type PluginHolderRow, type ScopeRoute } from './scope-plugins.js';
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.
 export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, ExclusiveLandings, LandingOutcome } from './connection-landings.js';

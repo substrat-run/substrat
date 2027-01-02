@@ -17194,6 +17194,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
       }
     }
+    // D-84: before a copy is taken or a name released. The claim ahead of the wipe judges it again.
+    const plugins = await c.var.admin.scopePlugins(actor, tenantId, scopeId);
+    if (plugins.length > 0) {
+      return refuse(c, 'conflict', `scope ${scopeId} holds the data of ${plugins.map((p) => `the plugin '${p.plugin}'`).join(', ')}: remove it and delete its data first — nothing was done`, { reason: 'plugin_inside' });
+    }
     // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
     // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
     const workspaces = new Map<string, ReapedWorkspace>();

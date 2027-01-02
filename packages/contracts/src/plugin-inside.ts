@@ -166,6 +166,15 @@ export const pluginInstalled = z.strictObject({
 });
 export type PluginInstalled = z.infer<typeof pluginInstalled>;
 
+/**
+ * A plugin of one home scope, as the directory records it: what was installed, and whether it still runs. `removed`
+ * keeps the record for as long as the plugin's data is there to delete or to install again.
+ */
+export const scopePlugin = pluginInstalled.extend({ state: z.enum(['installed', 'removed']) });
+export type ScopePlugin = z.infer<typeof scopePlugin>;
+/** All of them: one entry a plugin. */
+export const scopePlugins = z.array(scopePlugin);
+
 const PLUGIN_SETTING = 'substrat:plugin:';
 /** The setting of the home scope that holds one plugin's {@link pluginInstalled}, JSON. Empty once it was removed. */
 export const pluginSetting = (plugin: string): string => `${PLUGIN_SETTING}${plugin}`;

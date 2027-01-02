@@ -1644,6 +1644,8 @@ export const INDEX_VALUE_EXPORTS = [
   'platformRequestRedactionQuery',
   'plausibleCapabilitySecret',
   'plausibleSessionToken',
+  'pluginMoveRefusal',
+  'pluginReapRefusal',
   // #3314: the expiry both adapters stamp on a pre-promote snapshot, so the two cannot differ.
   'prePromoteSnapshotExpiresAt',
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
@@ -1998,6 +2000,8 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
   'scopeOwesSwitch',
+  'scopePluginsOf',
+  'scopePluginsWith',
   'scopeRetentionDays',
   'scopeRoleHolders',
   'scopeRoleTupleOf',
