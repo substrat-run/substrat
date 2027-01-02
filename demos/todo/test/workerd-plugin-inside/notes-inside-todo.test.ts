@@ -158,7 +158,8 @@ describe('Notes inside Todo', () => {
     carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = PLUGINS;
 
     await platform('plugins/remove', ref);
-    expect(await erase()).toMatchObject({ status: 200, body: { events: 1 } });
+    // Notes does not say which of its rows are a person's, and the answer says that.
+    expect(await erase()).toMatchObject({ status: 200, body: { events: 1, vertical: { remaining: { undeclared: [expect.stringMatching(/notes/)] } } } });
     expect((await read()).events).toEqual([expect.objectContaining({ payload: null })]);
     // The app's own scope was asked nothing by either.
     expect((await platform('redact-subject', { scopeId: home, subjectId: who })).body).toMatchObject({ events: 0 });

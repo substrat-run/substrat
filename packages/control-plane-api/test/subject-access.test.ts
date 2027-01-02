@@ -257,6 +257,17 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(html.match(/<strong>review<\/strong> \(file-name\)/g)).toHaveLength(2);
   });
 
+  it('names what no read reached in any of the places read, each once (D-84)', async () => {
+    const [shared, app, plugin, hooked] = ['person', 'order', 'note', 'rating'].map((entityType) => ({ module: entityType === 'note' ? '@app/notes' : '@app/todo', entityType }));
+    const { package: pkg, receipt } = await assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
+      reference: 'DSAR-9', salt: 'salt',
+      pages: [page({ unreachedEntities: [shared!, app!], nextCursor: 'e:x' }), page({ unreachedEntities: [shared!, app!] }), page({ unreachedEntities: [plugin!], hookEntities: [hooked!] })],
+    });
+    expect([receipt.unreachedEntities, receipt.hookEntities]).toEqual([[shared, app, plugin], [hooked]]);
+    expect(pkg.unreached.entities).toEqual([shared, app, plugin, hooked]);
+  });
+
   it("carries the subject's runs with their end event masked as an event is, counted, and on the page", async () => {
     const run = {
       via: 'subject', id: 'run-1', module: '@app/billing', job: 'send-invoices', instance: 'monthly', status: 'done', startedAt: at, endedAt: at,

@@ -185,6 +185,11 @@ export const erasureRemainder = z.object({
    * entity has no single-column key or the read failed. Absent: the app was deployed before this count.
    */
   attachmentEvents: z.number().int().nonnegative().nullable().optional(),
+  /**
+   * The modules that keep tables and declare no erasure, by id: the erasure looked for no row of the person's
+   * there. Absent: every module declares one, or the app was deployed before this was said.
+   */
+  undeclared: z.array(z.string().min(1)).optional(),
 });
 export type ErasureRemainder = z.infer<typeof erasureRemainder>;
 
@@ -220,6 +225,7 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
   const attachmentEvents = events.some((e) => e === undefined) ? undefined
     : events.some((e) => e === null) ? null
     : Math.max(...(events as number[]));
+  const undeclared = [...new Set(parsed.flatMap((p) => p.undeclared ?? []))];
   return {
     attachmentsOnReached: [...onReached.values()],
     notCounted: [...uncounted.values()],
@@ -229,6 +235,7 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
     },
     keptText: [...kept.values()],
     ...(attachmentEvents === undefined ? {} : { attachmentEvents }),
+    ...(undeclared.length > 0 ? { undeclared } : {}),
   };
 }
 
@@ -285,6 +292,10 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
     ];
   }
   const notes: string[] = [];
+  for (const module of remaining.undeclared ?? []) {
+    notes.push(`The module '${module}' does not declare which of its records are a person's, so none were erased there: what the person wrote or is named in there is kept.`);
+  }
+  const before = notes.length;
   for (const line of remaining.attachmentsOnReached) {
     const where = line.mode === 'delete' ? `on the person's ${line.entityType} records, which the erasure deleted,` : `on the person's ${line.entityType} records`;
     notes.push(line.files === null
@@ -304,7 +315,7 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
     notes.push(`Text kept on the person's ${line.entityType} records: ${kept}.`);
   }
   if (remaining.keptText.length > 0) notes.push(KEPT_TEXT_RULE);
-  if (notes.length === 0) notes.push('No file and no free-text column was found on the records the erasure blanked or deleted.');
+  if (notes.length === before) notes.push('No file and no free-text column was found on the records the erasure blanked or deleted.');
   const events = fileEventNote(remaining.attachmentEvents);
   if (events) notes.push(events);
   for (const line of remaining.notCounted) {

@@ -2081,7 +2081,7 @@ call: the scope's object checks the export, the load and the deletion itself, an
   then lets the person in no more, so they write nothing in the plugin meanwhile. Both need the plugin's code in the app's script: without
   it the erasure stays owed and the access request fails, and neither answers that the plugin holds nothing. To finish such an erasure, upload the
   app with the plugin again, or delete the plugin's data. What a plugin erases of its own rows is what its model declares (`erasable`, `erasure`),
-  as for any app. One that declares nothing has its events redacted and its rows left, and the receipt does not name them.
+  as for any app. One that declares nothing has its events redacted and its rows left, and the receipt names its module (`remaining.undeclared`, and in words).
 - **A tenant's export does not reach it yet, so it refuses** instead of passing it over.
 - **Install nothing before the control plane you would step back to has this code.**
 

@@ -62,8 +62,9 @@ const erase = (input: Omit<Parameters<typeof eraseSubjectFromModules>[0], 'migra
 };
 
 describe('moduleErasurePlan (#2068)', () => {
-  it('is absent for a module with nothing erasable and no hook', () => {
-    expect(moduleErasurePlan(registration())).toBeUndefined();
+  it('erases nothing for a module that declares no erasure, and is there for the receipt to name; absent where it keeps no table', () => {
+    expect(moduleErasurePlan(registration())).toMatchObject({ declaration: { entities: [] }, ownTables: new Set() });
+    expect(moduleErasurePlan({ ...registration(), migrations: [] })).toBeUndefined();
   });
 
   it('refuses a hook with no erasure block — it would have no reach declared', () => {
