@@ -393,7 +393,7 @@ vertical sets response header  x-substrat-platform-request: <scopeId>
   │
   ▼
 router sees the header → waitUntil(kickDrain)  ← after the response has gone
-  │  POST /internal/drain-scope {tenantId, scopeId, namedScopeId}   (service binding + platform secret)
+  │  POST /internal/drain-scope {tenantId, scopeId, namedScopeId}   (service binding)
   ▼
 control plane drains the routed scope, and the named one, now
 ```

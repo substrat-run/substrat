@@ -70,7 +70,7 @@ const failingDirectory = {
 const bindings = (): Record<string, unknown> => ({
   ...env,
   CONTROL_PLANE: failingDirectory,
-  PLATFORM_SECRET: 'test-secret',
+  WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
   PLATFORM_DRAIN_KICK: {
     idFromName: (name: string) => name,
     get: (name: string) => {

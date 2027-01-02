@@ -107,7 +107,6 @@ beforeAll(async () => {
         name: 'gateway',
         modules: [{ type: 'ESModule', path: 'gateway.mjs', contents: gateway }],
         compatibilityDate: '2026-07-01',
-        bindings: { PLATFORM_SECRET: 'the-shared-credential' },
       },
     ],
   });

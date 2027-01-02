@@ -358,7 +358,8 @@ already answer their expected refusal as a value.
      plane) and `test/request-id-route.test.ts` (dashboard) hold the media type, the schema, `code` and
      `error === detail`, each refusal beside the success of the same route. Left alone on purpose: the
      CLI broker's browser-facing `GET` (a `text/plain` page for a person, not an API answer).
-   - **`apps/control-plane` worker relay routes — built (#2928).** `/internal/drain-scope`, `/internal/email/*`,
+   - **`apps/control-plane` worker relay routes — built (#2928).** A route K-58 step 7 retired answers 410
+     `about:blank`, its `detail` naming what an app writes instead. `/internal/drain-scope`, `/internal/email/*`,
      `/internal/connections/*`, `/internal/mail-in/address`, the connector callbacks and the relay gateway
      (`relay-caller.ts`) answer `application/problem+json`: a refusal the route decided by its code
      (`forbidden`, `validation_failed`, `not_found`), one a relay error class threw by its status, and the

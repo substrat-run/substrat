@@ -26,7 +26,7 @@ beforeAll(async () => {
   other = await generateScopeStoreKeyPair();
 });
 
-const signing = () => ({ WIRE_SIGN: 'on', WIRE_ROUTER_KEY: key.privateKey });
+const signing = () => ({ WIRE_ROUTER_KEY: key.privateKey });
 
 const reconcile = (over: Record<string, unknown> = {}) => ({
   role: 'reconcile',
@@ -189,7 +189,7 @@ describe('a landing through the door (§5.1)', () => {
     ['with no token', async (d) => [env(), caller(), {}, invoke(d)], 'token'],
     ['after the door expired', async (d) => [env(), caller(), tokenOf(d), invoke(d), undefined, NOW + 60 + 31], 'token'],
     ['to a router whose key has changed', async (d) => [env({ WIRE_ROUTER_KEY: other.privateKey }), caller(), tokenOf(d), invoke(d)], 'token'],
-    ['to a router that no longer signs', async (d) => [env({ WIRE_SIGN: 'off' }), caller(), tokenOf(d), invoke(d)], 'token'],
+    ['to a router that no longer holds its key', async (d) => [env({ WIRE_ROUTER_KEY: undefined }), caller(), tokenOf(d), invoke(d)], 'token'],
     ['from a caller that is no connector script', async (d) => [env(), caller({ script: 'acme-crm' }), tokenOf(d), invoke(d)], 'caller'],
     ['as an upload whose bytes are not the length it declares', async (d) => [env(), caller(), tokenOf(d), { ...invoke(d), kind: 'upload', operation: undefined, input: undefined, entity: { entityType: 'protocol', entityId: 'p' }, filename: 's.pdf', contentType: 'application/pdf', visibility: 'customer', length: 4 }, new Uint8Array(3)], 'door'],
   ])('is refused %s, and the control plane is never reached', async (_, args, reason) => {

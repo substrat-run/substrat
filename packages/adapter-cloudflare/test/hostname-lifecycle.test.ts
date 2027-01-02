@@ -13,6 +13,7 @@ import {
   type LifecycleRetryOwner,
 } from './test-host.js';
 import { createRouteResolver } from '../src/route-resolver.js';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import router, { type Env } from '../../../apps/router/src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -36,7 +37,7 @@ it('gates real directory resolution and router dispatch on lifecycle, restoring 
   const fetch = vi.fn(async () => new Response('served'));
   const dispatch = vi.fn();
   const routerEnv = {
-    CONTROL_PLANE: env.CONTROL_PLANE, ROUTER_SECRET: 'test-secret',
+    CONTROL_PLANE: env.CONTROL_PLANE, WIRE_ROUTER_KEY: (await generateScopeStoreKeyPair()).privateKey,
     VERTICAL_TODO: { fetch }, DISPATCH: { get: dispatch },
   } as unknown as Env;
   const request = () => router.fetch(new Request(`https://${hostname}/`), routerEnv);

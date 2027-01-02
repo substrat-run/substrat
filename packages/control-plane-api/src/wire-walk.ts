@@ -156,11 +156,18 @@ export interface WireWalkPass {
   readonly next: string | null;
   readonly scripts: readonly WireWalkScript[];
   /**
-   * The flip (follow-on 7), as the pass judged it once as it began: what `WIRE_DOWN_CHANNEL` asks for,
-   * whether an earlier applied pass admitted it, what this pass gave, and why not `signed-only` when
-   * that was asked. Set by the route, which records `give` in the pass's row.
+   * The flip (follow-on 7), as the pass judged it once as it began: what the pass's body asked for (or,
+   * asking nothing, what the newest applied pass gave), whether an earlier applied pass admitted it,
+   * what this pass gave, and why not `signed-only` when that was asked. `revert` is set on the way back,
+   * a pass asking for `dual`. Set by the route, which records `give` in the pass's row.
    */
-  readonly downChannel?: { readonly asked: 'dual' | 'signed-only' | 'refused'; readonly admitted: boolean; readonly give: 'dual' | 'signed-only'; readonly held: readonly string[] };
+  readonly downChannel?: {
+    readonly asked: 'dual' | 'signed-only';
+    readonly admitted: boolean;
+    readonly give: 'dual' | 'signed-only';
+    readonly held: readonly string[];
+    readonly revert?: true;
+  };
 }
 
 export interface WireWalkDeps {
@@ -176,7 +183,7 @@ export interface WireWalkDeps {
   /**
    * What a script's own cutover counts and their window hold against `signed-only` (`wireScriptCutoverHolds`, `wireScriptWindow`), asked of
    * each script not `signed-only` yet, and only while the pass gives it. One already `signed-only` is
-   * not judged on its counts again: taking it back is the setting, a person's act.
+   * not judged on its counts again: taking it back is a walk asking for `dual`, a person's act.
    */
   readonly scriptHolds?: (script: InventoryScript) => Promise<readonly string[]>;
   readonly api: WireSettingsApi;

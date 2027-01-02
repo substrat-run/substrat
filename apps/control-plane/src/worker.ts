@@ -36,9 +36,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, webhookSourceKey, legacyWithholdOf, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
-import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
-import { environmentRelayMail } from './environment-relay-mail.js';
+import { checkRelayCaller, webhookSourceKey, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { writeAppRefusedLine, writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { appConnectorOAuthOn, connectorOAuthClientIn, connectorOAuthClientsOf, connectorOAuthResponse } from './connector-oauth.js';
 import {
@@ -49,7 +48,6 @@ import {
   connectCredentialUnpaired,
   newConnectCredentialToken,
 } from './connect-credential-page.js';
-import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
   LIST_PAGE_MAX,
   PRODUCTION_ENVIRONMENT,
@@ -65,9 +63,7 @@ import {
   STUDIO_BUILDER_ANSWER_TTL_MS,
   studioBuilderInput,
   studioInstallRequest,
-  emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
-  SOCIAL_RELAY_SELF_PROVEN_HEADER,
   socialRelaySelfRequest,
   PROVISION_SIBLING_KIND,
   PROVISION_CHILD_KIND,
@@ -110,7 +106,6 @@ import {
   mailInRelayRequest,
   errorCodeOf,
   type ErrorCode,
-  wireLegacyWithheldFor,
   isUndecodablePlatformRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
@@ -426,6 +421,7 @@ import {
   outsideConnectorWorkerTransport,
   type PlatformRequestHandler,
   type VerticalConnectorDeclarationOf,
+  relayConnectLinkRevoke,
   relayConnectionUpsert,
   relayConnectionBind,
   relayConnectionBindings,
@@ -435,7 +431,7 @@ import {
   relayConnectionUnbind,
   relayConnectionRevoke,
   ConnectionRelayError,
-  relayConnectUrl,
+  type ConnectUrlRelayOptions,
   redeemConnectRequest,
   connectRequestDrainHandler,
   connectCredentialDrainHandler,
@@ -450,9 +446,7 @@ import {
   relayWriteIntentHandlers,
   type RelayWriteIntentDeps,
   type ConnectLinkSendDeps,
-  relayConnectLinkMint,
   relayConnectLinkList,
-  relayConnectLinkRevoke,
   ConnectUrlRelayError,
   provisionSiblingHandler,
   provisionChildHandler,
@@ -561,7 +555,7 @@ import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } 
 import { assistantFor } from './assistant.js';
 import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
 import { noteLakeRefusedOnly } from './lake-refused-only.js';
-import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
+import { MailQuotaDO, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
 import type { EmailTransport, SendEmailBinding } from '@substrat-run/adapter-email';
@@ -582,7 +576,6 @@ import { intentNetUnwoken, INTENT_NET_UNWOKEN_MS } from './intent-net-unwoken.js
 import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetDay, type IntentNetFellBack } from './intent-net-day.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
-  MailInError,
   mailInAddressOf,
   requestMailInAddress,
   revokeMailInAddress,
@@ -726,7 +719,6 @@ import {
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   CARRIED_RECORD_MS,
   PLATFORM_DRAIN_PARTS,
-  PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
   LAKE_PRUNE_HANDOFF_LEASE_MS,
   INTENT_DRAIN_NET_CLEARS,
@@ -2066,7 +2058,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-58 step 6 (#3374): this Worker's own service name, stated in each environment's wrangler.jsonc
    * (a name, not a switch). Every upload and in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a
    * binding to `ScopePrompts` with the app in its props, and a script whose kernel reads it asks for its
-   * drains over it instead of with the shared credential, which still answers a script that does not.
+   * drains over it instead of with its own value, which still answers for a script that does not.
    * Missing or malformed binds nothing and warns once (`scopePromptsUploadOptions`).
    */
   SCOPE_PROMPTS_WORKER?: string;
@@ -2463,7 +2455,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * to the tenant's alarm. The pass still draws its window of scopes and hands each over due now; the
    * alarm makes the visit, under the same rules (`ORPHAN_ATTACHMENT_SWEEP`'s mode, read when it runs,
    * a dry run before any delete, the admin-log row). Off by default. Needs the deployment's reach
-   * (DISPATCH, PLATFORM_SECRET), as the visit does.
+   * (DISPATCH, WIRE_PLATFORM_KEY), as the visit does.
    */
   ORPHAN_ATTACHMENT_OWNER?: string;
   /**
@@ -2760,20 +2752,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERSION_REWRAP?: string;
   /**
-   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' uploads (serving, version and
-   * environment scripts alike) values of their own
-   * in place of the shared legacy credentials (`wireCredentialWithdraw` in control-plane-api). Unset or
-   * `off`, every upload carries the shared ones.
-   */
-  WIRE_CREDENTIAL_WITHDRAW?: string;
-  /**
-   * K-58 step 7, the signer's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
-   * contracts' `wireLegacyWithheldFor`. Every call this control plane makes to a script of an app it names
-   * goes on the envelope alone, without the shared platform credential, but only to a script whose record
-   * holds a platform value of its own (`ownValuesHolderAt`); one it cannot sign is refused and not sent.
-   */
-  WIRE_LEGACY_WITHHOLD?: string;
-  /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
    * less, so this is a floor: TEST sets `1` and traces everything, production sets nothing and
@@ -2887,8 +2865,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Cloudflare Email Service `send_email` binding + sender address (#303). The control
    * plane is the ONE place that holds an outbound-mail credential: a hosted vertical cannot
    * bind `send_email` (WfP dispatch scripts have no such binding, and the §4 sandbox refuses
-   * it), so a vertical granted `emailSender` POSTs to `/internal/email/send` and the CP sends
-   * on its behalf through this binding. Absent ⇒ the relay falls back to the drop-mock (dev).
+   * it), so a vertical granted `emailSender` queues its mail as an intent (`requestEmail`) and the
+   * drain sends it through this binding. Absent ⇒ the transport falls back to the drop-mock (dev).
    */
   EMAIL?: SendEmailBinding;
   EMAIL_FROM?: string;
@@ -2951,8 +2929,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * The origin hosting provider CONSENT rounds and the `redirect_uri` registered with
    * each provider (`https://app.substrat.net` — the dashboard worker, which holds the
-   * client credentials). Read only by `/internal/connections/connect-url` (§3.5.3), to
-   * build the URL it hands a vertical. A checked-in `var` for the same reasons as
+   * client credentials). Read by whatever mints a consent round (`mintConnectRound`,
+   * §3.5.3), to build the URL the browser is sent to. A checked-in `var` for the same reasons as
    * PLATFORM_CP_URL: public, and different per environment.
    *
    * Deliberately NOT the same origin as this worker. The registered `redirect_uri` is
@@ -2971,12 +2949,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The platform's social sign-in relay (#1544, `apps/social-relay`), as a service binding, and
    * the public origin it answers on (`https://id.substrat.net`). The origin is what every issuer
    * and redirect URI is built from, so it is configuration rather than read off the binding.
-   * Both, plus PLATFORM_SECRET, or an Auth Server install is never registered there.
+   * Both, plus `SOCIAL_RELAY_CALLS`, or an Auth Server install is never registered there.
    */
   SOCIAL_RELAY?: Fetcher;
   /**
    * K-58 step 7: the relay's `PlatformCalls` entrypoint, the door its `/internal/*` is called through
-   * with no credential. Unbound, or bound to a relay deployed before it, the calls go as they did.
+   * with no credential. Unbound, no Auth Server install is registered at the relay.
    */
   SOCIAL_RELAY_CALLS?: Fetcher & { ready(): Promise<true> };
   SOCIAL_RELAY_ORIGIN?: string;
@@ -3019,15 +2997,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_ACTOR_KEYS?: string;
   /**
-   * The control plane's `sign` flag (RFC wire-signing §5, step 2): `on` puts a `call` envelope
-   * beside the legacy header on every call this worker makes to a deployment
-   * (`verticalClientAt`). Anything else is off, and every call goes out as before.
-   */
-  WIRE_SIGN?: string;
-  /**
    * PKCS8 Ed25519 private key, base64url, for wire issuer `platform` (RFC wire-signing §6): its
-   * own pair, not the store key. A deployment holds only the public half. Read only while
-   * `WIRE_SIGN` is on; unset or unusable then, calls go unsigned and each says so in its line.
+   * own pair, not the store key. A deployment holds only the public half. Every call this worker makes
+   * to a deployment carries a `call` envelope signed with it (`verticalClientAt`); the `sign` flag that
+   * once kept it off is gone (K-66). Unset or unusable, every such call is refused and not sent, and
+   * each says so in its line, so `scripts/secrets.mjs` requires it in a deployed environment.
    */
   WIRE_PLATFORM_KEY?: string;
   /**
@@ -3040,11 +3014,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   WIRE_ROUTER_PUBLIC_KEYS?: string;
   WIRE_PLATFORM_PUBLIC_KEYS?: string;
   /**
-   * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
-   * the fleet walk gives only while its gate holds (both lists set, a standby key in each, counts
-   * that can be judged) and an upload only after an applied walk gave it, each to a script whose bundle
-   * can serve it and whose own cutover counts are clean. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
-   * and reads as `dual`. Setting it back to `dual` and walking is the revert.
+   * The environment's gate on the flip's forward move (K-58 (c), kept for now): a walk asking for
+   * `signed-only` is held unless this says exactly `signed-only`. The way back never reads it.
    */
   WIRE_DOWN_CHANNEL?: string;
   /**
@@ -3352,7 +3323,7 @@ const supervisorSignedRefusalLogged = new Set<string>();
 
 /** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
 function supervisorSignedUploadOptions(
-  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY' | 'WIRE_SIGN'>,
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY'>,
 ): Pick<Parameters<typeof createWfpUploader>[0], 'supervisorSigned'> {
   const apps: SupervisorSignedApps = {};
   for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
@@ -4075,14 +4046,13 @@ export function staleScopesLogOf(stale: StaleScopeSweepReport | null | undefined
 /**
  * Resolve a pushed vertical for provisioning: slug → its `prod` channel version →
  * `env.DISPATCH.get(deploymentRef)` (orchestration.md §5.4). The mirror of the router's
- * verticalFor. Absent DISPATCH or PLATFORM_SECRET ⇒ no vertical is reached.
+ * verticalFor. Absent DISPATCH or WIRE_PLATFORM_KEY ⇒ no vertical is reached.
  */
 function resolveVerticalFor(
   env: Env,
 ): ((slug: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
-  const secret = env.PLATFORM_SECRET;
-  if (!dispatch || !secret) return undefined;
+  if (!dispatch || !env.WIRE_PLATFORM_KEY) return undefined;
   return async (slug, actor, on) => {
     const host = hostFor(env);
     // A vertical serving in place (#286) provisions into its stable serving script —
@@ -4094,45 +4064,25 @@ function resolveVerticalFor(
       if (errorCodeOf(e) === 'not_found') return null;
       throw e;
     });
-    if (serving) return verticalClientAt(env, dispatch, serving.ref, secret, on);
+    if (serving) return verticalClientAt(env, dispatch, serving.ref, on);
     const prod = (await host.admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     if (!prod) return undefined;
     const version = await host.admin.getVersion(actor, prod.versionId, slug);
     if (!version?.deploymentRef) return undefined;
-    return verticalClientAt(env, dispatch, version.deploymentRef, secret, on);
+    return verticalClientAt(env, dispatch, version.deploymentRef, on);
   };
 }
 
 /**
- * The client for the deployment the namespace knows as `ref`. RFC wire-signing step 2: while the
- * control plane's `WIRE_SIGN` is on, every call carries a `call` envelope for that same `ref`,
- * beside the legacy header; off, which is the default, the client is exactly what it was. Every
+ * The client for the deployment the namespace knows as `ref`. RFC wire-signing step 2: every call
+ * carries a `call` envelope for that same `ref`, and no shared credential (K-58 step 7). Every
  * call the control plane makes to a deployment is made through a client from here. `on` is the scope it
  * was resolved for: what a call leaves out of its tenant and scope is signed for that one.
  */
-function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string, on: ClientScope | null): VerticalClient {
+function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, on: ClientScope | null): VerticalClient {
   const fetcher = dispatch.get(ref);
-  // K-58 step 7: to a script of an app `WIRE_LEGACY_WITHHOLD` names, and only one whose record holds a
-  // platform value of its own, a call goes on the envelope alone, without the shared platform credential.
-  const withhold = legacyWithholdOf(env.WIRE_LEGACY_WITHHOLD);
-  const fetch = platformSignedFetch(
-    {
-      sign: env.WIRE_SIGN,
-      key: env.WIRE_PLATFORM_KEY,
-      ...(withhold
-        ? {
-            withhold: async () => {
-              const holder = await ownValuesHolderAt(deploymentValuesFor(env), ref);
-              return holder !== undefined && wireLegacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, holder.vertical).withhold;
-            },
-          }
-        : {}),
-    },
-    ref,
-    fetcher.fetch.bind(fetcher),
-    on,
-  );
-  return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
+  const fetch = platformSignedFetch({ key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher), on);
+  return new VerticalClient({ fetch, scriptRef: ref });
 }
 
 /** The names of every script in the namespace `DISPATCH` is bound to (`DISPATCH_NAMESPACE` is stated to match it). */
@@ -4148,9 +4098,8 @@ function resolveVerticalRefFor(
   env: Env,
 ): ((deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
-  const secret = env.PLATFORM_SECRET;
-  if (!dispatch || !secret) return undefined;
-  return async (deploymentRef, on) => verticalClientAt(env, dispatch, deploymentRef, secret, on);
+  if (!dispatch || !env.WIRE_PLATFORM_KEY) return undefined;
+  return async (deploymentRef, on) => verticalClientAt(env, dispatch, deploymentRef, on);
 }
 
 /**
@@ -4164,13 +4113,12 @@ function resolveVerticalVersionFor(
   env: Env,
 ): ((slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
-  const secret = env.PLATFORM_SECRET;
-  if (!dispatch || !secret) return undefined;
+  if (!dispatch || !env.WIRE_PLATFORM_KEY) return undefined;
   return async (slug, versionId, actor, on) => {
     const host = hostFor(env);
     const version = await host.admin.getVersion(actor, versionId, slug);
     if (!version?.deploymentRef) return undefined;
-    return verticalClientAt(env, dispatch, version.deploymentRef, secret, on);
+    return verticalClientAt(env, dispatch, version.deploymentRef, on);
   };
 }
 
@@ -4209,7 +4157,7 @@ const CONNECTOR_OAUTH_ACTOR = platformActorId.parse('01JZ00000000000000000000CB'
  * plane knows its own public origin: the platform's start there, for a provider the app's serving version
  * declares `oauth` for.
  */
-function appOAuthMintOptionFor(env: Env): { appOAuth?: NonNullable<Parameters<typeof relayConnectUrl>[3]['appOAuth']> } {
+function appOAuthMintOptionFor(env: Env): { appOAuth?: NonNullable<ConnectUrlRelayOptions['appOAuth']> } {
   if (!appConnectorOAuthOn(env) || !env.PLATFORM_CP_URL) return {};
   return {
     appOAuth: {
@@ -4562,12 +4510,12 @@ function parseNonNegativeInteger(raw: string | undefined): number | undefined {
  * deployment — this routes `getConnectorScope().invoke` / attachment upload / grant
  * delivery over that vertical's platform-secret-gated `/internal/connector-*` surface,
  * resolved by the same serving-ref → bound-version → prod ladder every other delegated
- * verb uses. Undefined without DISPATCH/PLATFORM_SECRET — a deployment that cannot
+ * verb uses. Undefined without DISPATCH/WIRE_PLATFORM_KEY — a deployment that cannot
  * reach a vertical fails the connector call loudly instead of writing into the CP's
  * own module-less placeholder DO.
  */
 function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const clientFor = async (tenantId: TenantId, scopeId: ScopeId): Promise<VerticalClient> => {
     // A bare directory host (no delegation) — this is a read of our own directory,
     // not a connector call; constructed per invocation like every other host here.
@@ -4700,12 +4648,12 @@ export async function connectorRevokeThrough(
  * land on the host below, whose own `SCOPE` namespace is the module-less placeholder — a
  * hosted scope's `system:<module>` grants live in its vertical's dispatch deployment. This
  * is the reach, over the same `/internal/*` seam and serving-ref → bound-version → prod
- * ladder the connector write-back uses. Undefined without DISPATCH/PLATFORM_SECRET, and then
+ * ladder the connector write-back uses. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then
  * the host switches in its own placeholder, finds nothing held, and answers 404 — never a
  * switch reported pulled while the vertical's schedules keep firing.
  */
 function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return {
     switch: async (a) => {
       const directory = directoryHostFor(env);
@@ -4756,11 +4704,11 @@ async function switchFenceOf(env: Env, a: { tenantId: TenantId; scopeId: ScopeId
  * the deployment serving a hosted scope has none to read, so the host delivers the scope's
  * lifecycle to it after every transition and on the heal sweep. This is the reach, over the same
  * `/internal/*` seam and serving-ref → bound-version → prod ladder the schedule switch uses.
- * Undefined without DISPATCH/PLATFORM_SECRET, and then nothing is delivered: the router still
+ * Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then nothing is delivered: the router still
  * refuses a held scope's requests from the directory (#1730).
  */
 function lifecycleDelegationFor(env: Env): LifecycleDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return lifecycleDelegationOver(
     (t, s) => directoryHostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
     resolveVerticalForScopeFor(env),
@@ -4798,12 +4746,12 @@ export function lifecycleDelegationOver(
  * scope's `vertical:<slug>` grants, which decide what another of the tenant's apps may do
  * here, live in its vertical's dispatch deployment. This is the reach, over the same
  * `/internal/*` seam and the same serving-ref → bound-version → prod ladder the schedule
- * switch uses. Undefined without DISPATCH/PLATFORM_SECRET, and then the host refuses a
+ * switch uses. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses a
  * scope served elsewhere outright — never a peer reported cut off while its calls keep
  * being admitted.
  */
 function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return {
     switch: async (a) => {
       const directory = directoryHostFor(env);
@@ -4836,11 +4784,11 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
 /**
  * The replay lever's reach (#1705 PR 3): a hosted consumer's watermark lives in its vertical's
  * dispatch deployment, so the move is made there, over `/internal/import-cursor` and the same
- * ladder the switches use. Undefined without DISPATCH/PLATFORM_SECRET, and then the host refuses
+ * ladder the switches use. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses
  * a scope served elsewhere outright, never a replay reported while the watermark stood still.
  */
 function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return {
     move: async (a) => {
       const directory = directoryHostFor(env);
@@ -4865,11 +4813,11 @@ function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined
  * ladder (`scopeDeployment`, the #417 prefixed-slug retry included) over the same resolvers the
  * API is given, so a scope whose capabilities the console can list can also be revoked. The
  * other delegations here still climb `resolveVerticalForScopeFor`. Undefined without
- * DISPATCH/PLATFORM_SECRET, and then the host refuses a scope served elsewhere outright, never a
+ * DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses a scope served elsewhere outright, never a
  * leaked link reported revoked while it still opens.
  */
 function capabilityDelegationFor(env: Env): CapabilityDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const ladder = scopeDeploymentLadderFor(env);
   return capabilityDelegationOver(async (actor, scope) => (await scopeDeployment(ladder, actor, scope))?.client);
 }
@@ -4877,10 +4825,10 @@ function capabilityDelegationFor(env: Env): CapabilityDelegation | undefined {
 /**
  * Staff's revoke of a per-entity grant, platform half (#4586): the same reach as the capability
  * revoke's, over `/internal/entity-grants/revoke`, found by the same ladder. Undefined without
- * DISPATCH/PLATFORM_SECRET, and then the host refuses a scope served elsewhere `unavailable`.
+ * DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses a scope served elsewhere `unavailable`.
  */
 function entityGrantDelegationFor(env: Env): EntityGrantDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const ladder = scopeDeploymentLadderFor(env);
   return entityGrantDelegationOver(async (actor, scope) => (await scopeDeployment(ladder, actor, scope))?.client);
 }
@@ -4989,15 +4937,12 @@ function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
 function socialRelayFor(env: Env): SocialRelayOptions | undefined {
   const binding = env.SOCIAL_RELAY;
   const calls = env.SOCIAL_RELAY_CALLS;
-  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !(calls || env.PLATFORM_SECRET)) return undefined;
+  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !calls) return undefined;
   return {
     origin: env.SOCIAL_RELAY_ORIGIN,
     fetch: (input, init) => binding.fetch(input, init),
     // Asked, not tried: a registration is answered its secret once, so a write is never sent twice.
-    ...(calls
-      ? { door: async () => ((await calls.ready().catch(() => false)) === true ? (input: string | URL | Request, init?: RequestInit) => calls.fetch(input, init) : null) }
-      : {}),
-    ...(env.PLATFORM_SECRET ? { platformSecret: env.PLATFORM_SECRET } : {}),
+    door: async () => ((await calls.ready().catch(() => false)) === true ? (input: string | URL | Request, init?: RequestInit) => calls.fetch(input, init) : null),
   };
 }
 
@@ -5116,7 +5061,7 @@ const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
  * module-less placeholder — a hosted scope's outbox lives in its vertical's dispatch
  * deployment. This is the reach, over the same `/internal/*` seam and the same
  * serving-ref → bound-version → prod ladder the connector write-back and the intent
- * drain use. Undefined without DISPATCH/PLATFORM_SECRET, and then the sink is not
+ * drain use. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the sink is not
  * bound either (below): a deployment that cannot reach a vertical must not run a
  * drain that would read empty placeholders and report the fleet as eventless.
  *
@@ -5126,7 +5071,7 @@ const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
  * seam exists to remove.
  */
 function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const directory = directoryHostFor(env);
   const resolved = async (tenantId: TenantId, scopeId: ScopeId, vertical: string, known?: Scope): Promise<{ client: VerticalClient; rec: Scope }> => {
     const rec = known ?? (await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId));
@@ -5289,13 +5234,13 @@ const WIRE_COUNTS_CACHE = wireCountsCache();
  * deployments, so the reach goes over their `/internal` surface, resolved by the same ladder
  * every other delegated verb uses (`hostedCrossVerticalReach`).
  *
- * Undefined without DISPATCH/PLATFORM_SECRET, and then the phase does not run at all. The
+ * Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the phase does not run at all. The
  * alternative is the kernel's default reach, which is THIS host's own verbs over the
  * placeholder namespace. Those refuse a hosted scope (`assertServedHere`), so every edge would
  * report `failed` every tick, a fleet of red for a deployment that simply cannot reach a vertical.
  */
 function crossVerticalFor(env: Env, host: CloudflareScopeHost): CrossVerticalOptions | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const maxConsumers = parseNonNegativeInteger(env.CROSS_VERTICAL_CONSUMERS_PER_PASS);
   return {
     reach: hostedCrossVerticalReach({
@@ -5350,7 +5295,7 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
 
 /**
  * Q10 (#3374 decision (c)): the directory reads behind a per-deployment platform value
- * (`platformCallRefusalFor`). `held` pages the capability records holding values, which the caller
+ * (`platformCallAdmissionFor`). `held` pages the capability records holding values, which the caller
  * reads at most once a minute per isolate; `servingScript` reads the named scope, and its bound
  * version when no `servingRef` names its script. An unknown, inactive or vertical-less scope has none.
  */
@@ -5437,28 +5382,56 @@ function deploymentValuesFor(env: Env, routed?: RoutedScopeRead): DeploymentValu
 }
 
 /**
- * The platform check every credential-gated up-call route makes (`platformCallAdmissionFor`), and the
- * up-call line for a call it lets in, written after the answer (W3, `up-call-line.ts`). Answers the
- * refusal, or `undefined` to go on.
+ * The platform check of the one up-call route that takes a script's own value, the drain prompt
+ * (`platformCallAdmissionFor`), and the up-call line for a call it lets in, written after the answer
+ * (W3, `up-call-line.ts`). Answers the refusal, or `undefined` to go on.
  */
 async function upCallRefusal(
   c: Context<{ Bindings: Env }>,
-  options: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
   route: RelayRoute,
   /** The request's one read of the named scope's record, where the route reads it too (`RoutedScopeRead`). */
   routed?: RoutedScopeRead,
 ): Promise<Response | undefined> {
   const values = deploymentValuesFor(c.env, routed);
-  const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
+  const admission = await platformCallAdmissionFor(c.req.raw, { proofSuffices: false }, named, values);
   if ('refusal' in admission) return admission.refusal;
-  const line = writeUpCallLine(c.req.raw, route, admission, named, values);
+  afterAnswer(c, writeUpCallLine(c.req.raw, route, admission, named, values));
+  return undefined;
+}
+
+/** Let a line be written after the answer. */
+function afterAnswer(c: Context<{ Bindings: Env }>, line: Promise<void>): void {
   try {
     c.executionCtx.waitUntil(line);
   } catch {
     // Served with no execution context (a test calling the handler directly): the line settles alone.
   }
-  return undefined;
+}
+
+/**
+ * The check of a route only a proven caller opens (K-58 step 7): the platform attaches the proof to a
+ * dispatched app's call, and no credential stands in for it. Answers the refusal, or `undefined` to go
+ * on. The route still holds the scope it names to `relayCallerFor`.
+ */
+function provenCallRefusal(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute): Response | undefined {
+  const values = deploymentValuesFor(c.env);
+  const caller = relayCallerOf(c.req.raw);
+  if (caller) {
+    afterAnswer(c, writeUpCallLine(c.req.raw, route, { admitted: 'proof', caller }, named, values));
+    return undefined;
+  }
+  afterAnswer(c, writeAppRefusedLine(c.req.raw, route, named, values, 'unproven'));
+  return refuse('forbidden', "this call is made only on the proven caller the platform's egress attaches, and none was proved: make it from the app's worker while it serves a request, not from inside a Durable Object");
+}
+
+/**
+ * The answer of a retired route (K-58 step 7): a 410 that says what an app does instead, whoever calls and
+ * whatever it presents. Nothing in the body is acted on. A version still calling it is named in the log.
+ */
+function retiredRelayAnswer(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute, instead: string, what: string = route): Response {
+  afterAnswer(c, writeAppRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env), 'retired'));
+  return refuseStatus(410, `${what} is retired: ${instead}`);
 }
 
 /**
@@ -5470,12 +5443,7 @@ async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: 
   // The matched route's own name, never the request's text: what `RELAY_REQUIRE_CALLER` names.
   const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env), route);
   if (verdict.ok) return verdict;
-  const line = writeRelayRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env));
-  try {
-    c.executionCtx.waitUntil(line);
-  } catch {
-    // Served with no execution context (a test calling the handler directly): the line settles alone.
-  }
+  afterAnswer(c, writeRelayRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env)));
   return verdict;
 }
 
@@ -7307,7 +7275,7 @@ export function deliveryOfScope(
     | 'PLATFORM_DRAIN_KICK'
     | 'SUBSTRAT_OUTBOX_STREAM'
     | 'DISPATCH'
-    | 'PLATFORM_SECRET'
+    | 'WIRE_PLATFORM_KEY'
   >,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
@@ -7542,9 +7510,8 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   // as it likes. The coalescer runs at most one pass per window for the producer, and a
   // lost kick costs latency, never an event (the sweep is the backstop).
   if (!kick.exports) return Response.json({ ...report, wake });
-  // The directory first, before any coalescer is touched (#1737 review). PLATFORM_SECRET
-  // proves only "a platform script", and every pushed vertical holds it. Without this, a
-  // secret-holder naming a fresh scope id per request would mint a new coalescer, and a
+  // The directory first, before any coalescer is touched (#1737 review). Without this, a
+  // caller naming a fresh scope id per request would mint a new coalescer, and a
   // pass, each time. Now a scope that is not an active, primary install of a vertical costs
   // this one read and nothing else.
   const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
@@ -7837,7 +7804,7 @@ export async function effectiveDeliveryOfScope(
 
   // Only regular production installs are read. An issuer or a named environment keeps its selection
   // without the drain's retirement; an install with no version read, or a failed one, is drain only.
-  const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
+  const eligible = install && Boolean(env.DISPATCH && env.WIRE_PLATFORM_KEY);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible ? await retirementVerdictOf(env, rec, verdicts) : null;
   // H (#3473): a production scope the switch names whose retirement is withheld is counted on the pass's
@@ -7884,8 +7851,8 @@ function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
-function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'PLATFORM_SECRET'>): boolean {
-  return Boolean(env.PLATFORM_DRAIN_KICK && env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.PLATFORM_SECRET);
+function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'WIRE_PLATFORM_KEY'>): boolean {
+  return Boolean(env.PLATFORM_DRAIN_KICK && env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.WIRE_PLATFORM_KEY);
 }
 
 /**
@@ -8464,7 +8431,7 @@ async function drainOneScope(
       [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
-      // the row from. The routes stay accepted until step 7.
+      // the row from.
       ...relayWriteIntentHandlers(relayWriteIntentDepsFor(env, host)),
       // #574 phase 3: the outbound half of the platform-run connector pass. A CP-less
       // vertical routed a connector delivery here as an intent; this host holds the
@@ -8806,7 +8773,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     }))(servingCeilingOptionsFor(env)),
     ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
     ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
-    ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),
     ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
     fetchVerticalAsset: fetchVerticalAssetFor(env),
     patchScriptBindings: patchScriptBindingsFor(env),
@@ -9064,7 +9030,7 @@ export default {
    * drain their own. The reap is the ORCHESTRATED delete: wipe the fork's storage in
    * the vertical deployment that actually holds it (resolved by bound version, like
    * introspection), then the in-process delete for the directory row + audit. Without
-   * DISPATCH/PLATFORM_SECRET the vertical hop is skipped and only co-located storage
+   * DISPATCH/WIRE_PLATFORM_KEY the vertical hop is skipped and only co-located storage
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
@@ -9406,7 +9372,7 @@ export default {
         // beside it: §5.3's adapter table names "Pipelines → Iceberg/R2" as the Cloudflare
         // row for event transport, and the seam means the drain never learns which it got.
         // Unbound ⇒ skipped, so a self-host that ships nowhere stays a supported deployment.
-        // Bound but unable to reach a vertical (no DISPATCH / PLATFORM_SECRET) ⇒ ALSO
+        // Bound but unable to reach a vertical (no DISPATCH / WIRE_PLATFORM_KEY) ⇒ ALSO
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
@@ -10421,14 +10387,18 @@ export default {
     // and the up-call and relay-refused lines: the setting is judged on the matched route.
     const relayRoute = <R extends RelayRoute>(route: R, handler: (c: Context<{ Bindings: Env }>, route: R) => Response | Promise<Response>) =>
       app.post(route, (c) => handler(c, route));
+    // A route that is retired, in the place its handler had: `instead` tells the app's author what to do.
+    const retiredRelay = (route: RelayRoute, instead: string) =>
+      relayRoute(route, async (c) => retiredRelayAnswer(c, scopeNamedBy(await c.req.json().catch(() => ({}))), route, instead));
 
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
     // carried `x-substrat-platform-request`, the router — the one hop that already knows the
     // resolved (tenant, scope) — calls this to drain that scope's intents NOW, turning the
-    // 15-minute cron sweep latency into seconds. Platform-secret gated (an unset secret refuses, never
-    // bypasses). The body only NAMES which scope to drain: the tenant/vertical are re-derived
-    // from this directory's own record and the intents run are the scope's own, so a caller with
-    // the global secret can at most accelerate a scope's own pending work — never act across it.
+    // 15-minute cron sweep latency into seconds. The router asks through `ScopePrompts`; this route is for
+    // a script's own Durable Objects, on the value minted for that script (`platformCallAdmissionFor`).
+    // The body only NAMES which scope to drain: the tenant/vertical are re-derived
+    // from this directory's own record and the intents run are the scope's own, so a caller can at
+    // most accelerate the pending work of a scope its script serves — never act across it.
     //
     // The caller check runs here only when `RELAY_REQUIRE_CALLER` names this route: its usual callers
     // (a script's Durable Objects, the router's kick) can carry no proven caller, so `'true'` leaves it
@@ -10437,7 +10407,7 @@ export default {
       const raw: unknown = await c.req.json().catch(() => ({}));
       // The up-call line and the drain read the routed scope's record once between them.
       const routed = routedScopeReadOf(c.env, scopeNamedBy(raw));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route, routed);
+      const unauthorized = await upCallRefusal(c, scopeNamedBy(raw), route, routed);
       if (unauthorized) return unauthorized;
       if (relayCallerRequirementOf(c.env.RELAY_REQUIRE_CALLER).routes.has(RELAY_DRAIN_ROUTE)) {
         const caller = await relayCallerFor(c, scopeNamedBy(raw), route);
@@ -10455,28 +10425,12 @@ export default {
     // (`selfReconcileSocialRelay`). Answers the outcome; a relay or delivery failure is a 502
     // naming the half that failed.
     //
-    // #3374 (d)(2): a call the egress worker proved needs no credential — the proof is the
-    // dispatch, which the deployment does not hold — and an install built since sends none. A
-    // call with no proven caller still needs the shared credential, which an install built before
-    // presents; that half goes with step 7 of K-58's rollout.
-    //
-    // K-58 step 7: an install built since says it is made on the proof alone
-    // (`SOCIAL_RELAY_SELF_PROVEN_HEADER`). Such a call is refused unless the gateway proved it, whatever
-    // credential is beside it, which is what lets the upload count it as no credential up-call. Counted as
-    // the caller check's own refusal (`unproven`), naming the script that serves the named scope.
+    // Made on the proven caller alone (#3374 (d)(2), K-58 step 7): the proof is the dispatch, which the
+    // deployment does not hold, and no credential stands in for it.
     relayRoute(SOCIAL_RELAY_SELF_PATH, async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      if (c.req.raw.headers.has(SOCIAL_RELAY_SELF_PROVEN_HEADER) && !relayCallerOf(c.req.raw)) {
-        const line = writeRelayRefusedLine(c.req.raw, route, scopeNamedBy(body), deploymentValuesFor(c.env));
-        try {
-          c.executionCtx.waitUntil(line);
-        } catch {
-          // Served with no execution context (a test calling the handler directly): the line settles alone.
-        }
-        return refuse('forbidden', 'this call is made only on the proven caller the platform\'s egress attaches, and none was proved');
-      }
-      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
+      const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+      if (unproven) return unproven;
       const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
@@ -10495,166 +10449,26 @@ export default {
       }
     });
 
-    // The email relay (#303). A hosted vertical that holds the `emailSender` grant cannot send
-    // mail itself — a WfP dispatch script has no `send_email` binding and the §4 sandbox refuses
-    // one — so it POSTs the message here and the control plane, the one worker holding an outbound
-    // credential, sends it. Platform-secret gated: the vertical presents its injected
-    // PLATFORM_SECRET. That secret is shared across every dispatch script, so it only proves "a
-    // platform script is calling" — WHICH vertical is re-derived from THIS directory's record for
-    // the named scope, and the `emailSender` grant is checked against that vertical. So a script
-    // that holds the secret but lacks the grant is still refused. When the call came through the
-    // egress worker's `RelayGateway`, the caller is PROVEN as well, and a body naming any scope
-    // but the caller's own, or a sibling its own install serves (#2803), is refused
-    // (`checkRelayCaller`) — the same check every relay below runs.
-    //
-    // Who sends it (#2098): with no `from`, the platform's onboarded sender, never an address the
-    // caller picked. With a `from`, the tenant's own mail connection that covers that address
-    // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
-    relayRoute('/internal/email/send', async (c, route) => {
-      const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      const parsed = emailRelayRequest.safeParse(body);
-      if (!parsed.success) {
-        return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and {to, subject, html, text} are required');
-      }
-      const { tenantId: t, scopeId: s, to, subject, html, text, fromName, from, attachments } = parsed.data;
-      // #2098: the platform's own sender carries no files — attachments are read as the tenant
-      // connection that sends, and the platform's sender is not one.
-      if (attachments?.length && !from) {
-        return refuse('validation_failed', "attachments ride only with `from` — the platform's own sender carries none");
-      }
-      const host = hostFor(c.env);
-      const rec = await host.admin.getScopeRecord(SWEEP_ACTOR, t, s);
-      if (!rec?.vertical) return refuse('not_found', 'scope has no app bound');
-      // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent. The one
-      // exception (#3530 step 6): a named environment given connections of its own sends, on a call
-      // proven to come from its own scope, through a mail connection it owns.
-      let ownerScopeId: ScopeId | undefined;
-      if (!isPrimaryScope(rec)) {
-        const own = await environmentRelayMail({
-          tenantId: t,
-          scopeId: s,
-          from,
-          caller: relayCallerOf(c.req.raw),
-          reach: () => host.admin.connectionReach(SWEEP_ACTOR, t, s),
-        });
-        if (!own.ok) return refuse('forbidden', own.error);
-        ownerScopeId = own.ownerScopeId;
-      }
-      const registered = (await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === rec.vertical);
-      if (!registered?.emailSender) {
-        return refuse(
-          'forbidden',
-          `app '${rec.vertical}' does not hold the email-sender capability — enable it in the owning team’s dashboard under Settings → Permissions`,
-        );
-      }
-      if (!from) {
-        try {
-          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered), { tenantId: t, app: rec.vertical }).send({
-            to,
-            from: senderFor(c.env, fromName),
-            subject,
-            html,
-            text,
-          });
-          return c.json({ sent: true, ...result });
-        } catch (e) {
-          if (e instanceof MailQuotaHeld) return refuse('rate_limited', `not sent: ${e.message}`);
-          throw e;
-        }
-      }
-      // #2098: sending as a tenant's own address. Never on the platform credential alone — the
-      // body's scope is the caller's claim until the platform has proven who is calling (#2103),
-      // and here that claim would decide whose mailbox the message leaves from.
-      if (!caller.proven) {
-        return refuse(
-          'forbidden',
-          'sending as a tenant address needs a proven caller — call the relay from the app\'s worker, not from inside a Durable Object',
-        );
-      }
-      try {
-        const result = await sendAsTenant(
-          {
-            host,
-            actor: SWEEP_ACTOR,
-            senders: mailSendersFor(c.env),
-            openAttachment: async (connectionId, attachmentId) =>
-              (await host.getConnectorAttachments(connectionId, s, undefined, { tenantId: t })).open(attachmentId),
-          },
-          {
-            tenantId: t,
-            vertical: rec.vertical,
-            // An environment's own connections alone, never the tenant's (above).
-            ...(ownerScopeId !== undefined ? { ownerScopeId } : {}),
-            from,
-            ...(fromName ? { fromName } : {}),
-            to,
-            subject,
-            html,
-            text,
-            attachmentIds: (attachments ?? []).map((a) => a.attachmentId),
-          },
-        );
-        return c.json({ sent: true, ...result });
-      } catch (e) {
-        if (e instanceof TenantMailRefusal) return refuseRelayed(e);
-        throw e;
-      }
-    });
+    // The email relay (#303), retired with K-58 step 7: an app's operation writes a `send-email` intent, and
+    // the drain sends it (`sendEmailHandler`), as the platform or through the tenant's own mail connection.
+    retiredRelay('/internal/email/send', 'an app sends mail by writing it from its operation (`requestEmail`)');
 
-    // The connection relay (connections.md §3.5.2) — a tenant admin connects a provider
-    // from the vertical's OWN admin screen: the vertical permission-checks the act
-    // (`ctx.check`), returns the pasted credential as a harness-side effect, and the
-    // harness POSTs it here for the platform to seal into the connection store — create,
-    // or rotate in place when the connection is already live. Same trust posture as the
-    // email relay above: the shared PLATFORM_SECRET only proves "a platform script is
-    // calling"; WHICH vertical is re-derived from this directory's scope record, so a
-    // caller can never plant a credential on a foreign vertical, and the store's own
-    // guards pin every grant inside the connection's (tenant, vertical). The credential
-    // is plaintext for the length of this call and never rests anywhere unsealed — the
-    // reason this is a relay and not a platform-request intent (an intent payload lives
-    // in the scope's spine, and with it in every export, backup, and PITR window).
-    relayRoute('/internal/connections/upsert', async (c, route) => {
-      const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      try {
-        const result = await relayConnectionUpsert(
-          hostFor(c.env),
-          CONNECTION_RELAY_ACTOR,
-          body,
-          connectionUpsertOptionsFor(c.env, (p) => c.executionCtx.waitUntil(p), caller.proven),
-        );
-        return c.json(result);
-      } catch (e) {
-        if (e instanceof ConnectionRelayError) {
-          return refuseRelayed(e, e.probe ? { probe: e.probe } : undefined);
-        }
-        throw e;
-      }
-    });
+    // The connection relay (connections.md §3.5.2), retired with K-58 step 7: a credential is typed into the
+    // platform's own form below, which hands it to the same core (`relayConnectionUpsert`).
+    retiredRelay(
+      '/internal/connections/upsert',
+      "an app has a credential stored by asking for it from its operation (`requestConnectCredential`) and sending the browser to the platform's form",
+    );
 
-    // The binding relays (#2732): a scope binds its own connection to itself with its own options,
-    // through the on-request landing its running version declares, unbinds it, and reads those
-    // bindings back with their sweep status. Same gate as the upsert; the caller must also be
-    // established as the scope it names, and each change is judged by the connector pass's own
-    // reader and binders.
-    //
-    // #3374 (d)(2): `read` marks a synchronous read made on the worker's own request path (the
-    // bindings, a poll now, a checkout page). A caller the egress proved makes it with no credential;
-    // every one of these relays already refuses a caller it did not prove. Bind and unbind are
-    // writes, and keep the credential.
+    // The binding relays (#2732): a scope reads the bindings of its own connections back with their sweep
+    // status, polls one now, or opens a checkout page through one. Each is a synchronous read made on the
+    // worker's own request path, for the scope the egress proved (#3374 (d)(2)). No credential stands in for the proof.
     const bindingRelay =
-      (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
+      (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
-        if (unauthorized) return unauthorized;
+        const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+        if (unproven) return unproven;
         const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
@@ -10664,16 +10478,6 @@ export default {
           throw e;
         }
       };
-    const bindingChange =
-      (run: typeof relayConnectionBind | typeof relayConnectionEntityBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
-        run(host, CONNECTION_RELAY_ACTOR, body, {
-          proven,
-          landings: {
-            read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
-            binders: connectionBindersFor(env),
-            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
-          },
-        });
     // #2672: poll the scope's bindings of one provider now, through the provider's own scope poll.
     relayRoute(
       '/internal/connections/sync',
@@ -10696,7 +10500,6 @@ export default {
               ? verticalConnectorScopeSync(verticalConnectorDepsFor(env, host, CONNECTION_RELAY_ACTOR))
               : undefined),
         }),
-        { read: true },
       ),
     );
     // #3189: open a hosted checkout through the payment connection bound to the scope, inside the
@@ -10715,7 +10518,6 @@ export default {
           },
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
-        { read: true },
       ),
     );
     // #4315: a read link for one item at the customer's own storage, for the person whose operation
@@ -10729,8 +10531,8 @@ export default {
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         if (c.env.SOURCE_ITEM_PRESIGN !== 'on') return refuse('not_found', 'no such route');
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
-        if (unauthorized) return unauthorized;
+        const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+        if (unproven) return unproven;
         const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         const host = hostFor(c.env);
@@ -10796,8 +10598,8 @@ export default {
       // The step's own route, from the parsed step, never the request's text.
       const route = `${SOURCE_UPLOAD_RELAY_PREFIX}${step.data}` as const;
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
+      const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+      if (unproven) return unproven;
       const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const host = hostFor(c.env);
@@ -10822,10 +10624,14 @@ export default {
         throw e;
       }
     });
-    relayRoute('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
-    // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
-    relayRoute('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
-    relayRoute('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
+    // Binding and unbinding a scope's own connection, retired with K-58 step 7: an operation writes each, and
+    // the drain runs the same core (`relayWriteIntentHandlers`).
+    retiredRelay('/internal/connections/bind', 'an app binds a connection by writing it from its operation (`requestConnectionBind`)');
+    retiredRelay(
+      '/internal/connections/bind-entity',
+      'an app binds a connection on one entity by writing it from its operation (`requestConnectionBind` with `entity`)',
+    );
+    retiredRelay('/internal/connections/unbind', 'an app unbinds a connection by writing it from its operation (`requestConnectionUnbind`)');
     relayRoute(
       '/internal/connections/bindings',
       bindingRelay((env, host, body, proven) =>
@@ -10846,55 +10652,14 @@ export default {
             // binding the vertical made through them reads back.
             (outsideRunDepsFor(env, host, CONNECTION_RELAY_ACTOR, conn) ? outsideConnectorBindings(h, conn) : undefined),
         }),
-        { read: true },
       ),
     );
 
-    // The connect-url relay (connections.md §3.5.3) — the OAuth half of the relay above.
-    // The paste door assumes the tenant admin HOLDS a credential; a provider that mints one
-    // only at the end of a browser consent round has none to paste, and the client
-    // credentials plus the single registered `redirect_uri` for that round are the
-    // platform's, not the vertical's. So the vertical cannot run the round — yet it is the
-    // only place that knows WHICH of a bureau's client companies is being connected, and
-    // its users have no dashboard account to run it from either.
-    //
-    // What crosses the seam is therefore a URL and nothing else. The vertical's operation
-    // is the authorizing act (`ctx.check`, §3.5); this turns it into a link its user
-    // follows; every step that touches a credential stays on the platform origin that owns
-    // the callback. Same trust posture as the two relays above: PLATFORM_SECRET proves only
-    // that a platform script is calling, and the VERTICAL is re-derived from this
-    // directory's record — then derived a second time at the callback from the scope in the
-    // signed state, so neither hop takes the other's word for it.
-    relayRoute('/internal/connections/connect-url', async (c, route) => {
-      const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      try {
-        const result = await relayConnectUrl(
-          hostFor(c.env),
-          CONNECTION_RELAY_ACTOR,
-          body,
-          {
-            ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
-            connectState: connectStateKeysOf(c.env),
-            flows: connectFlowsFor(),
-            ...appOAuthMintOptionFor(c.env),
-            // #3410: a round asked for as the scope's own is held to the upsert relay's proof.
-            scopeOwned: {
-              proven: caller.proven,
-              scopeOwnable,
-              readLandings: (slug, versionId) => hostFor(c.env).versionConnectionLandings(slug, versionId),
-            },
-          },
-        );
-        return c.json(result);
-      } catch (e) {
-        if (e instanceof ConnectUrlRelayError) return refuseRelayed(e);
-        throw e;
-      }
-    });
+    // The connect-url relay (connections.md §3.5.3), retired with K-58 step 7: the page below replaced it.
+    retiredRelay(
+      '/internal/connections/connect-url',
+      "an app starts a consent round by writing it from its operation (`requestConnect`) and sending the browser to the platform's page",
+    );
 
     // The platform's page for a consent round a vertical asked for by WRITING (K-58 step 6, #3374;
     // connections.md §3.5.3). The vertical's operation wrote a `connect-provider` intent and its
@@ -10902,7 +10667,7 @@ export default {
     // request out of the scope that wrote it, holds it to the relay's own checks, spends it (once),
     // and sends the browser to the consent origin with a state it signs itself. It answers a
     // person in a browser: a redirect, or a short page. It never redirects to a URL it did not
-    // check against the scope's hostname map. The relay above stays accepted until step 7.
+    // check against the scope's hostname map.
     app.get(`${CONNECT_REQUEST_PATH_PREFIX}/:tenantId/:scopeId/:requestId`, async (c) => {
       const host = hostFor(c.env);
       const answer = await redeemConnectRequest(
@@ -10932,8 +10697,7 @@ export default {
     // a `connect-credential` intent and its harness sent the browser here. The GET renders the form
     // and spends nothing; the POST, paired with the form by a cookie and from this origin only, hands
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
-    // event. The value is never logged, echoed, or written anywhere but the connection store. The
-    // upsert relay above stays accepted until step 7.
+    // event. The value is never logged, echoed, or written anywhere but the connection store.
     // #4806: the consent round of an app-defined connector that declares `oauth`, on this origin and its one
     // exact redirect address. A person's browser, sent here with the state the mint signed, is sent on to
     // the provider with a PKCE challenge whose verifier stays in a cookie for that state; the callback
@@ -10975,8 +10739,7 @@ export default {
           let credential: ConnectCredentialStored['credential'];
           const stored = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
             ...connectionUpsertOptionsFor(env, waitUntil, true),
-            // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
-            // server calls, is given none, so it is refused for a connector that declares such an address.
+            // D-98 (#4846): typed by a person into the platform's own page, and never by the app's server.
             typedHosts: typedHostDoorFor(env),
             onCredential: (c) => {
               credential = c;
@@ -11027,95 +10790,70 @@ export default {
       }
     });
 
-    // The connect-LINK relays (connections.md §3.5.4) — the mailed sibling of the URL above.
+    // The connect-LINK relays (connections.md §3.5.4) — the mailed sibling of the round above.
     // A bureau's staff start the round, but the person who must approve at Fortnox is the
     // client company's administrator, who opens a mailed link days later. So the link is a
     // directory row the signed state names: the dashboard's callback consumes it before
-    // storing (single-use), and revoking it kills the URL. Same gate and same derivation as
-    // connect-url; list and revoke are confined to the named scope by the store's own key.
-    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the mint
-    // and the revoke are writes, and keep it.
+    // storing (single-use), and revoking it kills the URL. The list is confined to the named scope by
+    // the store's own key.
+    // The list is a read a proven caller makes, with no credential in the proof's place; the mint and the
+    // revoke are retired (K-58 step 7).
     const connectLinkRelay =
-      (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
+      (run: (host: ReturnType<typeof hostFor>, body: unknown) => Promise<unknown>) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
-        if (unauthorized) return unauthorized;
+        const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+        if (unproven) return unproven;
         const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
-          return c.json(await run(hostFor(c.env), body, c.env));
+          return c.json(await run(hostFor(c.env), body));
         } catch (e) {
           if (e instanceof ConnectUrlRelayError) return refuseRelayed(e);
           throw e;
         }
       };
-    relayRoute(
+    retiredRelay(
       '/internal/connections/connect-links',
-      connectLinkRelay((host, body, env) =>
-        relayConnectLinkMint(host, CONNECTION_RELAY_ACTOR, body, {
-          ...(env.PLATFORM_CONNECT_URL ? { connectOrigin: env.PLATFORM_CONNECT_URL } : {}),
-          connectState: connectStateKeysOf(env),
-          flows: connectFlowsFor(),
-        }),
-        { read: false },
-      ),
+      'an app has a connect link made and mailed by writing it from its operation (`requestConnectLink`)',
     );
     relayRoute(
       '/internal/connections/connect-links/list',
-      connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body), { read: true }),
+      connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body)),
     );
-    relayRoute(
+    retiredRelay(
       '/internal/connections/connect-links/revoke',
-      connectLinkRelay((host, body) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, body), { read: false }),
+      'an app revokes a connect link by writing it from its operation (`requestConnectLinkRevoke`)',
     );
 
-    // The mail-in relay (#2611) — a vertical's worker asks for, rotates or gives up its own
-    // scope's inbound address, the authorizing act having been its own operation's `ctx.check`
-    // (named as `createdBy`). Unlike the connect relays above, a PROVEN caller is required for
-    // every action, a read included: an address is a capability that delivers into the scope it
-    // names, so minting one for a scope on the shared platform secret alone would let any
-    // dispatched script open a door into another tenant's scope. Which vertical, operation and key
-    // the address lands through is re-read from this directory, never taken from the body.
-    //
-    // #3374 (d)(2): reading the address (`get`) is a read on the worker's own request path, so the
-    // proof stands in for the credential. Requesting, rotating and giving one up are writes, and
-    // keep the credential. The action is read loosely here, and strictly below.
+    // The mail-in relay (#2611): a vertical's worker reads its own scope's inbound address to show it. An
+    // address is a capability that delivers into the scope, so only the caller the egress proved is
+    // answered, and no credential stands in for the proof. Requesting, rotating and giving one up by
+    // calling here are retired with K-58 step 7: an operation writes each, and the drain runs it.
     relayRoute('/internal/mail-in/address', async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      if (!caller.proven) {
-        return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
+      const named = scopeNamedBy(body);
+      const action = body !== null && typeof body === 'object' ? (body as { action?: unknown }).action : undefined;
+      if (action === 'request' || action === 'rotate' || action === 'revoke') {
+        return retiredRelayAnswer(
+          c,
+          named,
+          route,
+          'an app requests, rotates or gives up its address by writing it from its operation (`requestMailInAddressChange`)',
+          `changing the mail-in address through ${route}`,
+        );
       }
+      const unproven = provenCallRefusal(c, named, route);
+      if (unproven) return unproven;
+      const caller = await relayCallerFor(c, named, route);
+      if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = mailInRelayRequest.safeParse(body);
       if (!parsed.success) {
         const first = parsed.error.issues[0];
         return refuse('validation_failed', `invalid mail-in request: ${first ? `${first.path.join('.') || '(root)'} — ${first.message}` : 'malformed body'}`);
       }
-      const input = parsed.data;
-      if (input.action !== 'get' && !input.createdBy) return refuse('validation_failed', `'${input.action}' names the principal whose check authorized it (createdBy)`);
-      const host = hostFor(c.env);
-      const deps = mailInAddressDeps(c.env, host);
       // The caller was proven as this scope of this tenant: the address book is bound to that tenant.
-      const book = mailInAddressBook(host, input.tenantId);
-      const key = { scopeId: input.scopeId };
-      try {
-        if (input.action === 'get') return c.json({ address: await mailInAddressOf(book, key.scopeId) });
-        if (input.action === 'revoke') {
-          await revokeMailInAddress(book, deps, key);
-          return c.json({ address: null });
-        }
-        const act = input.action === 'request' ? requestMailInAddress : rotateMailInAddress;
-        const address = await act(book, deps, { ...key, createdBy: input.createdBy!, ...(input.allowlist ? { allowlist: input.allowlist } : {}) });
-        return c.json({ address });
-      } catch (e) {
-        if (e instanceof MailInError) return refuseRelayed(e);
-        throw e;
-      }
+      return c.json({ address: await mailInAddressOf(mailInAddressBook(hostFor(c.env), parsed.data.tenantId), parsed.data.scopeId) });
     });
 
     // The connector webhook ingresses (#574 phase 2, #96): for a CP-less dispatch vertical

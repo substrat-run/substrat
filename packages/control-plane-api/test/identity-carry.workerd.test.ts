@@ -140,16 +140,19 @@ function script(aud: string, state: string = 'dual', { dir, declared = bindings 
     },
     signed,
     post,
-    /** The control plane's own client of this script, signing or on the shared credential alone. */
-    client: (sign = 'on') => new VerticalClient({
-      baseUrl: ORIGIN,
-      platformSecret: PLATFORM_VALUE,
-      fetch: platformSignedFetch({ sign, key: platformKey, log: () => {} }, aud, (async (input: Request | string, init?: RequestInit) => {
+    /** The control plane's own client of this script, signing or sending the shared credential alone. */
+    client: (signs = true) => {
+      const send = (async (input: Request | string, init?: RequestInit) => {
         const req = new Request(input, init);
         const res = await mf.dispatchFetch(req.url, { method: req.method, headers: Object.fromEntries(req.headers), body: await req.text() });
         return new Response(await res.text(), { status: res.status, headers: Object.fromEntries(res.headers) });
-      }) as typeof fetch),
-    }),
+      }) as typeof fetch;
+      return new VerticalClient({
+        baseUrl: ORIGIN,
+        platformSecret: PLATFORM_VALUE,
+        fetch: signs ? platformSignedFetch({ key: platformKey, log: () => {} }, aud, send) : send,
+      });
+    },
     /** One call the platform signed. */
     async call(op: string, input: Record<string, unknown>) {
       const body = JSON.stringify({ tenantId: TENANT, ...input });
@@ -481,8 +484,8 @@ describe('the control plane’s own client', () => {
 
   it('is told apart from one that signs nothing, and from an app that answers in the platform’s place', async () => {
     const a = script('a12');
-    const ask = (s: Script, sign?: string) => s.client(sign).signInRecords('read', TENANT as TenantId, SCOPE as ScopeId, {});
-    await expect(ask(a, 'off')).rejects.toMatchObject({ why: 'not-signed' });
+    const ask = (s: Script, signs?: boolean) => s.client(signs).signInRecords('read', TENANT as TenantId, SCOPE as ScopeId, {});
+    await expect(ask(a, false)).rejects.toMatchObject({ why: 'not-signed' });
     // A bundle that binds no such store is given no such routes: the app answers, 200 and a page.
     await expect(ask(script('plain12', 'dual', { declared: bindings.slice(0, 1) }))).rejects.toMatchObject({ why: 'no-answer' });
   });

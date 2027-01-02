@@ -1492,9 +1492,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         { key: 'origin', operation: 'eq', type: 'string', value: 'public' },
         anyOf('$metadata.service', controlPlanes),
       ];
-      const onCredential: TelemetryFilter[] = [...fromAnApp, { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' }];
-      // A page's scripts are counted on a value of their own as well: such a call names its holder, so none is unattributed.
-      const onEither: TelemetryFilter[] = [...fromAnApp, anyOf('admitted', ['credential', 'per-deployment'])];
+      // What can name no script: a call on a value of the script's own names its holder.
+      const mayNameNone: TelemetryFilter[] = [...fromAnApp, anyOf('admitted', ['credential', 'proof'])];
+      const onAny: TelemetryFilter[] = [...fromAnApp, anyOf('admitted', ['credential', 'per-deployment', 'proof'])];
       let estimated = false;
       const grouped = async (filters: TelemetryFilter[], by: readonly string[]) => {
         const calc = await queryCalculation(filters, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
@@ -1512,22 +1512,24 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         return { rows, complete: points < GROUP_PAGE };
       };
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
-      const attributed = await grouped(onCredential, ['deploymentRef']);
+      const attributed = await grouped(mayNameNone, ['deploymentRef', 'admitted']);
       const [page, total] = await Promise.all([
-        deploymentRefs.length > 0 ? grouped([...onEither, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path', 'admitted']) : Promise.resolve({ rows: [], complete: true }),
-        grouped(onCredential, ['admitted']),
+        deploymentRefs.length > 0 ? grouped([...onAny, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path', 'admitted']) : Promise.resolve({ rows: [], complete: true }),
+        grouped(mayNameNone, ['admitted']),
       ]);
       const rows: WireUpCallCountRow[] = [];
       for (const r of page.rows) {
         const deploymentRef = text(r.groups.get('deploymentRef'));
         const path = text(r.groups.get('path'));
-        if (deploymentRef && path) rows.push({ deploymentRef, path, count: r.count, ...(text(r.groups.get('admitted')) === 'per-deployment' ? { ownValue: true as const } : {}) });
+        const admitted = text(r.groups.get('admitted'));
+        if (deploymentRef && path) rows.push({ deploymentRef, path, count: r.count, ...(admitted === 'per-deployment' ? { ownValue: true as const } : admitted === 'proof' ? { proof: true as const } : {}) });
       }
       const sum = (g: { rows: { groups: Map<string, unknown>; count: number }[] }, keep: (groups: Map<string, unknown>) => boolean) =>
         g.rows.reduce((n, r) => (keep(r.groups) ? n + r.count : n), 0);
       // A backend that answered a null `deploymentRef` as its own group is read the same way.
-      const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
-      return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
+      const namingNone = (admitted: string) =>
+        Math.max(0, sum(total, (g) => text(g.get('admitted')) === admitted) - sum(attributed, (g) => text(g.get('admitted')) === admitted && text(g.get('deploymentRef')) !== null));
+      return { since, until, rows, unattributed: namingNone('credential'), unattributedOnProof: namingNone('proof'), sampled: estimated, complete: page.complete && total.complete && attributed.complete };
     },
     /**
      * The control plane's `up-call` lines with no proven caller, over the window, by path and by the app

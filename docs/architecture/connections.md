@@ -333,7 +333,13 @@ place to paste it is the app's own Administration screen, not a console staff ca
 the tenant cannot. For a hosted CP-less app (apps are sandbox-clean; only the
 dashboard is privileged) that screen has no path to the connection store at all.
 
-The mechanism is `POST /internal/connections/upsert` on the control plane, mirroring the email
+**The route is retired** (K-58 step 7). `POST /internal/connections/upsert` answers 410 and stores
+nothing, whoever calls: a person types the credential into the platform's own form (*A pasted
+credential is typed into a form the platform owns*, below), which runs the same core. What the core
+does is described here as it was built for the relay; the routes that did the rest of an app's
+connection work are retired with it, and each bullet says what replaced it.
+
+The mechanism was `POST /internal/connections/upsert` on the control plane, mirroring the email
 relay (#303) — same secret, same trust derivation, same one uniform posture:
 
 - **Authorization is in-scope**, exactly as B demands: the app's operation opens with
@@ -348,32 +354,29 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   for `(tenantId, scopeId)`. The `(tenantId, scopeId)` itself is the caller's claim unless the
   call arrives through the control plane's `RelayGateway` entrypoint, which the egress worker
   forwards relay calls into with the caller the router dispatched: a proven caller naming any
-  scope but its own is refused, on this relay, the connect-url and connect-link relays and the
-  email relay alike. A call that cannot carry a caller (one made from inside a Durable Object,
-  or while serving a dispatch the router did not make) is unproven, and passes until
-  `RELAY_REQUIRE_CALLER` is turned on: `true` for every relay route that checks its caller,
-  which leaves out the drain prompt's (`/internal/drain-scope`), or a comma-separated list of
-  route paths, as the control plane's `up-call` line writes them, for those routes alone (the
-  drain prompt's checks its caller only when a list names it). The setting is judged on the
-  route that matched. A name no route answers to is warned about, and the names beside it still
-  hold.
+  scope but its own is refused. A call that cannot carry a caller (one made from inside a Durable
+  Object, or while serving a dispatch the router did not make) is unproven, and every route an app
+  still calls refuses it, except the drain prompt's (`/internal/drain-scope`), which checks its
+  caller only when `RELAY_REQUIRE_CALLER` names it. The setting is judged on the route that
+  matched. A name no route answers to is warned about, and the names beside it still hold.
 - **A read on the worker's own request path needs no credential** (K-58 step 6, #3374
   decision (d)(2)). The binding list, the poll-now, the checkout, the connect-link list and
-  reading the mail-in address accept the caller `RelayGateway` proved *instead of* the shared
-  credential: the proof is the dispatch, which the deployment does not hold. A call with no
-  proven caller still presents the credential, whatever `RELAY_REQUIRE_CALLER` says, so a call
-  from inside a Durable Object is never accepted on the proof. Every write (this upsert, bind,
-  unbind, the connect-link mint and revoke, the mail-in request, rotate and revoke) still
-  presents it. `@substrat-run/vertical-host` no longer exports a call for any of them (decision
-  (d)(3)), so only versions built before that make one; the routes go with step 7.
+  reading the mail-in address are opened by the caller `RelayGateway` proved, and by nothing else
+  (K-58 step 7): the proof is the dispatch, which the deployment does not hold, and the shared
+  credential does not stand in for it. So a call from inside a Durable Object is refused, and so is
+  one from a version whose egress predates the gateway. A source file's read link, process task and
+  upload step are held the same way. Every write (this upsert, bind, unbind, the connect-link mint
+  and revoke, the mail-in request, rotate and revoke) is retired: its route answers 410, naming what
+  an operation writes instead, and writes a `relay-refused` log line with the reason `retired` for
+  an app that still calls it.
 - **A write with no credential in it is asked for by writing** (decision (d)(1)). Bind, unbind,
   a scope's revoke of its own connection (#4828), the connect-link revoke and the mail-in request,
   rotate and revoke are platform intents an operation writes after its own check
   (`requestConnectionBind`, `requestConnectionUnbind`, `requestConnectionRevoke`,
   `requestConnectLinkRevoke`, `requestMailInAddressChange`). The drain runs the same core as the
   route, for the scope it read the row from and the principal the kernel stamped on it, and writes
-  the outcome back as an event (platform-intents.md §3f). This upsert stays a relay: it carries
-  the credential itself, which may not rest in a scope's journal.
+  the outcome back as an event (platform-intents.md §3f). This upsert has another replacement, the
+  next bullet: it carried the credential itself, which may not rest in a scope's journal.
 - **A pasted credential is typed into a form the platform owns** (decision (b), the write-only
   door of broker RFC §8, #3476). An operation writes a `connect-credential` intent
   (`requestConnectCredential`) naming the provider and, for a provider the platform runs, the
@@ -382,14 +385,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   this upsert's own core with the scope proven, then writes back `connection.credential-stored` or
   `connection.credential-refused` (platform-intents.md §3h). The value is never in the scope. The
   form is paired with the browser that opened it by a per-request cookie and refuses another
-  origin. Always on since its switch was removed (#3374); the upsert relay stays accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
-  bundle stops counting in the `connection-relay` up-call family.
+  origin. Always on since its switch was removed (#3374). A version rebuilt onto the form no longer
+  names the upsert's path, so its bundle stops counting in the `connection-relay` up-call family.
 - **A mailed connect link is minted and mailed by the platform** (decision (b)). Its URL is a
   bearer capability, so no answer may carry it into the scope. An operation writes a
   `connect-link-send` intent (`requestConnectLink`) naming whom to mail and what to say; the
   drain mints the link with the relay's core, mails it through the platform's sender, and writes
   back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Always on
-  since its switch was removed (#3374); the mint relay stays accepted until step 7.
+  since its switch was removed (#3374); the mint relay is retired.
 - **Upsert keyed (tenant, app, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The
@@ -411,18 +414,16 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
       first (#3201): an app whose scopes are each a store with its own shop connects each shop as that
       store's, so no store is delivered another store's customers. Fortnox followed (#3410), for stores
       that each keep their own books; its credential comes from a consent round, so a scope gets its own
-      through the connect-url relay instead (§3.5.3, *A scope's own round*).
-  - **Binding.** `POST /internal/connections/bind` `{ tenantId, scopeId, connectionId, options?,
-    boundBy }` binds a connection to that scope alone: the scope's own, or, for an install, a live
+      through a consent round instead (§3.5.3, *A scope's own round*).
+  - **Binding.** A `connection-bind` intent (`requestConnectionBind`) binds a connection to that scope alone: the scope's own, or, for an install, a live
     connection of the tenant's whose share list names the scope
     ([D-99](../decisions/D-099-a-tenant-s-connection-may-be-used-by-the-scopes-its-holder-names-and-by-no-other.md)).
     It is for an `on-request` landing only. An `every-install` one is bound by the connector pass, in
     every install, so an app that stores a tenant connection for one makes no bind call. The landing's
     operation and key come from that declaration and the options from the scope, validated by the
-    connector's bind. It grants the key on that scope, in the connector pass's order, and answers
+    connector's bind. It grants the key on that scope, in the connector pass's order, and settles with
     `{ connectionId, scopeId, options, boundAt }`.
-  - **Unbinding.** `POST /internal/connections/unbind` `{ tenantId, scopeId, connectionId,
-    unboundBy }` takes back the key the binding records (`revokeFromConnection`, below) and drops
+  - **Unbinding.** A `connection-unbind` intent (`requestConnectionUnbind`) takes back the key the binding records (`revokeFromConnection`, below) and drops
     the binding; the connection's standing grants stay. It needs only that the scope owns the
     connection or is on its share list, so a version that has since dropped the landing or changed its
     key still lets the scope unbind. What the scope landed stays, and binding again
@@ -430,13 +431,13 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   - **Taking one app off the tenant's connection.** `DELETE /tenants/:t/connections/:id/bindings/:s`
     is the tenant's half of the unbind: for a connection bound to more apps than it belongs in, where
     disconnecting would end it for all of them. It takes back the key the binding records and drops
-    the binding, in the relay's order, and audits both with the person who asked; the connection, its
+    the binding, in the unbind's order, and audits both with the person who asked; the connection, its
     credential and its other bindings stay. It is tenant-callable as disconnecting is, and the
     dashboard gates both on `dashboard:manage-integrations`. It is refused (409) for a scope's own
     connection, and while the app's running version declares the landing for every install, since the
     next pass would bind it again.
-  - **Rules for both relays.**
-    - They must come from the app's worker, on the request it is serving.
+  - **Rules for both.**
+    - The drain reads each from the scope's own journal, so the scope is not the app's claim.
     - Any connection but the scope's own, or one shared with it, answers as an unknown one (404).
       The scope that stored a tenant connection is on no share list until the person who connected it
       names it.
@@ -478,8 +479,8 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   grant itself fails closed through `/internal/connector-entity-grant`, which such a deployment
   answers 404. When the list is delivered, the scope's connection keys on entities converge on it:
   one no record holds (a restore by older code, a revoke it never saw) is taken off. A bind on one
-  entity has its own route, `/internal/connections/bind-entity`; the scope-wide bind refuses a body
-  naming an entity rather than dropping it. The preflights before a bind, a sweep or a write-back ask
+  entity is the same intent with an `entity`, and runs a core of its own; the scope-wide core refuses a
+  request naming an entity rather than dropping it. The preflights before a bind, a sweep or a write-back ask
   for the key on the whole scope and do not count one held on an entity.
 - **Attribution is the tenant principal's** (§3.5.1's law, both sides): `createdBy` lands on
   the connection row at create, and in the audit metadata as `rotatedBy` at rotate
@@ -590,7 +591,8 @@ effect host-side**:
   ctx.check(<manage-integrations>))`, then it returns which provider and (optionally) which
   of its own rows this is for. No URL is minted in module code, which has no `fetch` and
   should not acquire one.
-- **The harness POSTs `/internal/connections/connect-url`** — same platform-secret gate,
+- **The harness POSTed `/internal/connections/connect-url`**, retired with K-58 step 7 (*Asked for by
+  writing*, below, replaced it) — same platform-secret gate,
   same trust derivation, same one uniform posture as the email and credential relays. The
   control plane re-derives the app from its own scope record, checks the return URL
   against the hostname map, signs a state, and answers with a URL.
@@ -643,7 +645,7 @@ store's books.
   the claim, so the worker holding the callback relays the proof rather than supplying it. The store
   judges the three conditions again against the scope as it stands.
 - **The round binds** the connection to that scope alone through its `on-request` landing, because
-  the app never learns the connection's id to call `/internal/connections/bind` itself. The
+  the app never learns the connection's id to ask for the bind itself. The
   store and the bind are two steps: a bind refused after the store leaves the connection stored and
   unbound, and the round returns `?error=bind_failed`. After a passing refusal, the next round for
   the same company from the same scope rotates that connection (the owner is part of the key) and
@@ -651,9 +653,9 @@ store's books.
   refused at mint as well, so the landing has to be restored and promoted before a retry can bind. The same company
   consented from another scope becomes that scope's own connection.
 
-**Asked for by writing** (#3374, K-58 step 6, decision (b) of 2026-11-30). The relay above is a call
+**Asked for by writing** (#3374, K-58 step 6, decision (b) of 2026-11-30). The relay above was a call
 up with the shared platform credential, which an app stops holding at K-58 step 7. The same round
-is now asked for without it:
+is asked for without it:
 
 - **The operation writes the request.** After its own `ctx.check`, it calls `requestConnect(ctx, {
   provider, returnUrl?, subjectRef?, ttlSeconds?, owner? })` (`@substrat-run/kernel`), which writes a
@@ -686,8 +688,8 @@ The drain never redeems a request: its `connect-provider` handler leaves a fresh
 holds one of the scope's 32 slots until it is redeemed, or until the first platform drain after its
 `ttlSeconds` elapses.
 
-The relay stays accepted until K-58 step 7, so a version built with `requestConnectUrl` keeps working
-until then; `@substrat-run/vertical-host` no longer exports it. The mailed link (§3.5.4) is asked for by
+The relay is retired: a version built with `requestConnectUrl`, which `@substrat-run/vertical-host` no
+longer exports, is answered 410 and starts no round. The mailed link (§3.5.4) is asked for by
 writing too, and revoked so (`requestConnectLink`, `requestConnectLinkRevoke`, platform-intents.md §3f
 and §3g).
 
@@ -728,26 +730,21 @@ the expiry, and what the consent attached once it is spent.
 
 An app asks for a link by writing a `connect-link-send` intent, and the platform mints it
 and mails it itself, so the URL never reaches the app (#3374 (b), platform-intents.md §3g).
-The relays below are the older door, kept until K-58 step 7 for versions not rebuilt.
+The relays that minted and revoked one are retired (K-58 step 7); the list stays.
 
-The relays are `/internal/connections/connect-links` (mint → URL), `…/list` and `…/revoke`,
-under the same platform-secret gate and the same derivation as `connect-url`: the app is
+The relays were `/internal/connections/connect-links` (mint → URL), `…/list` and `…/revoke`,
+with the same derivation as `connect-url`, which the intents' cores keep: the app is
 re-derived from the scope record, a preview or fork is refused (#2005), and a `returnUrl`
 must be a hostname bound to the scope. A link lives 7 days unless asked, and at most 30.
 That is a separate request shape, **not** a wider `ttlSeconds` on `connect-url`: the two
 are different authorities, and widening the URL's 15-minute clamp would have handed out
 week-long rounds with neither single-use nor revocation.
 
-`…/list` and `…/revoke` name links by id; neither browses a scope. The list requires
+`…/list` and the revoke name links by id; neither browses a scope. The list requires
 `linkIds` (1 to 100, the ids the app's own mints answered) and returns those that are
 this tenant's and this scope's, omitting any other rather than refusing it; the app keeps
-each id on its own row beside the `subjectRef` it minted for. The reason is the gate, not the
-key: every pushed app holds the same shared platform-call credential, so the relay
-authenticates *a platform script*, not the app whose `(tenantId, scopeId)` it names. A
-browse would let any app that learned another tenant's two ids read that tenant's links —
-client company names, subject refs, the principals who minted them. Binding the caller to its
-scope is a platform-wide gap shared with mint, `connect-url` and `upsert`, and is tracked as
-such; until it closes, a read here takes holding the link's id.
+each id on its own row beside the `subjectRef` it minted for. The list is opened only by the
+caller the egress proved, for that caller's own scope, and it also takes the link's id.
 
 The signed state is the same `signConnectState` claim with one more field, `linkId`, and
 an `exp` equal to the row's expiry. The dashboard treats it as a platform round that has a

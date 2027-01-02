@@ -3,7 +3,7 @@ import { reconcileOwnedByTenant } from '@substrat-run/adapter-cloudflare';
 import { facetUploadOptions } from '../src/facet-settings.js';
 import { DUE_KINDS, dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf, type DueWorkEnv } from '../src/switches-in-force.js';
 
-const bound = { TENANT_DUE_WORK: {}, DISPATCH: {}, PLATFORM_SECRET: 's', CF_API_TOKEN: 't', CF_SAAS_ZONE_ID: 'z' };
+const bound = { TENANT_DUE_WORK: {}, DISPATCH: {}, WIRE_PLATFORM_KEY: 's', CF_API_TOKEN: 't', CF_SAAS_ZONE_ID: 'z' };
 afterEach(() => void vi.restoreAllMocks());
 
 describe('who owns each kind of due work, and why', () => {
@@ -42,7 +42,7 @@ describe('who owns each kind of due work, and why', () => {
 
   it('places reconcile as the directory and the due-work object do', () => {
     for (const RECONCILE_OWNER of ['tenant', 'Tenant', undefined]) {
-      for (const drop of [undefined, 'TENANT_DUE_WORK', 'DISPATCH', 'PLATFORM_SECRET'] as const) {
+      for (const drop of [undefined, 'TENANT_DUE_WORK', 'DISPATCH', 'WIRE_PLATFORM_KEY'] as const) {
         const env = { ...bound, RECONCILE_OWNER, ...(drop ? { [drop]: undefined } : {}) } as DueWorkEnv & { RECONCILE_OWNER?: string };
         expect(dueWorkOwner(env, 'reconcile').owner === 'tenant', `${RECONCILE_OWNER} without ${drop}`).toBe(reconcileOwnedByTenant(env as never));
       }
@@ -111,18 +111,18 @@ describe('the switches the target document waits on', () => {
 
 describe('the signed calls a scope supervisor verifies (#3466)', () => {
   it('counts the apps each setting names, and says one is held where no upload is given it', () => {
-    const rows = switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'acme/secret-app', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'on' });
+    const rows = switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'all', SUPERVISOR_SIGNED_PEER_APPS: 'acme/secret-app', SUPERVISOR_SIGNED_PLATFORM_APPS: 'on', ENVIRONMENT_BROKER_RELAY: 'on' });
     expect(rows.filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))).toEqual([
-      { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', state: 'selected', apps: 1 },
-      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: WIRE_SIGN is not on/) },
+      { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: ENVIRONMENT_BROKER_RELAY is on/) },
+      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'selected', apps: 1 },
       { setting: 'SUPERVISOR_SIGNED_PLATFORM_APPS', state: 'unrecognised' },
     ]);
     const states = (env: Parameters<typeof switchesInForce>[0]) =>
       switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'all', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'all', ...env })
         .filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))
         .map((s) => s.state);
-    expect(states({ WIRE_SIGN: 'on' })).toEqual(['selected', 'selected', 'selected']);
-    expect(states({ ENVIRONMENT_BROKER_RELAY: 'on' })).toEqual(['held', 'held', 'held']);
+    expect(states({})).toEqual(['selected', 'selected', 'selected']);
+    expect(states({ ENVIRONMENT_BROKER_RELAY: 'on' })).toEqual(['held', 'selected', 'selected']);
   });
 });
 

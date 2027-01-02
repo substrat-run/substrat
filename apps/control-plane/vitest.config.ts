@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { build } from 'esbuild';
@@ -117,6 +118,9 @@ export default defineConfig(async () => ({
           // disabled, so a config change on the deploy side would otherwise turn every
           // ingress assertion into an unrelated 500. A test names its own world.
           SCRIVE_BASE_URL: 'https://api-testbed.scrive.com',
+          // The control plane reaches an app only with a wire key, so a test that reaches one binds this as
+          // `WIRE_PLATFORM_KEY`. Drawn per run, never written down.
+          TEST_PLATFORM_KEY: generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
         },
         // The vertical service binding names a SEPARATELY deployed worker
         // (`substrat-fsm`), which does not exist in the test runtime — without a

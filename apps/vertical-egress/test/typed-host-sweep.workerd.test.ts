@@ -22,6 +22,7 @@ import {
 import { relayConnectionUpsert, verticalConnectorInspector, verticalConnectorSweeper } from '@substrat-run/control-plane-api';
 import { runConnectorSweep, ulid, undeclaredOperations, webCryptoSecretBox, type FetchLike, type SweepRunInput } from '@substrat-run/kernel';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor } from '../../control-plane/src/vertical-connectors.js';
+import { TEST_ROUTER_KEY } from './router-key.js';
 
 /**
  * #4846, the ordinary sweep end to end: the kernel's connector pass finds two teams' connections of one
@@ -72,7 +73,7 @@ beforeAll(async () => {
     modules: [{ type: 'ESModule', path: 'worker.mjs', contents: out.outputFiles[0]!.text }],
     compatibilityDate: '2026-07-01',
     workerLoaders: { LOADER: {} },
-    bindings: { PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_CP_URL: 'https://console.substrat.net', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net' },
+    bindings: { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_CP_URL: 'https://console.substrat.net', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net' },
     serviceBindings: { ROUTER: web as never },
     outboundService: web as never,
   });

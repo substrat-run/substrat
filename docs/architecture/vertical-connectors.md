@@ -159,7 +159,7 @@ against, is in the record; what is built is in
 [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors). A connector
 that signs with its secret says `sentTo: { hosts: [] }` on it, since a secret may still be sent only
 to a declared host. Such a connector is connected in the dashboard or through a `connect-credential`
-request; `/internal/connections/upsert`, the app's own server's door, answers `403` for it. An address a
+request, and by nothing the app's own server sends. An address a
 connection held before its version declared the field is not reached until a person types it in again.
 
 ### 5.2 The capability a connector is handed
@@ -490,7 +490,7 @@ export const connectors = defineConnectors({
   with `sentTo` and `injectAs`: the access token is never handed to a hook. Every other field is
   optional, since the round fills only that one. Endpoints are `https`, with no query; extra authorize
   parameters may not set one the platform sets.
-- **The round.** Minted as every platform-hosted round is (`mintConnectRound`: the connect-url relay or
+- **The round.** Minted as every platform-hosted round is (`mintConnectRound`, from
   a written connect request), for a provider whose app's serving version declares `oauth`. The browser
   goes to the control plane's `/connect-oauth/start`, which re-reads the declaration and the platform's
   approval, and sends it to the provider with an S256 challenge; the verifier stays in a `__Host-`

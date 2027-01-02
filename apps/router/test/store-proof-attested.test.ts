@@ -68,7 +68,12 @@ describe('STORE_PROOF_ATTESTED: the platform record decides who may confirm a st
   const records = new Map<string, { verticalSlug: string; digest: string | null }>([[DEPLOYMENT, { verticalSlug: 'docs', digest: TRUSTED }]]);
   const env = (over: Partial<StoreCallEnv> = {}): StoreCallEnv => ({
     STORE_CALLER_KEY: vector.privateKeyPkcs8,
-    PLATFORM_SECRET: SECRET,
+    // What the platform entry does with a verified ask: it hands the app the value the app's check holds.
+    signCall: async (unsigned) => {
+      const ask = unsigned();
+      ask.headers.set('x-substrat-platform', SECRET);
+      return ask;
+    },
     DISPATCH,
     STORE_PROOF_ATTESTED: 'canary:docs',
     deploymentHost: async (ref) => records.get(ref),

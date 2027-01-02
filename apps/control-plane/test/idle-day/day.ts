@@ -16,6 +16,7 @@ import { expect, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import { WIRE_ENVELOPE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
 import deployBindings from '../../wrangler.deploy.json?raw';
 import wranglerSource from '../../wrangler.jsonc?raw';
@@ -228,6 +229,8 @@ export async function install(form: ScopeForm, opts: { keepScript?: boolean } = 
     get: () => ({
       fetch: (input: string | Request, init?: RequestInit) => {
         const request = new Request(input as string, init);
+        // The platform's entry, which a deployed app has in front of it, hands the app its own value on a signed call.
+        if (request.headers.has(WIRE_ENVELOPE_HEADER)) request.headers.set(PLATFORM_SECRET_HEADER, bindings.PLATFORM_SECRET as string);
         const path = new URL(request.url).pathname.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, '<id>');
         meter.call(`platform to app: ${request.method} ${path}`);
         const ctx = createExecutionContext();

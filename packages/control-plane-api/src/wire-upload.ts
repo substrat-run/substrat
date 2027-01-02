@@ -19,7 +19,7 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, wireRolloutOf, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import {
   wireUploadSettings,
@@ -41,9 +41,9 @@ export interface WireUploadSettings {
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
   /**
-   * `WIRE_DOWN_CHANNEL` (RFC wire-signing §5, follow-on 7): unset, empty or `dual` keeps every
-   * deployment `dual`; `signed-only` asks for the flip, which the uploader and the fleet walk give only
-   * while its gate holds (`wireDownChannelFor`). Anything else is refused, and reads as `dual`.
+   * `WIRE_DOWN_CHANNEL`, the environment's gate on the flip's forward move only (K-58 (c), kept for now):
+   * a walk asking for `signed-only` is held unless it says exactly `signed-only`. A walk asking nothing,
+   * an upload and the way back never read it.
    */
   readonly downChannel?: string;
   /**
@@ -57,8 +57,8 @@ export interface WireUploadSettings {
 
 /**
  * What the flip's gate decided for one upload or one walk pass (`wireDownChannelFor`): give
- * `signed-only` to a script that can serve it, or `dual` to every script, with why when the setting
- * asked for more. `held` is empty when it did not.
+ * `signed-only` to a script that can serve it, or `dual` to every script, with why when a walk asked
+ * for more. `held` is empty when it did not.
  */
 export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readonly give: 'dual'; readonly held: readonly string[] };
 
@@ -93,16 +93,18 @@ export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'st
 }
 
 /**
- * K-58 step 7 (W6): whether an app's uploads (its serving script, a version's own script, an
- * environment's script: row 11 step 1) are given values of their own in place of the
- * shared legacy credentials (`WIRE_CREDENTIAL_WITHDRAW`, read as the rollout setting is: `off`,
- * `canary:<app>` or `fleet`). A refused value withdraws nothing and says why, so a typo keeps every
- * script as it is rather than reaching one it did not name.
+ * K-58 step 7 (W6): why one upload cannot give its script values of its own in place of the shared
+ * legacy credentials, read off the record of that upload; empty when it can. Decided per script on every
+ * upload, with no setting: a script holding values of its own refuses a call no envelope proves, so it
+ * needs an entry that verifies and the lists to verify with. Nothing more: the entry an upload gives
+ * verifies version 2 and the stream marker, and a call proved but for a nonce store the app does not keep
+ * is handed on with the script's own value in `dual` (#4523, `wire-gate.ts`), so what `signed-only` asks
+ * besides is not asked here. Fixed sentences, never a key.
  */
-export function wireCredentialWithdrawFor(value: unknown, vertical: string): { readonly withdraw: boolean; readonly refused?: string } {
-  const setting = wireRolloutOf(value);
-  if ('refused' in setting) return { withdraw: false, refused: setting.refused };
-  return { withdraw: setting.kind === 'fleet' || (setting.kind === 'canary' && setting.vertical === vertical) };
+export function wireOwnValuesHolds(record: Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'withheld'>): string[] {
+  if (record.envelope === null) return [`its entry would verify nothing (${record.entrySkipped ?? 'no platform entry'})`];
+  if (record.withheld !== null) return [`it would be given no key lists (${record.withheld})`];
+  return [];
 }
 
 /** What one upload gives its deployment, and the record of it. */

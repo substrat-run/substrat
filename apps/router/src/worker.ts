@@ -77,7 +77,6 @@ import {
   type RelayHandoff,
   PLATFORM_REQUEST_HEADER,
   SCOPE_MOVED_HEADER,
-  PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
@@ -108,7 +107,7 @@ import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from '.
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { resendableOf, SCOPE_MOVED_HOLD_MS, SCOPE_MOVED_RETRY_AFTER_S, scopeMovedHoldKey, type Resendable } from './scope-moved.js';
 import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
-import { legacyWithheldFor, routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 import { signLandingDoor } from './connector-landing-door.js';
 import { connectorScriptWireOn, logConnectorScriptWire, signConnectorScriptCall, type ConnectorScriptSigning } from './connector-script-wire.js';
@@ -166,17 +165,6 @@ export interface Env {
    */
   SUPERVISOR_RELAY_FIRST_PARTY_APPS?: string;
   /**
-   * Shared secret presented to every vertical as `x-substrat-router`.
-   *
-   * The real trust boundary is that vertical workers have no public route (K-26).
-   * This is the belt to that suspenders, and it earns its keep: `workers.dev` is ON
-   * by default, so "the vertical is only reachable through the router" is a config
-   * fact that one forgotten toggle silently reverses — and the consequence is total,
-   * since a forged tenant header reads another tenant's data. A secret makes the
-   * boundary hold in code even when the config slips.
-   */
-  ROUTER_SECRET?: string;
-  /**
    * #1923: the fraction of dispatched requests the router arms the per-response field walk
    * for (`FIELD_COVERAGE_HEADER`), as a decimal in `(0, 1]` — `0.01` is one in a hundred.
    * Absent is off, and so is anything `fieldCoverageSampleRate` (`field-coverage-sample.ts`) does not read as a rate.
@@ -229,30 +217,18 @@ export interface Env {
    */
   STORE_PROOF_ATTESTED?: string;
   /**
-   * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
-   * legacy headers on every request dispatched to a deployment and on every peer invocation.
-   * Anything else is off, and the router sends exactly what it sent before signing existed.
-   */
-  WIRE_SIGN?: string;
-  /**
-   * K-58 step 7, the RFC's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
-   * contracts' `wireLegacyWithheldFor`. To an app it names, every route into the namespace and every
-   * call the router makes goes on the envelope alone, with neither shared credential beside it; one that
-   * cannot be signed is refused and nothing is sent. A refused value withholds nothing. Name an app only
-   * once the wire readiness report shows every script of it verifying with values of its own.
-   */
-  WIRE_LEGACY_WITHHOLD?: string;
-  /**
    * PKCS8 Ed25519 private key, base64url, for issuer `router` (RFC wire-signing §6). Its own pair,
-   * not the store key. A deployment holds only the public half. Read only while `WIRE_SIGN` is on;
-   * unset or unusable then, nothing is signed and an alarm line is written per request.
+   * not the store key. A deployment holds only the public half. Required: every request
+   * the router dispatches to a deployment and every call it makes goes on its envelope alone (K-58 step 7).
+   * Unset, the router refuses every request before it reads anything; unusable, each one it cannot sign,
+   * with an alarm line.
    */
   WIRE_ROUTER_KEY?: string;
   /**
    * A connector script's signed door (docs/rfc/connector-scripts.md §3.5, `connector-script-wire.ts`):
    * `on` signs a call to a `substrat-connector-*` script with this router's K-58 key, for the roles the
    * door covers (contracts' `CONNECTOR_SCRIPT_SIGNED_ROLES`), and writes one `connector-script-wire` line
-   * per script call. Effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`. A call the router does
+   * per script call. Effective only beside a usable `WIRE_ROUTER_KEY`. A call the router does
    * not sign goes as it does today. Anything else is off.
    */
   CONNECTOR_SCRIPT_WIRE?: string;
@@ -280,15 +256,11 @@ export interface Env {
    */
   ROUTER_KICKS?: Fetcher;
   /**
-   * The global platform secret, presented as `x-substrat-platform` on the router's calls into a
-   * vertical's `/internal` gate: a peer call, a broker relay, a connector call and a store call.
-   * The same value every vertical + the control plane hold. Never identifies the caller.
-   */
-  PLATFORM_SECRET?: string;
-  /**
    * Legacy static service bindings, keyed `VERTICAL_<SLUG>` (slug upper-cased, dashes
    * as underscores). The milestone-one shape, kept as a fallback while the dispatch
-   * namespace takes over — used only when a route has no `deploymentRef`.
+   * namespace takes over — used only when a route has no `deploymentRef`. Nothing is signed for one and it
+   * is handed no credential, so an app reached this way serves only where it takes the node as it comes
+   * (`ALLOW_DEV_NODE`).
    */
   [binding: string]: unknown;
 }
@@ -461,32 +433,29 @@ function assertNode(
   request: Request,
   target: RouteTarget,
   {
-    secret,
     fieldCoverageId,
     trace,
-    legacy = true,
+    node,
   }: {
-    secret?: string;
     fieldCoverageId?: string | null;
     trace?: RequestTrace;
     /**
-     * #3360: whether the legacy node goes at all. `false` for a request that goes on the envelope
-     * alone: its node is the envelope's to say, and a node without the credential would read to the
-     * entry as a legacy credential presented and wrong.
+     * Whether the node goes as plain headers: only to a target nothing is signed for (a region node, a
+     * static binding). Everywhere else the node is the envelope's to say, and headers beside it would
+     * read to the entry as a legacy credential presented and wrong.
      */
-    legacy?: boolean;
+    node: boolean;
   },
 ): Request {
   const headers = new Headers();
   for (const [k, v] of request.headers) {
     if (!k.toLowerCase().startsWith(ASSERTED_PREFIX)) headers.set(k, v);
   }
-  if (legacy) {
+  if (node) {
     headers.set('x-substrat-tenant', target.tenantId);
     headers.set('x-substrat-scope', target.scopeId);
     headers.set('x-substrat-surface', target.surface);
     if (target.verticalSlug) headers.set('x-substrat-vertical', target.verticalSlug);
-    if (secret) headers.set('x-substrat-router', secret);
   }
   // #1923: this request is in the field-coverage sample, and the value is its dispatch id. Under
   // the stripped prefix like the rest, so the only copy a vertical ever sees is this one.
@@ -524,19 +493,10 @@ export function traceparentFor(context: unknown): string {
 type WireSignOutcome = WireSignResult['outcome'];
 
 /**
- * The router's wire signer (RFC wire-signing §5, step 2): `null` while `WIRE_SIGN` is off, which is
- * the default, so every request goes out as it did before signing existed.
+ * The router's wire signer (RFC wire-signing §5, step 2). Always on (K-66): with no usable key it
+ * signs nothing and says why, and nothing it did not sign is sent.
  */
-const routerSignerOf = (env: Env) => wireSignerOf({ sign: env.WIRE_SIGN, key: env.WIRE_ROUTER_KEY });
-
-/**
- * The request the signer handed back, writing the alarm for one it could not sign (RFC §8): why,
- * never a key. It goes either way, with its legacy headers and its whole body.
- */
-function sent(result: WireSignResult, kind: 'route' | 'call', aud: string): Request {
-  if (result.outcome === 'failed') console.error(JSON.stringify({ router: 'wire-sign-failed', kind, aud, reason: result.reason }));
-  return result.request;
-}
+const routerSignerOf = (env: Env) => wireSignerOf({ key: env.WIRE_ROUTER_KEY });
 
 /**
  * A dispatch failure that a retry might fix.
@@ -891,6 +851,9 @@ function sizedJson(body: unknown, init: { status: number; headers?: Readonly<Rec
   return new Response(bytes, { status: init.status, headers: { ...init.headers, 'content-length': String(bytes.byteLength) } });
 }
 
+/** The router's answer to a request off the internet for an app's internal surface. */
+const NOT_A_ROUTE_DETAIL = 'This application has no such page.';
+
 async function dispatch(
   env: Env,
   request: Request,
@@ -905,13 +868,12 @@ async function dispatch(
   /** The chain position the target runs at (`verticalFor`). */
   depth = 0,
   /**
-   * #3360: the request goes on the envelope alone — version 2, and WITHOUT the shared router
-   * credential, which K-58 retires and to which the MCP line must add no caller. One that cannot be
-   * signed so is never sent: no fallback to the legacy headers.
+   * #3360: a target nothing is signed for is refused too, for the MCP line, which no target may take on
+   * plain headers.
    */
   signedOnly = false,
   /**
-   * #4149: the caller a line delivery's route names (K-66 amended), only on a signed-only request.
+   * #4149: the caller a line delivery's route names (K-66 amended), only beside `signedOnly`.
    * Absent, the route names none.
    */
   lineCaller?: RouterCallIdentity,
@@ -938,28 +900,23 @@ async function dispatch(
   // jurisdiction pins storage and execution (K-7). Both halves are configuration.
   // Re-checking it in code would be a third enforcement point that can disagree.
   const { fetcher: vertical, aud, envelopeFor } = reached;
-  // K-58 step 7: to an app the router's `WIRE_LEGACY_WITHHOLD` names, a route into the namespace goes on
-  // the envelope alone, as a signed-only one does: no shared router credential beside it, and one that
-  // cannot be signed is refused, never sent with neither. Where nothing is signed (no `envelopeFor`) the
-  // request keeps its legacy headers whatever the setting says.
-  if (envelopeFor !== null && legacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug)) signedOnly = true;
-  // A region node's app is handed no shared router credential, whatever the router's environment holds.
-  const secret = typeof env.regionDispatch === 'function' ? undefined : env.ROUTER_SECRET;
-  const assertion = { secret, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
+  // The entry reads these paths as the internal surface, which no request off the internet may reach: the
+  // router signs none as a route, so it answers them as a path this application does not have.
+  if (envelopeFor !== null && wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
+    return answerProblem(404, NOT_A_ROUTE_DETAIL);
+  }
+  const assertion = { node: envelopeFor === null, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
-  // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the
-  // request is dispatched to (`envelopeFor`), minted again for the retry. Only a dispatch into the namespace
-  // is signed, since only those deployments carry the platform's entry; and a request to a path the
-  // entry reads as the internal surface is never signed, as a route or as a call.
-  const signer = envelopeFor === null ? null : routerSignerOf(env);
-  // A route the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`); a
-  // signed-only request is refused rather than sent unsigned.
+  // RFC wire-signing: a request into the namespace goes on its route envelope alone (K-58 step 7), for the
+  // deployment it is dispatched to (`envelopeFor`), minted again for the retry. One that cannot be signed
+  // is refused, never sent without it. Where nothing is signed the node goes as plain headers, with no
+  // credential beside it.
   const forward = async (): Promise<Request> => {
-    if (envelopeFor === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
-      if (signedOnly) throw new WireVersionRefused(envelopeFor === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
+    if (envelopeFor === null) {
+      if (signedOnly) throw new WireVersionRefused('no-deployment');
       return make();
     }
-    const result = await signer(make(), {
+    const result = await routerSignerOf(env)(make(), {
       iss: 'router',
       kind: 'route',
       aud: envelopeFor,
@@ -971,11 +928,11 @@ async function dispatch(
       ...(signedOnly && lineCaller ? await wireCallerLinesOf(lineCaller) : {}),
     });
     signing.outcome = result.outcome;
-    if (signedOnly && result.outcome === 'failed') {
+    if (result.outcome === 'failed') {
       console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'route', aud: envelopeFor, v: 2, reason: result.reason }));
       throw new WireVersionRefused(result.reason);
     }
-    return sent(result, 'route', envelopeFor);
+    return result.request;
   };
   let forwarded: Request;
   try {
@@ -1124,7 +1081,7 @@ async function serveRouted(
     depth?: number;
     /** The rate-limit address in place of the client's IP (`enforceRateLimits`). */
     address?: string;
-    /** #3360: on the envelope alone, never the shared credential (`dispatch`). */
+    /** #3360: refused where nothing is signed (`dispatch`). */
     signedOnly?: boolean;
     /** #4149: the caller a line delivery's route envelope names (`dispatch`). */
     lineCaller?: RouterCallIdentity;
@@ -1245,14 +1202,11 @@ export default {
   // always provides one. Without it the kick simply doesn't fire — best-effort, and the
   // sweep is the backstop — so a missing context degrades latency, never correctness.
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    // Fail closed (#966). Without the shared secret every forward would be unsigned,
-    // and the verticals refuse an unsigned assertion — so a router deployed without
-    // its secret would answer 400 from every vertical and say nothing about why.
-    // Refusing here, before any lookup, makes the half-provisioned router the one
-    // thing that is loud: nothing is dispatched, and the log names the missing key.
-    // celld hands the request directly to a private supervisor with no shared credential.
-    if (!env.ROUTER_SECRET && typeof env.regionDispatch !== 'function') {
-      console.error('router: ROUTER_SECRET is not configured — refusing to dispatch');
+    // Fail closed (#966). Without its signing key the router can send nothing to any deployment, so a
+    // half-provisioned router refuses here, before any lookup, and the log names the missing key.
+    // celld hands the request directly to a private supervisor, and signs nothing.
+    if (!env.WIRE_ROUTER_KEY && typeof env.regionDispatch !== 'function') {
+      console.error('router: WIRE_ROUTER_KEY is not configured — refusing to dispatch');
       return answerProblem(500, 'This router is not configured.');
     }
 
@@ -1343,12 +1297,10 @@ export async function handlePeerCall(
   rawContext?: unknown,
   ctx?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<PeerCallOutcome> {
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) {
-    // Fail closed and loudly, as the fetch handler does for ROUTER_SECRET: without it the
-    // target's `/internal` gate refuses every call, and the silence would look like a
-    // vertical's bug rather than a half-provisioned router.
-    console.error('router: PLATFORM_SECRET is not configured — refusing every peer call');
+  if (!env.WIRE_ROUTER_KEY) {
+    // Fail closed and loudly, as the fetch handler does: without its key the router can sign no call, and
+    // the silence would look like a vertical's bug rather than a half-provisioned router.
+    console.error('router: WIRE_ROUTER_KEY is not configured — refusing every peer call');
     return { ok: false, status: 503, code: 'unavailable', message: 'this router is not configured for peer calls' };
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
@@ -1434,10 +1386,9 @@ export async function handlePeerCall(
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          // The same wire constant `kickDrain` sends. A public request can never carry it — this
-          // router strips every `x-substrat-*` header before it forwards one.
-          [PLATFORM_SECRET_HEADER]: secret,
-          // #2192: for the target's line, which the target writes behind the secret above: its own
+          // A public request can carry none of these: this router strips every `x-substrat-*` header
+          // before it forwards one.
+          // #2192: for the target's line, which the target writes once the envelope is verified: its own
           // slug, as the routed path asserts it, and the calling request's id. Headers, not body
           // fields, so a target built before them ignores them where its strict body would refuse.
           'x-substrat-vertical': decision.vertical,
@@ -1474,7 +1425,7 @@ export async function handlePeerCall(
         }),
       });
     // RFC wire-signing step 2: the router signs the calls it makes itself (`iss` router, `kind` call),
-    // beside the legacy credential, for the target deployment and the scope the resolver chose, and
+    // for the target deployment and the scope the resolver chose, and
     // binding the exact body. Signed per attempt, so the retry below carries a fresh nonce.
     // The signer's count (RFC §8) is written per attempt by `routerCall`: a route's rides its request
     // line, a peer invocation has its own, whatever the outcome, and a failure writes the alarm.
@@ -1485,7 +1436,6 @@ export async function handlePeerCall(
       routerCall({
         signer,
         unsigned,
-        withhold: env.WIRE_LEGACY_WITHHOLD,
         claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
         identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId, ...(request.onBehalf ? { onBehalfToken: request.onBehalf.token } : {}) },
       });
@@ -1620,10 +1570,10 @@ export async function handleMcpLine(
   // Off is first, before anything is parsed or read: with the switch off the line does not exist.
   if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
   // The line delivers on the K-66 envelope alone, never the shared credential K-58 retires, so it
-  // opens only where the router signs (`WIRE_SIGN`, a person's switch). Asked here as well as at the
-  // dispatch, so a closed router reads nothing.
-  if (routerSignerOf(env) === null) {
-    return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it does not (#3360)');
+  // opens only where the router holds its signing key. Asked here as well as at the dispatch, so a
+  // router that cannot sign reads nothing.
+  if (!env.WIRE_ROUTER_KEY) {
+    return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it holds no key (#3360)');
   }
   const caller = mcpLineCaller.safeParse(rawCaller);
   if (!caller.success) {
@@ -1703,9 +1653,8 @@ export async function handleBrokerRelay(
   rawCaller: unknown,
   rawHandoff: unknown,
 ): Promise<BrokerRelayOutcome> {
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) {
-    console.error('router: PLATFORM_SECRET is not configured — refusing every broker relay');
+  if (!env.WIRE_ROUTER_KEY) {
+    console.error('router: WIRE_ROUTER_KEY is not configured — refusing every broker relay');
     return { ok: false, status: 503, message: 'this router is not configured for broker relays' };
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
@@ -1717,7 +1666,7 @@ export async function handleBrokerRelay(
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but this call was dispatched for scope ${caller.scopeId}`);
   }
-  return carryRelay(env, secret, caller, handoff);
+  return carryRelay(env, caller, handoff);
 }
 
 /**
@@ -1728,7 +1677,6 @@ export async function handleBrokerRelay(
  */
 export async function carryRelay(
   env: Env,
-  secret: string,
   caller: PeerCaller,
   handoff: RelayHandoff,
 ): Promise<BrokerRelayOutcome> {
@@ -1794,7 +1742,6 @@ export async function carryRelay(
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        [PLATFORM_SECRET_HEADER]: secret,
         'x-substrat-vertical': decision.vertical,
       },
       body,
@@ -1806,7 +1753,6 @@ export async function carryRelay(
     routerCall({
       signer,
       unsigned,
-      withhold: env.WIRE_LEGACY_WITHHOLD,
       claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
       identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId },
     });
@@ -1872,10 +1818,9 @@ export async function handleConnectorCall(
   /** #3368: `{ traceparent }`, the trace the control plane makes the call under. Optional. */
   rawContext?: unknown,
 ): Promise<ConnectorCallTransportResult> {
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) {
-    // Without it the vertical's `/internal` gate refuses every call; fail here, and say why.
-    console.error('router: PLATFORM_SECRET is not configured — refusing every connector call');
+  if (!env.WIRE_ROUTER_KEY) {
+    // Without it no call can be signed; fail here, and say why.
+    console.error('router: WIRE_ROUTER_KEY is not configured — refusing every connector call');
     return { status: 503, body: { error: 'this router is not configured for connector calls' } };
   }
   if (!env.DISPATCH) {
@@ -1929,7 +1874,6 @@ export async function handleConnectorCall(
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        [PLATFORM_SECRET_HEADER]: secret,
         'x-substrat-vertical': target.slug,
         [TRACEPARENT_HEADER]: traceparent,
       },
@@ -1941,7 +1885,6 @@ export async function handleConnectorCall(
     routerCall({
       signer,
       unsigned,
-      withhold: env.WIRE_LEGACY_WITHHOLD,
       claims: {
         iss: 'router',
         kind: 'call',
@@ -2087,7 +2030,7 @@ export async function handleConnectorScriptCall(
       record: request.role === 'sweep' ? request.binding.scopeId : request.record,
       ask: target.door!,
     });
-    if (!signed) return refused({ status: 503, body: { error: 'this router cannot sign a landing door (WIRE_SIGN is off, or its key is unset or unusable). Nothing was sent.' } });
+    if (!signed) return refused({ status: 503, body: { error: 'this router cannot sign a landing door (its key is unset or unusable). Nothing was sent.' } });
     door = signed;
   }
   const policy: OutboundPolicy = {

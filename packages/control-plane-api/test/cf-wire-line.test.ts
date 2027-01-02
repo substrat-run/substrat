@@ -576,9 +576,11 @@ describe('the up-call counts (K-58 step 7, W3): per script and path, and what na
     call(null, '/internal/connections/upsert'),
     // On the script's own value (Q10): a row of its own.
     call('dep-a', '/internal/drain-scope', { admitted: 'per-deployment' }),
-    // Not an app's call on either: the platform's own kick, a proven read, an app's own log line.
-    call(null, '/internal/drain-scope', { origin: 'binding' }),
+    // On the gateway's proof: a row of its own, and a fleet count of its own where it named no script.
     call('dep-a', '/internal/connections/bindings', { admitted: 'proof' }),
+    call(null, '/internal/connections/bindings', { admitted: 'proof' }),
+    // Not an app's call: the platform's own kick, an app's own log line.
+    call(null, '/internal/drain-scope', { origin: 'binding' }),
     call('dep-a', '/internal/drain-scope', { '$metadata.service': 'some-app-script' }),
   ];
 
@@ -593,11 +595,12 @@ describe('the up-call counts (K-58 step 7, W3): per script and path, and what na
       deploymentRefs: ['dep-a'],
     });
     expect([...counts.rows].sort((x, y) => x.path.localeCompare(y.path) || y.count - x.count)).toEqual([
+      { deploymentRef: 'dep-a', path: '/internal/connections/bindings', count: 1, proof: true },
       { deploymentRef: 'dep-a', path: '/internal/drain-scope', count: 3 },
       { deploymentRef: 'dep-a', path: '/internal/drain-scope', count: 1, ownValue: true },
       { deploymentRef: 'dep-a', path: '/internal/email/send', count: 1 },
     ]);
-    expect(counts).toMatchObject({ unattributed: 2, sampled: false, complete: true });
+    expect(counts).toMatchObject({ unattributed: 2, unattributedOnProof: 1, sampled: false, complete: true });
   });
 
   it('counts a line that names no script whenever a line that names one arrives', async () => {

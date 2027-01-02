@@ -1168,7 +1168,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   `SUBSTRAT_DELIVERY_BROKER` for the (tenant, app) the supervisor serves: the platform-supplied one,
   never a deployment's own `deliveryBroker`. The facet is not called. A signed envelope naming
   another instance is refused, finally (`forbidden`). A relay with no signature says
-  the router does not sign for this deployment (its `WIRE_SIGN` off), so it is refused for now
+  the router could not sign it (it holds no usable key), so it is refused for now
   (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
   signs holds messages back rather than dropping them.
@@ -1247,7 +1247,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   another instance, route or body, is refused finally. Both
   are a throw, which the control plane sees as its call failing: unlike a relay, nothing retries it.
   So this switch is turned on for a deployment only once the control plane signs for it
-  (`WIRE_SIGN`, always version 2), or every export, restore and delete of its supervised scopes fails. A
+  (it holds its key, always version 2), or every export, restore and delete of its supervised scopes fails. A
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
@@ -1264,13 +1264,11 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
   calls also need the release to keep nonces. The control plane's own settings can hold a path for every app
   (`supervisorSignedHeld`): the relay while `ENVIRONMENT_BROKER_RELAY` is on, since a supervisor refuses a relay
-  naming an environment for good, and the control plane's calls and the peer path while its `WIRE_SIGN` is not on. Otherwise
+  naming an environment for good. Otherwise
   the variable is not bound, the reason is logged, and the release uploads as before. All of it is read at the
   upload, and nothing takes a bound variable off until the next one. So an app is taken out of the setting and
-  uploaded again before any of these: `ENVIRONMENT_BROKER_RELAY` goes on, either signer's `WIRE_SIGN` goes off,
-  or the script's key lists are withdrawn, which the fleet walk does without an upload and without touching these
-  variables. Two things are checked by hand, since no upload sees them: before the relay's or the peer path's
-  setting names an app, that the router signs, and before the relay's, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
+  uploaded again before any of these: `ENVIRONMENT_BROKER_RELAY` goes on, or the script's key lists are withdrawn, which the fleet walk does without an upload and without touching these
+  variables. One thing is checked by hand, since no upload sees it: before the relay's setting names an app, where `ENVIRONMENT_BROKER_RELAY` was on, that no message for a named environment is
   still queued, because the router's own switch of that name may still carry it and the supervisor would refuse
   it for good. No environment sets any of the three.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account

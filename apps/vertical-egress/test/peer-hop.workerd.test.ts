@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { TEST_ROUTER_KEY } from './router-key.js';
 
 /**
  * PROBE, opt-in (`SUBSTRAT_PROBE_PEER_HOPS=1`): one peer call end to end, per hop, on workerd,
@@ -169,6 +170,7 @@ beforeAll(async () => {
       },
       {
         name: 'router',
+        bindings: { WIRE_ROUTER_KEY: TEST_ROUTER_KEY },
         modules: [{ type: 'ESModule', path: 'worker.mjs', contents: await bundle('./peer-hop-entry.ts') }],
         compatibilityDate,
         kvNamespaces: { ROUTES: 'routes' },

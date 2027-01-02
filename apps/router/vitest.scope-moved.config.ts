@@ -15,6 +15,7 @@ import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+import { TEST_ROUTER_KEY } from './test/wire-key.js';
 
 const router = async () =>
   (
@@ -101,7 +102,7 @@ export default defineConfig(async () => ({
               { type: 'ESModule', path: 'router.mjs', contents: await router() },
             ],
             compatibilityDate: '2025-01-01',
-            bindings: { ROUTER_SECRET: 'test-router-secret' },
+            bindings: { WIRE_ROUTER_KEY: TEST_ROUTER_KEY },
             durableObjects: { CONTROL_PLANE: { className: 'Directory', scriptName: 'directory' } },
             serviceBindings: { SCRIPT_OLD: 'old', SCRIPT_NEW: 'new' },
           },

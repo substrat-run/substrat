@@ -244,7 +244,7 @@ describe('handleStoreCall asks the scope whether the proof is live (B5)', () => 
         },
       }),
     };
-    return { reached, asks, env: { STORE_CALLER_KEY: KEY, PLATFORM_SECRET: 'platform-secret', DISPATCH } };
+    return { reached, asks, env: { STORE_CALLER_KEY: KEY, signCall: async (unsigned: () => Request) => unsigned(), DISPATCH } };
   };
 
   it('a confirmed proof reaches the store, the ask signed as the router for that deployment', async () => {
@@ -258,7 +258,7 @@ describe('handleStoreCall asks the scope whether the proof is live (B5)', () => 
     expect(outcome).toMatchObject({ ok: true, status: 200, body: { result: 1 } });
     expect(w.reached).toEqual([DEPLOYMENT, 'substrat-store-graph-docs']);
     expect(w.asks).toEqual([
-      { url: 'https://vertical/internal/store-proof-confirm', secret: 'platform-secret', body: { scopeId: SCOPE, proof: PROOF, binding: 'GRAPH', operation: 'read' } },
+      { url: 'https://vertical/internal/store-proof-confirm', secret: null, body: { scopeId: SCOPE, proof: PROOF, binding: 'GRAPH', operation: 'read' } },
     ]);
     expect(signed).toEqual([{ aud: DEPLOYMENT, tenantId: TENANT, scopeId: SCOPE, vertical: 'docs' }]);
   });
@@ -282,7 +282,7 @@ describe('handleStoreCall asks the scope whether the proof is live (B5)', () => 
 
   it.each([
     ['a dispatch that names no deployment', { deploymentRef: null }, {}, () => Response.json({ confirmed: true })],
-    ['a router with no platform credential', {}, { PLATFORM_SECRET: undefined }, () => Response.json({ confirmed: true })],
+    ['a router that signs nothing', {}, { signCall: undefined }, () => Response.json({ confirmed: true })],
     ['a deployment that predates the ask', {}, {}, () => new Response('no', { status: 501 })],
     ['a deployment that answers outside the shape', {}, {}, () => Response.json({ confirmed: 'yes' })],
     ['a deployment that cannot be reached', {}, {}, () => Promise.reject(new Error('Worker not found.'))],

@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import {
-  PLATFORM_SECRET_HEADER,
   SOCIAL_RELAY_CONFIG_KEY,
   SOCIAL_RELAY_DELIVERY_STALE,
   SOCIAL_RELAY_SECRET_NEEDED,
@@ -53,7 +52,6 @@ import {
  */
 
 const ORIGIN = 'https://id.substrat.net';
-const SECRET = 'platform-secret';
 
 function provider(id: string, label: string) {
   const issuer = `${ORIGIN}/${id}`;
@@ -122,67 +120,67 @@ function fakeRelay(): FakeRelay {
     return { lease: id };
   };
   const generation = (c: FakeClient) => (relay.legacy ? {} : { generation: c.generation });
+  const answer: SocialRelayOptions['fetch'] = async (input, init) => {
+    const url = new URL(input);
+    const method = init?.method ?? 'GET';
+    relay.calls.push(`${method} ${url.pathname}`);
+    if (relay.failNext) {
+      const status = relay.failNext;
+      relay.failNext = undefined;
+      return new Response(JSON.stringify({ error: 'boom' }), { status });
+    }
+    if (url.pathname === '/providers') return Response.json({ providers: relay.providers });
+    const byId = (id: string) => [...relay.clients.values()].find((c) => c.clientId === id);
+    const byRef = url.pathname.match(/^\/internal\/clients\/by-ref\/(.+)$/);
+    if (byRef && method === 'PUT') {
+      const ref = decodeURIComponent(byRef[1]!);
+      const body = JSON.parse(String(init?.body)) as { name: string; redirectUris: string[] };
+      const existing = relay.clients.get(ref);
+      if (existing) {
+        Object.assign(existing, body);
+        return Response.json({ clientId: existing.clientId, clientSecret: null, created: false, disabled: existing.disabled, ...generation(existing) });
+      }
+      const created = { clientId: `client-${++n}`, secret: `secret-${n}`, generation: 1, disabled: false, ...body };
+      relay.clients.set(ref, created);
+      return Response.json(
+        { clientId: created.clientId, clientSecret: created.secret, created: true, disabled: false, ...generation(created), ...lease(created.clientId) },
+        { status: 201 },
+      );
+    }
+    const rotate = url.pathname.match(/^\/internal\/clients\/([^/]+)\/secret$/);
+    if (rotate && method === 'POST') {
+      if (held) {
+        const h = held;
+        held = undefined;
+        h.reached();
+        await h.release;
+      }
+      const client = byId(rotate[1]!);
+      const body = JSON.parse(String(init?.body ?? '{}')) as { generation?: number };
+      if (!relay.legacy && !Number.isInteger(body.generation)) return Response.json({ detail: 'generation is required' }, { status: 400 });
+      if (!client) return Response.json({ error: 'no such client' }, { status: 404 });
+      if (!relay.legacy && !relay.unserialized) {
+        if (relay.leases.has(client.clientId)) return Response.json({ code: 'conflict' }, { status: 409 });
+        if (body.generation !== client.generation) return Response.json({ code: 'precondition_failed' }, { status: 412 });
+      }
+      client.secret = `rotated-${++n}`;
+      client.generation += 1;
+      relay.rotations += 1;
+      return Response.json({ clientSecret: client.secret, ...generation(client), ...lease(client.clientId) });
+    }
+    const release = url.pathname.match(/^\/internal\/clients\/([^/]+)\/rotation-lease\/([^/]+)$/);
+    if (release && method === 'DELETE') {
+      const released = relay.leases.get(release[1]!) === release[2];
+      if (released) relay.leases.delete(release[1]!);
+      return Response.json({ released });
+    }
+    return Response.json({ error: 'not implemented' }, { status: 501 });
+  };
   relay.options = {
     origin: ORIGIN,
-    platformSecret: SECRET,
-    fetch: async (input, init) => {
-      const url = new URL(input);
-      const method = init?.method ?? 'GET';
-      relay.calls.push(`${method} ${url.pathname}`);
-      if (relay.failNext) {
-        const status = relay.failNext;
-        relay.failNext = undefined;
-        return new Response(JSON.stringify({ error: 'boom' }), { status });
-      }
-      if (url.pathname === '/providers') return Response.json({ providers: relay.providers });
-      const headers = new Headers(init?.headers);
-      if (headers.get(PLATFORM_SECRET_HEADER) !== SECRET) return Response.json({ error: 'forbidden' }, { status: 403 });
-      const byId = (id: string) => [...relay.clients.values()].find((c) => c.clientId === id);
-      const byRef = url.pathname.match(/^\/internal\/clients\/by-ref\/(.+)$/);
-      if (byRef && method === 'PUT') {
-        const ref = decodeURIComponent(byRef[1]!);
-        const body = JSON.parse(String(init?.body)) as { name: string; redirectUris: string[] };
-        const existing = relay.clients.get(ref);
-        if (existing) {
-          Object.assign(existing, body);
-          return Response.json({ clientId: existing.clientId, clientSecret: null, created: false, disabled: existing.disabled, ...generation(existing) });
-        }
-        const created = { clientId: `client-${++n}`, secret: `secret-${n}`, generation: 1, disabled: false, ...body };
-        relay.clients.set(ref, created);
-        return Response.json(
-          { clientId: created.clientId, clientSecret: created.secret, created: true, disabled: false, ...generation(created), ...lease(created.clientId) },
-          { status: 201 },
-        );
-      }
-      const rotate = url.pathname.match(/^\/internal\/clients\/([^/]+)\/secret$/);
-      if (rotate && method === 'POST') {
-        if (held) {
-          const h = held;
-          held = undefined;
-          h.reached();
-          await h.release;
-        }
-        const client = byId(rotate[1]!);
-        const body = JSON.parse(String(init?.body ?? '{}')) as { generation?: number };
-        if (!relay.legacy && !Number.isInteger(body.generation)) return Response.json({ detail: 'generation is required' }, { status: 400 });
-        if (!client) return Response.json({ error: 'no such client' }, { status: 404 });
-        if (!relay.legacy && !relay.unserialized) {
-          if (relay.leases.has(client.clientId)) return Response.json({ code: 'conflict' }, { status: 409 });
-          if (body.generation !== client.generation) return Response.json({ code: 'precondition_failed' }, { status: 412 });
-        }
-        client.secret = `rotated-${++n}`;
-        client.generation += 1;
-        relay.rotations += 1;
-        return Response.json({ clientSecret: client.secret, ...generation(client), ...lease(client.clientId) });
-      }
-      const release = url.pathname.match(/^\/internal\/clients\/([^/]+)\/rotation-lease\/([^/]+)$/);
-      if (release && method === 'DELETE') {
-        const released = relay.leases.get(release[1]!) === release[2];
-        if (released) relay.leases.delete(release[1]!);
-        return Response.json({ released });
-      }
-      return Response.json({ error: 'not implemented' }, { status: 501 });
-    },
+    // What anyone reaches: the relay's `/internal/*` answers its door alone.
+    fetch: async (input, init) => (new URL(input).pathname.startsWith('/internal/') ? Response.json({ error: 'forbidden' }, { status: 403 }) : answer(input, init)),
+    door: async () => answer,
   };
   return relay;
 }
@@ -269,27 +267,25 @@ describe('reconciling one install', () => {
     expect(relay.leases.size).toBe(0);
   });
 
-  it('calls through the relay’s own door with no credential, and the old way while there is no door', async () => {
-    const { fetch, platformSecret } = relay.options;
+  it('makes every platform call through the relay’s own door, with no credential, and none at all without a door (K-58 step 7)', async () => {
+    const { fetch, door } = relay.options;
     const overDoor: string[] = [];
-    const credentials: (string | null)[] = [];
-    // What the relay's entrypoint does: the binding is the proof, so the call is admitted as it is.
-    const door: typeof fetch = async (input, init) => {
-      overDoor.push(new URL(input).pathname);
-      credentials.push(new Headers(init?.headers).get(PLATFORM_SECRET_HEADER));
-      return fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string>), [PLATFORM_SECRET_HEADER]: platformSecret! } });
+    relay.options = {
+      origin: relay.options.origin,
+      fetch,
+      door: async () => {
+        const call = (await door())!;
+        return async (input, init) => {
+          overDoor.push(new URL(input).pathname);
+          expect(new Headers(init?.headers).has('x-substrat-platform')).toBe(false);
+          return call(input, init);
+        };
+      },
     };
-    relay.options = { origin: relay.options.origin, fetch, door: async () => door };
     expect(await run(['acme.global.substrat.run'])).toMatchObject({ status: 'delivered', created: true });
     expect(overDoor).toContain('/internal/clients/by-ref/scope%3As1');
-    expect(new Set(credentials)).toEqual(new Set([null]));
 
-    relay.options = { ...relay.options, door: async () => null, platformSecret };
-    overDoor.length = 0;
-    expect(await run(['acme.global.substrat.run'])).toMatchObject({ status: 'delivered', created: false });
-    expect(overDoor).toEqual([]);
-
-    relay.options = { ...relay.options, platformSecret: undefined };
+    relay.options = { ...relay.options, door: async () => null };
     await expect(run(['acme.global.substrat.run'])).rejects.toThrow('no door');
   });
 

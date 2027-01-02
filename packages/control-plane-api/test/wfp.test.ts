@@ -586,7 +586,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
 
     const uploaded = async (
       supervisorSigned: SupervisorSignedApps | undefined,
-      { text = [VERIFIES, HANDS, QUEUED_PEER, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true, environment = { environmentRelays: false, platformSigns: true } } = {},
+      { text = [VERIFIES, HANDS, QUEUED_PEER, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true, environment = { environmentRelays: false } } = {},
     ) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -627,7 +627,6 @@ describe('createWfpUploader — version identity (#1242)', () => {
       ['a supervisor that refuses the queued call', { text: [VERIFIES, HANDS, NONCES].join(';') }, /predates the supervisor admitting/],
       ['a door from before the switch', { text: [VERIFIES, QUEUED_PEER, NONCES].join(';') }, /vertical-host predates/],
       ['no key list', { wire: WIRE.slice(0, 1) }, /no keys to verify/],
-      ['a control plane that does not sign', { environment: { environmentRelays: false, platformSigns: false } }, /WIRE_SIGN is not on/],
     ] as const)('leaves the peer path off with %s, and logs why', async (_what, shape, why) => {
       expect(await uploaded({ peer: 'all' }, shape)).toEqual({ on: [], refused: { SUPERVISOR_SIGNED_PEER_APPS: expect.stringMatching(why) } });
     });
@@ -640,8 +639,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
       ['a blank audience', { wire: WIRE.map((b, i) => (i === 2 ? { ...b, text: ' ' } : b)) }, [], /no keys to verify/],
       ['both scope classes', { both: true }, [PLATFORM], /both scope classes/],
       ['no platform broker', { broker: false }, [PLATFORM], /no broker of the platform's/],
-      ['a control plane whose environments relay to each other', { environment: { environmentRelays: true, platformSigns: true } }, [PLATFORM], /ENVIRONMENT_BROKER_RELAY is on/],
-      ['a control plane that does not sign', { environment: { environmentRelays: false, platformSigns: false } }, [RELAY], /WIRE_SIGN is not on/],
+      ['a control plane whose environments relay to each other', { environment: { environmentRelays: true } }, [PLATFORM], /ENVIRONMENT_BROKER_RELAY is on/],
       ['no nonce store', { text: [VERIFIES, HANDS].join(';') }, [RELAY], /keeps no nonces/],
     ] as const)('leaves a path off whole with %s, uploads the release, and logs why', async (_what, shape, on, why) => {
       const answer = await uploaded({ relay: 'all', platform: 'all' }, shape);

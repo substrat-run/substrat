@@ -6,8 +6,7 @@
  * script keeps the path it had, and the reason is logged: the release still uploads, since a release that
  * cannot take the switch (an older one served again, say) works without it. Off by default.
  *
- * What an upload cannot see is whether the router signs: with its `WIRE_SIGN` off a switched supervisor
- * refuses every relay and every peer call it places, so whoever sets either setting answers for that. Nor does it see what changes
+ * What an upload cannot see is what changes
  * after it: scope-facets.md §7 lists what an app is taken out and uploaded again before.
  */
 import {
@@ -19,7 +18,7 @@ import {
   SUPERVISOR_SIGNED_RELAY_VAR,
   SUPERVISOR_VERIFIES_SIGNED_KEY,
 } from '@substrat-run/contracts';
-import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, wireSigningOn } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR } from '@substrat-run/contracts/wire-signing';
 import { appsNamed, type AppSelection } from './app-selection.js';
 import type { VerticalBundle } from './deploy.js';
 import { ownScripts } from './platform-entry.js';
@@ -42,13 +41,11 @@ export type SupervisorSignedApps = Partial<Record<SupervisorSignedPath, Readonly
 export interface SupervisorSignedEnvironment {
   /** `ENVIRONMENT_BROKER_RELAY` is on: a named environment's events are relayed too. */
   readonly environmentRelays: boolean;
-  /** The control plane signs its own calls (`WIRE_SIGN`). */
-  readonly platformSigns: boolean;
 }
 
-/** Both facts, each read as the code that acts on it reads it (`deliveryBrokerWakeOf`, `platformSignedFetch`). */
-export function supervisorSignedEnvironmentOf(env: { readonly ENVIRONMENT_BROKER_RELAY?: string; readonly WIRE_SIGN?: string }): SupervisorSignedEnvironment {
-  return { environmentRelays: env.ENVIRONMENT_BROKER_RELAY === 'on', platformSigns: wireSigningOn(env.WIRE_SIGN) };
+/** Read as the code that acts on it reads it (`deliveryBrokerWakeOf`). */
+export function supervisorSignedEnvironmentOf(env: { readonly ENVIRONMENT_BROKER_RELAY?: string }): SupervisorSignedEnvironment {
+  return { environmentRelays: env.ENVIRONMENT_BROKER_RELAY === 'on' };
 }
 
 /** `all`, or exact registry app IDs, comma-separated. Unset selects none; anything else is refused and selects none. */
@@ -58,15 +55,9 @@ export function supervisorSignedApps(setting: unknown): AppSelection {
 
 /** Why `path` is on for no app of this environment, in words, or null when its own settings hold nothing. */
 export function supervisorSignedHeld(path: SupervisorSignedPath, environment: SupervisorSignedEnvironment): string | null {
-  switch (path) {
-    case 'relay':
-      // It refuses one for good (`admitSignedRelay`), so the event would never be delivered.
-      return environment.environmentRelays ? 'ENVIRONMENT_BROKER_RELAY is on, and a scope supervisor takes no relay that names an environment' : null;
-    // The peer path takes the control plane's own calls too: the ones it delivers from a queue.
-    case 'peer':
-    case 'platform':
-      return environment.platformSigns ? null : 'WIRE_SIGN is not on, and a scope supervisor would refuse every call the control plane does not sign';
-  }
+  // It refuses such a relay for good (`admitSignedRelay`), so the event would never be delivered.
+  if (path === 'relay' && environment.environmentRelays) return 'ENVIRONMENT_BROKER_RELAY is on, and a scope supervisor takes no relay that names an environment';
+  return null;
 }
 
 /** Why `path` cannot be switched on for the script this bundle becomes, in words, or null when it can. */

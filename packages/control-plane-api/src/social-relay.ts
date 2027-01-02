@@ -1,5 +1,4 @@
 import {
-  PLATFORM_SECRET_HEADER,
   SOCIAL_RELAY_CONFIG_KEY,
   SOCIAL_RELAY_DELIVERY_STALE,
   SOCIAL_RELAY_SECRET_NEEDED,
@@ -68,12 +67,10 @@ export interface SocialRelayOptions {
   /** A service binding's fetch in production; any fetch in a test. */
   fetch: FetchFn;
   /**
-   * The relay's own door for the platform, or null while the relay or this control plane has none
-   * (one of the two was deployed first). A call to `/internal/*` takes it and carries no credential.
+   * The relay's own door for the platform, or null while the relay deployed has none. A call to
+   * `/internal/*` is made through it and carries no credential; without it the call is refused here.
    */
-  door?: () => Promise<FetchFn | null>;
-  /** The platform credential, sent to `/internal/*` only where there is no door. */
-  platformSecret?: string;
+  door: () => Promise<FetchFn | null>;
 }
 
 /** Is this vertical one the reconciler registers at the relay? Exact slugs only. */
@@ -382,14 +379,10 @@ async function relayRefused(method: string, url: string, res: Response): Promise
 
 async function relayFetch(relay: SocialRelayOptions, method: string, url: string, body?: unknown): Promise<Response> {
   const internal = url.includes('/internal/');
-  const door = internal ? ((await relay.door?.()) ?? null) : null;
-  if (internal && !door && !relay.platformSecret) throw new Error('the social relay cannot be called: it has no door for the platform yet, and no credential is set');
+  const door = internal ? (await relay.door()) : null;
+  if (internal && !door) throw new Error('the social relay cannot be called: it has no door for the platform');
   return (door ?? relay.fetch)(url, {
     method,
-    headers: {
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(internal && !door ? { [PLATFORM_SECRET_HEADER]: relay.platformSecret! } : {}),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   });
 }

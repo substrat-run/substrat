@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { TEST_ROUTER_KEY } from './router-key.js';
 
 /**
  * #4846, on workerd: the address a connection's customer typed in is reached by that connection's call
@@ -51,7 +52,7 @@ beforeAll(async () => {
     modules: [{ type: 'ESModule', path: 'worker.mjs', contents: out.outputFiles[0]!.text }],
     compatibilityDate: '2026-07-01',
     workerLoaders: { LOADER: {} },
-    bindings: { PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_CP_URL: 'https://console.substrat.net', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net' },
+    bindings: { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_CP_URL: 'https://console.substrat.net', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net' },
     serviceBindings: { ROUTER: web },
     outboundService: web,
   });

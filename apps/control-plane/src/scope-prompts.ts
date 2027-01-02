@@ -99,7 +99,7 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
  * environment's wrangler.jsonc states (a name, not a switch); `SCOPE_PROMPTS_SERVICE`, the secret it
  * replaces, is read only where the var is absent, so an environment that has not stated its line yet
  * keeps what it had. A name that is missing or not a Worker service name binds nothing and says so once;
- * every script then asks with the shared credential, as one whose kernel does not read the door always does.
+ * every script then asks with its own value, as one whose kernel does not read the door always does.
  */
 export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_WORKER?: string; SCOPE_PROMPTS_SERVICE?: string }): { scopePrompts?: { service: string } } {
   const fromOldSecret = env.SCOPE_PROMPTS_WORKER === undefined && env.SCOPE_PROMPTS_SERVICE !== undefined;

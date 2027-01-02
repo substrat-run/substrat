@@ -152,10 +152,10 @@ describe('relayConnectUrl — /internal/connections/connect-url logic', () => {
     });
   });
 
-  it('refuses a provider with no platform-hosted consent round, naming the paste door', async () => {
+  it('refuses a provider with no platform-hosted consent round, naming the form', async () => {
     await expect(relayConnectUrl(host, relayActor, request({ provider: 'scrive' }), options)).rejects.toMatchObject({
       status: 404,
-      message: expect.stringContaining('/internal/connections/upsert'),
+      message: expect.stringContaining('a `connect-credential` request'),
     });
   });
 

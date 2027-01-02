@@ -17,7 +17,7 @@ const actor = platformActorId.parse(ulid());
 const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
 const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
 /** What the alarm needs to reach a deployment, and so to own the item. Nothing here is called. */
-const reach = { PLATFORM_SECRET: 'test-secret', DISPATCH: { get: () => { throw new Error('no deployment is asked here'); } } };
+const reach = { WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, DISPATCH: { get: () => { throw new Error('no deployment is asked here'); } } };
 
 function ownerOf(tenant: string) {
   const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
@@ -104,7 +104,7 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
       expect(plane.recordOwedErasure(t, s, subject, { outcome: 'done' }, audit())).toBeNull();
 
       // No reach: the directory hands the alarm nothing; the pass's own phase tries the row.
-      const { PLATFORM_SECRET: _secret, ...unreached } = { ...env, ...reach, TENANT_DUE_WORK: capture } as Record<string, unknown>;
+      const { WIRE_PLATFORM_KEY: _key, ...unreached } = { ...env, ...reach, TENANT_DUE_WORK: capture } as Record<string, unknown>;
       new ControlPlaneDO(state, unreached as never).holdOwedErasure(t, s, ulid(), null);
     });
     await new Promise((resolve) => setTimeout(resolve, 20));

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import worker, { type Env } from '../src/worker.js';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 
 /**
  * A router with no `ROUTER_KICKS` binding sends no drain kick, and says so once per isolate. Its own
@@ -21,7 +22,7 @@ it('a router with no kick binding says so once per isolate, however many respons
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     const env = {
-      ROUTER_SECRET: 'shhh',
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory,
       VERTICAL_FSM: { fetch: async () => new Response('accepted', { status: 202, headers: { 'x-substrat-platform-request': '1' } }) },
     } as unknown as Env;

@@ -110,7 +110,7 @@ async function pass(settings: Record<string, unknown>, pending: (s: string) => u
   const b = {
     ...env,
     DIRECTORY_BACKUPS: undefined,
-    PLATFORM_SECRET: 'test-secret',
+    WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
     ...settings,
     DISPATCH: {
       get: () => ({

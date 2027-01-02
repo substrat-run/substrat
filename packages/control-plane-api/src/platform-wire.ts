@@ -1,16 +1,15 @@
 /**
  * The control plane's wire signer (RFC wire-signing §5, §9 step 2): a `call` envelope, issuer
- * `platform`, on every call the control plane makes to a deployment, beside the legacy header,
- * which stays. Off by default: while the control plane's `sign` flag is off, the `fetch` a client is
- * given is the very one it would have had, and every call goes out exactly as it did before signing
- * existed.
+ * `platform`, on every call the control plane makes to a deployment, with no shared credential beside it
+ * (K-58 step 7). Always on: the control plane's `sign` flag is gone (K-66), so there is no unsigned path,
+ * and a control plane with no usable key refuses every call it makes to a deployment.
  *
  * **Always version 2 (K-66).** It signs `substrat-wire/2`, naming no caller and the actor `platform`,
  * the closed table's `(platform, call)` row; version 1 and its setting (`WIRE_SIGN_VERSION`) are gone
- * (W9). Like the router's, once the flag is on it never falls back: a call that cannot be signed (no
- * key, a key that will not import, claims the encoder refuses, a streamed call to a route not listed
- * as unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never
- * sent with the legacy header alone.
+ * (W9). Like the router's, it never falls back: a call that cannot be signed (no
+ * key, a key that will not import, claims the encoder refuses, a streamed call to a route with no stream
+ * marker) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never
+ * sent.
  *
  * **A streamed call (RFC §3.6, Q5).** The streamed attachment upload's body is the file, sent as it is
  * read, so its envelope binds a stream marker instead (contracts' `WIRE_STREAM_CALLS`): the size and
@@ -18,13 +17,12 @@
  * here and its object is sent untouched. Whether the bytes that arrived are the ones sent is the
  * client's to check against the record the deployment answers with (`connectorUploadAttachment`).
  */
-import { PLATFORM_SECRET_HEADER, ULID_PATTERN, type Scope } from '@substrat-run/contracts';
+import { ULID_PATTERN, type Scope } from '@substrat-run/contracts';
 import { ulidTime } from '@substrat-run/kernel';
 import {
   wireSignerOf,
   wireStreamCallOf,
   wireStreamSignerOf,
-  wireUnsignedRouteOf,
   type WireRequestClaims,
   type WireSignResult,
   type WireStreamCall,
@@ -32,8 +30,6 @@ import {
 
 /** The control plane's own signing settings, as its env holds them. */
 export interface PlatformWireSettings {
-  /** The `sign` flag: `on`, or off. */
-  readonly sign?: string;
   /** The issuer `platform` private key, PKCS8 Ed25519, base64url. */
   readonly key?: string;
   /** Where the signer's count goes, one line per call. `console.log` unless a test injects one. */
@@ -44,18 +40,11 @@ export interface PlatformWireSettings {
     readonly now?: () => number;
     readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
   };
-  /**
-   * K-58 step 7, the signer's `legacy` flag for this one deployment: asked once per call, and when it
-   * answers true the call goes on the envelope alone, without the shared platform credential. A call
-   * that cannot then be signed (the `sign` flag off, a streamed call to an unsigned route) is refused and
-   * never sent with neither. Absent, every call keeps the credential its caller gave it.
-   */
-  readonly withhold?: () => Promise<boolean>;
 }
 
 /**
  * A call the control plane could not sign. Its `reason` is the signer's
- * (`stream-unlisted` for a streamed call no route list names, or why the signer failed),
+ * (`stream-unlisted` for a streamed call to a route `WIRE_STREAM_CALLS` does not name, or why the signer failed),
  * never a key or a claim's value. The call was not sent.
  */
 export class PlatformWireVersionRefused extends Error {
@@ -236,22 +225,6 @@ export function streamedCallBinding(value: string | null): { length: number; ten
   return { length: size, tenantId, scopeId };
 }
 
-/**
- * Whether a streamed call goes to a route listed as unsigned by design (`WIRE_UNSIGNED_ROUTES`), by
- * the method and path it would send. Only such a call is a deliberate skip; a streamed call to any
- * other route still goes as given, since it cannot be bound without being read, but is counted a
- * failure (`stream-unlisted`), so a new streamed route shows in the counts until it is listed.
- */
-function listedStream(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
-  try {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    return wireUnsignedRouteOf(method, url.pathname) !== undefined;
-  } catch {
-    return false;
-  }
-}
-
 /** What the platform's entry says when it could not verify a call itself (`WIRE_FAULT_BODY` in `platform-entry/wire-gate.ts`). */
 export const WIRE_FAULT_DETAIL = 'this request could not be verified';
 
@@ -326,13 +299,12 @@ const sleepUnlessAborted = (ms: number, signal: AbortSignal | undefined): Promis
 
 /**
  * The `fetch` a client for the deployment the dispatch namespace knows as `aud` is given: `send`
- * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
+ * behind the signer, so every call, a retry included, is
  * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
  * dispatch stub from, so the envelope always names the script the call reaches. A call the signer
  * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a
  * streamed route it is signed with a stream marker, its envelope added beside the headers it was given
- * and its body object sent as it came. To a route listed as unsigned by design it goes exactly as given,
- * counted `skipped`; to any other route it is refused (`stream-unlisted`).
+ * and its body object sent as it came. To any other route it is refused (`stream-unlisted`).
  *
  * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
  * once more, its line marked `resent`. To a script just made it is sent again after each of
@@ -345,20 +317,9 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   const signer = wireSignerOf(settings);
   const streamSigner = wireStreamSignerOf(settings);
   const log = settings.log ?? ((line: string) => console.log(line));
-  const withheld = async (): Promise<boolean> => (settings.withhold ? settings.withhold() : false);
-  if (!signer) {
-    if (!settings.withhold) return send;
-    return (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (await withheld()) {
-        log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason: 'unsigned' }));
-        throw new PlatformWireVersionRefused('unsigned');
-      }
-      return send(input, init);
-    }) as typeof fetch;
-  }
   const { delaysMs: delays = FAULT_RESEND_DELAYS_MS, now = Date.now, sleep = sleepUnlessAborted } = settings.resend ?? {};
   const freshUntil = freshScriptUntil(aud);
-  const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
+  const count = (outcome: WireSignResult['outcome'], reason?: string, resent = false) =>
     log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
   const refuse = (reason: string): never => {
     log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason }));
@@ -367,10 +328,8 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   // K-66's `(platform, call)` row: no caller, the actor `platform`.
   const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, actor: 'platform' };
   /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
-  const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>, withhold: boolean) => {
-    if (!streamSigner) return refuse('unsigned');
+  const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>) => {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    if (withhold) headers.delete(PLATFORM_SECRET_HEADER);
     const header = headers.get(to.call.header);
     const bound = streamedCallBinding(header);
     const result =
@@ -383,21 +342,13 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
     return send(input, { ...init, headers });
   };
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const withhold = await withheld();
     if (streamed(input, init)) {
       const to = streamCallOf(input, init);
-      if (to) return sendStream(input, init, to, withhold);
-      // A listed route goes unsigned by design, so on the legacy credential alone: never to a deployment it is withheld from.
-      if (withhold) refuse('withheld-unsigned');
-      if (listedStream(input, init)) count('skipped', 'stream');
-      else refuse('stream-unlisted');
-      return send(input, init);
+      return to ? sendStream(input, init, to) : refuse('stream-unlisted');
     }
     const signedSend = async (resent: boolean) => {
       // Built from the caller's arguments each time: a body that is not a stream can be read again.
-      const unsigned = new Request(input, init);
-      if (withhold) unsigned.headers.delete(PLATFORM_SECRET_HEADER);
-      const result = await signer(unsigned, claims, (request, body) => platformCallScope(request, body, on));
+      const result = await signer(new Request(input, init), claims, (request, body) => platformCallScope(request, body, on));
       count(result.outcome, result.outcome === 'failed' ? result.reason : undefined, resent);
       if (result.outcome === 'failed') refuse(result.reason);
       return send(result.request);

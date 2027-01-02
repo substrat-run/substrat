@@ -35,7 +35,7 @@ const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('cont
 const bindings = () => ({
   ...env,
   DIRECTORY_BACKUPS: undefined,
-  PLATFORM_SECRET: 'test-secret',
+  WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
   SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
   DISPATCH: { get: () => ({ fetch: async (input: string | Request, init?: RequestInit) => {
     const { pathname } = new URL(new Request(input as string, init).url);
@@ -200,7 +200,7 @@ async function lakeRun(o: {
   const event = { id: ulid(), type: 'test.happened', schemaVersion: 1, occurredAt: '2026-12-10T10:00:00.000Z', tenantId: t, scopeId: s, actor: ulid(), entity: { entityType: 'thing', entityId: 'x1' }, piiClass: 'none', payload: {}, operation: null, version: null, causedBy: null, invocationId: null };
   const own = {
     ...env,
-    PLATFORM_SECRET: 'test-secret',
+    WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
     DELIVERY_BROKER_LAKE: t,
     SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
     DISPATCH: { get: (script: string) => ({ fetch: async (input: string | Request, init?: RequestInit) => {

@@ -15,7 +15,6 @@
 //   wrangler secret put GOOGLE_CLIENT_SECRET     # + GOOGLE_CLIENT_ID as a var or secret
 //   wrangler secret put GITHUB_CLIENT_SECRET
 //   wrangler secret put APPLE_PRIVATE_KEY        # the .p8 file's contents, newlines intact
-//   wrangler secret put PLATFORM_SECRET          # the same global secret every platform surface holds
 //   pnpm --filter @substrat-run/social-relay cf:deploy
 //
 // A provider with no credentials set answers 404 on its WHOLE surface, discovery included

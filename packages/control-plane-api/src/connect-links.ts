@@ -178,7 +178,7 @@ function roundFlowOf(provider: string, options: ConnectUrlRelayOptions): { start
   if (!flow) {
     throw new ConnectUrlRelayError(
       `provider '${provider}' has no platform-hosted consent round — its credential is ` +
-        'pasted through /internal/connections/upsert instead',
+        'typed into the form a `connect-credential` request opens, or into the dashboard',
       404,
     );
   }
