@@ -439,6 +439,13 @@ credential.
   installs moved first. Values of its own do not decide: a script still on the shared pair is served, since
   its entry hands the app whatever values the script holds. One exception: an entry uploaded by a control
   plane older than 0.262.0, in an app that keeps no nonces, refuses such a call; push it again.
+- **`verifies` alone is not enough.** It says an entry and lists are there, not that the entry is new enough.
+  On the release before, the shared value beside the envelope saves every envelope an older entry refuses, and
+  this release sends none. So on the same report, every page: `blockers.version2` and `blockers.mcpLineCaller`
+  name no script, and no reason in `blockers.signedOnly` is about the stream marker. An entry that verifies
+  version 1 only refuses every call; one without the stream marker, each streamed attachment upload; one
+  without the MCP caller row, possibly the MCP line's delivery. **The fleet walk cures none of the three**: a
+  push does, or the re-wrap.
 - **On the release before**, for a full day: the `wire` lines of every script that had a request read
   `signed-accepted`, none `legacy-accepted` and no `keys` fault, and `wire-sign-failed` reads zero.
   `WIRE_LEGACY_WITHHOLD` there does the same per app, and one setting undoes it.
@@ -449,8 +456,9 @@ credential.
   the router and never reaches the app.
 - **Undo:** roll that worker back. The release before sends the shared values again at once, and nothing is
   pushed again. That holds **only while `ROUTER_SECRET` and `PLATFORM_SECRET` are still on the workers**,
-  so keep them until this release is past its rollback window, and delete `WIRE_LEGACY_WITHHOLD` or set
-  it to `fleet` before a rollback, as the release before reads it.
+  so keep them until this release is past its rollback window. The release before still reads
+  `WIRE_LEGACY_WITHHOLD`, and sends nothing shared to an app it names: unset it, or set it to `off`, on both
+  workers before the rollback.
 
 ## No door takes the shared credential
 
