@@ -1110,6 +1110,16 @@ describe("an erasure at the master erases each dependent's own data, after its d
       expect((await read(m, subject)).state).toBe('done');
     }
 
+    // An app deleted since is not judged by the receipt it left, and the copy of it that is still there is.
+    again(dep, { undeclared: { ...nothing, tables } });
+    again(depFork, { undeclared: { ...nothing, tables } });
+    await host.admin.archiveScope(staff, tn, dep);
+    await host.admin.reapScope(staff, tn, dep);
+    const left = await read(m, subject);
+    expect(left.state === 'done-here' && left.stillOwed.notDeclared).toEqual([line(depFork)]);
+    again(depFork, { undeclared: nothing });
+    expect((await read(m, subject)).state).toBe('done');
+
     again(m, { undeclared: { modules: ['@test/a'], tables: [] }, unreachedEntities: [{ module: '@test/c', entityType: 'remark' }] });
     const open = await read(m, subject);
     expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([
