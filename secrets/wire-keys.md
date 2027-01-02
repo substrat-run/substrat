@@ -582,11 +582,13 @@ up-channel still uses it, and only step 7 withdraws it.
   `POST /wire-auth/walk` with `{ "apply": true, "downChannel": "signed-only" }`, and that walk makes it. A
   walk asking nothing follows the newest applied pass: `dual` until one admitted the flip, and
   `signed-only` after, so a routine walk never moves the channel either way.
-- **Before deploying the first build without the setting**, read `downChannel.admitted` on the readiness
-  report's first page in each environment. This build follows the walk's record where the build before it
-  followed the secret: if the record reads `signed-only` while the secret was already deleted (a revert
-  whose walk never ran), this build gives `signed-only` back to every upload at once. If it reads `true`
-  and `dual` is meant, run that revert's walk on the build before first.
+- **Before deploying the first build without the setting**, read in each environment what the newest applied
+  walk gave: `GET /admin-log?action=walkWireAuth&order=desc`, the first row whose `after.apply` is `true`, its
+  `after.downChannel`. This build follows that record where the build before it followed the secret: if it
+  reads `signed-only` while the secret was already deleted (a revert whose walk never ran), this build gives
+  `signed-only` back to every upload at once. Where `dual` is meant, run that revert's walk on the build before
+  first. The readiness report of the build before does not show it: its `downChannel.admitted` is always
+  `false` while the secret is unset.
 - **The environment's gate, for the forward move only** (kept for now): a walk asking for `signed-only`
   is held unless the control plane's `WIRE_DOWN_CHANNEL` secret says exactly `signed-only`
   (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`, `--env <env>` outside
