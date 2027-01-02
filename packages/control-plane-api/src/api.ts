@@ -470,7 +470,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, MOVES_ONE_WAY, judgeMoveTarget, refuseMoveBack, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, routeOfScope, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal, type ReadScriptBindingsFn } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -499,7 +499,7 @@ import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
-import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { appNamesIn, registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
@@ -21243,7 +21243,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * An in-place serve onto `ref`, which has run `scriptClasses`, of a version declaring `targetClasses`:
    * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside. One of the team's
-   * may name the app without the team's prefix (#417); what it is served from says it is this script's.
+   * may name the app without the team's prefix (#417). One with no script on record runs on its version's own, and
+   * where neither says, it may be on this one and is asked.
    */
   const inPlaceFacetRefusal = async (
     admin: HostAdmin,
@@ -21255,9 +21256,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<SubstratError | null> => {
     if (declaresSupervisedClass(targetClasses) || !declaresSupervisedClass(scriptClasses)) return null;
     const names = slug.includes('/') ? [slug, slug.slice(slug.indexOf('/') + 1)] : [slug];
-    const scopes = (
+    const listed = (
       await Promise.all(names.map((vertical) => admin.listScopes(actor, { vertical, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })))
-    ).flat().filter((s) => s.servingRef === ref);
+    ).flat();
+    const apps = appNamesIn(admin);
+    const scopes = listed.filter((s) => s.servingRef === ref);
+    await mapConcurrent(listed.filter((s) => !s.servingRef), FACET_MOVE_WAVE_CONCURRENCY, async (s) => {
+      if (s.vertical !== slug && (await registeredSlugOf(apps, actor, s.tenantId, s.vertical!)) !== slug) return;
+      const on = await routeOfScope({ admin, actor }, { ...s, vertical: slug });
+      if (on === null || on === ref) scopes.push(s);
+    });
     return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
   };
 

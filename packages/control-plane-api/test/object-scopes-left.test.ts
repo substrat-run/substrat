@@ -79,6 +79,7 @@ describe('a version that runs every scope in a facet is refused while scopes are
         if (unreadable.has(ref)) throw new Error('not readable');
         return sent.get(ref) ?? [];
       },
+      resolveVertical: async () => deployment,
       resolveVerticalRef: async () => deployment,
       resolveVerticalVersion: async () => deployment,
       scopeFacetApps: 'all',
@@ -214,6 +215,35 @@ describe('a version that runs every scope in a facet is refused while scopes are
     // One of that name served from elsewhere is none of this script's.
     await host.admin.setScopeServingRef(staff, t, s, 'elsewhere');
     const went = await promote(w.slug, (await push(w.name, '0.4.0', 'object')).id);
+    expect(went.status, await went.clone().text()).toBe(200);
+  });
+
+  it('counts one in a facet that no script is on record for, under either name, unless its version says another script or it is another team\'s', async () => {
+    const w = await world('unplaced-in-facet', 'both', 0);
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: other, slug: `o-${other.toLowerCase()}`, name: 'other' });
+    // As one provisioned before the script it runs on was recorded.
+    const noScript = (s: ScopeId) => (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory
+      .prepare('UPDATE scopes SET serving_ref = NULL WHERE scope_id = ?').run(s);
+    const unplaced = async (tenant: typeof t, vertical: string) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical });
+      noScript(s);
+      inFacet.add(s);
+      return s;
+    };
+    await unplaced(other, w.name);
+    // On its version's own script, which this promote does not replace.
+    const own = await unplaced(t, w.slug);
+    await host.admin.bindScopeVersion(staff, t, own, (await push(w.name, '0.1.1', 'both')).id);
+    noScript(own);
+    const next = await push(w.name, '0.2.0', 'object');
+    for (const vertical of [w.slug, w.name]) {
+      const s = await unplaced(t, vertical);
+      await refusedWith(await promote(w.slug, next.id), '1 install of this app lives in a facet', FACET_SCOPES_NEED_CLASS_REASON);
+      inFacet.delete(s);
+    }
+    const went = await promote(w.slug, next.id);
     expect(went.status, await went.clone().text()).toBe(200);
   });
 
