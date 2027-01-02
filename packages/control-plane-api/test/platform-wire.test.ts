@@ -362,6 +362,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, X], 'redactSubject', 'readSubject', 'discardStagedScope', 'endScopeCapture', 'rewindScope'),
     ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
+    ...each([{ tenantId: T, home: Y, plugin: 'notes@0', scopeId: S }, {}, {}], 'provisionPlugin', 'pluginState', 'removePlugin', 'deletePluginScope'),
     ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue'),
     moveSeal: [S, { act: 'release', moveId: X }],
     revokeCapability: [{ scopeId: S, capabilityId: X, actor: Y }],
