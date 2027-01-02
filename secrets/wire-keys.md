@@ -196,9 +196,9 @@ failure say what it carries and what it would be given: its state, its name and 
 An applied pass also records what it carries, so the readiness report shows the script as confirmed and out
 of date. A script whose settings cannot be read as an upload gives them is not recorded and stays unconfirmed.
 
-**So a walk brings no new key list and no new state to such a script: only an upload does.** A key rotation,
-dropping a leaked key and the flip to or from `signed-only` each take a push or promote of every app that
-holds a door. A version's own script, which no push reaches again, takes a re-upload: the re-upload is done
+**So a walk brings no new key list to such a script, and no way back to `dual`: only an upload does.** A key
+rotation, dropping a leaked key and the way back from `signed-only` each take a push or promote of every app
+that holds a door. A version's own script, which no push reaches again, takes a re-upload: the re-upload is done
 per app, by a person on staff. Run the walk first: an upload follows what the newest applied walk gave. Read
 which scripts are left from a dry confirming pass.
 
@@ -557,8 +557,10 @@ up-channel still uses it, and only step 7 withdraws it.
   No committed config and no env file carries it, and `secrets.mjs` does not push it: set it as a secret
   on the control plane (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`,
   `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
-  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip,
-  and an upload for a script the walk cannot write ([why](#the-fleet-walk)).
+  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
+  A script the walk cannot write ([why](#the-fleet-walk)) takes the way back from its next upload. It does not
+  take the flip forward: an upload leaves a script whose record says `dual` as it is, so for now such a
+  script stays `dual`.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, both lists set, a standby key in each, and cutover counts over
   the window (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below) that can be judged and
