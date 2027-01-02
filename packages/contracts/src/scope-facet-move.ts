@@ -146,6 +146,12 @@ export const facetMoveState = z.object({
    * say, which is how one built before that door answers, so the control plane asks it for none.
    */
   rollback: facetRollbackState.nullable().optional().catch(undefined),
+  /**
+   * Where a copy of the scope that serves nothing is marked and not yet wiped: in its `facet`, left by a move that
+   * failed or was withdrawn, or in its own `object`, left by a rollback. Null when none is marked. Absent means the
+   * deployment does not say (an older adapter, or the supervisor class asked alone), never that there is none.
+   */
+  keptCopy: z.enum(['facet', 'object']).nullable().optional().catch(undefined),
 });
 export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 

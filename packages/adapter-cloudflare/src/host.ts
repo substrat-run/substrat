@@ -2758,7 +2758,7 @@ interface ScopeStubRpc {
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null; keptCopy?: 'facet' | 'object' | null }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -16638,7 +16638,7 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake, and the rollback by wakes. */
     opts: { wakeRoute?: boolean } = {},
-  ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
+  ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null; keptCopy?: 'facet' | 'object' | null }> {
     return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 

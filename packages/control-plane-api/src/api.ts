@@ -21187,7 +21187,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         .then((d) => (d ? d.client.facetMoveState(scope.id) : null))
         .catch(() => null);
       if (!state || state.class === 'none') unread += 1;
-      else if (state.class === 'supervised' || state.registration) inFacets += 1;
+      // A copy marked in the facet counts: a version without the class could not reach it, so an erasure would miss it.
+      else if (state.class === 'supervised' || state.registration || state.keptCopy === 'facet') inFacets += 1;
+      // A deployment from before the mark was read does not say, which is not that there is none.
+      else if (state.keptCopy === undefined) unread += 1;
     });
     return { inFacets, unread };
   };
