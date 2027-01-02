@@ -62,6 +62,8 @@ describe('an install with no script on record, of an app with more scripts than 
   });
   /** The only table with a row in a script, of the platform's own. */
   const onlyIn = new Map<string, string>();
+  /** A script whose only rows are in a table named as one behind the text index 'catalog', and whether that is an index. */
+  const catalogIn = new Map<string, 'an index' | 'ordinary'>();
   /** Whether Cloudflare refuses an upload. */
   let uploadsFail = false;
   /** What a script cannot say, as `<script> <what>`. */
@@ -79,7 +81,7 @@ describe('an install with no script on record, of an app with more scripts than 
   const deployment = (ref: string): VerticalClient => {
     const asked = (what: string): void | Promise<never> => {
       calls.push(`${ref} ${what}`);
-      if (hanging.has(ref)) {
+      if (hanging.has(ref) || hanging.has(`${ref} ${what}`)) {
         passes(200);
         const ends = deadline;
         queueMicrotask(() => ends?.());
@@ -106,8 +108,14 @@ describe('an install with no script on record, of an app with more scripts than 
         await asked('tables');
         if (tooOld.has(ref)) throw new ControlPlaneError(tooOld.get(ref)!, 'no such route');
         if (carriedTo.has(ref) || !stores.has(`${ref} ${sid}`)) throw new ControlPlaneError(409, scopeNotHeldRefusal(scopeId.parse(sid)));
+        if (catalogIn.has(ref)) return ['', '_data', '_idx', '_content', '_docsize', '_config'].map((of) => ({ name: `catalog${of}`, rowCount: of === '_content' ? 1 : 0, system: false }))
+          .concat(onlyIn.has(ref) ? [{ name: onlyIn.get(ref)!, rowCount: 1, system: true }] : []);
         if (onlyIn.has(ref)) return [{ name: onlyIn.get(ref)!, rowCount: 1, system: true }];
         return [{ name: '_substrat_migrations', rowCount: 1, system: true }, { name: 'books', rowCount: rowsOf(ref, sid).length, system: false }];
+      },
+      queryScope: async () => {
+        await asked('schema');
+        return { columns: ['name'], rows: catalogIn.get(ref) === 'an index' ? [['catalog']] : [] };
       },
       readTombstoneTable: async () => {
         await asked('mark');
@@ -297,6 +305,7 @@ describe('an install with no script on record, of an app with more scripts than 
     slow.clear();
     vi.useRealTimers();
     onlyIn.clear();
+    catalogIn.clear();
     silent.clear();
     carriedTo.clear();
     tooOld.clear();
@@ -405,7 +414,7 @@ describe('an install with no script on record, of an app with more scripts than 
     });
 
     // 2,000 scripts, asked as production asks them: what is held here is the number of calls, so neither is made smaller.
-    it('of an app with 2,000 versions asks 500 a try, past one that is silent, each try getting further, and ends once all answer; a reap asks them all at once', async () => {
+    it('of an app with 2,000 versions asks 500 a try, past one that is silent, each try getting further, and ends once all answer; a reap is refused whole, and asks 1,000 at once', async () => {
       const { slug, sid, pushed, own } = await world(['1.0.0'], { unserved: 'always' });
       const refs = plant(slug, pushed[0]!, 2000);
       const who = personIn(own, sid);
@@ -439,8 +448,13 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       calls.length = 0;
       const directory = [vi.spyOn(host.admin, 'listScopeScriptCopies'), vi.spyOn(host.admin, 'getVersion'), vi.spyOn(host.admin, 'listScopes')];
+      await ok(await reap(sid), 409);
+      expect(calls).toEqual([]);
+      sql('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE deployment_ref IN (SELECT value FROM json_each(?))', '2026-12-31T00:00:00.000Z', JSON.stringify(refs.slice(100, 1101)));
       await ok(await reap(sid));
-      expect(calls.length).toBeLessThan(6100);
+      // One more than the script it runs on.
+      expect(new Set(calls.map((call) => call.split(' ')[0])).size).toBe(1_000);
+      expect(calls.length).toBeLessThan(3100);
       expect(calls.filter((call) => call.endsWith(' delete')).sort()).toEqual([own, refs[1], refs[1700]].map((ref) => `${ref} delete`).sort());
       expect(directory.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(50);
       expect([rowsOf(refs[1]!, sid), rowsOf(refs[1700]!, sid)]).toEqual([[], []]);
@@ -610,7 +624,7 @@ describe('an install with no script on record, of an app with more scripts than 
     });
 
     it('gives a script 30 s, a try two minutes and a pass six', () => {
-      expect([OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_TRY_MS, OTHER_SCRIPTS_RUN_MS, REAP_SCRIPTS_PER_RUN]).toEqual([30_000, 120_000, 360_000, 2_000]);
+      expect([OTHER_SCRIPT_DEADLINE_MS, OTHER_SCRIPTS_TRY_MS, OTHER_SCRIPTS_RUN_MS, REAP_SCRIPTS_PER_RUN]).toEqual([30_000, 120_000, 360_000, 1_000]);
     });
 
     it('a mark still owed of an app with more scripts than one try asks is taken in parts', async () => {
@@ -814,6 +828,55 @@ describe('an install with no script on record, of an app with more scripts than 
       await archive(sid);
       await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), status);
       expect(rowsOf(scripts[0]!, sid)).toHaveLength(status === 409 ? 1 : 0);
+    });
+
+    it.each([['ordinary', 409], ['an index', 200]] as const)("with a copy, where another script's only rows are in a table named as one behind a text index, which is %s", async (is, status) => {
+      const { sid, scripts } = await world();
+      personIn(scripts[1]!, sid);
+      stores.set(`${scripts[0]} ${sid}`, ['a-row']);
+      catalogIn.set(scripts[0]!, is);
+      await archive(sid);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), status);
+      expect(rowsOf(scripts[0]!, sid)).toHaveLength(status === 409 ? 1 : 0);
+      // No store is asked for its schema but the one whose names leave it open.
+      expect(calls.filter((c) => c.endsWith(' schema'))).toEqual([`${scripts[0]} schema`]);
+    });
+
+    it.each([
+      ['has no such route', 404, 409, /'%s'.*does not say what it holds/],
+      ['refuses the question', 400, 409, /'%s'.*does not say what it holds/],
+      ['fails for now', 503, 503, /^app unreachable$/],
+      ['never answers', null, 504, /'%s'.*gave no answer in time/],
+    ] as const)('deletes nothing, with a copy, where another script asked whether such a table is one of an index %s', async (_, answers, status, detail) => {
+      const { sid, scripts } = await world();
+      personIn(scripts[1]!, sid);
+      stores.set(`${scripts[0]} ${sid}`, ['a-row']);
+      catalogIn.set(scripts[0]!, 'an index');
+      await archive(sid);
+      const schema = `${scripts[0]} schema`;
+      if (answers === null) hanging.add(schema);
+      const real = failing.get.bind(failing);
+      vi.spyOn(failing, 'get').mockImplementation((ref) => (answers !== null && calls.at(-1) === schema ? new ControlPlaneError(answers, 'app unreachable') : real(ref)));
+      calls.length = 0;
+      const res = await api({ otherScriptDeadlineMs: HANG_MS }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: '{}' });
+      expect([res.status, await res.json()]).toEqual([status, expect.objectContaining({ detail: expect.stringMatching(new RegExp(detail.source.replace('%s', scripts[0]!))) })]);
+      expect(calls).toContain(schema);
+      expect(calls.filter((c) => c.endsWith(' delete'))).toEqual([]);
+      expect([await statusOf(sid), rowsOf(scripts[0]!, sid).length, rowsOf(scripts[1]!, sid).length]).toEqual(['archived', 1, 2]);
+    });
+
+    it('with a copy, makes seven calls of a script whose store it removes, with one page of requests (REAP_SCRIPTS_PER_RUN)', async () => {
+      const { sid, scripts } = await world();
+      personIn(scripts[1]!, sid);
+      personIn(scripts[0]!, sid);
+      catalogIn.set(scripts[0]!, 'an index');
+      onlyIn.set(scripts[0]!, '_substrat_platform_requests');
+      requestKind = 'provision-reconcile';
+      await archive(sid);
+      calls.length = 0;
+      await ok(await post(`/tenants/${t}/scopes/${sid}/reap`));
+      const ofIt = calls.filter((c) => c.startsWith(`${scripts[0]} `)).map((c) => c.slice(scripts[0]!.length + 1));
+      expect(ofIt).toEqual(['tables', 'schema', 'rows', 'tables', 'delete', 'sign-in read', 'sign-in clear']);
     });
 
     it('does not end while an earlier script does not answer, and ends when it does', async () => {
