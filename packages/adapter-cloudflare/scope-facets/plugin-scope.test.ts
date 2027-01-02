@@ -16,6 +16,7 @@ import type { PluginFacet, PluginScopeStub } from '../src/plugin-scope.js';
 import { MODULES, OWNER_ROLE_KEY, permissions, ROLES, typedPermissions } from './fixture/module.js';
 import { PLATFORM_MODULES, PLATFORM_ROLES, platformPermissions } from './fixture/platform-module.js';
 import type { SignedRelayEnv } from './fixture/worker.js';
+import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 import { deleteCall, FOR_NOW, signed } from './signed-support.js';
 
 const e = env as unknown as SignedRelayEnv;
@@ -245,7 +246,14 @@ describe('a plugin inside its host app (#3535)', () => {
 
   it("holds the platform's calls to its signature where the script does", async () => {
     const { host, t, s, invoke } = await pluginScope(e.SIGNED_PLUGIN_SCOPE);
-    await expect(host.withPlatformProof(null).deleteScopeLocal(s, t)).rejects.toThrow(FOR_NOW);
+    const none = host.withPlatformProof(null);
+    const unsigned: Record<string, () => Promise<unknown>> = {
+      export: () => none.exportScopeLocal(s),
+      restore: () => none.restoreScopeLocal(s, [], { tenantId: t, roles: [] } as never),
+      'delete-scope': () => none.deleteScopeLocal(s, t),
+    };
+    expect(Object.keys(unsigned).map((r) => `/internal/plugins/${r}`).sort()).toEqual(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).filter((r) => r.startsWith('/internal/plugins/')).sort());
+    for (const [route, call] of Object.entries(unsigned)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     expect(await invoke('bins/exists', { binId: 'b1' })).toEqual({ exists: false });
     await host.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
     expect(await host.pluginStateLocal(s)).toMatchObject({ deleted: true });
