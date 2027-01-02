@@ -121,6 +121,7 @@ import { buildPackagesList } from './build-packages-list.js';
 import { facetUploadOptions } from './facet-settings.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
+import { switchLineRead, type SwitchLineEnv } from './switch-line.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
@@ -1714,7 +1715,7 @@ export { MailQuotaDO };
 export { ReviewJobDO };
 export { RelayGateway } from './relay-gateway.js';
 
-interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
+interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv, SwitchLineEnv {
   [PASS_ACCESS_SUMMARY]?: AccessSummarySlot;
   [PASS_LAKE_NET]?: PassLakeNet;
   [PASS_SETTLED_MAIL]?: SettledMailTally;
@@ -1745,11 +1746,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * other app's is refused, unless the app already runs one. Unset, `off` or unreadable: none.
    */
   SCOPE_FACETS?: string;
-  /**
-   * scope-facets.md §8: the same, in the same forms, for a supervised broker's facet, beside
-   * `SCOPE_FACETS` and never opened by it: a script that has run one takes no version without it again.
-   */
-  BROKER_FACETS?: string;
   /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
@@ -11337,6 +11333,15 @@ export default {
       const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
       console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
       return c.json({ ...switchState, ...result });
+    });
+
+    // The switches kept in one setting (`switch-line.ts`), each with where its value comes from, and the line itself,
+    // which `scripts/switch.mjs` changes one name of. Staff only, never the service token: a switch may name apps.
+    app.get('/api/switches', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      return c.json(switchLineRead(c.env));
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body

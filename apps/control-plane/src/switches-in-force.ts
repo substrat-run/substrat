@@ -25,6 +25,7 @@ import {
 import { parseDirectoryLakeCapture } from '@substrat-run/kernel';
 import { parseAppSwitch } from './delivery-broker-switch.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
+import { switchOf, type SwitchLineEnv } from './switch-line.js';
 
 /** What the control plane reads to place a kind of due work. A structural subset of `Env`, so this module imports none of it. */
 export interface DueWorkEnv {
@@ -173,7 +174,7 @@ function ofModed(
   return { setting, state: 'selected', mode: net.mode, apps: appsOf(net.apps) };
 }
 
-export interface SwitchesEnv {
+export interface SwitchesEnv extends SwitchLineEnv {
   WAITED_DEPLOYS?: string;
   INTENT_DRAIN_NET?: string;
   VERTICAL_SWEEP_NET?: string;
@@ -182,7 +183,6 @@ export interface SwitchesEnv {
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
   SCOPE_FACETS?: string;
-  BROKER_FACETS?: string;
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
   SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
@@ -292,7 +292,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     lakeRow,
     ofSelection('SCOPE_FACET_MOVE_APPS', scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS)),
     ofFacets('SCOPE_FACETS', env.SCOPE_FACETS),
-    ofFacets('BROKER_FACETS', env.BROKER_FACETS),
+    ofFacets('BROKER_FACETS', switchOf(env, 'BROKER_FACETS')),
     ofBrokerList('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE),
     ofBrokerList('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
     ofBrokerList('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED),
