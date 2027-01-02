@@ -4,6 +4,7 @@ import {
   MCP_RESOURCES_CONFIG_PREFIX,
   PLACES_CONFIG_PREFIX,
   SHARED_ISSUER_CONFIG_KEY,
+  pluginSetting,
 } from '@substrat-run/contracts';
 
 /**
@@ -46,8 +47,17 @@ export function issuerOnlyConfigKeyOf(key: string): string | undefined {
  */
 export const STAFF_ONLY_CONFIG_KEYS: readonly string[] = ['substrat:partitions'];
 
-/** The first staff-only key among `keys`, or undefined when there is none. */
-export function staffOnlyConfigKeyOf(keys: Iterable<string>): string | undefined {
-  for (const key of keys) if (STAFF_ONLY_CONFIG_KEYS.includes(key)) return key;
-  return undefined;
+/**
+ * Why `keys` may not be sent to an instance by this caller, or null. Asked at every door that hands a caller's keys on.
+ *
+ * The home scope's record of a plugin installed in it (D-84, `pluginSetting`) is refused from everyone, staff included:
+ * it says which scope answers a contract for the app's people, so only the install of a plugin writes it, on its own route.
+ */
+export function configKeysRefusal(keys: Iterable<string>, by: { readonly staff: boolean }): string | null {
+  const plugin = pluginSetting('');
+  for (const key of keys) {
+    if (key.startsWith(plugin)) return `'${plugin}' is written only by installing a plugin`;
+    if (!by.staff && STAFF_ONLY_CONFIG_KEYS.includes(key)) return `'${key}' is set by staff only`;
+  }
+  return null;
 }

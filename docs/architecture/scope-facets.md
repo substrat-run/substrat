@@ -2055,8 +2055,9 @@ plugin's facts carry for each member.
 
 Not done: a person's erasure does not reach the
 plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
-door's question (`askPersonForPlugin`), which no router signed, so the plugin is shut there: give no app with that setting a plugin. Before any plugin is installed anywhere, the control
-plane must refuse the home's record of a plugin (`substrat:plugin:…`) at every door that takes a caller's settings.
+door's question (`askPersonForPlugin`), which no router signed, so the plugin is shut there: give no app with that setting a plugin. The home's record of a plugin
+(`substrat:plugin:…`) is refused from every caller, staff included, at each door that takes settings for an instance: `/configure`, an
+install's `config` and a managed tenant's (`configKeysRefusal`).
 
 `scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
 removal inside Todo's own generated entry, in the script the upload makes of it (`withPlatformEntry`); after `pnpm build`, `pnpm --filter @substrat-run/demo-todo dev:plugin-inside`

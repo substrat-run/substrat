@@ -165,6 +165,20 @@ describe('issuer-only config keys need the issuerConfig claim', () => {
     expect(((await res.json()) as { detail: string }).detail).toContain("'substrat:partitions' is set by staff only");
   });
 
+  it('refuses the record of an installed plugin from every credential, staff included, at both doors (D-84)', async () => {
+    const key = 'substrat:plugin:acme/notes@1';
+    const said = "'substrat:plugin:' is written only by installing a plugin";
+    delivered.length = 0;
+    for (const headers of [staffHeaders, claimed, plain]) {
+      const set = await configure('off', headers, [{ key: 'ADMIN_EMAIL', value: 'a@acme.test' }, { key, value: '{}' }]);
+      const install = await planes.off.request('/verticals/demo-vert/instances', {
+        method: 'POST', headers, body: JSON.stringify({ tenantId: tA, scopeId: ulid(), owner: ulid(), slug: 'x', name: 'X', config: { [key]: '{}' } }),
+      });
+      for (const res of [set, install]) expect([res.status, ((await res.json()) as { detail: string }).detail]).toEqual([403, expect.stringContaining(said)]);
+    }
+    expect(delivered).toEqual([]);
+  });
+
   it('carries the claim through the token: minted only when asked, and a forged value fails the token', async () => {
     const with_ = await mintTenantToken(SECRET, { tenantId: tA, issuerConfig: true });
     const without = await mintTenantToken(SECRET, { tenantId: tA, issuerConfig: false });

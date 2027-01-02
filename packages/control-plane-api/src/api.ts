@@ -406,7 +406,7 @@ import { buildIdSchema, mintBuildToken } from './build-token.js';
 import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
-import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
+import { configKeysRefusal, issuerOnlyConfigKeyOf } from './issuer-config.js';
 import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
@@ -13348,9 +13348,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3177: an issuer applies what it is handed, so a key only the platform writes needs a
     // credential minted to write it. The refusal names the prefix, never the value.
     const p = c.get('principal');
-    // K-71: a staff-only key is refused from every other credential, the dashboard's included.
-    const staffOnly = p.kind === 'staff' ? undefined : staffOnlyConfigKeyOf(input.entries.map((e) => e.key));
-    if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    // K-71: a staff-only key is refused from every other credential, the dashboard's included; D-84: a plugin's record from all.
+    const refused = configKeysRefusal(input.entries.map((e) => e.key), { staff: p.kind === 'staff' });
+    if (refused) return refuse(c, 'forbidden', `forbidden: ${refused}`);
     if (options.requireIssuerConfigClaim && p.kind === 'tenant' && !p.issuerConfig) {
       const held = input.entries.map((e) => issuerOnlyConfigKeyOf(e.key)).find((k) => k !== undefined);
       if (held) return refuse(c, 'forbidden', `forbidden: '${held}' is issuer-only config, and this credential may not deliver it`);
@@ -19295,8 +19295,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const input = provisionInstanceBody.parse(await c.req.json());
     // K-71: an install's config is checked as a configure is, before anything is minted or bound.
-    const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
-    if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    const refused = configKeysRefusal(Object.keys(input.config ?? {}), { staff: c.get('principal').kind === 'staff' });
+    if (refused) return refuse(c, 'forbidden', `forbidden: ${refused}`);
     const misnamed = await ownerNamingRefusal(
       c.get('principal'),
       { tenantId: input.tenantId, owner: input.owner, studioSeat: { scopeId: input.scopeId, ownerEmail: input.ownerEmail } },

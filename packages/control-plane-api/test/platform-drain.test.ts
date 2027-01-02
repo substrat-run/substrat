@@ -1718,11 +1718,14 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(await host.admin.listHostnames(staff, { scopeId: scopeId.parse(newScope) })).toEqual([]);
   });
 
-  it('refuses a staff-only key in config before the tenant is created (K-71)', async () => {
+  it.each([
+    ['a staff-only key (K-71)', 'substrat:partitions', "'substrat:partitions' is set by staff only"],
+    ['the record of an installed plugin (D-84)', 'substrat:plugin:acme/notes@1', "'substrat:plugin:' is written only by installing a plugin"],
+  ])('refuses %s in config before the tenant is created', async (_what, key, error) => {
     const refusedTenant = ulid();
-    const payload = { ...payloadFor(refusedTenant, ulid()), config: { 'substrat:partitions': '256' } };
+    const payload = { ...payloadFor(refusedTenant, ulid()), config: { [key]: '256' } };
     const outcome = await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload }));
-    expect(outcome).toMatchObject({ status: 'failed', error: "'substrat:partitions' is set by staff only", failure: { code: 'validation_failed' } });
+    expect(outcome).toMatchObject({ status: 'failed', error, failure: { code: 'validation_failed' } });
     expect(await host.admin.getTenant(staff, tenantId.parse(refusedTenant))).toBeUndefined();
   });
 
