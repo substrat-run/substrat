@@ -27,14 +27,14 @@ element's attributes or slots.
   It keeps no query: it draws the one it is given and sends the next (`sub-filter-change`) for whoever
   holds the state to apply. `FilterBarModel` is its logic with no DOM.
 - **`<sub-activity>`** (import `@substrat-run/elements/activity`, not the root) — one record's timeline,
-  newest first: what happened, when and by whom. The app's own read is a function; a name appears only
-  through `resolveActor`, and an absent or unnamed actor reads "Someone". `ActivityModel` is its logic
-  with no DOM.
+  newest first: what happened, when and by whom. The app's own read is a function; a name is drawn only
+  when that read sends one, and an entry without one reads "Someone". With `comment(text)` on the source
+  there is a comment box; the app stores the comments. `ActivityModel` is its logic with no DOM.
 - **`context-menu` on `<sub-entity-table>`** (its menu loads from `@substrat-run/elements/row-menu` on first use) — the
   row's own actions at a right-click, the menu key or a long touch press, with the browser's menu kept on
   links, inputs and selected text; a danger action asks first.
 - **`<sub-chart>`** and **`<sub-stat-tile>`** (import `@substrat-run/elements/chart`, `/stat-tile`, not the
-  root) — a bar or line chart and a number tile, drawn without a charting library. The app's own aggregate
+  root) — a bar, line or donut chart and a number tile, drawn without a charting library. The app's own aggregate
   is a function; values stay decimal strings; the same numbers are always a table; series differ by more
   than colour; a chart past its limits says so instead of dropping points.
 - **`<sub-attachments>`** (import `@substrat-run/elements/attachments`, not the root) — one record's
@@ -51,7 +51,8 @@ element's attributes or slots.
   aside; columns the lifecycle refuses (`canDrop`) dim and say so; WIP limits warn, or refuse
   with `strict`. Space / arrows / Space moves a card by keyboard, every step announced, and
   `moveTo` makes the same move from a menu. `move` persists it optimistically and rolls back
-  on failure. Cards are drawn by `renderCard` (Lit) or `mount` (React, Vue). A column may
+  on failure. With `actions`, each card has a menu at its "More actions" button, a right-click
+  or the keyboard, as a table's row does. Cards are drawn by `renderCard` (Lit) or `mount` (React, Vue). A column may
   carry a `colour` (a dot before its label, and `--sub-kanban-column-accent`);
   `--sub-kanban-column-grow: 1` lets a few columns fill a wide board. `sortable="false"` is for
   a board that keeps no order within a column: a card lands where the given order puts it, and

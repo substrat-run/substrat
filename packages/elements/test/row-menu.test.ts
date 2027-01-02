@@ -55,6 +55,14 @@ async function rightClick(el: SubEntityTable<Row>, target: HTMLElement, init: Mo
   return e;
 }
 
+/** A browser ignores `focus()` on a hidden element, which jsdom does not: the menu is hidden until it is placed. */
+function focusAsABrowserDoes(): void {
+  const focus = HTMLElement.prototype.focus;
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+    if (this.closest<HTMLElement>('[role=menu]')?.style.visibility !== 'hidden') focus.call(this, options);
+  });
+}
+
 const edit = (run = vi.fn(async () => undefined)): RowAction<Row> => ({ id: 'edit', label: 'Edit', run });
 const remove = (run = vi.fn(async () => undefined)): RowAction<Row> => ({ id: 'remove', label: 'Remove', tone: 'danger', menu: true, run });
 
@@ -460,5 +468,23 @@ describe('a second click on a button runs the action once', () => {
     confirm.click();
     await settle(el);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the menu in a browser', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('has the focus on its first entry once it shows, and on Cancel when it opens asking', async () => {
+    focusAsABrowserDoes();
+    const menu = document.createElement('sub-row-menu');
+    Object.assign(menu, { entries: [{ id: 'edit', label: 'Edit' }] });
+    const asking = document.createElement('sub-row-menu');
+    Object.assign(asking, { entries: [{ id: 'remove', label: 'Remove', tone: 'danger' }], asking: true });
+    for (const [el, focused] of [[menu, 'Edit'], [asking, 'Cancel']] as const) {
+      document.body.replaceChildren(el);
+      await el.updateComplete;
+      await el.updateComplete;
+      expect(el.shadowRoot!.activeElement?.textContent?.trim()).toBe(focused);
+    }
   });
 });

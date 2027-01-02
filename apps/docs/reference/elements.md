@@ -416,9 +416,9 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   exactly `true`: a throw, a promise, or anything else leaves the action out, and the menu opens regardless.
   It runs on every render for every row, so keep it cheap and free of I/O; the buttons and the menu use the same
   answer. An action the host refused with a 403 is left out until the next read. The
-  menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
-  table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped), so the root is now
-  600.0 KiB minified (147.2 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a card has no More button, and its long press stays the lift.
+  menu is a separate file the table loads on first use (`/row-menu`, 5.6 KiB minified, 2.1 KiB gzipped); the
+  table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped). A board's cards open the
+  same menu: see [`<sub-kanban>`](#sub-kanban).
   Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
@@ -563,8 +563,7 @@ in, and no list route and no upload route of its own; the app's list route and m
 app's code. So the element takes four functions and draws what they answer.
 
 Import `@substrat-run/elements/attachments`. It is not exported from the package root and nothing in
-the root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone
-is 201.4 KiB minified (49.1 KiB gzipped), Web Awesome's button, callout and skeleton included.
+the root imports it, so it adds nothing there. The element alone is 202.6 KiB minified (49.5 KiB gzipped), Web Awesome's button, callout and skeleton included.
 
 ```js
 const files = document.querySelector('sub-attachments');
@@ -640,12 +639,11 @@ app.get('/api/contracts/:id/files', async (c) => {
 ## `<sub-activity>`
 
 What happened to one record: its timeline, newest first, a page at a time — what happened, when, and by
-whom. The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
+whom, with comments when the app keeps them. The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
 app's own operation, so the element takes that read as a function.
 
 Import `@substrat-run/elements/activity`. It is not exported from the package root and nothing in the
-root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone is
-192.5 KiB minified (46.6 KiB gzipped), Web Awesome's button, callout and skeleton included.
+root imports it, so it adds nothing there. The element alone is 195.1 KiB minified (47.2 KiB gzipped), Web Awesome's button, callout and skeleton included.
 
 ```js
 const activity = document.querySelector('sub-activity');
@@ -656,7 +654,7 @@ activity.source = {
 };
 ```
 
-An entry is `{ id, type, occurredAt, who? }`, and `who` is the words to show. The app's operation decides
+An entry is `{ id, type, occurredAt, who?, comment? }`, and `who` is the words to show. The app's operation decides
 it per caller, on the server: one check for the record, one more, once per call, for whether this
 person may see who did what, and each entry mapped explicitly to those fields:
 
@@ -713,20 +711,38 @@ puts what it chooses into a type's label.
 - **A 403 is a wall, not an empty list**; a failed read says so with a retry, and a failed later page keeps
   the rows. Earlier pages come with "Show earlier" by `nextCursor`; an answer to an older read never
   overwrites a newer one.
-- **Comments are not here.** The platform has no read for a record's comments, so the element has no
-  comment box.
+- **Comments** are the app's to store: the platform has no read or write for them. An entry with
+  `comment` shows that text under who wrote it, as text, and a source with `comment(text)` gets a
+  comment box. Leave it off for a person who may not comment; the write checks again.
+
+  ```js
+  activity.source = {
+    load: ({ cursor }) => api.get(`/api/contracts/${id}/activity`, { cursor }),
+    comment: (text) => api.post(`/api/contracts/${id}/comments`, { text }), // the new entry
+  };
+  ```
+
+  `comment(text)` resolves to the entry `load` would now give, which goes on top; Ctrl+Enter or
+  Cmd+Enter sends. Once it resolves the comment counts as saved, and an answer with no string `id` makes
+  the element read again. A 403 says the person may not comment, any other failure that it could not be
+  added, and the text stays in the box. A failed request does not prove that nothing was saved, since
+  the answer can be lost on the way, so have the write tolerate the same comment sent twice. Keep the
+  same `source` object while the record is the same: a new one starts over and empties the box, and
+  `reload()` keeps the text. To page comments and events as one, have the write store the comment
+  and emit an event on the record, and have `load` put the text on that event's entry (`readHistory`
+  gives the payload that names it). Add `comment` to the declared output, or the parse drops it.
 - **Words.** `labels` (a partial `ActivityLabels`) or `registerActivityLabels('sv', {…})`.
 - `ActivityModel` (`/activity-model`) is its logic with no DOM.
 
 ## `<sub-chart>` and `<sub-stat-tile>`
 
-A bar or line chart of one or more series, and a tile for one number with how it moved. Both are drawn
-here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
+A bar or line chart of one or more series, a donut of one, and a tile for one number with how it moved.
+All are drawn here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
 
 Import `@substrat-run/elements/chart` and `@substrat-run/elements/stat-tile`. Neither is exported from the
-package root, which stays at 593.1 KiB minified (144.5 KiB gzipped). The chart alone is 197.1 KiB minified
-(48.0 KiB gzipped) and the tile 186.4 KiB (45.0 KiB gzipped), Web Awesome's button, callout and skeleton
-included; the chart's own logic, `/chart-model`, is 4.4 KiB (1.9 KiB gzipped).
+package root, so they add nothing there. The chart alone is 203.1 KiB minified
+(49.7 KiB gzipped) and the tile 187.5 KiB (45.4 KiB gzipped), Web Awesome's button, callout and skeleton
+included; the chart's own logic, `/chart-model`, is 7.2 KiB (2.9 KiB gzipped).
 
 **The platform has no read that aggregates.** There is no model-declared group-by or sum a page can call:
 a paged list carries a count (`X-Total-Count`) and nothing more. The app computes the series in its own
@@ -745,7 +761,7 @@ read as a function:
 ```js
 const chart = document.querySelector('sub-chart');
 chart.heading = 'Revenue by month';
-chart.kind = 'bar'; // or 'line'
+chart.kind = 'bar'; // or 'line', or 'donut'
 chart.format = 'money'; chart.currency = 'USD';
 chart.source = { load: () => api.post('/api/orders/by-month', {}) }; // { series: [{ label, points: [{ x, value }] }] }
 
@@ -780,9 +796,12 @@ Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'dow
   (`up` or `down`) it only says "up" or "down" in a neutral colour; with it, it also says "better" or
   "worse", and only then is it coloured.
 - **A failed or 403 load is a wall, not "No data."** A failed re-read keeps the earlier data, in the chart and in the tile, and says it is the earlier number.
-- **Not here:** a donut. The issue names one; it is not built.
+- **A donut** is one series as parts of a total: each category is a slice, clockwise from the top, with its
+  pattern, name and value in the legend. It prints only the numbers the app gave, so no total and no
+  percentage. More than one series, a value below zero, all zeros or more than six categories are not drawn:
+  it says why, and the table has the numbers. A gap or a zero has no slice and stays in the legend.
 - **Words.** `labels` or `registerChartLabels('sv', {…})` and `registerStatTileLabels`.
-- `chart-model` has the read, the limits, the layout and the trend with no DOM.
+- `chart-model` has the read, the limits, the layouts and the trend with no DOM.
 
 ## `<sub-kanban>`
 
@@ -822,6 +841,22 @@ board.move = (m) => api.moveTicket({ ticketId: m.key, status: m.to, after: m.aft
   neighbours, for a rank between them.
 - **Without a drag.** `moveTo(key, column, index?)` makes the same move from a "Move to…" menu
   or a command palette.
+- **A card's menu.** Give the board `actions`, the same `RowAction[]` a table takes, and each card
+  that may be offered one gets a "More actions" button. The same menu opens at a right-click, the
+  context-menu key or Shift+F10. A long press stays the lift, so on a touch screen the button is the
+  way in. `allowed`, `tone`, `confirm` and `icon` behave as in a table's menu; `views`, `bulk`, `menu`
+  and `topmost` mean nothing on a board. `sub-action-done` `{ action, card }` says to re-read `cards`.
+  A rejected action shows a note above the board and fires `sub-action-failed`
+  `{ action, card, error }`, and one refused with a 403 is left out until the next `cards`. The menu
+  is the table's separate file, loaded on first use; the board's own part adds 6.3 KiB minified
+  (1.7 KiB gzipped) to the root import.
+
+  ```ts
+  board.actions = [
+    { id: 'archive', label: 'Archive', run: (ticket) => api.archiveTicket({ ticketId: ticket.id }) },
+  ];
+  board.addEventListener('sub-action-done', async () => (board.cards = await api.listTickets()));
+  ```
 - **No order within a column.** When the screen cannot store an order inside a column (the
   columns are a derived value, or cards are ordered somewhere else), set `sortable="false"`. No
   gap opens in the card's own column, so dropping it there leaves it where it was. In another
@@ -1018,7 +1053,8 @@ returnTo, prompt?)` and `switchUserHref(urls, returnTo, prompt?)` build the sign
 ## Importing one element
 
 `import '@substrat-run/elements'` registers every element, and your bundler cannot remove the ones
-you do not use. If your app needs only some of them, import those instead:
+you do not use: the package root is 607.6 KiB minified (148.5 KiB gzipped), Lit and Web Awesome's
+components included. If your app needs only some of them, import those instead:
 
 ```ts
 import '@substrat-run/elements/user-menu';

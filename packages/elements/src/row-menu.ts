@@ -1,6 +1,7 @@
 /**
- * `<sub-row-menu>` — the menu a table row opens at a right-click, a long press or the context-menu key.
- * The table draws it; this is the element, so a board can too. Logic is in `row-menu-model.ts`.
+ * `<sub-row-menu>` — the menu a table row opens at a right-click, a long press or the context-menu key,
+ * and a board's card at its "More" button. `<sub-entity-table>` and `<sub-kanban>` draw it. Logic is in
+ * `row-menu-model.ts`.
  *
  * Properties: `entries` (`{ id, label, tone?, icon? }[]`, what to offer), `x` and `y` (where, in the
  * viewport), `name` (the row's name, for the words) and `labels`. Events: `sub-menu-pick` `{ id }` and
@@ -68,6 +69,8 @@ export class SubRowMenu extends SubstratElement {
   declare name: string;
   /** Opens on the question for the one entry, with no list behind it: Cancel and Escape close. */
   declare asking: boolean;
+  /** The button that opens and closes this menu: a press on it is not a press outside. */
+  declare anchor: Element | undefined;
   declare x: number;
   declare y: number;
   /** The danger entry waiting for its second step. */
@@ -106,7 +109,9 @@ export class SubRowMenu extends SubstratElement {
   }
 
   #outside = (e: Event) => {
-    if (!e.composedPath().includes(this)) this.#close();
+    const path = e.composedPath();
+    // A press on the button that opened the menu is left to that button, which closes it.
+    if (!path.includes(this) && !(this.anchor && path.includes(this.anchor))) this.#close();
   };
 
   #close = () => {
@@ -122,9 +127,12 @@ export class SubRowMenu extends SubstratElement {
       const box = menu.getBoundingClientRect();
       const next = placeMenu({ x: this.x, y: this.y }, { width: box.width, height: box.height }, { width: window.innerWidth, height: window.innerHeight });
       if (!this.at || this.at.x !== next.x || this.at.y !== next.y) this.at = next;
-      if (changed.has('entries')) this.#focusItem(0);
     }
-    if (changed.has('confirming')) this.renderRoot.querySelector<HTMLElement>(this.confirming ? '[data-cancel]' : '[role=menuitem]')?.focus();
+    // The menu is hidden until it is placed, and a browser gives a hidden element no focus: ask again once it shows.
+    const shown = changed.has('at') && changed.get('at') === null;
+    if (shown || changed.has('entries') || changed.has('confirming')) {
+      this.renderRoot.querySelector<HTMLElement>(this.confirming ? '[data-cancel]' : '[role=menuitem]')?.focus();
+    }
   }
 
   protected willUpdate(changed: PropertyValues): void {

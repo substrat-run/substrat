@@ -17,6 +17,8 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 beforeAll(async () => {
   vi.stubGlobal('CSS', { escape: (s: string) => s });
   kanban = await import('../src/kanban.js');
+  // The board loads its menu on first use; loaded here, a test need not wait for the import.
+  await import('../src/row-menu.js');
 });
 
 afterEach(() => {
@@ -79,7 +81,8 @@ function spoken(board: Board): string[] {
 function uncovered(board: Board): string {
   let text = spoken(board).join(' ').replace(/«[^»]*»/g, ' ');
   for (const name of [...TITLES, ...COLUMN_LABELS]) text = text.split(name).join(' ');
-  return text.replace(/[\d\s/.,]+/g, ' ').trim();
+  // The menu and dismiss glyphs are `aria-hidden`, beside a word that says what the button does.
+  return text.replace(/[\d\s/.,⋯✕]+/g, ' ').trim();
 }
 
 describe('<sub-kanban> labels', () => {
@@ -150,6 +153,21 @@ describe('<sub-kanban> labels', () => {
     await press(board, ' ');
     await press(board, 'ArrowDown');
     check('no order');
+    await press(board, 'Escape');
+
+    for (const [key, status] of [['a', 403], ['b', 500]] as const) {
+      board.actions = [{ id: 'x', label: 'x', run: () => Promise.reject(Object.assign(new Error('no'), { status })) }];
+      await board.updateComplete;
+      root(board).querySelector<HTMLElement>(`[data-key="${key}"] .more`)!.click();
+      await flush();
+      await board.updateComplete;
+      const menu = root(board).querySelector('sub-row-menu')!;
+      await menu.updateComplete;
+      menu.shadowRoot!.querySelector<HTMLElement>('[role=menuitem]')!.click();
+      await flush();
+      await board.updateComplete;
+      check(`action answered ${status}`);
+    }
 
     expect(leaks).toEqual([]);
     // Only a pointer reaches these: a column that refuses the card, shown while it hangs over it.

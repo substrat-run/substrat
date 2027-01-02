@@ -23,6 +23,8 @@
  *   `canDrop(card, from, to)` — which columns take a card: the lifecycle's transitions. A
  *                column that does not is dimmed while the card is held, and says so when the
  *                card is over it. A reorder within a column is never refused.
+ *   `actions`  — `RowAction<T>[]`, what a card's menu offers (see "A card's menu"), the same
+ *                declarations a table takes; `views`, `bulk`, `menu` and `topmost` mean nothing here
  *   `move(move)` — persist a move. The board shows it at once; while the promise is pending
  *                the card is marked `pending`, and if it rejects the card goes back and
  *                `sub-move-failed` fires. Absent, a move is only reported.
@@ -41,6 +43,8 @@
  *   `sub-card-open`  `{ card }` — a click on a card that did not drag, or Enter on it.
  *   `sub-card-add`   `{ column, title }` — a title entered under `addable`. The screen makes
  *     the card and hands it back in `cards`; the board does not invent one.
+ *   `sub-action-done` `{ action, card }` — an action from a card's menu ran; re-read `cards`.
+ *   `sub-action-failed` `{ action, card, error }` — it rejected; the board says so.
  * Method: `moveTo(key, column, index?)` — the same move without a drag, for a "Move to…" menu
  *   or a command palette; resolves whether it moved.
  *
@@ -67,6 +71,14 @@
  * Down, Home and End on a held card only say so. `moveTo` ignores its `index`. A move's `index`,
  * `after` and `before` still describe where the card landed.
  *
+ * ## A card's menu
+ *
+ * With `actions`, a card that may be offered one has a "More actions" button, and the same menu
+ * opens at a right-click, the context-menu key or Shift+F10 (`<sub-row-menu>`, loaded on first
+ * use). A long press stays the lift, so on a touch screen the button is the way in. `allowed`,
+ * `tone`, `confirm` and `icon` do what they do in a table's menu. While an action runs its card
+ * is marked `pending`; one refused with a 403 is left out until `cards` is set again.
+ *
  * ## Words
  *
  * Every word the board shows or announces resolves as: its own `labels`, then the words
@@ -87,7 +99,7 @@
  * read it in `::part(header)` to draw the colour another way). A card is drawn with
  * `<wa-card>`'s surface tokens, so it matches the panels around it; then `::part()` — `board`,
  * `column` (plus `refused`, `over`), `header`, `accent`, `count`, `list`, `card` (plus `pending`,
- * `lifted`), `gap`, `ghost`, `add`, `composer`. The board fills its host's height when the host has
+ * `lifted`), `more`, `gap`, `ghost`, `add`, `composer`, `problem`. The board fills its host's height when the host has
  * one, and each column then scrolls on its own.
  */
 import '@awesome.me/webawesome/dist/components/button/button.js';
@@ -115,6 +127,11 @@ import {
   type Spot,
   type Step,
 } from './kanban-model.js';
+import type { RowAction } from './entity-table-model.js';
+import { keepsNativeMenu, menuEntries } from './row-menu-model.js';
+import type { RowMenuEntry } from './row-menu.js';
+
+export type { RowAction } from './entity-table-model.js';
 
 /**
  * Every word the board shows or says. A word that carries a value is a function, so plurals
@@ -155,6 +172,12 @@ export interface KanbanLabels {
   moved(card: string, column: string, position: number, total: number): string;
   moveFailed(card: string, column: string): string;
   added(title: string, column: string): string;
+  /** The button on a card that opens its actions. */
+  moreActions(card: string): string;
+  /** An action the host refused, and one that failed otherwise. `action` is its label. */
+  actionForbidden(action: string, card: string): string;
+  actionFailed(action: string, card: string): string;
+  dismiss: string;
 }
 
 const KEYS_HELP = 'Arrow keys move it, Space drops it, Escape cancels.';
@@ -186,6 +209,10 @@ export const KANBAN_LABELS: Readonly<KanbanLabels> = {
   moved: (card, column, position, total) => `Moved ${card} to ${column}, position ${position} of ${total}.`,
   moveFailed: (card, column) => `${card} could not be moved; it is back in ${column}.`,
   added: (title, column) => `Added ${title} to ${column}.`,
+  moreActions: (card) => `More actions for ${card}`,
+  actionForbidden: (action, card) => `You may not do “${action}” on ${card}.`,
+  actionFailed: (action, card) => `“${action}” failed for ${card}.`,
+  dismiss: 'Dismiss',
 };
 
 const PREFIX = 'sub-kanban';
@@ -225,6 +252,12 @@ const KEY_STEPS: Record<string, Step> = { ArrowUp: 'up', ArrowDown: 'down', Arro
 const PLUS = svg`<path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" />`;
 
 const slotOf = (key: string) => `card-${key}`.replace(/[^\w-]/g, '_');
+
+/** A card and the place it was drawn at: where the focus goes back to. */
+interface Held {
+  key: string;
+  spot: Spot;
+}
 
 /** A card in the air. `at` is where it would land; `over` the column under it, taking it or not. */
 interface Drag<T> {
@@ -278,6 +311,7 @@ export class SubKanban<T = any> extends SubstratElement {
     canDrag: { attribute: false },
     canDrop: { attribute: false },
     move: { attribute: false },
+    actions: { attribute: false },
     longPressMs: { attribute: false },
     labels: { attribute: false },
     label: {},
@@ -296,6 +330,7 @@ export class SubKanban<T = any> extends SubstratElement {
   declare canDrag?: (card: T) => boolean;
   declare canDrop?: (card: T, from: string, to: string) => boolean;
   declare move?: (move: KanbanMove<T>) => unknown;
+  declare actions: RowAction<T>[];
   declare longPressMs: number;
   declare labels: Partial<KanbanLabels> | undefined;
   declare label: string;
@@ -317,6 +352,12 @@ export class SubKanban<T = any> extends SubstratElement {
   #said = '';
   /** The card to give focus back to once it is drawn again in another column. */
   #focusKey: string | null = null;
+  /** Its menu just closed: the card takes the focus back without the page scrolling to it. */
+  #focusStill = false;
+  /** It was opened by the card's More button, which takes that focus in the card's place. */
+  #focusMore = false;
+  /** Where the focus was as this render began, in case the render takes it away. */
+  #held: Held | null = null;
   /** Every card's place before this render, for sliding it from there to its new one. */
   #before = new Map<string, DOMRect>();
   #mounted = new Map<string, { el: HTMLElement; card: T; handle: CardHandle<T> | void }>();
@@ -327,6 +368,16 @@ export class SubKanban<T = any> extends SubstratElement {
   /** What the cards' places were last drawn from; a render that changes neither slides nothing. */
   #drawnBoard: Board | null = null;
   #drawnAt = '';
+  /** The open card menu. Its entries are kept, since a new array would move the menu's focus. */
+  #menu: { key: string; x: number; y: number; entries: RowMenuEntry[]; button?: HTMLElement } | null = null;
+  /** Cards with an action in flight. */
+  #running = new Set<string>();
+  /** Actions the host refused with a 403, until the next `cards`. */
+  #refused = new Set<string>();
+  /** What the last failed action came to, shown until dismissed or another is run. */
+  #problem = '';
+  /** The card that action was on: where the focus goes when the note is dismissed. */
+  #problemAt: Held | null = null;
 
   constructor() {
     super();
@@ -338,6 +389,7 @@ export class SubKanban<T = any> extends SubstratElement {
       const c = card as { title?: unknown; name?: unknown };
       return String(c.title ?? c.name ?? this.keyOf(card));
     };
+    this.actions = [];
     this.longPressMs = 250;
     this.labels = undefined;
     this.label = '';
@@ -388,11 +440,14 @@ export class SubKanban<T = any> extends SubstratElement {
     this.#stopPointer();
     this.#drag = null;
     this.#settling = false;
+    this.#menu = null;
     for (const key of [...this.#mounted.keys()]) this.#unmount(key);
   }
 
   protected willUpdate(changed: PropertyValues) {
     super.willUpdate(changed);
+    // Read before `cards` rebuilds the board: a card that goes is looked for where it was.
+    this.#held = this.#holding();
     if (changed.has('cards') || changed.has('columns') || changed.has('keyOf') || changed.has('columnOf')) {
       this.#board = boardOf(this.cards, this.columns, this.keyOf, this.columnOf);
       this.#rank = new Map(this.cards.map((c, i) => [this.keyOf(c), i]));
@@ -415,6 +470,8 @@ export class SubKanban<T = any> extends SubstratElement {
       const rank = (key: string) => this.#rank.get(key) ?? Number.MAX_SAFE_INTEGER;
       this.#board = new Map([...this.#board].map(([column, keys]) => [column, [...keys].sort((x, y) => rank(x) - rank(y))]));
     }
+    if (changed.has('cards')) this.#refused.clear();
+    if (changed.has('actions') || (this.#menu && !this.#byKey.has(this.#menu.key))) this.#menu = null;
     this.#measure();
   }
 
@@ -425,9 +482,42 @@ export class SubKanban<T = any> extends SubstratElement {
     if (this.mount) this.#syncMounts();
     if (this.#focusKey) {
       const card = this.#cardEl(this.#focusKey);
-      if (card && this.shadowRoot!.activeElement !== card) card.focus({ preventScroll: false });
+      const target = (this.#focusMore && card?.querySelector<HTMLElement>('.more')) || card;
+      if (target && this.shadowRoot!.activeElement !== target) target.focus({ preventScroll: this.#focusStill });
       if (!this.#drag) this.#focusKey = null;
+      this.#focusStill = false;
+      this.#focusMore = false;
     }
+    this.#keepFocus();
+  }
+
+  /** The card the focus is in or about to return to, and its place; the failed one's from the note. */
+  #holding(): Held | null {
+    const active = this.shadowRoot?.activeElement;
+    if (active?.classList.contains('dismiss')) return this.#problemAt;
+    const key = active?.closest<HTMLElement>('.list > .card')?.dataset['key'] ?? this.#focusKey ?? (active?.localName === 'sub-row-menu' ? this.#menu?.key : undefined);
+    const spot = key === undefined ? null : spotOf(this.#board, key);
+    return spot ? { key: key!, spot } : null;
+  }
+
+  /**
+   * A render can take away what held the focus (an action removed or moved its card, the note
+   * was dismissed). It stays on the card; with the card gone, on the next one in its column,
+   * else the one before, else the column.
+   */
+  #keepFocus() {
+    const held = this.#held;
+    this.#held = null;
+    if (!held || this.#drag || this.shadowRoot!.activeElement) return;
+    const { column, index } = held.spot;
+    const keys = this.#board.get(column) ?? [];
+    const key = spotOf(this.#board, held.key) ? held.key : keys[Math.min(index, keys.length - 1)];
+    let target = key === undefined ? null : this.#cardEl(key);
+    if (!target) {
+      target = this.shadowRoot!.querySelector<HTMLElement>(`.column[data-column="${CSS.escape(column)}"]`);
+      if (target) target.tabIndex = -1;
+    }
+    target?.focus({ preventScroll: true });
   }
 
   static css = css`
@@ -436,7 +526,9 @@ export class SubKanban<T = any> extends SubstratElement {
       --sub-kanban-column-grow: 0;
       --sub-kanban-tilt: 3deg;
       --sub-kanban-gap: var(--wa-space-m);
-      display: block;
+      /* A column, so a board with a height of its own shrinks to make room for a problem above it. */
+      display: flex;
+      flex-direction: column;
       font-family: var(--wa-font-family-body);
       font-size: var(--wa-font-size-s);
       color: var(--wa-color-text-normal);
@@ -447,6 +539,7 @@ export class SubKanban<T = any> extends SubstratElement {
       align-items: flex-start;
       gap: var(--sub-kanban-gap);
       height: 100%;
+      min-height: 0;
       overflow-x: auto;
       overscroll-behavior-x: contain;
       padding-block-end: var(--wa-space-xs);
@@ -545,7 +638,6 @@ export class SubKanban<T = any> extends SubstratElement {
       padding: 0 var(--wa-space-s) var(--wa-space-s);
       list-style: none;
       overflow-y: auto;
-      overscroll-behavior-y: contain;
     }
     /* The surface is <wa-card>'s, token for token, so a theme that restyles panels restyles
        these too — without a <wa-card> (a shadow root and slot watchers) per card. */
@@ -585,6 +677,55 @@ export class SubKanban<T = any> extends SubstratElement {
       transform: rotate(var(--sub-kanban-tilt)) scale(1.02);
       box-shadow: var(--wa-shadow-l);
       z-index: 2;
+    }
+    .card.has-more {
+      padding-inline-end: 2.5rem;
+    }
+    .more {
+      position: absolute;
+      top: var(--wa-space-3xs);
+      inset-inline-end: var(--wa-space-3xs);
+      width: 2rem;
+      height: 2rem;
+      padding: 0;
+      border: 0;
+      border-radius: var(--wa-border-radius-s);
+      background: transparent;
+      color: var(--wa-color-text-quiet);
+      font: inherit;
+      cursor: pointer;
+    }
+    .more:hover {
+      background: var(--wa-color-neutral-fill-quiet);
+      color: var(--wa-color-text-normal);
+    }
+    .more:disabled {
+      cursor: default;
+    }
+    .more:focus-visible,
+    .dismiss:focus-visible {
+      outline: var(--wa-focus-ring);
+      outline-offset: calc(var(--wa-focus-ring-offset) * -1);
+    }
+    .problem {
+      flex: none;
+      margin-block-end: var(--wa-space-s);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--wa-space-s);
+      padding: var(--wa-space-xs) var(--wa-space-s);
+      border: var(--wa-border-width-s) var(--wa-border-style) var(--wa-color-danger-border-normal);
+      border-radius: var(--wa-border-radius-m);
+      background: var(--wa-color-danger-fill-quiet);
+      color: var(--wa-color-danger-on-quiet);
+    }
+    .dismiss {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
     }
     .gap {
       flex: none;
@@ -667,10 +808,17 @@ export class SubKanban<T = any> extends SubstratElement {
     const drag = this.#drag;
     const words = this.#words;
     const lang = this.#lang;
-    return html`<div class="board" part="board" role="group" aria-label=${this.label || words.board}>
+    return html`${this.#problem
+        ? html`<div class="problem" part="problem">
+            <span>${this.#problem}</span>
+            <button type="button" class="dismiss" @click=${() => this.#dismiss()}><span aria-hidden="true">✕</span><span class="vh">${words.dismiss}</span></button>
+          </div>`
+        : nothing}
+      <div class="board" part="board" role="group" aria-label=${this.label || words.board}>
         ${repeat(this.columns, (c) => c.key, (c) => this.#column(c, drag, words, lang))}
       </div>
       ${drag?.mode === 'pointer' ? this.#ghost(drag) : nothing}
+      ${this.#cardMenu(lang)}
       <p class="vh" id="how">${words.instructions}</p>
       <div class="vh" role="status" aria-live="assertive" aria-atomic="true">${this.#said}</div>`;
   }
@@ -808,9 +956,11 @@ export class SubKanban<T = any> extends SubstratElement {
     const card = this.#byKey.get(key);
     if (card === undefined) return nothing;
     const movable = !this.canDrag || this.canDrag(card);
-    const pending = this.#pending.has(key);
+    const running = this.#running.has(key);
+    const pending = running || this.#pending.has(key);
+    const more = this.#offered(key).length > 0;
     return html`<li
-      class="card ${movable ? '' : 'fixed'} ${pending ? 'pending' : ''} ${lifted ? 'lifted' : ''}"
+      class="card ${movable ? '' : 'fixed'} ${pending ? 'pending' : ''} ${lifted ? 'lifted' : ''} ${more ? 'has-more' : ''}"
       part="card${pending ? ' pending' : ''}${lifted ? ' lifted' : ''}"
       data-key=${key}
       tabindex="0"
@@ -818,11 +968,25 @@ export class SubKanban<T = any> extends SubstratElement {
       aria-describedby=${movable ? 'how' : nothing}
       aria-busy=${pending ? 'true' : nothing}
       @pointerdown=${(e: PointerEvent) => this.#onPointerDown(e, key)}
+      @touchmove=${this.#cardTouchMove}
       @click=${(e: MouseEvent) => this.#onClick(e, key)}
       @keydown=${(e: KeyboardEvent) => this.#onKey(e, key)}
-      @contextmenu=${(e: Event) => this.#press?.touch && e.preventDefault()}
+      @contextmenu=${(e: MouseEvent) => this.#onContextMenu(e, key)}
     >
       ${this.#content(card, key)}
+      ${more
+        ? html`<button
+            type="button"
+            class="more"
+            part="more"
+            aria-haspopup="menu"
+            aria-expanded=${this.#menu?.key === key ? 'true' : 'false'}
+            ?disabled=${running}
+            @click=${(e: Event) => this.#openUnder(key, e.currentTarget as HTMLElement)}
+          >
+            <span aria-hidden="true">⋯</span><span class="vh">${words.moreActions(this.labelOf(card))}</span>
+          </button>`
+        : nothing}
     </li>`;
   }
 
@@ -838,7 +1002,7 @@ export class SubKanban<T = any> extends SubstratElement {
     // it would be seen jumping in from the corner.
     const m = this.#motion;
     const at = m ? `transform: translate3d(${m.x - m.grabX}px, ${m.y - m.grabY}px, 0); transform-origin: ${m.grabX}px ${m.grabY}px;` : '';
-    return html`<div class="card ghost" part="card ghost" popover="manual" aria-hidden="true" style="width: ${drag.width}px; height: ${drag.height}px; ${at}">${content}</div>`;
+    return html`<div class="card ghost ${this.#offered(drag.key).length ? 'has-more' : ''}" part="card ghost" popover="manual" aria-hidden="true" style="width: ${drag.width}px; height: ${drag.height}px; ${at}">${content}</div>`;
   }
 
   #refusal(drag: Drag<T>, column: KanbanColumn): Refusal | null {
@@ -906,6 +1070,14 @@ export class SubKanban<T = any> extends SubstratElement {
   #onTouchMove = (e: TouchEvent) => {
     if (this.#motion) e.preventDefault();
   };
+
+  /**
+   * The same, on every card from its first draw. The lift takes the held card out of the
+   * document and its touchmoves still go to it, never reaching the window; and a listener
+   * added once the finger is down is too late to stop the scroll. The window's is still
+   * needed: what `mount` drew stays in the document, outside the card.
+   */
+  #cardTouchMove = { handleEvent: this.#onTouchMove, passive: false };
 
   #onPointerKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && this.#motion) {
@@ -1145,6 +1317,11 @@ export class SubKanban<T = any> extends SubstratElement {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       this.#emit('sub-card-open', { card });
+    } else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      if (!this.#offered(key).length || this.#running.has(key)) return;
+      // Also keeps the browser from sending its own `contextmenu` for these keys.
+      e.preventDefault();
+      this.#openBeside(key, e.currentTarget as HTMLElement);
     } else if (KEY_STEPS[e.key]) {
       e.preventDefault();
       this.#focusNeighbour(key, KEY_STEPS[e.key]!);
@@ -1196,6 +1373,113 @@ export class SubKanban<T = any> extends SubstratElement {
       }
     }
     if (target !== undefined) this.#cardEl(target)?.focus();
+  }
+
+  // ── A card's menu ───────────────────────────────────────────────────────────────────
+
+  /** The actions a card may be offered now. */
+  #offered(key: string): RowAction<T>[] {
+    const card = this.#byKey.get(key);
+    if (card === undefined || !this.actions.length) return [];
+    return menuEntries(this.actions, null, card, [], false, (a) => this.#refused.has(`${a.id}\0${key}`)).map((m) => m.action);
+  }
+
+  #onContextMenu(e: MouseEvent, key: string) {
+    // A held finger is the lift: Android sends this event for it, before the card lifts or after.
+    if (this.#drag || this.#press?.touch) return e.preventDefault();
+    const keyboard = e.clientX === 0 && e.clientY === 0;
+    const native = keepsNativeMenu({
+      enabled: true,
+      onLinkOrControl: this.#onOwnControl(e),
+      selectedTextInRow: false, // A card's text is not selectable.
+      shift: e.shiftKey && !keyboard,
+      offered: this.#offered(key).length,
+    });
+    if (native || this.#running.has(key)) return;
+    e.preventDefault();
+    if (keyboard) this.#openBeside(key, e.currentTarget as HTMLElement);
+    else void this.#openMenu(key, e.clientX, e.clientY);
+  }
+
+  /** The menu for a key press: at the card's leading edge. */
+  #openBeside(key: string, card: HTMLElement) {
+    const box = card.getBoundingClientRect();
+    void this.#openMenu(key, box.left + 24, box.top + box.height / 2);
+  }
+
+  /** The menu for its button: under it. A second press closes it. */
+  #openUnder(key: string, button: HTMLElement) {
+    if (this.#menu?.key === key && this.#menu.button === button) return this.#closeMenu(true);
+    const box = button.getBoundingClientRect();
+    void this.#openMenu(key, box.left, box.bottom, button);
+  }
+
+  async #openMenu(key: string, x: number, y: number, button?: HTMLElement) {
+    await import('./row-menu.js');
+    const entries = this.#offered(key).map((a) => ({ id: a.id, label: a.label, tone: a.tone, ask: a.confirm, icon: a.icon }));
+    if (!entries.length || this.#drag) return;
+    this.#menu = { key, x, y, entries, button };
+    this.requestUpdate();
+  }
+
+  /** `dismissed`: nothing was picked, so the focus returns to what opened it. */
+  #closeMenu(dismissed: boolean) {
+    if (!this.#menu) return;
+    this.#focusKey = this.#menu.key;
+    this.#focusStill = true;
+    // Not after a pick: the button is disabled while its action runs, and would drop the focus.
+    this.#focusMore = dismissed && this.#menu.button !== undefined;
+    this.#menu = null;
+    this.requestUpdate();
+  }
+
+  #cardMenu(lang: string) {
+    const m = this.#menu;
+    if (!m) return nothing;
+    return html`<sub-row-menu
+      lang=${lang}
+      .entries=${m.entries}
+      .name=${this.labelOf(this.#byKey.get(m.key)!)}
+      .x=${m.x}
+      .y=${m.y}
+      .anchor=${m.button}
+      @sub-menu-pick=${(e: CustomEvent<{ id: string }>) => void this.#run(e.detail.id)}
+      @sub-menu-close=${() => this.#closeMenu(true)}
+    ></sub-row-menu>`;
+  }
+
+  async #run(id: string) {
+    const key = this.#menu?.key;
+    this.#closeMenu(false);
+    if (key === undefined || this.#running.has(key)) return;
+    // Asked again: the card may have changed since the menu opened.
+    const action = this.#offered(key).find((a) => a.id === id);
+    const card = this.#byKey.get(key);
+    const spot = spotOf(this.#board, key);
+    if (!action || card === undefined || !spot) return;
+    this.#running.add(key);
+    this.#problem = '';
+    this.requestUpdate();
+    try {
+      await action.run(card);
+      this.#emit('sub-action-done', { action: id, card });
+    } catch (error) {
+      const forbidden = (error as { status?: unknown } | null)?.status === 403;
+      if (forbidden) this.#refused.add(`${id}\0${key}`);
+      const words = this.#words;
+      this.#problem = (forbidden ? words.actionForbidden : words.actionFailed)(action.label, this.labelOf(card));
+      this.#problemAt = { key, spot };
+      this.#say(this.#problem);
+      this.#emit('sub-action-failed', { action: id, card, error });
+    } finally {
+      this.#running.delete(key);
+      this.requestUpdate();
+    }
+  }
+
+  #dismiss() {
+    this.#problem = '';
+    this.requestUpdate();
   }
 
   // ── The move ────────────────────────────────────────────────────────────────────────

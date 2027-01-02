@@ -1,6 +1,6 @@
 /**
- * `<sub-chart>` — a bar or a line chart of one or more series, drawn as SVG over `chart-model.ts`,
- * with the same numbers always available as a table.
+ * `<sub-chart>` — a bar or a line chart of one or more series, or a donut of one, drawn as SVG over
+ * `chart-model.ts`, with the same numbers always available as a table.
  *
  * The platform has no read that aggregates. The app's own operation computes the series, behind its
  * own permission check, and the element takes that read as a function:
@@ -15,11 +15,12 @@
  * ```
  *
  * Properties: `source` (`{ load(): Promise<{ series: [{ label, points: [{ x, value }] }] }> }`),
- * `kind` (`bar` or `line`), `heading`, `format` (`number` or `money`) with `currency`, `max-series` (6, and never more than 6) and
+ * `kind` (`bar`, `line` or `donut`), `heading`, `format` (`number` or `money`) with `currency`, `max-series` (6, and never more than 6) and
  * `max-points` (60) and `labels`. Method: `reload()`.
  *
  * Values are decimal strings and are printed as written, every digit. Categories are in the source's `categories` order when it gives one, else ISO dates sorted, else first named. A drawing is approximate; the number shown
- * is exact. Colours are the theme's tokens (`--sub-series-1` … `--sub-series-6` override them), and no
+ * is exact. A donut takes one series, at most six categories and nothing below zero, and says why when
+ * it cannot be drawn; it works out no total and no percentage. Colours are the theme's tokens (`--sub-series-1` … `--sub-series-6` override them), and no
  * series rests on colour: each has its own dash, mark or pattern and a legend entry. A chart past its
  * limits, or with nothing to draw, is not drawn and says so; the table always has every point.
  * A failed read is a wall or an error, never "No data".
@@ -34,8 +35,10 @@ import {
   DASHES,
   DEFAULT_LIMITS,
   MARKS,
+  MAX_SERIES,
   limitsOf,
   ReadModel,
+  donutOf,
   drawable,
   isolated,
   formatValue,
@@ -64,8 +67,14 @@ export interface ChartLabels {
   hideTable: string;
   /** Said instead of a chart past its limits. */
   tooMany(series: number, points: number, most: { series: number; points: number }): string;
-  /** The chart's text alternative. */
-  summary(kind: ChartKind, series: number, points: number): string;
+  /** A bar or line chart's text alternative. */
+  summary(kind: Exclude<ChartKind, 'donut'>, series: number, points: number): string;
+  /** A donut's text alternative. */
+  donutSummary(slices: number): string;
+  /** Said instead of a donut with more categories than it has patterns for. */
+  tooManySlices(slices: number, most: number): string;
+  /** Said instead of a donut of data that is not parts of one total. */
+  notShares(why: 'series' | 'negative' | 'zero'): string;
   /** Said instead of a chart that names a category twice in one series. */
   duplicate(series: string, x: string): string;
   /** A re-read failed and the chart on screen is the previous one. */
@@ -83,6 +92,14 @@ export const CHART_LABELS: Readonly<ChartLabels> = {
   hideTable: 'Hide table',
   tooMany: (series, points, most) => `Too many to draw: ${series} series (at most ${most.series}) and ${points} points (at most ${most.points}). The table has all of them.`,
   summary: (kind, series, points) => `${kind === 'bar' ? 'Bar' : 'Line'} chart, ${series} series, ${points} ${points === 1 ? 'point' : 'points'}. The same numbers are in the table.`,
+  donutSummary: (slices) => `Donut chart, ${slices} ${slices === 1 ? 'slice' : 'slices'}. The same numbers are in the table.`,
+  tooManySlices: (slices, most) => `Too many to draw: ${slices} slices (at most ${most}). The table has all of them.`,
+  notShares: (why) =>
+    why === 'series'
+      ? 'Not drawn: a donut shows one series. The table has all of them.'
+      : why === 'negative'
+        ? 'Not drawn: a donut cannot show a value below zero. The table has every value.'
+        : 'Not drawn: every value is zero. The table has them.',
   duplicate: (series, x) => `Not drawn: the series “${series}” has two points at “${x}”.`,
   staleChart: 'Could not refresh. This is the earlier data.',
   category: 'Category',
@@ -232,6 +249,10 @@ export class SubChart extends SubstratElement {
       height: auto;
       display: block;
     }
+    svg.plot.donut {
+      width: min(100%, 14rem);
+      margin-inline: auto;
+    }
     .axis,
     .grid {
       stroke: var(--wa-color-surface-border);
@@ -331,29 +352,37 @@ export class SubChart extends SubstratElement {
   }
 
   #ready(data: ChartData, stale: boolean, words: ChartLabels, lang: string) {
-    // Anything but `line` draws bars, in the summary as well as the plot.
-    const kind: ChartKind = this.kind === 'line' ? 'line' : 'bar';
-    const verdict = drawable(data, { series: this.maxSeries, points: this.maxPoints });
-    const layout = verdict.ok ? layoutOf(data, kind, sizeFor(this.width), lang, this.format, this.currency) : null;
+    // Anything but `line` or `donut` draws bars, in the summary as well as the plot.
+    const kind: ChartKind = this.kind === 'line' || this.kind === 'donut' ? this.kind : 'bar';
+    const limits = { series: this.maxSeries, points: this.maxPoints };
+    const verdict = drawable(data, limits, kind);
+    // Not drawn, but every number of it can still be listed.
+    const listed = verdict.ok || verdict.reason === 'too-many' || verdict.reason === 'not-shares';
     const tableId = `${this.#id}-table`;
     return html`
       ${stale ? html`<wa-callout lang=${lang} variant="danger" size="s" role="status">${words.staleChart}</wa-callout>` : nothing}
       <header>
         ${this.heading ? html`<h3>${this.heading}</h3>` : html`<span></span>`}
-        ${verdict.ok || verdict.reason === 'too-many'
+        ${verdict.ok
           ? html`<wa-button lang=${lang} size="s" appearance="plain" aria-expanded=${this.table ? 'true' : 'false'} aria-controls=${tableId} @click=${() => (this.table = !this.table)}
               >${this.table ? words.hideTable : words.showTable}</wa-button
             >`
           : nothing}
       </header>
       ${verdict.ok
-        ? this.#plot(data, layout!, words, lang, kind)
+        ? kind === 'donut'
+          ? this.#donut(data, words, lang)
+          : this.#plot(data, layoutOf(data, kind, sizeFor(this.width), lang, this.format, this.currency), words, lang, kind)
         : verdict.reason === 'empty'
           ? html`<p class="quiet" role="status">${words.empty}</p>`
           : verdict.reason === 'duplicate'
             ? html`<p class="quiet" role="alert">${words.duplicate(verdict.series, verdict.x)}</p>`
-          : html`<p class="quiet" role="status">${words.tooMany(verdict.series, verdict.points, limitsOf({ series: this.maxSeries, points: this.maxPoints }))}</p>`}
-      ${verdict.ok || verdict.reason === 'too-many' ? this.#table(data, tableId, words, lang, !verdict.ok || this.table) : nothing}
+            : verdict.reason === 'not-shares'
+              ? html`<p class="quiet" role="status">${words.notShares(verdict.why)}</p>`
+              : html`<p class="quiet" role="status">${kind === 'donut'
+                  ? words.tooManySlices(verdict.points, Math.min(MAX_SERIES, limitsOf(limits).points))
+                  : words.tooMany(verdict.series, verdict.points, limitsOf(limits))}</p>`}
+      ${listed ? this.#table(data, tableId, words, lang, !verdict.ok || this.table) : nothing}
     `;
   }
 
@@ -382,7 +411,34 @@ export class SubChart extends SubstratElement {
     }
   }
 
-  #plot(data: ChartData, layout: Layout, words: ChartLabels, lang: string, kind: ChartKind) {
+  /** A ring of the first series' categories, each with the pattern and legend swatch a bar series would have. */
+  #donut(data: ChartData, words: ChartLabels, lang: string) {
+    const slices = donutOf(data);
+    const fill = (i: number) => (i === 0 ? this.#colour(i) : `url(#${this.#id}-p${i})`);
+    // A gap or a zero has no slice: the legend lists it, and the ring's name does not count it.
+    const drawn = slices.filter((s) => s.path).length;
+    // A lone slice has no neighbour to be separated from, and a stroke would cut the ring at the top.
+    const separated = drawn > 1;
+    return html`
+      <svg class="plot donut" viewBox="0 0 200 200" role="img" aria-label=${words.donutSummary(drawn)}>
+        <defs>
+          ${slices.map((_, i) => this.#pattern(i))}
+        </defs>
+        ${slices.map((s, i) => (s.path ? svg`<path d=${s.path} fill=${fill(i)} stroke=${separated ? 'var(--wa-color-surface-default)' : 'none'} stroke-width="2"></path>` : nothing))}
+      </svg>
+      <ul class="legend">
+        ${slices.map(
+          (s, i) => html`<li>
+            <svg width="28" height="12" aria-hidden="true">${svg`<rect x="2" y="1" width="24" height="10" fill=${fill(i)} stroke=${this.#colour(i)}></rect>`}</svg>
+            <span>${s.x}</span>
+            <span class="quiet">${formatValue(s.value, lang, this.format, this.currency)}</span>
+          </li>`,
+        )}
+      </ul>
+    `;
+  }
+
+  #plot(data: ChartData, layout: Layout, words: ChartLabels, lang: string, kind: Exclude<ChartKind, 'donut'>) {
     const { plot } = layout;
     const every = labelEvery(layout.categories.length, plot.right - plot.left);
     const bars = kind === 'bar';
