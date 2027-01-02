@@ -251,6 +251,12 @@ export interface ScopePlatformSwitches {
    * point. Absent, nothing is counted, as for an object with no dataset.
    */
   readonly scopeWork?: boolean;
+  /**
+   * K-63: the app takes its people from another app, and the supervisor was given the read of the
+   * platform's profile copy (`ScopeSupervisorOptions.personProfiles`): `ctx.personProfile` asks for it
+   * (`ScopePlatformHandle.personProfile`). Absent, it answers null, as for an object given no reader.
+   */
+  readonly personProfiles?: boolean;
 }
 
 /**
@@ -292,6 +298,12 @@ export interface ScopePlatformHandle {
    * the trigger and the counts, and a count of any other shape is refused.
    */
   scopeWork(count: ScopeWorkCount): Promise<void>;
+  /**
+   * K-63: the platform's profile copy of one person, as `ctx.personProfile` reads it in the object form.
+   * The person is all a facet names: the tenant and the scope are the supervisor's own, and so is where
+   * the copy is kept. The answer holds the contract's fields and no other the store may have.
+   */
+  personProfile(principal: string): Promise<unknown>;
 }
 
 /**

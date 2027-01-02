@@ -48,6 +48,7 @@ import {
   DEV_NODE_TENANT_ID,
   environmentName,
   LOCAL_SERVE_MARKER,
+  personProfile,
   PLATFORM_SCOPE_FACET_KEY,
   PRODUCTION_ENVIRONMENT,
   relayAnswer,
@@ -56,13 +57,14 @@ import {
   SUPERVISOR_VERIFIES_SIGNED_KEY,
   supervisorSignedRelayOn,
   toWireFailure,
+  type PrincipalId,
   type RelayAnswer,
   type ScopeId,
   type SignedRelayProof,
   type TenantId,
 } from '@substrat-run/contracts';
 import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
-import { brokerName, WIRE_NONCE_DDL, type BrokerErasure, type WireNonceMemo } from '@substrat-run/kernel';
+import { brokerName, WIRE_NONCE_DDL, type BrokerErasure, type PersonProfileReader, type WireNonceMemo } from '@substrat-run/kernel';
 import { READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON } from '@substrat-run/kernel';
 import { READS_TAG } from './read-signals.js';
 import {
@@ -75,7 +77,7 @@ import {
   READS_SOCKET_PATH,
   type LiveSubscription,
 } from './live-reads.js';
-import { defineScopeFacet } from './scope-do.js';
+import { defineScopeFacet, type ScopePersonProfiles } from './scope-do.js';
 import {
   holdsScopeData,
   SCOPE_RPC_METHODS,
@@ -232,7 +234,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_WIRE_AUDIENCE?: string;
 }
 
-export interface ScopeSupervisorOptions {
+export interface ScopeSupervisorOptions<E = ScopeSupervisorEnv> {
   /** The facet's code, or how to read it from the env (a Text module, a var). */
   readonly code: ScopeFacetCode | ((env: ScopeSupervisorEnv) => ScopeFacetCode);
   /** The app's slug when the env names none. */
@@ -252,6 +254,13 @@ export interface ScopeSupervisorOptions {
    * defined: this widens the surface by what a bundle adds, never into the scope class (#3466).
    */
   readonly forward?: readonly string[];
+  /**
+   * K-63: where `ctx.personProfile` reads the platform's profile copy of a person, handed this object's
+   * env: the same reader `defineScopeDO` takes, for an app that takes its people from another. The facet
+   * has no env to read it with, so the supervisor makes the read, for its own tenant and scope
+   * (`ScopePlatformHandle.personProfile`). Absent, every read answers null.
+   */
+  readonly personProfiles?: ScopePersonProfiles<E>;
 }
 
 /** The module a generated entry's facet bundle is loaded as (`scopeFacetCodeFrom`). */
@@ -590,6 +599,8 @@ interface PlatformPins {
   readonly objectId: string;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
+  /** K-63: the script's reader of the profile copy, over this object's env; absent, the app has none. */
+  readonly personProfiles?: PersonProfileReader;
   /**
    * The environment confirmed for this scope's broker (undefined inside for production's), or null
    * while nothing trusted has confirmed one. `standalone` marks production's taken without a record,
@@ -782,6 +793,32 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
       ),
     );
   }
+
+  /**
+   * K-63: the profile copy of one person in this scope, through the reader the script was given. The
+   * facet names the person alone: the tenant is the pinned one, or, until one is, the one the platform's
+   * own call in flight names, as for a directory read; the scope is the one this object is named for.
+   */
+  async personProfile(principal: string): Promise<unknown> {
+    const read = this.#pins.personProfiles;
+    if (!read) throw new Error('scope supervisor: a profile read refused: this app takes its people from no other app');
+    if (typeof principal !== 'string') throw new Error('scope supervisor: a profile read refused: it names no person');
+    const tenant = this.#pins.tenant() ?? this.#pins.callTenant;
+    if (tenant === null) throw new Error('scope supervisor: a profile read refused: no tenant is pinned for this scope yet');
+    const scope = this.#pins.scopeId;
+    if (scope === null) throw new Error('scope supervisor: a profile read refused: this object is named for no scope');
+    return profileFields(await read({ tenantId: tenant as TenantId, scopeId: scope as ScopeId, principal: principal as PrincipalId }));
+  }
+}
+
+/**
+ * A store's answer to a profile read, cut to the fields the contract has, so nothing else it holds
+ * reaches a facet. It is not parsed here: the facet's `readPersonProfile` does that, so an answer off the
+ * contract is refused where, and as, the object form refuses it.
+ */
+function profileFields(answer: unknown): unknown {
+  if (typeof answer !== 'object' || answer === null) return answer;
+  return Object.fromEntries(Object.entries(answer).filter(([field]) => Object.hasOwn(personProfile.shape, field)));
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
@@ -859,8 +896,8 @@ function refusePlatformForwards(names: readonly string[]): void {
   }
 }
 
-export function defineScopeSupervisorDO(
-  options: ScopeSupervisorOptions,
+export function defineScopeSupervisorDO<E = ScopeSupervisorEnv>(
+  options: ScopeSupervisorOptions<E>,
 ): new (ctx: DurableObjectState, env: ScopeSupervisorEnv) => DurableObject<ScopeSupervisorEnv> {
   const prearmMs = options.prearmMs ?? DEFAULT_PREARM_MS;
   if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
@@ -1068,10 +1105,11 @@ export function defineScopeSupervisorDO(
      * scope when any of them reaches out. Made per call (broker RFC §6.2).
      */
     #platformCall(callTenant: string | null = null, alarmAt?: number | null): ScopePlatformCall {
-      const switches = platformSwitchesOf(this.env);
+      const read = options.personProfiles;
+      const switches: ScopePlatformSwitches = { ...platformSwitchesOf(this.env), ...(read ? { personProfiles: true } : {}) };
       // K-69: the alarm before the pre-arm, only where this call was pre-armed (`#preArm`).
       const before = alarmAt === undefined ? {} : { alarmAt };
-      if (!switches.broker && !switches.sweeper && switches.selfDue !== true && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
+      if (!switches.broker && !switches.sweeper && switches.selfDue !== true && !switches.wake && switches.directory !== true && switches.scopeWork !== true && !read) {
         return { switches, ...before };
       }
       return {
@@ -1084,6 +1122,7 @@ export function defineScopeSupervisorDO(
           objectId: this.ctx.id.toString(),
           app: this.#app(),
           env: this.env,
+          ...(read ? { personProfiles: (at) => read(this.env as unknown as E, at) } : {}),
           brokerEnvironment: () => {
             const recorded = this.#read(KEY_BROKER_ENVIRONMENT);
             if (recorded !== null) return { environment: recorded === PRODUCTION_ENVIRONMENT ? undefined : recorded };
