@@ -220,9 +220,10 @@ describe("a driver's alarm behind the supervised store entry (D-70)", () => {
     expect((await call(ALARM, 'alarm-at')).result).toBe(armed.result);
     await call(ALARM, 'disarm');
     expect((await call(ALARM, 'alarm-at')).result).toBeNull();
-    // Past the time of one that was deleted before it was due.
+    // Past the pre-arm (1 s), so the supervisor has woken and found nothing due: a delete clears only the time the
+    // driver wants. That wait takes the test near the 2 s budget; a shorter one counts before any wake.
     await call(ALARM, 'arm-and-disarm');
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 1600));
     expect(await alarms(ALARM)).toBe(0);
 
     await call(ALARM, 'arm');
