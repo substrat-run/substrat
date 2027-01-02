@@ -5,9 +5,9 @@ import { build } from 'esbuild';
 import { endFormBundle } from '../src/scope-end-form.js';
 
 /**
- * What a script turned to the end form asks of a release (`endFormBundle`), judged over what a real build emits. It reads
- * names and phrases, and the adapter is in every app's bundle with words of its own, so a hand-written entry cannot show a
- * phrase found in the wrong place. Reads adapter-cloudflare's BUILT output, as a push does: run `pnpm build` first.
+ * What a script turned to the end form asks of a release (`endFormBundle`), judged over what a real build emits. The
+ * adapter that writes the mark is in every app's bundle, so only a build shows that the mark is there where a host takes its
+ * classes from `supervisedScopesFrom`, and not otherwise. Reads adapter-cloudflare's BUILT output, as a push does: run `pnpm build` first.
  */
 const here = dirname(fileURLToPath(import.meta.url));
 const adapter = JSON.stringify(join(here, '..', '..', 'adapter-cloudflare', 'dist', 'index.js'));
@@ -56,10 +56,10 @@ describe.each([false, true])('a real esbuild bundle on a turned script (minify: 
   });
 
   it.each([
-    ['hands the class over without asking whether it is bound', "supervisedScope: env.SCOPE_SUPERVISED, newScopes: 'supervised'", 'substrat entry'],
-    ['never begins a scope in a facet', '...(env.SCOPE_SUPERVISED ? { supervisedScope: env.SCOPE_SUPERVISED } : {})', 'begins a new scope in a facet'],
-  ])('is refused where its host %s', async (_name, options, text) => {
+    ['hands the class over without asking whether it is bound', "supervisedScope: env.SCOPE_SUPERVISED, newScopes: 'supervised'"],
+    ['never begins a scope in a facet', '...(env.SCOPE_SUPERVISED ? { supervisedScope: env.SCOPE_SUPERVISED } : {})'],
+  ])('is refused where its host %s', async (_name, options) => {
     const bundle = await released(options, minify);
-    expect(() => endFormBundle(bundle, 'acme')).toThrow(text);
+    expect(() => endFormBundle(bundle, 'acme')).toThrow('predates the end form');
   });
 });

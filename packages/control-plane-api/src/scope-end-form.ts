@@ -13,7 +13,7 @@
  * upload, so a run cut short is on record as unfinished, refuses every other upload to the script, and is
  * continued by asking again.
  */
-import { SCOPE_SUPERVISED_BINDING, SUPERVISED_SCOPE_CLASS, type PlatformActorId, type ScopeId, type ScriptScopeForm, type SwitchHolds, type TenantId } from '@substrat-run/contracts';
+import { SCOPE_END_FORM_MARK, SCOPE_SUPERVISED_BINDING, SUPERVISED_SCOPE_CLASS, type PlatformActorId, type ScopeId, type ScriptScopeForm, type SwitchHolds, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { SIGN_IN_RECORDS_MOVE_ID, ulid, ulidTime, type HostAdmin, type ScriptHoldScope } from '@substrat-run/kernel';
 import { appsNamed, type AppSelection } from './app-selection.js';
@@ -203,39 +203,18 @@ export async function requireEndForm(deps: EndFormDeps, slug: string, ref: strin
   return judged;
 }
 
-/**
- * How a generated entry from before `supervisedScopesFrom` hands the class over: its host does not start without the
- * binding. Not the same words behind a question whether it is there, which every bundle holds (the delivery broker's host).
- */
-const WRITTEN_OUT = /(?<!SCOPE_SUPERVISED\s*(?:\?|&&)\s*\{\s*)supervisedScope\s*:\s*[\w$]+\.SCOPE_SUPERVISED\b/;
-/** A method of the adapter's from the first release whose host starts with `SCOPE` alone. */
-const READY_KEY = 'switchHoldsRead';
-
-/** A method of the adapter's from the first release whose seat puts a scope the facet holds on record in the object form. */
-const SEAT_PLACES_KEY = 'placeHeldByFacet';
-
-/** A host asked to begin new scopes in a facet: the option in an object, never the adapter's own comment or error that names it. */
-const BEGINS_IN_FACET = /[{,]\s*(["']?)newScopes\1\s*:\s*(["'`])supervised\2\s*[,}]/;
-
 /** The bundle as a turned script takes it, or a refusal in words. The one place bindings become the end form's. */
 export function endFormBundle(bundle: VerticalBundle, ref: string): VerticalBundle {
   const bindings = endFormBindings(bundle.bindings);
-  const texts = [...ownScripts(bundle)];
   const why = !bindings
     ? `it does not run both scope classes (SCOPE and ${SCOPE_SUPERVISED_BINDING})`
     : bundle.supplyScopeFacet !== true
       ? 'it ships no facet for its scopes'
-      : !texts.some((t) => t.includes(READY_KEY))
-        ? 'its @substrat-run/adapter-cloudflare predates the end form: update it and push again'
-        : texts.some((t) => WRITTEN_OUT.test(t))
-          ? 'its entry was generated before the end form and would not start without that binding: run `substrat entry` and push again'
-          // What the way back needs of it, asked while nothing is lost by a refusal: a scope that begins there has no
-          // record in the object form, which would begin it again, empty.
-          : !texts.some((t) => BEGINS_IN_FACET.test(t))
-            ? "nothing shows that it begins a new scope in a facet (newScopes: 'supervised')"
-            : !texts.some((t) => t.includes(SEAT_PLACES_KEY))
-              ? 'its @substrat-run/adapter-cloudflare could not hand a scope begun there back to both forms: update it and push again'
-              : null;
+      : // What the way back needs is in the mark too: asked while nothing is lost by a refusal.
+        ![...ownScripts(bundle)].some((t) => t.includes(SCOPE_END_FORM_MARK))
+        ? 'its host does not take its scope classes from `supervisedScopesFrom(env)`, or its @substrat-run/adapter-cloudflare ' +
+          'predates the end form. Update it, run `substrat entry` if the entry is generated, and push again'
+        : null;
   if (why !== null) throw refusal(`every scope on '${ref}' is in a facet and SCOPE binds ${SUPERVISED_SCOPE_CLASS} there, and this version cannot run so: ${why}. Nothing was uploaded`);
   return { ...bundle, bindings: bindings!, supervisorAsScope: true };
 }

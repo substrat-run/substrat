@@ -546,6 +546,14 @@ export const PLATFORM_SCOPE_FACET_MODULE = 'substrat-scope-facet.txt';
  * the cost ledger reads a billed object's class as.
  */
 export const SUPERVISED_SCOPE_CLASS = 'SupervisedScopeDO';
+
+/**
+ * The mark of a release that can run with its supervisor class as `SCOPE` and be taken back (scope-facets.md §7). Only
+ * adapter-cloudflare's `supervisedScopesFrom` holds it, and a build keeps that function only where a host calls it. So it
+ * says, of one version of the adapter: the host starts with `SCOPE` alone, begins a new scope in a facet, answers its
+ * rewind holds, and can hand a scope begun there back. If a turn ever needs more of the adapter, that is a new mark.
+ */
+export const SCOPE_END_FORM_MARK = 'substrat:scope-end-form';
 export const PLATFORM_SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
 /** The `Symbol.for` key the platform entry publishes a supervised scope's facet text under. */
 export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';

@@ -958,8 +958,9 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     script's capability record (`scope_form`: `turning`, `supervised`, `returning`), written before the upload,
     and the one function every upload goes through (`deployVerticalScript`) follows it, so a later promote,
     release, re-wrap or store attach keeps the form. A version that could not run there, or that the way back could
-    not use (one that does not begin new scopes in a facet, or whose seat cannot put a seated scope on record,
-    `placeHeldByFacet`), is refused before its channel moves, at the turn and at each later promote;
+    not use (one that does not begin new scopes in a facet, or whose seat cannot put a seated scope on record), is
+    refused before its channel moves, at the turn and at each later promote. Both are read off one mark
+    (`SCOPE_END_FORM_MARK`), which a bundle holds only where a host calls `supervisedScopesFrom`;
   - staff ask for it (`POST /verticals/:slug/scope-form`, and `GET` to read where a script stands). Every scope
     the directory places on the script, archived ones, previews and children included, and every copy still
     kept there must answer `supervised` with no move and no rollback under way and no copy left unserved in its old object,

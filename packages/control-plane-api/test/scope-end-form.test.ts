@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, SCOPE_END_FORM_MARK, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { ControlPlaneError, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
@@ -43,7 +43,7 @@ describe('endFormBindings', () => {
 });
 
 describe('a script turned to the end form, and back', () => {
-  const READY = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; class H { switchHoldsRead() {} placeHeldByFacet() {} } export const from = (s) => ({ supervisedScope: s, newScopes: 'supervised' }); export default {}`;
+  const READY = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${SCOPE_END_FORM_MARK}")]; export default {}`;
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff };
@@ -373,21 +373,13 @@ describe('a script turned to the end form, and back', () => {
     });
 
     it('the version it runs could not start there, or could not be taken back', async () => {
-      const older = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}`;
-      const written = `${READY}; export const h = (env) => ({ supervisedScope: env.SCOPE_SUPERVISED })`;
-      // The adapter's own error names the option too.
-      const empty = `${READY.replace("newScopes: 'supervised'", '')}; throw new Error("newScopes: 'supervised' needs the class")`;
-      for (const [name, entry, text] of [
-        ['older', older, 'predates the end form'], ['written', written, 'substrat entry'], ['empty', empty, 'begins a new scope in a facet'],
-        ['unplaced', READY.replace('placeHeldByFacet() {}', ''), 'could not hand a scope'],
-      ] as const) {
-        const v = await push(`unready-${name}`, '0.1.0', { entry });
-        expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
-        const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
-        puts.length = 0;
-        await refusedWith(await change(v.verticalSlug, ref, 'supervised'), text);
-        expect(puts).toEqual([]);
-      }
+      // `end-form-bundle.test.ts` holds which really built bundles carry the mark.
+      const v = await push('unready', '0.1.0', { entry: `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}` });
+      expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
+      const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
+      puts.length = 0;
+      await refusedWith(await change(v.verticalSlug, ref, 'supervised'), 'predates the end form');
+      expect(puts).toEqual([]);
     });
 
     it('the app is not selected: a turn only, never the read or the way back', async () => {
