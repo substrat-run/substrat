@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { migrationDigestOf, platformActorId, principalId, scopeId, SOCIAL_RELAY_SELF_PATH, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { migrationDigestOf, platformActorId, principalId, scopeId, SOCIAL_RELAY_SELF_PATH, sourceUploadStep, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker, { RelayGateway } from '../src/worker.js';
@@ -378,10 +378,13 @@ describe('the relay holds a proven caller to its own scope', () => {
       ['presign', (t: string, s: string) => read(t, s)],
       ['process', (t: string, s: string) => ({ ...read(t, s), task: 'extract-text' })],
     ] as const;
-    const ask = (path: (typeof PATHS)[number], t: string, s: string, over = {}) =>
+    const GATE = 'may only act for its own scope';
+    /** A's own install, through the gateway, with no credential. */
+    const provenCall = (path: string, body: object, over = {}) =>
       new RelayGateway(createExecutionContext(), testEnv(over)).fetch(
-        new Request(`https://cp.test/internal/connections/${path[0]}`, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeader(tA, sA) }, body: JSON.stringify(path[1](t, s)) }),
+        new Request(`https://cp.test${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeader(tA, sA) }, body: JSON.stringify(body) }),
       );
+    const ask = (path: (typeof PATHS)[number], t: string, s: string, over = {}) => provenCall(`/internal/connections/${path[0]}`, path[1](t, s), over);
 
     it('answers 404 on both paths while SOURCE_ITEM_PRESIGN is not on, to a proven caller too', async () => {
       for (const path of PATHS) {
@@ -390,10 +393,21 @@ describe('the relay holds a proven caller to its own scope', () => {
       }
     });
 
-    it("switched on: refuses another tenant's scope at the gate, and a connection the scope does not have as a refused proof", async () => {
+    // By the gate's own words: what comes after it answers 403 too, for a proof it does not hold.
+    it.each(['presign', 'process', ...sourceUploadStep.options.map((step) => `upload/${step}`)])(
+      '%s: a proven caller is refused at the gate for a scope that is not its own',
+      async (path) => {
+        for (const [t, s] of [[tB, sB], [tA, sB], [tA, foreign]] as const) {
+          const res = await provenCall(`/internal/connections/${path}`, { ...read(t, s), task: 'extract-text' }, { SOURCE_ITEM_PRESIGN: 'on', SOURCE_ITEM_UPLOAD: 'on' });
+          expect(res.status).toBe(403);
+          expect(await res.json()).toMatchObject({ detail: expect.stringContaining(GATE) });
+        }
+      },
+    );
+
+    it('switched on: refuses a connection the scope does not have as a refused proof', async () => {
       const on = { SOURCE_ITEM_PRESIGN: 'on' };
       for (const path of PATHS) {
-        expect((await ask(path, tB, sB, on)).status, path[0]).toBe(403);
         const unknown = await ask(path, tA, sA, on);
         expect(unknown.status, path[0]).toBe(403);
         const problem = (await unknown.json()) as { reason?: string; detail?: string };
@@ -476,6 +490,25 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(lines).toEqual([
         { ...line, reason: 'unproven', caller: null },
         { ...line, reason: 'other-scope', caller: vertical },
+      ]);
+    });
+
+    it('a read only the proof opens writes its line at the route: an up-call on the proof, or a refusal of one on the credential (K-58 step 7)', async () => {
+      const lines: unknown[] = [];
+      const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
+        if (typeof l === 'string' && /^\{"substrat":"(up-call|relay-refused)"/.test(l)) lines.push(JSON.parse(l));
+      });
+      const body = { ...ids(tA, sA), linkIds: [ulid()] };
+      try {
+        expect((await viaGateway(LIST, body, callerHeader(tA, sA))).status).toBe(200);
+        expect((await direct(LIST, body)).status).toBe(403);
+      } finally {
+        spy.mockRestore();
+      }
+      const line = { family: 'synchronous-read', path: LIST, origin: 'public', vertical, deploymentRef: ownRef };
+      expect(lines).toEqual([
+        { ...line, substrat: 'up-call', admitted: 'proof', proven: true },
+        { ...line, substrat: 'relay-refused', reason: 'unproven', caller: null },
       ]);
     });
 

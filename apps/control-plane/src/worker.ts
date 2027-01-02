@@ -2854,8 +2854,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Cloudflare Email Service `send_email` binding + sender address (#303). The control
    * plane is the ONE place that holds an outbound-mail credential: a hosted vertical cannot
    * bind `send_email` (WfP dispatch scripts have no such binding, and the §4 sandbox refuses
-   * it), so a vertical granted `emailSender` POSTs to `/internal/email/send` and the CP sends
-   * on its behalf through this binding. Absent ⇒ the relay falls back to the drop-mock (dev).
+   * it), so a vertical granted `emailSender` queues its mail as an intent (`requestEmail`) and the
+   * drain sends it through this binding. Absent ⇒ the transport falls back to the drop-mock (dev).
    */
   EMAIL?: SendEmailBinding;
   EMAIL_FROM?: string;

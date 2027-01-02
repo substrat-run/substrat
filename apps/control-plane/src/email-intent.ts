@@ -6,13 +6,11 @@ import type { EmailAddress } from '@substrat-run/adapter-email';
 import { sendAsTenant } from './tenant-mail.js';
 
 /**
- * The control plane's half of a queued send (#2102): the same two senders the synchronous
- * relay uses, handed to the drain's `send-email` handler.
+ * The control plane's half of a queued send (#2102): the platform's sender and the tenant's own,
+ * handed to the drain's `send-email` handler. It is the only way the platform sends an app's mail.
  *
- * Neither needs the relay's caller proof. The relay is told which scope is asking; the drain
- * READ the intent out of that scope's own spine, so the scope is the one that asked — which is
- * the proof a tenant send needs, and why a send from inside a Durable Object, refused by the
- * relay, is allowed here.
+ * The drain READ the intent out of the scope's own spine, so the scope is the one that asked.
+ * That is the proof a tenant send needs, and it holds for a send from inside a Durable Object too.
  */
 export interface EmailIntentWiring {
   host: ScopeHost;
