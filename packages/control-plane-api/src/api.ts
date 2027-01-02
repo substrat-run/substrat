@@ -21699,12 +21699,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let copies = 0;
     let unread = 0;
     await mapConcurrent([...left.values()], FACET_MOVE_WAVE_CONCURRENCY, async ({ tenantId, scopeId }) => {
-      const state = await Promise.resolve(options.resolveVerticalRef?.(ref, { tenantId, id: scopeId }))
-        .then((holder) => holder?.facetMoveState(scopeId))
-        .catch(() => undefined);
-      if (!state || (state.class === 'object' && state.keptCopy === undefined)) unread += 1;
-      // Nothing of the scope is there any more: no copy to lose.
-      else if (state.class !== 'none' && (state.class !== 'object' || state.registration || state.keptCopy === 'facet')) copies += 1;
+      try {
+        const holder = await options.resolveVerticalRef?.(ref, { tenantId, id: scopeId });
+        const state = await holder?.facetMoveState(scopeId);
+        if (!holder || !state || (state.class === 'object' && state.keptCopy === undefined)) unread += 1;
+        else if (state.registration || state.keptCopy === 'facet') copies += 1;
+        // The object names the class that served the scope for good, so whether the facet was emptied is its own mark's to
+        // say: an entry may outlast that, for the sign-in records the script still has.
+        else if (state.class !== 'none' && state.class !== 'object' && (await storeMark(holder, scopeId)) !== 'wiped') copies += 1;
+      } catch {
+        unread += 1;
+      }
     });
     return { copies, unread };
   };
@@ -21737,6 +21742,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await admin.listScopes(actor, { vertical: slug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
     ).filter((s) => s.servingRef === ref);
     const standing = await facetStandingOf(admin, actor, scopes);
+    // The ledger is read after the scopes: one that leaves the script meanwhile is in one of the two, never in neither.
     const left = await facetCopiesAt(admin, actor, slug, ref, scopes);
     return facetClassRefusalFor({ inFacets: standing.inFacets, unread: standing.unread + left.unread, copies: left.copies });
   };

@@ -565,10 +565,14 @@ export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: num
 
 /**
  * Methods the object form answers first even for a scope a facet serves, never under a moved hint: an
- * erasure and a deletion, which wipe a copy a rollback left in the object form (`OBJECT_COPY_KEY`)
- * before the facet runs them, so neither finishes with a copy it never reached. Both are rare.
+ * erasure, a deletion, and what empties the store of a scope that left the script. Each wipes a copy a rollback left in
+ * the object form (`OBJECT_COPY_KEY`) before the facet runs it, so none finishes with a copy it never reached. All are
+ * rare. By method, what its refusal calls it.
  */
-const REACHES_OBJECT_COPY: ReadonlySet<string> = new Set(['redactSubject', 'destroyStorage']);
+export const REACHES_OBJECT_COPY: ReadonlyMap<string, string> = new Map([
+  ['redactSubject', 'an erasure'], ['destroyStorage', 'a deletion'],
+  ['wipeCarried', 'a wipe'], ['wipeCarriedPlatform', 'a wipe'], ['discardKeptCopy', 'a discard'],
+]);
 
 /** How many moved scopes one isolate remembers before it forgets them all. */
 const MOVED_HINTS_MAX = 10_000;

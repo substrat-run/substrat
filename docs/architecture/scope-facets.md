@@ -446,7 +446,9 @@ class there, then move. A copy such a move left in a facet is wiped only where t
 supervisor class: without it the wipe is refused, nothing is written over the class move's tombstone, and that
 tombstone is not taken for a wipe (`storeMark`). The ledger's entry stays `eligible`, so each clean-up asks again and
 an erasure or a removal asks that script too, and staff read why it waits (`copy-in-facet`). Where the scope is in its
-object there, the wipe takes an unserved copy in the facet first, under the scope's claim, as an erasure does.
+object there, the wipe takes an unserved copy in the facet first, under the scope's claim, as an erasure does, and
+where it is in its facet, a copy an unfinished rollback left in the object. Staff's discard of a kept copy does the same.
+Both are refused while a move or a rollback holds the scope, and by an object whose scope the facet serves by now.
 `GET /scope-copies/settled-in-facets` lists, per script, which settled copies a version can still answer for. The two kinds of move never finish over each other: a store held for a move between scripts
 finishes no class move and takes no class move's tombstone, and one the scope has left is not rolled back.
 
@@ -571,7 +573,7 @@ scope lives on: that release holds the major from before its judgement until its
 it is refused in turn, with nothing uploaded, while a scope of that major is being registered. A rollback needs only
 the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
 (a version without it is refused while they live there, or while a copy a move left there is not wiped, that of an
-install served from another script by now included: the ledger names those, and each is asked at this script; otherwise
+install served from another script by now included: the ledger names those, and each is asked at this script, where one whose facet was emptied does not count; otherwise
 it is served with the class still exported, as a stub that answers no call. A version on an adapter from before `keptCopy` cannot say whether a copy is left, which
 refuses too, so the app first serves one that can), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or

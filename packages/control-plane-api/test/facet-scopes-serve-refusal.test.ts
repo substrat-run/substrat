@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { FACET_SCOPES_NEED_CLASS_REASON, PLATFORM_SWEEP_HOST_KEY, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -48,6 +48,8 @@ describe('a version without the supervisor class is refused while scopes live in
   const uploads: { ref: string; entry: string; meta: { main_module: string; migrations?: object; bindings: { class_name?: string }[] } }[] = [];
   /** What each scope's deployment answers. */
   const supervised = new Set<string>();
+  /** Of those, the ones whose facet was emptied since: the object names the class all the same. */
+  const emptied = new Set<string>();
   const registered = new Set<string>();
   const unreachable = new Set<string>();
   /** Scopes whose deployment answers that it holds nothing of them. */
@@ -67,6 +69,9 @@ describe('a version without the supervisor class is refused while scopes live in
     databaseSize: async () => 1024,
     loadMarker: async () => 'unfenced',
     listScopeTables: async () => [],
+    readTombstoneTable: async (s: string) => ({
+      columns: ['key', 'value'], rows: emptied.has(s) ? [[CARRIED_AWAY_KEY, JSON.stringify({ to: 'another-script', at: '2026-12-26T00:00:00.000Z' })]] : [],
+    }),
     ...NO_SERVICE_ACCOUNTS,
     requestFacetMove: async (s: string) => {
       moveCalls.push(`request ${s}`);
@@ -273,8 +278,42 @@ describe('a version without the supervisor class is refused while scopes live in
     supervised.add(await leftCopy(w, 'done'));
     await leftCopy(w, 'eligible');
     nowhere.add(await leftCopy(w, 'eligible'));
+    // Emptied, and its entry kept for the sign-in records the script still has.
+    const records = await leftCopy(w, 'retained');
+    supervised.add(records);
+    emptied.add(records);
     const res = await promote(w.slug, w.without.id);
     expect(res.status, await res.clone().text()).toBe(200);
+  });
+
+  it('reads the ledger after the installs: one that leaves the script between the two reads is counted', async () => {
+    const w = await world('leaves-between', 1);
+    const s = w.scopes[0]!;
+    // In its facet since the promote's first judgement. It leaves once the first of the last judgement's two reads is done,
+    // whichever that is, and nothing judges again after it.
+    let last = false;
+    const leaves = async () => {
+      if (!last) return;
+      last = false;
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, s, w.ref, move, { role: 'source' });
+      await host.admin.settleScopeScriptCopy(staff, t, s, w.ref, move, 'eligible', { loadStamp: null, revision: null });
+      await host.admin.setScopeServingRef(staff, t, s, `${w.slug}-elsewhere`);
+    };
+    const { listScopes, scriptHolds, promoteVersion } = host.admin;
+    const guards = (filter?: { status?: unknown }) => Array.isArray(filter?.status) && filter.status.includes('archiving');
+    const spies = [
+      vi.spyOn(host.admin, 'promoteVersion').mockImplementation(async (...a) => { await promoteVersion.apply(host.admin, a); last = !a[5]?.judgeOnly; if (last) supervised.add(s); }),
+      vi.spyOn(host.admin, 'listScopes').mockImplementation(async (...a) => { const out = await listScopes.apply(host.admin, a); if (guards(a[1])) await leaves(); return out; }),
+      vi.spyOn(host.admin, 'scriptHolds').mockImplementation(async (...a) => { const out = await scriptHolds.apply(host.admin, a); await leaves(); return out; }),
+    ];
+    try {
+      const res = await promote(w.slug, w.without.id);
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await res.text()).toMatch(/1 install of this app lives in a facet|1 old copy of installs/);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 
   it.each([

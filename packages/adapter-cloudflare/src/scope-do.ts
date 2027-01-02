@@ -545,6 +545,7 @@ import {
   type ServeCallOptions,
   ROUTE_BACK_STATE,
   OBJECT_COPY_KEY,
+  REACHES_OBJECT_COPY,
   KEPT_COPY_KEY,
   KEPT_COPY_MAX_TRIES,
   KEPT_COPY_MS,
@@ -18029,6 +18030,14 @@ function scopeClass(
       loadStamp?: string | null,
     ): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }> {
       if (!this.metaValue(KEPT_DIVERGENT_KEY)) return { refused: 'not-kept' };
+      const run = () => this.discardKeptCopyHere(scopeId, revision, carriedAway, markCopy, loadStamp);
+      return runtime === 'object' ? this.afterFacetCopies('a discard', run) : run();
+    }
+
+    /** `discardKeptCopy` of this store alone. */
+    private async discardKeptCopyHere(
+      scopeId: ScopeId, revision: string | null, carriedAway: CarriedAway, markCopy: boolean | undefined, loadStamp: string | null | undefined,
+    ): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }> {
       try {
         await this.importDump(carriedAwayDump(carriedAway), scopeId, {
           sourceScopeId: scopeId,
@@ -18161,26 +18170,33 @@ function scopeClass(
       carriedAway: CarriedAway,
       opts: WipeCarriedOptions = {},
     ): Promise<boolean> {
-      // A carry's wipe takes what a move left of the scope in the facet first, as an erasure and a deletion do, so the
-      // caller's entry ends only once nothing of the scope is left in either form. Never a class move's own wipe, told by
-      // the mark it writes: what the facet holds then is the copy the scope is about to be served from.
-      if (runtime === 'object' && !carriedAway.to.startsWith(CLASS_MOVE_PREFIX)) {
-        // The scope was served from the facet, and no class is bound that reaches it: nothing is written over this object's
-        // class mark, which is what the caller reads next.
-        if (!this.env.SCOPE_SUPERVISED && (await this.scopeClassHere()) === 'supervised') return false;
-        let release: () => Promise<void>;
-        try {
-          release = await this.reachFacetCopies('a wipe');
-        } catch (e) {
-          throw toRpcError(e);
-        }
-        try {
-          return await this.wipeCarriedHere(scopeId, expectLoadStamp, carriedAway, opts);
-        } finally {
-          await release();
-        }
+      const run = () => this.wipeCarriedHere(scopeId, expectLoadStamp, carriedAway, opts);
+      // Never a class move's own wipe, told by the mark it writes: what the other form holds then is the copy the scope is
+      // about to be served from.
+      if (runtime !== 'object' || carriedAway.to.startsWith(CLASS_MOVE_PREFIX)) return run();
+      // The scope was served from the facet, and no class is bound that reaches it: nothing is written over this object's
+      // class mark, which is what the caller reads next.
+      if (!this.env.SCOPE_SUPERVISED && (await this.scopeClassHere()) === 'supervised') return false;
+      return this.afterFacetCopies('a wipe', run);
+    }
+
+    /**
+     * Run what empties this object of a scope that left the script, once what a move left of it in the facet is gone, as an
+     * erasure and a deletion do: so the caller's entry ends only once nothing of the scope is left in either form. Refused
+     * where the facet serves the scope by now. The facet's own half is `reachObjectCopy`, before the call is sent there.
+     */
+    private async afterFacetCopies<T>(door: string, run: () => Promise<T>): Promise<T> {
+      let release: () => Promise<void>;
+      try {
+        release = await this.reachFacetCopies(door, { refuseServed: true });
+      } catch (e) {
+        throw toRpcError(e);
       }
-      return this.wipeCarriedHere(scopeId, expectLoadStamp, carriedAway, opts);
+      try {
+        return await run();
+      } finally {
+        await release();
+      }
     }
 
     /** `wipeCarried` of this store alone, once nothing of the scope is left in the facet. */
@@ -18814,12 +18830,15 @@ function scopeClass(
       if ((await this.scopeClassHere()) === 'supervised') {
         // An erasure or a deletion reaches a copy a rollback left here first, or is refused before the
         // facet runs it (`servingScopeStub` never sends either under a moved hint).
-        if (method === 'redactSubject' || method === 'destroyStorage') {
+        // So does what empties the facet of a scope that left the script.
+        const door = REACHES_OBJECT_COPY.get(method);
+        if (door !== undefined) {
+          const empties = method !== 'redactSubject' && method !== 'destroyStorage';
           try {
-            await this.reachObjectCopy(method === 'redactSubject' ? 'an erasure' : 'a deletion');
+            await this.reachObjectCopy(door, empties);
           } catch (err) {
             if (method === 'redactSubject') return { served: { failure: toWireFailure(err) } };
-            throw err;
+            throw empties ? toRpcError(err) : err;
           }
         }
         // Reaching the copy may have moved the route back here (the facet was sealed toward this copy), and so
@@ -19888,8 +19907,15 @@ function scopeClass(
     }
 
     /** `reachFacetCopies`' other half, for a scope the facet serves: a copy a rollback left here goes first. */
-    private async reachObjectCopy(door: string): Promise<void> {
+    private async reachObjectCopy(
+      door: string,
+      /** Refused too where a copy stays here because the facet was sealed toward it, and the route did not move to it. */
+      whole = false,
+    ): Promise<void> {
       const wipe = await this.wipeObjectCopy();
+      if (whole && !wipe.wiped && wipe.reason === 'serving' && (await this.scopeClassHere()) === 'supervised') {
+        throw substratError('conflict', `${door} found a rollback of this scope sealed and not finished; nothing was changed, retry`);
+      }
       if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
         throw substratError('conflict', `${door} could not reach this scope's copy in its object form (${wipe.reason}); nothing was changed, retry`);
       }
@@ -19908,7 +19934,11 @@ function scopeClass(
      * and no facet class is bound: finished, it would leave them behind, and a deletion would take the mark that finds
      * them with it.
      */
-    private async reachFacetCopies(door: string): Promise<() => Promise<void>> {
+    private async reachFacetCopies(
+      door: string,
+      /** `refuseServed`: refused where the facet serves the scope, for a caller that means this object's store alone. */
+      opts: { refuseServed?: boolean } = {},
+    ): Promise<() => Promise<void>> {
       const none = async (): Promise<void> => {};
       if (runtime !== 'object') return none;
       if (!this.env.SCOPE_SUPERVISED) {
@@ -19930,6 +19960,9 @@ function scopeClass(
       if ('refused' in claimed) {
         if (claimed.refused === 'held') {
           throw substratError('conflict', `${door} waits for the transition under way on this scope (a move, a rollback, an erasure or a deletion); nothing was changed, retry`);
+        }
+        if (opts.refuseServed) {
+          throw substratError('conflict', `${door} found the scope served from its facet; nothing was changed, retry`);
         }
         const wipe = await this.wipeFacetCopy();
         if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
