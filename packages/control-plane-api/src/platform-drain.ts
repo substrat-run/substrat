@@ -316,11 +316,6 @@ export interface PlatformDrainReport {
    */
   peerOverdue?: number;
   /**
-   * D-90 (§5), with `brokerPeerHold.retired`: peer calls the drain ran all the same, because the scope is
-   * at {@link PLATFORM_REQUEST_HOLD_CEILING}. Absent when none were.
-   */
-  peerCrowded?: number;
-  /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
    */
@@ -557,7 +552,7 @@ export interface PlatformDrainOptions {
    * {@link PLATFORM_REQUEST_HOLD_CEILING}, as that hold does. `seed`: the scope's own pass as it goes live,
    * whose calls no broker owes yet. It holds none, and reports the ones it ran (`peerSeeded`).
    *
-   * `retired`: this drain runs the scope's peer calls no more (`DELIVERY_DRAIN_PEER_RETIRED`), with `from`
+   * `retired`: this drain runs the scope's peer calls no more (a retired drain, `DELIVERY_DRAIN_RETIRED`), with `from`
    * before every call. They are then taken out before every other hold, so neither `brokerHoldFrom` nor
    * `holdFrom` runs or counts one, and each older than `overdueBefore` is counted `peerOverdue`. A call in
    * `returned` is run whatever `brokerHoldFrom` says, since nothing else comes back for it.
@@ -1128,9 +1123,7 @@ export async function drainScopePlatformRequests(
       const roomy = page.pending < PLATFORM_REQUEST_HOLD_CEILING;
       // D-90 (§5): a scope whose peer calls this drain runs no more: they are no other hold's to judge.
       const retired = peerHold?.seed ? undefined : peerHold?.retired;
-      const retiredCalls = retired ? untried.filter((e) => brokerOwnsPeerCall(e, peerHold!)) : [];
-      if (!roomy && round === 0 && retiredCalls.length > 0) report.peerCrowded = (report.peerCrowded ?? 0) + retiredCalls.length;
-      const taken = retired && roomy ? new Set(retiredCalls) : null;
+      const taken = retired && roomy ? new Set(untried.filter((e) => brokerOwnsPeerCall(e, peerHold!))) : null;
       const others = taken?.size ? untried.filter((e) => !taken.has(e)) : untried;
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
         ? await holdOf(page.pending, others, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore, opts?.unwokenPast,

@@ -298,14 +298,13 @@ describe('drainScopePlatformRequests — the pending read in pages (#4183)', () 
       });
       expect(ran).toEqual([back!.id, other!.id]);
       expect(report).toMatchObject({ done: 2, pending: 2, peerLeftToBroker: 2, leftToBroker: 2, peerOverdue: 1 });
-      expect(report.peerCrowded).toBeUndefined();
     });
 
-    it('still runs them in a scope near the pending cap, and says how many', async () => {
+    it('still runs them in a scope near the pending cap', async () => {
       const v = pagedVertical(Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, () => intent(PEER_INVOKE_KIND, { requestedAt: old })), 2);
       const report = await drainScopePlatformRequests(v.client, ctx, { [PEER_INVOKE_KIND]: done }, { brokerPeerHold: hold() });
       // The first page is judged by the whole count and run; the later ones are below the ceiling again.
-      expect(report).toMatchObject({ done: 2, peerCrowded: 2, peerLeftToBroker: PLATFORM_REQUEST_HOLD_CEILING - 2 });
+      expect(report).toMatchObject({ done: 2, peerLeftToBroker: PLATFORM_REQUEST_HOLD_CEILING - 2 });
     });
   });
 

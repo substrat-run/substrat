@@ -62,17 +62,14 @@
  *   calls to it, and a call already owed it is answered `owned: false` at its next attempt, which hands
  *   it to the live receiver and so to the drain; the call is keyed by the intent id on both paths and
  *   settled by compare-and-set, so it runs once whichever path takes it.
- * - `DELIVERY_DRAIN_PEER_RETIRED` (D-90 §5): the tenants or exact tenant/app pairs whose drain no longer
- *   runs the queued peer calls their broker delivers. It means something only where `DELIVERY_BROKER_PEER`
- *   gives a live production install's calls to its broker. Without it the drain leaves only a young call to
- *   the broker, so one still open after `BROKER_LIVE_HOLD_MS` (a target away for longer, a process still
- *   running) ends at whichever asks first. With it every kick, every return and the pass leave every such
- *   call to the broker, whatever its age, and the pass counts what the drain would have run
- *   (`delivery-drain-peer-retired`). Still run: a call the broker hands back (`BROKER_PEER_RETURNED_KICK`),
- *   the scope's own kick as it goes live (`BROKER_SEED_KICK`), a row that does not decode, and everything
- *   while the scope is near the pending cap. Nothing runs a call the broker neither holds nor handed back:
- *   `/api/delivery-broker/peer-retirement` names each. **Off by default.** Removing an entry gives the drain
- *   back its backstop at the next kick.
+ *   The drain leaves only a young one to the broker, so a call still open after `BROKER_LIVE_HOLD_MS` (a target
+ *   away for longer) ends at whichever asks first. Where the scope's drain is retired
+ *   (`DELIVERY_DRAIN_RETIRED`) every kick, every return and the pass leave every such call to the broker,
+ *   whatever its age, and the pass counts those it would have run (`overduePeerCalls`). Still run: a call the
+ *   broker hands back (`BROKER_PEER_RETURNED_KICK`), the scope's own kick as it goes live
+ *   (`BROKER_SEED_KICK`), a row that does not decode, and everything while the scope is near the pending cap.
+ *   Nothing runs a call the broker neither holds nor handed back:
+ *   `/api/delivery-broker/peer-retirement` names each.
  * - `ENVIRONMENT_BROKER_RELAY` (D-83, #3530): `on` lets a named environment's scope owe its events to
  *   the relay too, where `DELIVERY_BROKER_RELAY` names its app. It is the sending half of the router's
  *   switch of the same name, which carries them to the environment's pair: turn the router's on
@@ -150,7 +147,6 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_RELAY?: string;
     ENVIRONMENT_BROKER_RELAY?: string;
     DELIVERY_BROKER_PEER?: string;
-    DELIVERY_DRAIN_PEER_RETIRED?: string;
   },
   provisional = true,
 ): {
@@ -188,11 +184,6 @@ export function deliveryBrokerSwitchesOf(
    * production's scopes.
    */
   peerFor(tenantId: string, app?: string | null, environment?: string): boolean;
-  /**
-   * D-90 (§5): whether `DELIVERY_DRAIN_PEER_RETIRED` names this tenant and app, where `modeFor` is `live`.
-   * The drain stops running the peer calls of a scope only where `peerFor` gives them to the broker too.
-   */
-  peerRetiredFor(tenantId: string, app?: string | null): boolean;
 } {
   const read = <T>(parse: () => T, fallback: T): T => {
     try {
@@ -211,7 +202,6 @@ export function deliveryBrokerSwitchesOf(
   const retired = read(() => parseAppSwitch('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED), none);
   const relay = read(() => parseAppSwitch('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY), none);
   const peer = read(() => parseAppSwitch('DELIVERY_BROKER_PEER', env.DELIVERY_BROKER_PEER), none);
-  const peerRetired = read(() => parseAppSwitch('DELIVERY_DRAIN_PEER_RETIRED', env.DELIVERY_DRAIN_PEER_RETIRED), none);
   const listed = (s: typeof none, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
   const modeFor = (_tenantId: string, _app?: string | null): DeliveryBrokerMode => (provisional ? 'live' : 'off');
   const lakeEnvironmentsFor = (tenantId: string, app?: string | null): boolean =>
@@ -230,7 +220,6 @@ export function deliveryBrokerSwitchesOf(
       modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
     peerFor: (tenantId, app, environment) =>
       (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(peer, tenantId, app),
-    peerRetiredFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(peerRetired, tenantId, app),
   };
 }
 
@@ -271,17 +260,17 @@ export function peerCallsReturnedIn(wants: ReadonlySet<string> | null): string[]
  * already leaves a young intent of any kind to the broker. A young `peer-invoke` intent is then the
  * broker's, retries included, unless the live receiver named it (`returned`) or this is the scope's own
  * kick as it goes live (`seed`): that pass holds none, and names the ones it ran so its return follows
- * them. An older one is the drain's, as for every intent: the backstop. A scope whose drain runs no peer
- * call any more (`delivery.peerRetired`) has no backstop: every drain holds every call, whatever its age.
+ * them. An older one is the drain's, as for every intent: the backstop. A scope whose drain is retired
+ * (`delivery.drainRetired`) has no backstop: every drain holds every call, whatever its age.
  */
 export function brokerPeerHoldOf(
-  delivery: { mode: DeliveryBrokerMode; peer?: true; peerRetired?: true },
+  delivery: { mode: DeliveryBrokerMode; peer?: true; drainRetired?: true },
   brokerHold: string | undefined,
   now: number,
   opts: { holdMs?: number; returned?: readonly string[]; seed?: boolean } = {},
 ): { from: string; returned: ReadonlySet<string>; seed?: true; retired?: { overdueBefore: string } } | undefined {
   if (delivery.mode !== 'live' || delivery.peer !== true) return undefined;
-  const retired = delivery.peerRetired === true;
+  const retired = delivery.drainRetired === true;
   if (!retired && brokerHold !== undefined) return undefined;
   const young = new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString();
   return {
@@ -341,6 +330,7 @@ export interface DrainRetiredReport {
   retirementHeld?: true;
   leftToBroker?: number;
   brokerOverdue?: number;
+  peerOverdue?: number;
   crowded?: number;
 }
 
@@ -350,6 +340,8 @@ export interface DrainRetiredReport {
  * `crowdedIntents` is the evidence that removing the drain's intent path loses nothing.
  * - `scopes`: retired scopes the pass drained; `heldIntents`: their intents left to the broker.
  * - `overdueScopes`/`overdueIntents`: of those, the ones older than the hold, which the drain would have run.
+ * - `overduePeerCalls` (D-90 §5): the same for queued peer calls the broker delivers itself, apart from
+ *   `overdueIntents` because the pass hands none of them on. One is still being tried by its broker, or nobody's.
  * - `crowdedScopes`/`crowdedIntents`: retired scopes near the pending cap, whose intents the pass still ran.
  * - `heldUnproven`: production scopes the switch names whose retirement is withheld, because the version
  *   they run is not recorded as handing a sweeper's report to its broker (`brokerRetirementVerdict`), or
@@ -357,9 +349,9 @@ export interface DrainRetiredReport {
  */
 export function drainRetiredTally(): {
   add(r: DrainRetiredReport): void;
-  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'crowdedScopes' | 'crowdedIntents' | 'heldUnproven', number>;
+  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'overduePeerCalls' | 'crowdedScopes' | 'crowdedIntents' | 'heldUnproven', number>;
 } {
-  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, crowdedScopes: 0, crowdedIntents: 0, heldUnproven: 0 };
+  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, overduePeerCalls: 0, crowdedScopes: 0, crowdedIntents: 0, heldUnproven: 0 };
   return {
     add(r) {
       if (r.retirementHeld) t.heldUnproven++;
@@ -370,6 +362,7 @@ export function drainRetiredTally(): {
         t.overdueScopes++;
         t.overdueIntents += r.brokerOverdue;
       }
+      t.overduePeerCalls += r.peerOverdue ?? 0;
       if (r.crowded) {
         t.crowdedScopes++;
         t.crowdedIntents += r.crowded;
@@ -379,46 +372,7 @@ export function drainRetiredTally(): {
   };
 }
 
-/** The parts of a scope's drain answer the peer calls' tally reads. */
-export interface PeerRetiredReport {
-  /** The drain runs none of this scope's peer calls (`DELIVERY_DRAIN_PEER_RETIRED`). */
-  peerRetired?: true;
-  /** The switch names this install, but its peer calls are not its broker's, so the drain still runs them. */
-  peerRetirementHeld?: true;
-  peerLeftToBroker?: number;
-  peerOverdue?: number;
-  peerCrowded?: number;
-}
-
-/**
- * D-90 (§5): the pass's `delivery-drain-peer-retired` line, written on every pass while
- * `DELIVERY_DRAIN_PEER_RETIRED` names anyone, zeros included.
- * - `scopes`: retired scopes the pass drained; `heldCalls`: their peer calls left to the broker.
- * - `overdueScopes`/`overdueCalls`: of those, the ones the drain would have run. One is either still being
- *   tried by its broker or nobody's, which the staff read says apart.
- * - `crowdedCalls`: run by the pass all the same, in a scope near the pending cap.
- * - `heldScopes`: installs the switch names whose peer calls are not their broker's.
- */
-export function peerRetiredTally(): {
-  add(r: PeerRetiredReport): void;
-  log(): Record<'scopes' | 'heldCalls' | 'overdueScopes' | 'overdueCalls' | 'crowdedCalls' | 'heldScopes', number>;
-} {
-  const t = { scopes: 0, heldCalls: 0, overdueScopes: 0, overdueCalls: 0, crowdedCalls: 0, heldScopes: 0 };
-  return {
-    add(r) {
-      if (r.peerRetirementHeld) t.heldScopes++;
-      if (!r.peerRetired) return;
-      t.scopes++;
-      t.heldCalls += r.peerLeftToBroker ?? 0;
-      if (r.peerOverdue) t.overdueScopes++;
-      t.overdueCalls += r.peerOverdue ?? 0;
-      t.crowdedCalls += r.peerCrowded ?? 0;
-    },
-    log: () => ({ ...t }),
-  };
-}
-
-/** Whether a retirement list (`DELIVERY_DRAIN_RETIRED`, `DELIVERY_DRAIN_PEER_RETIRED`) names anyone, so the pass writes its line. A refused value names no one. */
+/** Whether `DELIVERY_DRAIN_RETIRED` names anyone, so the pass writes its line. A refused value names no one. */
 export function drainRetiredConfigured(value: string | undefined): boolean {
   const text = value?.trim() ?? '';
   return text !== '' && text !== 'off';

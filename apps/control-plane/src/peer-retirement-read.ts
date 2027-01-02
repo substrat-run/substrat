@@ -1,6 +1,6 @@
 /**
  * D-90 (§5): one tenant's app, read for what would still need the drain to run its queued peer calls
- * (`peer-invoke`), before `DELIVERY_DRAIN_PEER_RETIRED` names it and while it does.
+ * (`peer-invoke`), before its drain is retired (`DELIVERY_DRAIN_RETIRED`) and while it is.
  *
  * A call its broker holds needs nothing else: the broker retries it until it settles. So each pending call
  * in a scope's journal is looked for in the app's broker (its queue, then its dead letters), and one that is
@@ -89,7 +89,7 @@ export interface PeerRetirementDeps {
   actor: PlatformActorId;
   now: number;
   /** The scope's delivery as the drain decides it (`effectiveDeliveryOfScope`), never a second rule. */
-  deliveryOf(scope: Scope): Promise<{ mode: 'off' | 'live'; peer?: true; peerRetired?: true }>;
+  deliveryOf(scope: Scope): Promise<{ mode: 'off' | 'live'; peer?: true; drainRetired?: true }>;
   clientFor(scope: Scope): Promise<PeerRetirementClient | undefined>;
 }
 
@@ -129,7 +129,7 @@ export async function readPeerRetirement(deps: PeerRetirementDeps, q: ReadinessQ
     const delivery = await deps.deliveryOf(scope);
     const owner: PeerCallOwner = !isPrimaryScope(scope) ? 'not-an-install' : delivery.mode !== 'live' ? 'version-not-proven' : delivery.peer ? 'broker' : 'not-named';
     if (owner !== 'broker' && owner !== 'not-an-install') installsOwned = false;
-    const row: PeerRetirementScope = { scopeId: scope.id, owner, retired: delivery.peerRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
+    const row: PeerRetirementScope = { scopeId: scope.id, owner, retired: delivery.peer === true && delivery.drainRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
     scopes.push(row);
     try {
       const client = await deps.clientFor(scope);

@@ -691,7 +691,6 @@ import {
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
-  peerRetiredTally,
   type DeliveryBrokerMode,
 } from './delivery-broker-switch.js';
 import { environmentQueuedPeerCallsOn } from './environment-queued-peer-calls.js';
@@ -2160,14 +2159,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * hands a call still owed the broker back to the drain at its next attempt.
    */
   DELIVERY_BROKER_PEER?: string;
-  /**
-   * D-90 (§5): the tenants or exact `<tenant id>:<registry app slug>` pairs whose drain no longer runs the
-   * queued peer calls that `DELIVERY_BROKER_PEER` gives to their broker, whatever a call's age: a call the
-   * broker hands back is still run, and the pass counts what the drain would have run (the
-   * `delivery-drain-peer-retired` line). Retired without the broker owning the calls is off. Unset or `off`
-   * (the default): none, and the drain keeps its backstop.
-   */
-  DELIVERY_DRAIN_PEER_RETIRED?: string;
   /**
    * D-83, #3530 step 5: `on` lets a named environment's scope owe its events to the relay as well,
    * where `DELIVERY_BROKER_RELAY` names its app. The router's switch of the same name carries them to
@@ -7298,7 +7289,6 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_RELAY'
     | 'ENVIRONMENT_BROKER_RELAY'
     | 'DELIVERY_BROKER_PEER'
-    | 'DELIVERY_DRAIN_PEER_RETIRED'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
@@ -7310,7 +7300,7 @@ export function deliveryOfScope(
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
   switches = deliveryBrokerSwitchesOf(env),
-): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; peer?: true; peerRetired?: true; issuerMail?: true; drainRetired?: true } {
+): { mode: DeliveryBrokerMode; environment?: string; lake?: true; relay?: true; peer?: true; issuerMail?: true; drainRetired?: true } {
   if (!rec) return { mode: 'off' };
   const environment = deliveryEnvironmentOf(rec, reach);
   if (environment === null) return { mode: 'off' };
@@ -7337,10 +7327,7 @@ export function deliveryOfScope(
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
   // D-90 (§5): the broker delivers this scope's queued peer calls itself, through `peerIntent` below,
   // where its tenant and app are switched on. A production install's only: an environment's stay the drain's.
-  // The drain runs none of them where it is retired for them too, which means nothing without the broker.
-  const peer = switches.peerFor(rec.tenantId, rec.vertical, environment)
-    ? { peer: true as const, ...(switches.peerRetiredFor(rec.tenantId, rec.vertical) ? { peerRetired: true as const } : {}) }
-    : {};
+  const peer = switches.peerFor(rec.tenantId, rec.vertical, environment) ? { peer: true as const } : {};
   return { mode, ...named, ...lake, ...relay, ...peer, ...retired };
 }
 
@@ -8295,9 +8282,6 @@ async function drainOneScope(
   attempted: string[];
   drainRetired?: true;
   retirementHeld?: true;
-  /** D-90 (§5): this drain runs none of the scope's peer calls, or is named to and may not (`PeerRetiredReport`). */
-  peerRetired?: true;
-  peerRetirementHeld?: true;
   brokerOwned?: true;
   /** #3540: the drained scope's vertical, and which script served it (`scopeScriptKey`), when a queue was reached. */
   vertical?: string;
@@ -8533,8 +8517,6 @@ async function drainOneScope(
     ...(deliveryPath === 'broker-kick' ? { brokerOwned: true as const } : {}),
     ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}),
     ...(delivery.retirementHeld ? { retirementHeld: true as const } : {}),
-    ...(delivery.peerRetired ? { peerRetired: true as const } : {}),
-    ...(!delivery.peerRetired && isPrimaryScope(rec) && deliveryBrokerSwitchesOf(env).peerRetiredFor(t, vertical) ? { peerRetirementHeld: true as const } : {}),
   };
 }
 
@@ -9195,8 +9177,6 @@ export default {
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
       // G (#3473): what the retired scopes' broker left behind, on every pass while the switch names anyone.
       const retiredCheck = drainRetiredConfigured(env.DELIVERY_DRAIN_RETIRED) ? drainRetiredTally() : null;
-      // D-90 (§5): the same for the queued peer calls alone.
-      const peerRetiredCheck = drainRetiredConfigured(env.DELIVERY_DRAIN_PEER_RETIRED) ? peerRetiredTally() : null;
       // #4319: the scopes refused as unknown for their tenant, filed on staff's ledger, read ONCE for the
       // pass; each is asked in its own slot of the day, not on every pass. Nothing is written into one.
       // The slot is the one the cron was due in, not the time the preamble above ended.
@@ -9269,7 +9249,6 @@ export default {
         intentCheck?.add(r, s);
         if (unwokenByApp && r.vertical && intentDrainNetSelects(intentNet, r.vertical)) unwokenByApp.add(r.vertical, t, s, r);
         retiredCheck?.add(r);
-        peerRetiredCheck?.add(r);
         if (intentNetWalk && r.script !== undefined && intentDrainNetSelects(intentNet, r.vertical)) {
           const wake = walkedWakeOf(r);
           intentNetWalk.set(s, {
@@ -9488,7 +9467,6 @@ export default {
           .catch((err: unknown) => console.error('intent drain net: clearing the rows of a setting now off failed', err));
       }
       if (retiredCheck) console.log('delivery-drain-retired', retiredCheck.log());
-      if (peerRetiredCheck) console.log('delivery-drain-peer-retired', peerRetiredCheck.log());
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.
@@ -11246,7 +11224,7 @@ export default {
     });
 
     // D-90 (§5): one tenant's app, read for the queued peer calls that would still need the drain once
-    // `DELIVERY_DRAIN_PEER_RETIRED` names it (`peer-retirement-read.ts`): each pending call its broker does not
+    // its drain is retired (`DELIVERY_DRAIN_RETIRED`) (`peer-retirement-read.ts`): each pending call its broker does not
     // hold, and why. Staff only, never the service token: it names a tenant's scopes and requests. Read-only and
     // bounded; the same query as the readiness read above. The tail line carries counts only.
     app.get('/api/delivery-broker/peer-retirement', async (c) => {

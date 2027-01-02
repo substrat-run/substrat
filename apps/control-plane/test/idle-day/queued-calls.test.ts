@@ -6,7 +6,7 @@
  *
  * Each call is delivered once, whatever the target does meanwhile, and its receipt says by whom. While the
  * switch gives the calls to the broker, one that settles within the drain's hold is the broker's. One open for
- * longer is the broker's only where the drain runs no peer call any more (`DELIVERY_DRAIN_PEER_RETIRED`).
+ * longer is the broker's only where the scope's drain is retired (`DELIVERY_DRAIN_RETIRED`).
  */
 import { createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -101,9 +101,9 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(endDays);
 
-/** The drain's own part, left on (the default) or taken off. */
+/** The scope's drain, as it is by default or retired. */
 const retire = (on: boolean) => {
-  bindings.DELIVERY_DRAIN_PEER_RETIRED = on ? PAIR : undefined;
+  bindings.DELIVERY_DRAIN_RETIRED = on ? PAIR : undefined;
 };
 const reading = async (): Promise<PeerRetirement> => {
   const answer = await controlPlane.fetch(
@@ -113,10 +113,10 @@ const reading = async (): Promise<PeerRetirement> => {
   return answer.json();
 };
 /** The pass's last line about the calls it left alone. */
-const passLine = () => logs.mock.calls.filter(([name]) => name === 'delivery-drain-peer-retired').at(-1)?.[1];
+const passLine = () => logs.mock.calls.filter(([name]) => name === 'delivery-drain-retired').at(-1)?.[1];
 
 // Each case is about half an hour of simulated passes and alarms, a few tenths of a second of CPU.
-describe.each([{ retired: false }, { retired: true }])('with the drain\'s part retired: $retired', ({ retired }) => {
+describe.each([{ retired: false }, { retired: true }])('with the drain retired: $retired', ({ retired }) => {
   beforeAll(() => retire(retired));
 
   it.each([
@@ -166,7 +166,7 @@ describe('with calls pending', () => {
     await advance(12 * MINUTE);
     const short = await send('target/write', 'off-short');
     await advance(MINUTE);
-    // The retirement stays named: without the broker owning the calls it means nothing.
+    // The drain stays retired: a call the broker hands back is run all the same.
     bindings.DELIVERY_BROKER_PEER = undefined;
     await advance(MINUTE);
     target.health = 'well';
@@ -177,7 +177,7 @@ describe('with calls pending', () => {
       expect(end, call).toMatchObject({ status: 'done', wrote: 1 });
       expect(end.by, call).not.toBe('broker');
     }
-    expect(passLine()).toMatchObject({ scopes: 0, heldCalls: 0, heldScopes: 1 });
+    expect(passLine()).toMatchObject({ scopes: 1, heldIntents: 0, overdueIntents: 0, overduePeerCalls: 0 });
 
     bindings.DELIVERY_BROKER_PEER = PAIR;
     // The scope hears it on its next ask, which the first call makes.
@@ -205,7 +205,7 @@ describe('with calls pending', () => {
     // Nobody's: the pass counted it and left it, and the reading names it.
     expect(await fate(held, 'read-held')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
     expect(await fate(lost, 'read-lost')).toEqual({ status: 'pending', by: null, wrote: 0 });
-    expect(passLine()).toEqual({ scopes: 1, heldCalls: 1, overdueScopes: 1, overdueCalls: 1, crowdedCalls: 0, heldScopes: 0 });
+    expect(passLine()).toMatchObject({ scopes: 1, heldIntents: 1, overdueIntents: 0, overduePeerCalls: 1 });
     expect(await reading()).toMatchObject({
       ready: false, needs: { 'not-at-broker': 1 },
       scopes: [{ pending: 1, atBroker: 0, needs: [{ id: lost, why: 'not-at-broker', followsProcess: false }] }],
