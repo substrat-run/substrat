@@ -45,6 +45,7 @@ import {
   modelBackstopRequestId,
   MODEL_BACKSTOP_OPERATION,
   sweepRunsHandler,
+  type PlatformDrainOptions,
   type PlatformRequestHandler,
   type PlatformRequestOutcome,
   ControlPlaneError,
@@ -298,6 +299,17 @@ describe('drainScopePlatformRequests — the pending read in pages (#4183)', () 
       });
       expect(ran).toEqual([back!.id, other!.id]);
       expect(report).toMatchObject({ done: 2, pending: 2, peerLeftToBroker: 2, leftToBroker: 2, peerOverdue: 1 });
+    });
+
+    it('says which calls its caller follows by name have settled, and nothing of it when it did not read them all', async () => {
+      const gone = intent(PEER_INVOKE_KIND);
+      const [back, left] = [intent(PEER_INVOKE_KIND), intent(PEER_INVOKE_KIND)];
+      const named = (opts: PlatformDrainOptions) => drainScopePlatformRequests(pagedVertical([back!, left!], 1).client, ctx, { [PEER_INVOKE_KIND]: done }, {
+        brokerPeerHold: hold([back!.id]), peerNames: [gone!.id, back!.id, left!.id], ...opts,
+      });
+      expect((await named({})).peerNamesSettled).toEqual([gone!.id, back!.id]);
+      expect(await named({ maxPages: 1 })).toMatchObject({ more: true });
+      expect((await named({ maxPages: 1 })).peerNamesSettled).toBeUndefined();
     });
 
     it('leaves them to the broker in a scope near the pending cap too', async () => {

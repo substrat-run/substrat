@@ -15,6 +15,8 @@ import { principalId, scopeId, tenantId, platformActorId, type ScopeId } from '@
 import { DEV_ACTOR_HEADER, VerticalClient } from '@substrat-run/control-plane-api';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { kickCoalescerName } from '@substrat-run/adapter-cloudflare';
+import { BROKER_PEER_RETURNED_KICK } from '../../src/delivery-broker-switch.js';
 import type { PeerRetirement } from '../../src/peer-retirement-read.js';
 import controlPlane, { RouterKicks } from '../../src/worker.js';
 import { bindings, endDays, INSTALLED, MINUTE, run, settle, startPlatform, type Use } from './day.js';
@@ -49,6 +51,13 @@ const fate = async (id: string, call: string, from = caller, to = receiving) => 
   return { status: row!.status, by: ((JSON.parse(row!.result ?? 'null') ?? {}) as { deliveryPath?: string }).deliveryPath ?? null, wrote: wrote!.n };
 };
 const attemptsOf = async (id: string) => (await rows<{ attempts: number }>('QUEUE_CALLER', caller, `SELECT attempts FROM _substrat_platform_requests WHERE id = '${id}'`))[0]!.attempts;
+
+/** The calls the caller's drain object comes back for by name. */
+const followedByName = () => {
+  const ns = bindings.PLATFORM_DRAIN_KICK as DurableObjectNamespace;
+  return runInDurableObject(ns.get(ns.idFromName(kickCoalescerName(tenant, caller))), async (_i, state) =>
+    ((await state.storage.get<{ later?: { wants: string[] } }>('state'))?.later?.wants ?? []).flatMap((w) => (w.startsWith(BROKER_PEER_RETURNED_KICK) ? [w.slice(BROKER_PEER_RETURNED_KICK.length)] : [])));
+};
 
 /** One ask for the caller's drain, as the router makes it, or a broker. */
 const kick = async (over: object = {}, from = caller) => {
@@ -232,6 +241,27 @@ describe('with calls pending', () => {
     const again = await send('target/write', 'on-again');
     await advance(MINUTE);
     expect(await fate(again, 'on-again')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
+  }, 30_000);
+
+  it('a call that settled is followed by name no more, while a process beside it still is', async () => {
+    bindings.DELIVERY_BROKER_PEER = undefined;
+    const process = await send('target/start', 'open-process');
+    await advance(MINUTE);
+    for (let i = 0; i < 6; i++) {
+      const id = await send('target/write', `beside-${i}`);
+      await advance(MINUTE);
+      expect(await fate(id, `beside-${i}`)).toMatchObject({ status: 'done', wrote: 1 });
+    }
+    expect((await followedByName()).filter((id) => id !== process)).toEqual([]);
+    const at = appHost(bindings, TARGET);
+    await (await at.getScope(owner, tenant, receiving)).invoke('target/sign', { call: 'open-process' });
+    await at.runDueJobs(tenant, receiving);
+    await advance(75 * MINUTE);
+    expect(await fate(process, 'open-process')).toMatchObject({ status: 'done', wrote: 1 });
+    bindings.DELIVERY_BROKER_PEER = PAIR;
+    // The scope hears it on its next ask, which this call makes.
+    await send('target/write', 'beside-last');
+    await advance(MINUTE);
   }, 30_000);
 
   it('the one the broker lost is taken by name, and the one it holds is left to it', async () => {
