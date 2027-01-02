@@ -188,6 +188,7 @@ import type {
   Scope,
   ScopeDump,
   ScopeDumpInput,
+  EarlierStorage,
   SubjectShredReceipt,
   DependentErasure,
   OwedDependentErasure,
@@ -5450,6 +5451,8 @@ export interface HostAdmin {
     scopeId: ScopeId,
     subjectId: string,
     fence?: SubjectErasureFence,
+    /** What the caller read of the versions the scope has run, for the receipt (`earlierStorage`). */
+    earlierStorage?: EarlierStorage,
   ): Promise<SubjectShredReceipt>;
   /**
    * One page of what this host's copy of a scope holds about one data subject (GDPR Art. 15,
@@ -5628,6 +5631,8 @@ export interface HostAdmin {
      * is the pure adapter's co-located shred.
      */
     storeErasures?: readonly { binding: string; erased: number }[],
+    /** As `shredSubject`'s. */
+    earlierStorage?: EarlierStorage,
   ): Promise<SubjectShredReceipt>;
 
   // -- impersonation (K-42, #868) --------------------------------------------

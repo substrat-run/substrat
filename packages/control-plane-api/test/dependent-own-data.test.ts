@@ -1106,6 +1106,10 @@ describe("an erasure at the master erases each dependent's own data, after its d
       again(scope, { undeclared: { ...nothing, partly: true } });
       const unsaid = await read(m, subject);
       expect(unsaid.state === 'done-here' && [unsaid.stillOwed.notDeclared, unsaid.stillOwed.notDeclaredUnread]).toEqual([undefined, [scope]]);
+      // A shared store an earlier version of the app there used, as its receipt has it.
+      again(scope, { undeclared: nothing, earlierStorage: { bindings: [{ vertical: 'notes', kind: 'd1', binding: 'OLD' }] } });
+      const store = await read(m, subject);
+      expect(store.state === 'done-here' && store.stillOwed.unreachedStores).toEqual([expect.objectContaining({ vertical: 'notes', binding: 'OLD' })]);
       again(scope, { undeclared: nothing });
       expect((await read(m, subject)).state).toBe('done');
     }

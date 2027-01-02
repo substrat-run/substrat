@@ -659,6 +659,16 @@ const unreachedSharedStore = z.object({
   binding: z.string().min(1),
   reason: z.string().min(1),
 });
+/** The shared stores of the versions an erased scope has run, as they were read when its receipt was made. */
+export const earlierStorage = z.object({
+  /** `holdsNoPeople`: what the newest version that spoke of the store said. */
+  bindings: z.array(unreachedSharedStore.omit({ reason: true }).extend({ holdsNoPeople: z.string().min(1).optional() })),
+  /** Set where the read stopped at its limit: what came after `from` and before `to` is read when the erasure is asked again. */
+  readOn: z.object({ from: z.string().min(1), to: z.string().min(1) }).optional(),
+  /** What could not be read, in words. */
+  unread: z.string().min(1).optional(),
+});
+export type EarlierStorage = z.infer<typeof earlierStorage>;
 export const unreachedStore = z.union([unreachedTenantStore, unreachedClass, unreachedSharedStore]);
 export type UnreachedStore = z.infer<typeof unreachedStore>;
 
@@ -787,6 +797,8 @@ export const subjectShredReceipt = z.object({
   unreachedStoresUnread: z.string().min(1).optional(),
   /** The stores and classes left out of `unreachedStores` on the app's own word. Absent when there is none. */
   saidToHoldNoPeople: z.array(saidToHoldNoPeople).optional(),
+  /** The shared stores of the versions this scope has run. Absent on a receipt made before they were kept, and then not known. */
+  earlierStorage: earlierStorage.optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 

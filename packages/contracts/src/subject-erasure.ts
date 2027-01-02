@@ -421,6 +421,9 @@ export const OTHER_EVENTS_NOTE = 'An event recorded about something other than t
 /** Beside `done` on a receipt made before the tables were recorded. */
 export const TABLES_NOT_RECORDED_NOTE =
   'The receipt does not record which tables the erasure did not reach: it was made before the platform recorded them. Erase again to have them named.';
+/** Beside `done` on a receipt made before the stores of the app's earlier versions were recorded. */
+export const EARLIER_STORAGE_NOT_RECORDED_NOTE =
+  'The receipt does not record which shared stores earlier versions of the app used. Erase again to have them named.';
 /** On a receipt, and beside `done`, where a place the erasure reached runs a version that cannot name its tables. */
 export const TABLES_NOT_SAID_NOTE =
   "An app version this erasure reached could not say which of its tables it does not erase or keeps, so records of the person may be left there unnamed. " +
@@ -499,7 +502,7 @@ export const SHRED_RECEIPT_LAST_TRY_NOTE =
  */
 export function shredStatusNoteOf(
   receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[]; readonly unreachedEntities?: readonly UnreachedEntity[];
-    readonly undeclared?: ReceiptUndeclared; readonly kept?: readonly KeptEntity[]; readonly forks?: readonly { readonly scopeId: string; readonly notDeclared?: readonly NotDeclared[] }[] },
+    readonly undeclared?: ReceiptUndeclared; readonly kept?: readonly KeptEntity[]; readonly earlierStorage?: unknown; readonly forks?: readonly { readonly scopeId: string; readonly notDeclared?: readonly NotDeclared[] }[] },
   of: 'scope' | 'dependent' = 'scope',
   open?: string,
   /** Say that the receipt's counts are its landing try's only (the status of a scope: a try that failed partway kept none). */
@@ -531,6 +534,8 @@ export function shredStatusNoteOf(
     notes.push(`No erasure reaches the ${entityType} records of the module '${module}', though it says they hold text about people.`);
   }
   notes.push(...(receipt.undeclared ? notAskedNotes(receipt.undeclared, receipt.kept) : [TABLES_NOT_RECORDED_NOTE]));
+  // Only a scope's own status: a host with no versions on record writes none, and a dependent's line points at its own.
+  if (lastTry && receipt.earlierStorage === undefined) notes.push(EARLIER_STORAGE_NOT_RECORDED_NOTE);
   for (const fork of receipt.forks ?? []) {
     if (fork.notDeclared?.length) notes.push(`Nothing declares whether these hold people in the copy ${fork.scopeId} of this scope: ${notDeclaredWords(fork.notDeclared)}.`);
   }

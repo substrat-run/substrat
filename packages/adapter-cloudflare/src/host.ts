@@ -310,6 +310,7 @@ import {
   subjectShredReceipt,
   erasureRemainderFields,
   subjectAccessReceipt,
+  type EarlierStorage,
   type SubjectShredReceipt,
   type DependentErasure,
   type OwedDependentErasure,
@@ -14201,7 +14202,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.assertScope(tenantId, scopeId);
         await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, opts?.copy ? { copy: opts.copy } : null, subjectAccessReceipt.parse(receipt));
       },
-      shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
+      shredSubject: async (actor, tenantId, scopeId, subjectId, fence, earlierStorage): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         // #1722: a direct shred records the epoch it ran under, as an orchestrated one records the
         // epoch its claim compared, so the backfill can order every erasure. With a fence (#2285) it
@@ -14304,6 +14305,7 @@ export class CloudflareScopeHost implements ScopeHost {
           hookRows: vertical.hookRows,
           unreachedEntities: vertical.unreachedEntities,
           ...erasureRemainderFields([vertical]),
+          ...(earlierStorage ? { earlierStorage } : {}),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -14358,7 +14360,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'owedErasures', { tenantId }, {}, owed.erasures.length + owed.dependents.length);
         return owed;
       },
-      finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = []): Promise<SubjectShredReceipt> => {
+      finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = [], earlierStorage): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');
         await this.claimSubjectErasure(tenantId, scopeId, expected);
@@ -14374,6 +14376,7 @@ export class CloudflareScopeHost implements ScopeHost {
           hookRows: redactions.flatMap((r) => r.vertical.hookRows),
           unreachedEntities: redactions.flatMap((r) => r.vertical.unreachedEntities),
           ...erasureRemainderFields(redactions.map((r) => r.vertical)),
+          ...(earlierStorage ? { earlierStorage } : {}),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,

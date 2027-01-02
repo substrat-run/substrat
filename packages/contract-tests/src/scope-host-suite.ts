@@ -8157,6 +8157,18 @@ export function scopeHostContractSuite(
       expect(await host.admin.openSubjectPayloads(staff, t1, s, [{ subjectId: subject, sealed: sealed! }])).toEqual([null]);
     });
 
+    it("an erasure's receipt keeps what the caller read of the versions the scope has run, on either path", async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const earlier = (binding: string) => ({ bindings: [{ vertical: 'todo', kind: 'd1' as const, binding }] });
+      const redacted = [{ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
+        vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }];
+      await host.admin.finalizeSubjectShred(staff, t1, s, ulid(), redacted, { versionId: null, servingRef: null, epoch: 0, copyCount: 0 }, undefined, earlier('FINAL'));
+      await host.admin.shredSubject(staff, t1, s, ulid(), undefined, earlier('DIRECT'));
+      const rows = await host.admin.auditLog(staff, { tenantId: t1, scopeId: s, action: 'shredSubject' });
+      expect(rows.map((row) => (row.after as { earlierStorage?: unknown }).earlierStorage)).toEqual([earlier('FINAL'), earlier('DIRECT')]);
+    });
+
     it('subject keys survive a pending copy move until every copy can be reached (#1722)', async () => {
       const s = scopeId.parse(ulid());
       const subject = ulid();

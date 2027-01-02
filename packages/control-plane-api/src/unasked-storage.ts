@@ -14,7 +14,7 @@ import { bindsSignInStore, uncarriedClassesOf } from './uncarried-state.js';
 
 const CLASS_REASON = "an erasure does not ask a storage class of the app's own, so the person may still be in it";
 const SHARED_REASON = 'an erasure does not reach a store that every team of the app shares, so the person may still be in it';
-const SHARED_KINDS: ReadonlySet<string> = new Set(['d1', 'kv_namespace', 'r2_bucket', 'analytics_engine', 'queue']);
+export const SHARED_KINDS: ReadonlySet<string> = new Set(['d1', 'kv_namespace', 'r2_bucket', 'analytics_engine', 'queue']);
 
 const storedStorage = z.object({
   bindings: z.array(z.object({ type: z.string(), name: z.string(), class_name: z.string().optional() })),
@@ -23,7 +23,8 @@ const storedStorage = z.object({
 });
 type StoredStorage = z.infer<typeof storedStorage>;
 
-const parsed = (manifestJson: string | null): StoredStorage | null => {
+/** The storage a version's stored manifest declares, or null where it is not on record. */
+export const storedStorageOf = (manifestJson: string | null): StoredStorage | null => {
   if (!manifestJson) return null;
   try {
     return storedStorage.safeParse(JSON.parse(manifestJson)).data ?? null;
@@ -49,6 +50,10 @@ export function holdsNoPeopleWarning(manifest: unknown, recorded: readonly strin
     ? `\`holdsNoPeople\` names ${unknown.join(', ')}, which neither this version nor the script it is served on has. Right for a binding only an earlier version had; otherwise check the spelling`
     : null;
 }
+
+/** The line of a shared store. */
+export const sharedStoreOf = (b: { vertical: string; kind: string; binding: string }): UnreachedStore =>
+  unreachedStore.parse({ vertical: b.vertical, kind: b.kind, binding: b.binding, reason: SHARED_REASON });
 
 /** A per-version script is named after its version's id (`deploymentRefFor`). */
 const VERSION_IN_REF = /-([0-9a-hjkmnp-tv-z]{26})$/;
@@ -77,7 +82,7 @@ export async function unaskedStorageOf(
   const manifests = new Map<string, Promise<StoredStorage | null>>();
   const raw = new Map<string, Promise<string | null>>();
   const jsonOf = (v: VerticalVersion) => raw.get(v.id) ?? raw.set(v.id, admin.versionManifest(actor, v.verticalSlug, v.id)).get(v.id)!;
-  const manifestOf = (v: VerticalVersion) => manifests.get(v.id) ?? manifests.set(v.id, jsonOf(v).then(parsed)).get(v.id)!;
+  const manifestOf = (v: VerticalVersion) => manifests.get(v.id) ?? manifests.set(v.id, jsonOf(v).then(storedStorageOf)).get(v.id)!;
 
   /** The version on script `ref`, under the app that owns the script: a scope bound to another app since left it there. */
   const versionAt = async (ref: string): Promise<VerticalVersion | undefined> => {
@@ -137,7 +142,7 @@ export async function unaskedStorageOf(
       if (!known.has(className)) note(className, wordFor('classes', className), { vertical: slug, kind: 'class', className, reason: CLASS_REASON });
     }
     for (const b of manifest.bindings) {
-      if (SHARED_KINDS.has(b.type)) note(b.name, wordFor('bindings', b.name), { vertical: slug, kind: b.type, binding: b.name, reason: SHARED_REASON });
+      if (SHARED_KINDS.has(b.type)) note(b.name, wordFor('bindings', b.name), sharedStoreOf({ vertical: slug, kind: b.type, binding: b.name }));
     }
   }
   return answer();

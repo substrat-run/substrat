@@ -186,14 +186,15 @@ export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, 
 /** Admin log rows read at a time. */
 const ROUTES_PAGE = 200;
 /** The rows that say a scope was made. */
-const MADE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope'];
+export const MADE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope'];
 /** Those, and the rows that say the version or the script it ran on changed. */
 const ROUTE_ACTIONS: AdminAction[] = [...MADE_ACTIONS, 'bindScopeVersion', 'setScopeServingRef'];
 
 /** What a row says of the script and the version a scope ran on. */
 type Said = { versionId?: string; vertical?: string; servingRef?: string | null };
 const onRecord = (said: unknown) => (said as Said | null)?.servingRef ?? null;
-const saysMade = (rows: readonly AdminLogEntry[]) => rows.some((row) => MADE_ACTIONS.includes(row.action));
+export const isMadeRow = (row: AdminLogEntry) => MADE_ACTIONS.includes(row.action);
+const saysMade = (rows: readonly AdminLogEntry[]) => rows.some(isMadeRow);
 
 /** The admin log did not say how an install came to its script. Not known is not "nowhere else", and a later try may be told. */
 export class InstallLogUnread extends ControlPlaneError {
@@ -207,7 +208,7 @@ export class InstallLogUnread extends ControlPlaneError {
  * Every row of a scope's admin log of these actions, oldest first, with each change already made (`AuditLogFilter.level`).
  * Refuses where the log cannot be read (`InstallLogUnread`).
  */
-async function rowsOfScope(admin: HostAdmin, actor: PlatformActorId, scope: Scope, action: AdminAction[]): Promise<AdminLogEntry[]> {
+export async function rowsOfScope(admin: HostAdmin, actor: PlatformActorId, scope: Scope, action: AdminAction[]): Promise<AdminLogEntry[]> {
   const rows: AdminLogEntry[] = [];
   for (let read = ROUTES_PAGE; read === ROUTES_PAGE;) {
     const cursor = rows.at(-1)?.id;

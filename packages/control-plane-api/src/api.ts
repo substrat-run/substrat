@@ -468,6 +468,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
+import { earlierStorageOf, withEarlierStorage } from './earlier-storage.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { holdingOpen, removedInstallReasonOf, unreachedStoresOf, unreachedStoresSeen, withKeptFiles, withUnasked } from './unreached-stores.js';
 import { holdsNoPeopleWarning, unaskedStorageOf } from './unasked-storage.js';
@@ -1152,6 +1153,8 @@ export interface ControlPlaneApiOptions {
    * The worker passes exactly what it gives the pass; absent, every data set keeps the default window.
    */
   directoryLakeWindows?: DirectoryLakeWindows;
+  /** How many versions one erasure reads for its receipt: `EARLIER_VERSIONS_PER_ERASURE` unless a test needs less. */
+  earlierVersionsPerErasure?: number;
   /**
    * #2450 step 2: where a preview's copy runs when it outlasts the request that started it (a
    * Durable Object per job in the hosted control plane). Without it, or without
@@ -15335,7 +15338,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(await strandedCopiesOf(c, tenantId, scopeId)),
       // #37: the tenant's databases and buckets of this app and its plugins, which no erasure reaches.
       ...(await (async () => {
-        const { stores, ...rest } = await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone]);
+        const { stores, ...rest } = await withEarlierStorage(c.var.admin, c.get('actor'), await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone]), [receipt]);
         return { ...(stores.length > 0 ? { unreachedStores: stores } : {}), ...rest };
       })()),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
@@ -15464,10 +15467,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (actors.size === 0) return;
       await eraseStores().catch((e) => console.error('subject erasure: the stores were not erased yet', { tenantId, scopeId, status: mapError(e).status }));
     };
+    /** The shared stores of the versions the scope has run, for the receipt, read on from where the person's last one here stopped. */
+    const earlierNow = async () =>
+      earlierStorageOf(c.var.admin, c.get('actor'), scope, (await newestReceiptAt(c, tenantId, scopeId, subjectId)).receipt?.earlierStorage, options.earlierVersionsPerErasure);
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
       const storeErasures = await eraseStores();
-      const receipt = await c.var.admin.shredSubject(c.get('actor'), tenantId, scopeId, subjectId, fence).catch(relayHostRefusal);
+      const receipt = await c.var.admin.shredSubject(c.get('actor'), tenantId, scopeId, subjectId, fence, await earlierNow()).catch(relayHostRefusal);
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
     };
     // A scope nothing routes may still keep its store where its vertical resolves by slug, and any scope in another
@@ -15577,7 +15583,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (part && part.left > 0) throw new OtherScriptsLeft(part.left);
     const storeErasures = await eraseStores();
     return withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
-      storeErasures).catch(relayHostRefusal));
+      storeErasures, await earlierNow()).catch(relayHostRefusal));
   };
 
   /**
@@ -16665,9 +16671,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * is `notReachedNow`'s to say, from the same read. A receipt leaves out a script its erasure found deleted; here only one
    * marked deleted is left out, so a status can name a class its receipt does not: too strict, never the other way.
    */
-  const storesNow = async (c: ReqCtx, tenantId: TenantId, scopeRead: Promise<Scope | undefined>, lines: readonly DependentErasure[]) => {
+  const storesNow = async (c: ReqCtx, tenantId: TenantId, scopeRead: Promise<Scope | undefined>, lines: readonly DependentErasure[], receipts: readonly SubjectShredReceipt[] = []) => {
     const scope = await scopeRead.catch(() => undefined);
-    const { stores, saidToHoldNoPeople, ...unread } = await storesSeen(c, tenantId, [...(scope ? [scope] : []), ...lines]);
+    const { stores, saidToHoldNoPeople, ...unread } = await withEarlierStorage(c.var.admin, c.get('actor'), await storesSeen(c, tenantId, [...(scope ? [scope] : []), ...lines]), receipts);
     const open = holdingOpen(stores);
     return { stores, saidToHoldNoPeople, stillOwedStores: { ...(open.length > 0 ? { unreachedStores: open } : {}), ...unread } };
   };
@@ -16753,7 +16759,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
       const scopeRead = c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-      const { stores, saidToHoldNoPeople, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines);
+      const own = subjectShredReceipt.parse(done.after);
+      const { stores, saidToHoldNoPeople, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines, [own, ...ofForks.map((f) => f.receipt), ...judged.map((j) => j.receipt)]);
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),
         // As they stand now: what an app has said since holds for an erasure made before it.
