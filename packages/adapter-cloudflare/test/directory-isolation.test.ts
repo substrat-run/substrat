@@ -85,6 +85,9 @@ const SHARED_SCOPES = [
   'SCOPE_TYPES_SCOPE',
   // The migration proof stamp (migration-proof.test.ts): a CP-less host, so no directory is read.
   'SEARCH_PROOF_SCOPE',
+  // K-69: scopes whose recurring work runs from their own alarm, with no sweeper, and the same class without it: CP-less hosts.
+  'SELF_DUE_PLAIN_SCOPE',
+  'SELF_DUE_SCOPE',
   'SET_CHECK_SCOPE',
   // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-mode.test.ts).
   'SHADOW_BROKER_SCOPE',

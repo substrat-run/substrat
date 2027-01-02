@@ -18,6 +18,9 @@ import { CopyNotCarried } from '../src/vertical-client.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { heldManifest } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * A scope moved into its facet leaves its object copy sealed: wiped, holding only the `carried_away`
@@ -72,7 +75,7 @@ describe('a copy marked as carried away is refused as a source', () => {
   let landing: (() => Promise<void>) | undefined;
 
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => (exportGate(sc), read(ref, sc)),
       exportScopeStamped: async (sc: string) => (exportGate(sc), { tables: read(ref, sc), loadStamp: null, revision: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
@@ -116,7 +119,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-sealed-source-'));
@@ -382,6 +385,44 @@ describe('a copy marked as carried away is refused as a source', () => {
         expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ servingRef: w.stable });
         expect(of(objects, w.stable).get(s)).toEqual(notes(`${s} rows`));
       }
+    });
+  });
+
+  describe('a move onto a script that keeps the scope in a facet', () => {
+    it('is refused while that script runs a version without the supervisor class, and nothing is loaded there or routed', async () => {
+      const w = await world();
+      const { s, ref } = await w.install('plain', { legacy: true });
+      of(objects, w.stable).set(s, sealedMark());
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await detailOf(res)).toMatch(/Serve a version with the supervisor class \(SupervisedScopeDO\)/);
+      const after = await host.admin.getScopeRecord(staff, w.t, s);
+      expect(after?.servingRef ?? null).toBeNull();
+      expect(after?.verticalVersionId).toBe(w.v1.id);
+      expect(isSealed(of(objects, w.stable).get(s))).toBe(true);
+      expect(of(objects, ref).get(s)).toEqual(notes(`${s} rows`));
+    });
+
+    it('is refused where the script cannot say, and nothing is loaded there', async () => {
+      const w = await world();
+      const { s } = await w.install('plain', { legacy: true });
+      markFails.set(s, [403]);
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await detailOf(res)).toContain('could not say whether a facet holds scope');
+      expect(of(objects, w.stable).has(s)).toBe(false);
+    });
+
+    it('loads the facet where that script serves both classes', async () => {
+      const w = await world();
+      const { s } = await w.install('plain', { legacy: true });
+      of(objects, w.stable).set(s, sealedMark());
+      of(facets, w.stable).set(s, []);
+      twoClass.add(w.stable);
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(of(facets, w.stable).get(s)).toEqual(notes(`${s} rows`));
+      expect(isSealed(of(objects, w.stable).get(s))).toBe(true);
     });
   });
 

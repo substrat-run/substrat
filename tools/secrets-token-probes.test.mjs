@@ -3,6 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { probeTokenPermissions } from '../scripts/secrets.mjs';
 
 const answering = (status) => {
@@ -82,3 +86,25 @@ for (const [owner, pages, containers] of [
     assert.match(child.stdout, /would create token substrat-test-deploy/);
   });
 }
+
+// An app holds values of its own (K-58 step 7), so a push writes the pair onto the app scripts only when told to by name.
+test('push leaves the app scripts alone and says so; --verticals names them, and does not go with --only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secrets-push-'));
+  const file = join(dir, 'platform.env');
+  const root = fileURLToPath(new URL('..', import.meta.url)); // `--file` is read from the repo root
+  writeFileSync(file, 'CF_API_TOKEN=t\nCF_ACCOUNT_ID=a\nPLATFORM_SECRET=p\nROUTER_SECRET=r\n');
+  const push = (...flags) =>
+    spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/secrets.mjs', import.meta.url)), 'push', '--env', 'test', '--file', relative(root, file), '--allow-incomplete', '--dry-run', ...flags], { encoding: 'utf8' });
+  try {
+    const plain = push();
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /app scripts left alone/);
+    assert.doesNotMatch(plain.stdout, /would then/);
+    assert.match(push('--verticals').stdout, /would then re-put PLATFORM_SECRET, ROUTER_SECRET on every/);
+    const both = push('--verticals', '--only', 'router');
+    assert.equal(both.status, 1);
+    assert.match(both.stderr, /nothing pushed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

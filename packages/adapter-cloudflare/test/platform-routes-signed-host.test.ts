@@ -79,6 +79,10 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/operation-series': { body: { scopeId, moves: [{ entityType: 'note', operation: 'notes/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 }, onlyHost: true },
   'POST /internal/read-subject': { body: { scopeId, subjectId: 'sub-1' }, onlyHost: true },
   'POST /internal/query': { body: { scopeId, sql: 'SELECT 1' }, onlyHost: true },
+  // D-84: a plugin's own scope. Which plugin and whose it is, its object says, which this host has no answer for.
+  'GET /internal/plugins/export': { query: { scopeId, plugin: 'notes@0' }, onlyHost: true },
+  'POST /internal/plugins/restore': { body: { tenantId, scopeId, plugin: 'notes@0', tables: [] }, onlyHost: true },
+  'POST /internal/plugins/delete-scope': { body: { tenantId, scopeId, home: ulid(), plugin: 'notes@0' }, onlyHost: true },
   // The app's own declared read, run by name; its statements go to the scope through the host made for the call.
   'GET /internal/staff-read/:name': { query: { tenantId, scopeId }, path: '/internal/staff-read/probe' },
 };

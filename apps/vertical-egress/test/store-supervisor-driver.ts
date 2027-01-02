@@ -14,6 +14,7 @@ import { DurableObject, env as ambient } from 'cloudflare:workers';
  * The alarm operations use `ctx.storage.setAlarm` as a driver does today, which a facet cannot hold
  * (part 2): `arm` wants a wake 300 ms out, `arm-far` one an hour out, `arm-and-fail` one 300 ms out from a
  * call that then fails, `arm-failing` one whose first run throws, `substrat.selfcheck` the same as `arm` from a platform call (admitted on a fenced object), `disarm` deletes it,
+ * `arm-and-disarm` wants a wake 300 ms out and deletes it in the same call,
  * `alarm-at` reads it back, and `alarms` (and `substrat.erase`, as the platform asks) counts the runs of
  * `alarm()` that completed.
  */
@@ -84,7 +85,7 @@ export class ProbeStore extends DurableObject<Record<string, unknown>> {
           return await this.ctx.storage.getAlarm();
         case 'arm-far':
           await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
-          return null;
+          return await this.ctx.storage.getAlarm();
         case 'arm-and-fail':
           // The wanted time commits, and the call fails before the supervisor reads it back: the state a
           // crash between the driver's commit and the supervisor's follow leaves.
@@ -97,6 +98,11 @@ export class ProbeStore extends DurableObject<Record<string, unknown>> {
         case 'substrat.selfcheck':
           // As `arm`, from the platform's reserved `selfcheck`, which a fenced object still admits: the one way to make an alarm due once the object is fenced.
           await this.ctx.storage.setAlarm(Date.now() + 300);
+          return null;
+        case 'arm-and-disarm':
+          // In one call, so no slow call between the two can let it run first.
+          await this.ctx.storage.setAlarm(Date.now() + 300);
+          await this.ctx.storage.deleteAlarm();
           return null;
         case 'disarm':
           await this.ctx.storage.deleteAlarm();

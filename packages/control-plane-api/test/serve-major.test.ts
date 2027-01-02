@@ -217,4 +217,35 @@ describe('a serving script per major (K-65, #3539 part 2)', () => {
     expect(refused.status, await refused.clone().text()).toBe(412);
     expect(await refused.json()).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 1, teams: 1 } });
   });
+
+  it('a promote of a private app moves the version of the installs on the script it serves, and of no other', async () => {
+    stubCloudflare();
+    const { verticalSlug: slug } = await release('0.0.1', 'g1', 'binder');
+    await host.admin.setVerticalListed(staff, slug, true);
+    const team = (await host.admin.listTenants(staff)).find((t) => t.slug === 'majors')!.id;
+    /** An install of the app's own team, born on the script served now and bound to `versionId`. */
+    const install = async (versionId: string) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: team, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, team, s);
+      await host.admin.bindScopeVersion(staff, team, s, versionId);
+      return s;
+    };
+    const one = await release('1.0.0', 'g1', 'binder');
+    expect((await promote(slug, one.id)).status).toBe(200);
+    const onOne = await install(one.id);
+    const two = await release('2.0.0', 'g1', 'binder');
+    expect((await promote(slug, two.id, { earlierMajorEndsAt: '2099-01-01T00:00:00.000Z' })).status).toBe(200);
+    const onTwo = await install(two.id);
+    await host.admin.setVerticalListed(staff, slug, false);
+
+    const next = await release('2.1.0', 'g1', 'binder');
+    const res = await promote(slug, next.id);
+    expect(res.status, await res.clone().text()).toBe(200);
+    // It stays where it was, as it does when a listed app's new major is served, so nothing is named as not moved.
+    expect(await res.json()).not.toHaveProperty('installsNotMoved');
+    const record = (s: typeof onOne) => host.admin.getScopeRecord(staff, team, s);
+    expect(await record(onTwo)).toMatchObject({ servingRef: majorServingRefFor(slug, 2), verticalVersionId: next.id });
+    expect(await record(onOne)).toMatchObject({ servingRef: stableDeploymentRefFor(slug), verticalVersionId: one.id });
+  });
 });

@@ -323,7 +323,8 @@ export async function resolveSweepable(
         // Two nulls from a read that failed are not an absence; only a read that
         // happened may answer `false`.
         if (d.failed) return [versionId, null] as const;
-        return [versionId, (d.schedules?.length ?? 0) > 0 || (d.freshness?.length ?? 0) > 0] as const;
+        // K-69: with no sweeper, none of its scopes is owed a pulse.
+        return [versionId, d.sweeper !== false && ((d.schedules?.length ?? 0) > 0 || (d.freshness?.length ?? 0) > 0)] as const;
       }),
     ),
   );

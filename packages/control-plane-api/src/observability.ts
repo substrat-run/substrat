@@ -769,8 +769,8 @@ export interface ObservabilityReader {
   }): Promise<import('./wire-readiness.js').WireDeploymentCounts>;
   /**
    * K-58 step 7 (W3): for the scripts named, over a window, the control plane's `up-call` lines admitted
-   * on the shared credential from a public origin, by script and path, and the fleet's count of those
-   * that named a scope no script was found serving. Optional: without it the report holds the
+   * on the shared credential or on the script's own value from a public origin, by script and path, and the
+   * fleet's count of those on the credential that named a scope no script was found serving. Optional: without it the report holds the
    * withdrawal, saying the counts cannot be read.
    */
   wireUpCallCounts?(input: {

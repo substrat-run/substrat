@@ -4,10 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { supersedeMajor, ulid } from '@substrat-run/kernel';
 import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
-import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, majorServingRefFor, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { versionNeedsDrain } from '../src/platform-entry.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { fakeBucket } from './fake-r2-bucket.js';
@@ -64,7 +64,7 @@ describe('an install brought back from a version that needs the drain (K-74)', (
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: revisionOf(ref, sid) }),
+      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: revisionOf(ref, sid), awaits: null }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
     }) as unknown as VerticalClient;
@@ -162,6 +162,24 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     const res = await post(app(), w, 'unarchive');
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await record(w)).toEqual({ status: 'active', servingRef: null, versionId: w.from });
+  });
+
+  it('stays held, on no script, while an earlier major has its rows and no script is on its record', async () => {
+    const w = await held('earlier-major', 'suspended');
+    const slug = 'acme/earlier-major';
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: w.t, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, w.t, s);
+    await host.admin.setScopeServingRef(staff, w.t, s, null);
+    await host.admin.suspendScope(staff, w.t, s);
+    storeOf(w.serving).set(s, ROWS);
+    const before = (await host.admin.verticalServing(staff, slug))!;
+    await host.admin.setVerticalServing(staff, slug, { ref: majorServingRefFor(slug, 2), versionId: w.to, doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      { ref: before.ref, versionId: before.versionId, doClasses: before.doClasses, migrationTag: before.migrationTag },
+      { supersede: supersedeMajor(1, new Date().toISOString(), '2099-01-01T00:00:00.000Z') });
+    const res = await required.request(`/tenants/${w.t}/scopes/${s}/unsuspend`, { method: 'POST', headers, body: JSON.stringify({ acknowledge: { withoutCopy: true } }) });
+    expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.serving}'`)]);
+    expect(await record({ ...w, s })).toEqual({ status: 'suspended', servingRef: null, versionId: null });
   });
 
   it('is refused, with nothing copied, while the app serves no version that can deliver', async () => {
