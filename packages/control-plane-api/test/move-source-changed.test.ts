@@ -522,7 +522,17 @@ describe('a move whose source changes after its copy was read', () => {
       const older = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => { await real(...args); return { family: 'not_judged' }; });
       const { status, body } = await sent(w.bind());
       const between = await sent((await major('install')).go());
+      // A bind that copies nothing says it as well, and so does the request that makes a child active.
+      const again = await sent(w.bind());
       older.mockRestore();
+      const late = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: late, vertical: w.slug, scopeType: 'record', parentScopeId: w.parent });
+      await besideParent(host, staff, t, late);
+      const activate = host.admin.activateScope.bind(host.admin);
+      const olderStill = vi.spyOn(host.admin, 'activateScope').mockImplementationOnce(async (...args) => { await activate(...args); return { family: 'not_judged' }; });
+      const up = await sent(post(`/tenants/${t}/scopes/${late}/activate`));
+      olderStill.mockRestore();
+      expect([again, up].map(({ status, body }) => [status, body.familyNotJudged])).toEqual([[200, true], [200, true]]);
       expect([status, body.familyNotJudged, body.movedChildren]).toEqual([200, true, [{ scopeId: w.children[0], tables: 1, familyNotJudged: true }]]);
       expect([between.status, between.body.familyNotJudged]).toEqual([200, true]);
     });

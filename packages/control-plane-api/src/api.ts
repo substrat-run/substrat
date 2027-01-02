@@ -11338,7 +11338,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Last: the settle above may load the destination once more, and that copy is the one it runs in.
     if (carried) await reconcileMoved(c, { tenantId: scope.tenantId, scopeId: scope.id }, carried.moveId);
-    return moveUnheldOf({ ...sealed, classesLeft, ...(carried ? familyNotJudged(answered) : {}) });
+    return moveUnheldOf({ ...sealed, classesLeft, ...familyNotJudged(answered) });
   };
 
   /**
@@ -13957,8 +13957,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
       // #5796: the kept addresses this archive really released, whatever a dialog was told before.
       let released: string[] = [];
+      /** K-64: whether a directory looked at where a child's parent runs as it made the child active. */
+      let beside: MoveUnheld = {};
       if (!finishing) {
         if (action === 'archive') ({ released } = await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings }));
+        else if (action === 'activate') beside = familyNotJudged(await transitions.activate(c.var.admin, c.get('actor'), tenantId, scopeId));
         else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
       }
       if (machine) {
@@ -13996,7 +13999,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const after = record && released.length > 0 ? { ...record, releasedAddresses: released } : record;
       // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
       if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), record!) });
-      return c.json(copy ? { ...after, copy } : after);
+      return c.json(copy ? { ...after, copy } : after?.parentScopeId ? { ...after, ...beside } : after);
     });
   }
 
