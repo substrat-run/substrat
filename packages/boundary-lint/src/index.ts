@@ -34,7 +34,9 @@
  *   R3 no network      module code never calls fetch() or imports an HTTP client. The
  *                      one file that may reach out is the app's connector file, the
  *                      module `substrat.connectors` names: it calls the `fetch` its
- *                      context hands it, and never the global one
+ *                      context hands it, and never the global one. The routes file a
+ *                      generated entry mounts (`substrat.entry.routes`) is host code for
+ *                      this rule: that file alone, and not where module code reaches it
  *   R4 spine is sacred module operations never write _substrat_* tables (reads are
  *                      fine — timelines are projections). A generated, versioned SQL
  *                      migration may carry an explicit per-statement R4 marker to
@@ -216,7 +218,7 @@
  * reaching into a stranger's tables.
  */
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
-import { dirname, join, posix, relative, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, sep } from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -447,6 +449,29 @@ function importsOf(source: string): string[] {
   }
   return specs;
 }
+
+/**
+ * Every module specifier a file names, for following what reaches what ({@link routesFileOf}): {@link importsOf}'s
+ * together with those read off the masked copy, where a clause is a clause however it is laid out.
+ */
+function importsHoweverWritten(source: string): string[] {
+  const masked = maskSource(source);
+  const specs = new Set(importsOf(source));
+  for (const re of IMPORTS_MASKED) {
+    for (const m of masked.matchAll(re)) {
+      const end = m.index + m[0].length;
+      specs.add(source.slice(end - m[1]!.length, end));
+    }
+  }
+  return [...specs];
+}
+
+/** Each ends at its specifier's last character, which the mask has blanked and group 1 measures. */
+const IMPORTS_MASKED = [
+  /(?<![\w$.])(?:import|export)(?![\w$])[^;=()]*?(?<![\w$])from\s*['"]([^\S\n]*)(?=['"])/g,
+  /(?<![\w$.])import\s*['"]([^\S\n]*)(?=['"])/g,
+  /(?<![\w$.])(?:import|require)\s*\(\s*['"`](\s*)(?=['"`]\s*[,)])/g,
+];
 
 // The parenthesis is what makes it a statement. Without it, the sentence
 // "no CREATE TABLE for '...'" in a test records a table named `for`.
@@ -1814,17 +1839,84 @@ function globalFetchUses(masked: string): number[] {
  * package is the one holding `dir`, which is its `src` or the package directory itself.
  */
 function connectorFileOf(dir: string): string | null {
+  const app = appOf(dir);
+  const entry = app?.substrat.connectors;
+  return app && typeof entry === 'string' && entry !== '' ? join(app.at, entry) : null;
+}
+
+interface AppDeclaration {
+  connectors?: unknown;
+  entry?: { routes?: unknown };
+  runtimeNeeds?: { entry?: unknown };
+}
+
+/** The package holding `dir` and its `substrat` declaration, or null when its package.json is missing or unreadable. */
+function appOf(dir: string): { at: string; substrat: AppDeclaration } | null {
   for (const at of [dir, dirname(dir)]) {
     const manifest = join(at, 'package.json');
     if (!existsSync(manifest)) continue;
     try {
-      const entry = (JSON.parse(readFileSync(manifest, 'utf8')) as { substrat?: { connectors?: unknown } }).substrat?.connectors;
-      return typeof entry === 'string' && entry !== '' ? join(at, entry) : null;
+      const substrat = (JSON.parse(readFileSync(manifest, 'utf8')) as { substrat?: AppDeclaration }).substrat;
+      return { at, substrat: substrat && typeof substrat === 'object' ? substrat : {} };
     } catch {
       return null;
     }
   }
   return null;
+}
+
+/** The files a relative import may name: extensionless, with its written or emitted extension, or a directory. */
+function relativeTargets(from: string, spec: string): string[] {
+  const base = join(dirname(from), spec.replace(/\.(?:js|jsx|mjs|ts|tsx)$/, ''));
+  return [`${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, join(base, 'index.ts')].filter((file) => existsSync(file));
+}
+
+/** A file that builds or types a module's registration. */
+const REGISTERS = /(?<![\w$])(?:ModuleRegistration|operationsFor|undeclaredOperations)(?![\w$])/;
+
+/**
+ * R3's routes file: the one a generated entry mounts, which package.json names in `substrat.entry.routes`. It answers
+ * the app's requests outside any operation, so it is host code for the network rule, and for that rule alone.
+ * Absolute; null when the app names none, and when module code reaches the file, which makes it module code too.
+ *
+ * Module code is taken widely: every walked file but the harness and the deployed entry, and a harness file that
+ * names a registration. What those import is followed, harness files included. An import that is not relative
+ * (an alias) is not resolved, so one that ends in the routes file's own name, or its folder's where it is an
+ * `index`, counts as reaching it.
+ */
+function routesFileOf(pkg: PackageSpec, files: readonly string[]): string | null {
+  const app = appOf(pkg.dir);
+  const declared = app?.substrat.entry?.routes;
+  if (!app || typeof declared !== 'string' || declared === '') return null;
+  const routes = join(app.at, declared);
+  if (!files.includes(routes)) return null;
+  const sources = new Map<string, string>();
+  const codeOf = (file: string) => sources.get(file) ?? sources.set(file, readFileSync(file, 'utf8')).get(file)!;
+  const registers = (file: string) => REGISTERS.test(maskSource(codeOf(file)));
+  if (registers(routes)) return null;
+  const entry = join(app.at, deployedEntryOf(app.at, app.substrat));
+  const own = basename(routes).replace(SOURCE_FILE, '');
+  const named = own === 'index' ? [own, basename(dirname(routes))] : [own];
+  const harness = new Set(pkg.harness);
+  const queue = files.filter((file) => file !== routes && file !== entry
+    && (!harness.has(relative(pkg.dir, file).split(sep).join('/')) || registers(file)));
+  const seen = new Set(queue);
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    for (const spec of importsHoweverWritten(codeOf(file))) {
+      if (!spec.startsWith('.')) {
+        if (named.includes(basename(spec).replace(SOURCE_FILE, '').replace(/^[#~]/, ''))) return null;
+        continue;
+      }
+      for (const target of relativeTargets(file, spec)) {
+        if (target === routes) return null;
+        if (seen.has(target)) continue;
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return routes;
 }
 
 /**
@@ -1840,6 +1932,8 @@ function checkModuleFile(
   pkg: PackageSpec,
   tableOwners: Map<string, string>,
   connector: boolean,
+  /** The app's routes file ({@link routesFileOf}): R3 does not judge it. */
+  routes: boolean,
   out: Violation[],
 ): void {
   const source = readFileSync(file, 'utf8');
@@ -1878,7 +1972,7 @@ function checkModuleFile(
       });
     } else if (spec.startsWith('node:') || NODE_BUILTINS.has(bare)) {
       out.push({ file: rel, rule: 'R2', message: `platform escape — module code imports '${spec}'` });
-    } else if (HTTP_CLIENTS.has(bare)) {
+    } else if (!routes && HTTP_CLIENTS.has(bare)) {
       out.push({ file: rel, rule: 'R3', message: `network — module code imports HTTP client '${spec}'` });
     }
   }
@@ -1892,7 +1986,7 @@ function checkModuleFile(
         message: 'network — a connector uses the global fetch; call the one its context hands it (ctx.fetch)',
       });
     }
-  } else if (/\bfetch\s*\(/.test(source)) {
+  } else if (!routes && /\bfetch\s*\(/.test(source)) {
     out.push({ file: rel, rule: 'R3', message: 'network — module code calls fetch()' });
   }
 
@@ -2271,15 +2365,8 @@ function deployedAppFiles(entry: string): string[] {
     const source = readFileSync(file, 'utf8');
     if (CONSTRUCTS_APP.test(source)) found.push(file);
     for (const m of source.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
-      // A specifier arrives extensionless (`./app`), with an explicit `.js`/`.ts`/`.tsx`, or
-      // naming a directory (`./routes`) — strip whatever suffix it carries first, so the
-      // explicit-`.ts` case does not turn into `app.ts.ts`, then try every real shape TS
-      // resolves it to. Only a candidate that exists is queued, into a worklist whose loop
-      // already dedupes and re-checks existence, so a stray miss here costs nothing.
-      const base = join(dirname(file), m[1]!.replace(/\.(?:js|jsx|ts|tsx)$/, ''));
-      for (const candidate of [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts')]) {
-        if (existsSync(candidate)) queue.push(candidate);
-      }
+      // Only a file that exists is queued, into a worklist whose loop already dedupes.
+      queue.push(...relativeTargets(file, m[1]!));
     }
   }
   return found;
@@ -2563,12 +2650,14 @@ export function lint(root: string, config?: BoundaryLintConfig): Violation[] {
     const skip = new Set(pkg.skip ?? ['node_modules', 'dist']);
     const harness = new Set(pkg.harness);
     const connectorFile = pkg.engine ? null : connectorFileOf(pkg.dir);
-    for (const file of walk(pkg.dir, skip)) {
+    const files = [...walk(pkg.dir, skip)];
+    const routesFile = pkg.engine ? null : routesFileOf(pkg, files);
+    for (const file of files) {
       const inPkg = relative(pkg.dir, file).split(sep).join('/');
       const fromRoot = relative(root, file).split(sep).join('/');
       checkLocalBroker(file, fromRoot, inPkg, violations);
       if (harness.has(inPkg)) continue;
-      checkModuleFile(file, fromRoot, pkg, tableOwners, file === connectorFile, violations);
+      checkModuleFile(file, fromRoot, pkg, tableOwners, file === connectorFile, file === routesFile && file !== connectorFile, violations);
     }
     // R10 reads the deployed entry, which is harness — so it runs beside the walk, not in it.
     checkInvocationLog(root, pkg, violations);

@@ -436,7 +436,8 @@ Module code = everything reachable from a `ModuleRegistration` (operations, cons
   exempt. `cloudflare:workers` exports an ambient `env`: one import gives module code every
   binding and secret the script declares, including its own `SCOPE` DO namespace — which
   reaches another scope's data, where `ctx.sql` cannot. Capabilities come from `ctx`.
-- No `fetch`/network in module code; connectors handle the outside world. A connector is
+- No `fetch`/network in module code; connectors handle the outside world. The routes file a generated
+  entry mounts (`substrat.entry.routes`) is host code for that rule (R3), alone and only while no module reaches it. A connector is
   host code and **answers for itself**: a registration in
   `apps/control-plane/src/connectors.ts` carries a **probe** — `probeCandidate` for a
   credential not stored yet, `probe` for the one a live connection holds — reading the
