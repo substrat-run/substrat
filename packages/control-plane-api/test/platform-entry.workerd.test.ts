@@ -1056,6 +1056,16 @@ export default {
     expect(await memory(routed['x-substrat-scope'])).toEqual({ calls: before.calls + 1, first: tenantA });
   });
 
+  it('names each scope itself in its routes\' calls after the install has called, so a preview, a fork and a child never go out as the install (D-91)', async () => {
+    const caller = async (scope: string) =>
+      ((await (await mf.dispatchFetch('https://acme.example/api/out?to=https%3A%2F%2Fapi.example.com%2Fwho', { headers: { ...as(tenantA), 'x-substrat-scope': scope } })).json()) as { body: { caller: string } }).body.caller;
+    const install = routed['x-substrat-scope'];
+    // To the routes a preview, a fork and a child are each a scope of the tenant beside the install.
+    for (const scope of [install, '01JZ0000000000000000PRV001', '01JZ0000000000000000FRK001', '01JZ0000000000000000CHD001', install]) {
+      expect(JSON.parse(await caller(scope))).toEqual({ tenant: tenantA, scope });
+    }
+  });
+
   it('sends the routes\' calls through the gate alone, with the asserted tenant as the claim and the asserted tenant and scope as the caller, written by the exit over what the routes wrote', async () => {
     await gateLines();
     const out = async (tenant: string, to: string) =>

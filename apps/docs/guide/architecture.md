@@ -7,9 +7,9 @@ and a request path across **isolated databases** (how it *runs*). Both pictures 
 
 ::: info Target architecture
 This page describes what runs today. The layers stand. What is changing is how apps reach each
-other, how work leaves a scope, and where the platform keeps its own data. The words have changed
-too: the code's *vertical* is an app here, and its *engine* and *connector* are kinds of module
-([the glossary](/concepts/glossary)).
+other, how work leaves a scope, how a scope's code is isolated on the hosted platform, and where the
+platform keeps its own data. The words have changed too: the code's *vertical* is an app here, and
+its *engine* and *connector* are kinds of module ([the glossary](/concepts/glossary)).
 [Where the platform is going](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md)
 says, part by part, what is decided and what is built.
 :::
@@ -122,16 +122,17 @@ bundles:
   key does each, on which of the app's entities (`sourceReads`, `sourceWrites`). Both are behind a
   platform switch, off by default;
 - **migrations** — plain SQL, journaled per module, applied lazily per scope inside the
-  scope's serialization domain;
+  scope's serialization domain. On the Cloudflare adapter a suspended or archived scope is not
+  migrated until it is active again, except where a person's data has to be erased or read for them;
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
 - **event consumers** — handlers for event types other modules emit;
 - **schedules** — recurring work, fired by the deployment's own sweeper under a system actor
   rather than by a cron the module holds. A schedule may also declare that it is due by an
   event (`due: 'event'`). The operation that creates its work then writes when it is due
-  (`ctx.scheduleDue`), and the scope's own alarm runs it then. That path is behind a platform
-  switch, off by default, and until it is on the schedule's cadence decides. A second switch, also
-  off by default, runs a schedule with a fixed cadence from that same alarm, its cadence after its
-  last run;
+  (`ctx.scheduleDue`). On the hosted platform the scope's own alarm runs it then, and runs a
+  schedule with a fixed cadence too, its cadence after its last run; the sweeper's pass is the net
+  behind the alarm. A self-hosted Cloudflare adapter does this once its configuration asks for it.
+  Until then, and on the SQLite adapter, a pass runs each schedule on its cadence;
 - **jobs** — work longer than one operation, such as an import or an encode. A module declares
   each job with the key that starts it and the schema of its payload. An operation starts a run with
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
@@ -140,8 +141,8 @@ bundles:
   it (`then`): a run that ends done starts the next one's run for the same instance, with its result
   as the payload, in the write that ended it. The host drives the run's passes under a lease, and
   seats the keys a job declares before its first pass. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
-  the sweeper the platform supplies leaves that option off. When the due-by-event switch above is
-  on and a sweeper is bound, a Durable Object scope's own alarm drives them too (K-69). The run's
+  the sweeper the platform supplies leaves that option off. On the hosted platform the scope's own
+  alarm drives them, once a sweeper's pass has reached the scope (K-69). The run's
   end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the
   platform supplies. See
   [Heavy work in a container](/concepts/platform#container-passes).
@@ -212,9 +213,9 @@ system beside the kernel. Instead, the platform says which app is calling:
 - **An environment calls its own environment.** A synchronous call from a named
   [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
   target app, never its production instance, and it makes no outside effects there. If the target
-  app has no instance in that environment, the call is refused. The queued leg does the same only
-  behind a platform switch, off by default; until then a named environment's queued call is settled
-  without being delivered.
+  app has no instance in that environment, the call is refused. The queued leg goes the same way:
+  the platform delivers it to the same environment of the target app. A queued call from any other
+  preview is settled without being delivered.
 - **Revocation takes effect on the next call.** A tenant can switch a peer off on a scope. That
   removes everything the peer held there, and no re-provision gives it back. The switch is
   recorded outside the scope too, so a restore or a point-in-time rewind to before it does not
@@ -447,8 +448,11 @@ blanked (`erasure: { subjects }`, `erasable`; see [Events & audit](/concepts/eve
   fields (an entity with `erasable` fields but no `erasure` declaration is not reached). In a store
   that can be changed, such as the scope's outbox, an event's payload that carries personal data is
   redacted. A copy the platform keeps, such as a backup, carries that payload sealed under the
-  person's own key, and for an erased subject it is written as empty. The receipt says what was
-  kept, and it is the place to read how far one erasure reached: an event's envelope stays, so
+  person's own key, and for an erased subject it is written as empty. A connector delivery that still
+  waits goes on without that payload, and the links the person made stop working. In a hosted app the
+  erasure also removes the person's sign-in records for the scope (logins, seat, profile and
+  invites). It stays owed while a script that may hold some has not answered. The receipt says what
+  was kept, and it is the place to read how far one erasure reached: an event's envelope stays, so
   history keeps its shape. An erasure that cannot finish when asked for, because a copy is being
   moved or a store is out of reach, is recorded as owed before anything is erased, and the platform
   tries it again later. It reaches the scope's forked copies. A rewind across an erasure is
