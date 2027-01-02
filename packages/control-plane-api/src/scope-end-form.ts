@@ -287,6 +287,8 @@ export interface ChangeFormDeps extends EndFormDeps {
   readonly reconcile: (at: { tenantId: TenantId; scopeId: ScopeId }, existing: boolean) => Promise<'provisioned' | 'seated' | 'none'>;
   /** How many scopes the asker was told of: on the way back, those down between the upload and their reconcile; on a turn that gives one up, {@link emptyOnes}. */
   readonly born?: number;
+  /** Told of the scopes whose objects a second turn left behind, once it is done (`ScriptScopeForm.left`). */
+  readonly leftBehind?: (scopes: readonly ScopeId[]) => void;
   /** {@link SCOPE_FORM_SETTLE_MS}, unless a test says less. */
   readonly settleMs?: number;
   readonly now?: () => Date;
@@ -356,12 +358,16 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     // Kept through every later state: what began after it has no record in the object form (`bornHere`).
     const at = form?.at ?? ((deps.now?.() ?? new Date()).toISOString() as ScriptScopeForm['at']);
     let state = form?.state ?? null;
+    let left = form?.left ?? [];
     const write = async (expected: typeof state, next: ScriptScopeForm['state']) => {
-      await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next: { state: next, at } });
+      await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next: { state: next, at, ...(left.length > 0 ? { left: [...left] } : {}) } });
       state = next;
     };
     const now = await formNowOf(deps, ref);
-    const empty = form?.state === 'returning' && now === 'object' ? await emptyOnes(deps, slug, ref, form) : undefined;
+    const empty = form && now === 'object' && (form.state === 'returning' || left.length > 0) ? await emptyOnes(deps, slug, ref, form) : undefined;
+    // A retry from `turning` writes no state before it is `supervised`, so one more found there would stand in memory
+    // alone until then. None can be: nothing begins on a script while it has that state.
+    if (empty) left = [...new Set([...left, ...empty])];
     // Read off the script and never off the record: an upload whose answer was lost may have landed.
     if (now === 'object') {
       await requireEndForm(deps, slug, ref, 'object', empty);
@@ -379,7 +385,10 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     if (state !== 'supervised' && !(await settlesAs(deps, ref, 'supervised'))) return { outcome: 'unfinished', scopes: 0, left: [notSettled('supervised')] };
     const after = await judgeEndForm(deps, slug, ref, 'supervised');
     if (after.refusals.length > 0) return { outcome: 'unfinished', scopes: after.scopes.length, left: after.refusals };
-    if (state !== 'supervised') await write(state, 'supervised');
+    if (state !== 'supervised') {
+      await write(state, 'supervised');
+      if (left.length > 0) deps.leftBehind?.(left);
+    }
     return { outcome: 'supervised', scopes: after.scopes.length, left: [] };
   });
 }
@@ -404,8 +413,9 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
     const form = await admin.scriptScopeForm!(actor, ref);
     if (!form) throw refusal(`'${ref}' binds what its version says already. Nothing was changed`);
     const now = await formNowOf(deps, ref);
-    if (now === 'object' && form.state === 'turning') {
-      // Its upload never landed: nothing to take back.
+    const returning = { ...form, state: 'returning' as const };
+    if (now === 'object' && form.state === 'turning' && !form.left?.length) {
+      // Its upload never landed: nothing to take back. Not so where it was a second turn: the way back is still unfinished.
       await write('turning', null);
       return { outcome: 'object', scopes: 0, left: [] };
     }
@@ -415,7 +425,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
       const judge = form.state === 'turning' ? async () => undefined : () => requireEndForm(deps, slug, ref, 'supervised');
       const judged = await judge();
       if (judged) await bornHere(deps, ref, judged, form);
-      if (form.state !== 'returning') await write(form.state, { state: 'returning', at: form.at });
+      if (form.state !== 'returning') await write(form.state, returning);
       await deps.upload({
         to: 'object',
         rightBefore: async () => {
@@ -424,7 +434,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
         },
       });
     } else if (form.state !== 'returning') {
-      await write(form.state, { state: 'returning', at: form.at });
+      await write(form.state, returning);
     }
     const { asked } = await standingsOn(deps, slug, ref);
     const unfinished = (left: readonly string[]): ChangeFormAnswer => ({ outcome: 'unfinished', scopes: asked.length, left });
@@ -508,4 +518,18 @@ async function bornHere(deps: ChangeFormDeps, ref: string, judged: EndFormJudgem
   if (born.length > 0 && deps.born !== born.length) {
     throw refusal(`${born.length} scopes on '${ref}' began or arrived after it was turned, and each answers nothing from the upload until it is reconciled right after: ${named(born.map((s) => s.scopeId))}. Ask again with \`born: ${born.length}\` to go on. Nothing was uploaded`);
   }
+}
+
+/**
+ * Why an erasure or a deletion of a scope cannot be done on `refs`, the scripts that may hold its rows, or null. It
+ * would be reported as complete and miss some: while a script goes back, a scope begun since the turn is in a facet
+ * the object form has not been told of, and one in {@link ScriptScopeForm.left} has an object nothing reaches.
+ */
+export async function unreachedRefusal({ admin, actor }: Pick<EndFormDeps, 'admin' | 'actor'>, scopeId: ScopeId, refs: readonly string[], what: string) {
+  for (const ref of refs) {
+    const form = (await admin.scriptScopeForm?.(actor, ref)) ?? null;
+    if (form?.state === 'returning') return refusal(`${what} was refused: '${ref}' is on its way back to both forms, and may not reach every row of this scope until that has finished. Nothing was changed; try again then`);
+    if (form?.left?.includes(scopeId)) return refusal(`${what} was refused: an unfinished way back left a second copy of this scope in its old object on '${ref}', which holds its owner's record and is out of reach there. Nothing was changed; staff have to clear that copy first`);
+  }
+  return null;
 }

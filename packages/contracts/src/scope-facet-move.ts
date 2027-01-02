@@ -385,35 +385,48 @@ export function objectScopesLeftRefusal({ installs: left, copies, unread, versio
       : unread > 0 ? [`where ${installs(unread)} of this app ${unread === 1 ? 'keeps its' : 'keep their'} data could not be read`] : []),
   ].join(', and ');
   return (
-    `${lead}: ${said}. Nothing was moved or changed. Push a version whose package.json declares substrat.entry.scopes: "new-supervised" and promote it: ` +
-    'it goes on serving installs in the object form and starts new ones in a facet. Moving installs into facets is done by platform staff.'
+    `${lead}: ${said}. Nothing was moved or changed. Push a version whose package.json declares substrat.entry.scopes: "new-supervised" and promote it, ` +
+    'and keep that declaration, also once every install is in a facet: platform staff move the installs, and then turn the script to facets alone, which takes no push. ' +
+    'A version that runs every scope in a facet is for an app that started as one, or for the first version of a new major.'
   );
 }
 
 /**
- * Why a version on the platform's own host is not served onto a script where a delivery broker is still an
- * object (scope-facets.md §9): the host serves brokers in their facet alone, so such a broker would refuse every
+ * Why a version that serves delivery brokers in their facet alone, as the platform's own host does, is not served onto
+ * a script where one is still an object (scope-facets.md §9): such a broker would refuse every
  * call and its deliveries would stand still. Refused before anything is uploaded or moved, with no override.
  */
 export const OBJECT_BROKERS_LEFT_REASON = 'object_brokers_left';
 
 /** What that refusal counts: brokers still in the object form, or on their way between the two, and those that did not say. */
 export interface ObjectBrokersLeft {
+  /** The version: on the platform's host, the app's own with the broker's facet and no object form, or one whose forms could not be read. */
+  version: 'host' | 'facets' | 'unread';
   left: number;
   /** `all` when the teams whose brokers they are could not be listed. */
   unread: number | 'all';
+  /** Scopes of the app the directory places on no script: their team's broker may be there. */
+  unplaced: number;
 }
 
 /** Its text, the same everywhere. Null when nothing is refused. It names no app and no tenant. */
-export function objectBrokersLeftRefusal({ left, unread }: ObjectBrokersLeft): string | null {
-  if (left <= 0 && unread === 0) return null;
+export function objectBrokersLeftRefusal({ version, left, unread, unplaced }: ObjectBrokersLeft): string | null {
+  if (left <= 0 && unread === 0 && unplaced === 0) return null;
   const brokers = (n: number) => `${n} delivery broker${n === 1 ? '' : 's'}`;
   const said = [
     ...(left > 0 ? [`${brokers(left)} of this app ${left === 1 ? 'is' : 'are'} still in the object form, or being moved`] : []),
     ...(unread === 'all' ? ['which delivery brokers this app has could not be read'] : unread > 0 ? [`the form of ${brokers(unread)} could not be read`] : []),
+    ...(unplaced > 0 ? [`where ${installs(unplaced)} of this app ${unplaced === 1 ? 'keeps its' : 'keep their'} data could not be read`] : []),
   ].join(', and ');
+  const lead = {
+    host: "This version runs on the platform's host, which serves delivery brokers in their facet alone",
+    facets: 'This version serves delivery brokers in their facet alone',
+    unread: 'Whether this version can serve a delivery broker in the object form could not be read, so the platform refuses rather than guess',
+  }[version];
   return (
-    `This version runs on the platform's host, which serves delivery brokers in their facet alone: ${said}. Nothing was moved or changed. ` +
-    'The version that runs now goes on serving them. Moving a delivery broker into its facet is done by platform staff; until none is left, push a version without substrat.entry.platformHost.'
+    `${lead}: ${said}. Nothing was moved or changed. The version that runs now goes on serving them. ` +
+    (version === 'host'
+      ? 'Push a version without substrat.entry.platformHost, and keep to that until platform staff say the app can go onto the host: they move its delivery brokers into their facet first.'
+      : 'Push a version whose package.json declares substrat.entry.scopes: "new-supervised" and keep that declaration: it goes on serving them, and platform staff move them into their facet.')
   );
 }

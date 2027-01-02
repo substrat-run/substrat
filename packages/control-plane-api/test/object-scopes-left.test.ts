@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid, type HostAdmin } from '@substrat-run/kernel';
 import {
-  FACET_SCOPES_NEED_CLASS_REASON, OBJECT_BROKERS_LEFT_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_BROKER_CLASS, PLATFORM_DELIVERY_BROKER_KEY,
+  FACET_SCOPES_NEED_CLASS_REASON, OBJECT_BROKERS_LEFT_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_BROKER_CLASS, PLATFORM_BROKER_FACET_KEY, PLATFORM_BROKER_FACET_MODULE, PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_DATA_VERSION, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_DOOR_KEY, PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, scopeId,
   SUPERVISED_SCOPE_CLASS, tenantId, type ScopeId,
@@ -23,11 +23,12 @@ import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
  * install down. Here through the real push, promote and environment serve routes over the pure host: each door
  * that would put one over scopes in the object form refuses it with how many there are, and nothing is written.
  */
-/** `broker`: facets alone, its broker still the platform's object. `host`: the same on the platform's host. */
-type Form = 'object' | 'both' | 'alone' | 'broker' | 'host';
+/** `broker`: facets alone, its broker still the platform's object. `brokerFacet`: its broker in a facet too. `host`: on the platform's host. */
+type Form = 'object' | 'both' | 'alone' | 'broker' | 'brokerFacet' | 'host';
 const OK = 'export default { fetch() { return new Response("ok") } }';
 const WITH_FACET = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; ${OK}`;
 const WITH_BROKER = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; ${WITH_FACET}`;
+const WITH_BROKER_FACET = `globalThis[Symbol.for("${PLATFORM_BROKER_FACET_KEY}")]; ${WITH_BROKER}`;
 const SCOPE = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' };
 const SUPERVISED = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: SUPERVISED_SCOPE_CLASS };
 
@@ -46,6 +47,8 @@ describe('a version that runs every scope in a facet is refused while scopes are
   const asked: string[] = [];
   const brokerAsked: unknown[][] = [];
   let broker: unknown = { form: 'object', moving: null };
+  /** The script is from before the read of a broker's form: it knows no such address. */
+  let noSuchRead = false;
   const deployment = {
     databaseSize: async () => 1024,
     loadMarker: async () => 'unfenced',
@@ -57,7 +60,7 @@ describe('a version that runs every scope in a facet is refused while scopes are
     },
     brokerMove: async (...args: unknown[]) => {
       brokerAsked.push(args);
-      return { answer: broker };
+      return noSuchRead ? null : { answer: broker };
     },
   } as unknown as VerticalClient;
 
@@ -79,6 +82,7 @@ describe('a version that runs every scope in a facet is refused while scopes are
       resolveVerticalRef: async () => deployment,
       resolveVerticalVersion: async () => deployment,
       scopeFacetApps: 'all',
+      brokerFacetApps: 'all',
       routesFacets: true,
       platformHost: true,
       platformBaseDomains: ['global.substrat.run'],
@@ -99,12 +103,13 @@ describe('a version that runs every scope in a facet is refused while scopes are
     })));
     fd.set('tenant', 'left');
     const main = form === 'host' ? PLATFORM_HOST_MODULE : 'worker.js';
-    const text = form === 'object' ? OK : form === 'host' || form === 'broker' ? WITH_BROKER : WITH_FACET;
+    const text = form === 'object' ? OK : form === 'brokerFacet' ? WITH_BROKER_FACET : form === 'host' || form === 'broker' ? WITH_BROKER : WITH_FACET;
     fd.set(main, new Blob([text], { type: 'application/javascript+module' }), main);
     if (form === 'host') {
       fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
       fd.set(PLATFORM_ROUTES_FACET_MODULE, new Blob(['export default {}'], { type: 'text/plain' }), PLATFORM_ROUTES_FACET_MODULE);
     }
+    if (form === 'brokerFacet') fd.set(PLATFORM_BROKER_FACET_MODULE, new Blob(['export class BrokerFacet {}'], { type: 'text/plain' }), PLATFORM_BROKER_FACET_MODULE);
     if (form !== 'object') fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
@@ -163,8 +168,8 @@ describe('a version that runs every scope in a facet is refused while scopes are
     const before = uploads.length;
     asked.length = 0;
     const said = await refusedWith(await promote(w.slug, next.id), '3 installs of this app and 1 kept copy of installs served elsewhere are still in the object form');
-    expect(said).toContain('declares substrat.entry.scopes: "new-supervised" and promote it');
-    expect(said).toContain('Moving installs into facets is done by platform staff');
+    expect(said).toContain('declares substrat.entry.scopes: "new-supervised" and promote it, and keep that declaration, also once every install is in a facet');
+    expect(said).toContain('then turn the script to facets alone, which takes no push');
     expect([uploads.length, asked, await prodOf(w.slug), (await host.admin.verticalServing(staff, w.slug))?.versionId]).toEqual([before, [], w.now.id, w.now.id]);
     // The way forward it names goes through.
     const forward = await push(w.name, '0.3.0', 'both');
@@ -268,18 +273,26 @@ describe('a version that runs every scope in a facet is refused while scopes are
     expect(uploads.length).toBe(before);
   });
 
-  it('refuses a version on the platform\'s host while a delivery broker of the app is an object, and serves it once it is not', async () => {
-    const w = await world('host', 'broker', 2);
+  it.each([
+    ['on the platform\'s host', 'host', 'push a version without substrat.entry.platformHost'],
+    ['that ships the broker\'s facet and no object form', 'brokerFacet', 'substrat.entry.scopes: "new-supervised"'],
+  ] as const)('refuses a version %s while a delivery broker of the app is an object, or its script cannot say, and serves it once it is not', async (_, form, way) => {
+    broker = { form: 'object', moving: null };
+    const w = await world(form.toLowerCase(), 'broker', 2);
     expect((await host.admin.verticalServing(staff, w.slug))?.doClasses).toContain(PLATFORM_BROKER_CLASS);
-    const next = await push(w.name, '0.2.0', 'host');
+    const next = await push(w.name, '0.2.0', form);
     const before = uploads.length;
     brokerAsked.length = 0;
     const said = await refusedWith(await promote(w.slug, next.id), '1 delivery broker of this app is still in the object form', OBJECT_BROKERS_LEFT_REASON);
-    expect(said).toContain('push a version without substrat.entry.platformHost');
+    expect(said.toLowerCase()).toContain(way.toLowerCase());
     // One team, one broker, however many installs.
     expect(brokerAsked).toEqual([[t, { do: 'state' }, undefined]]);
     expect([uploads.length, await prodOf(w.slug)]).toEqual([before, w.now.id]);
     broker = { form: 'facet', moving: null };
+    noSuchRead = true;
+    await refusedWith(await promote(w.slug, next.id), 'the form of 1 delivery broker could not be read', OBJECT_BROKERS_LEFT_REASON);
+    expect([uploads.length, await prodOf(w.slug)]).toEqual([before, w.now.id]);
+    noSuchRead = false;
     const went = await promote(w.slug, next.id);
     expect(went.status, await went.clone().text()).toBe(200);
   });
@@ -335,6 +348,7 @@ describe('what the refusal reads', () => {
       now: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
       both: { entry: 'worker.js', doClasses: [...classes, SUPERVISED_SCOPE_CLASS], platformScopeFacet: true, platformBrokerFacet: true },
       supervised: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: true },
+      silent: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true },
       host: { entry: PLATFORM_HOST_MODULE, doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
     };
     const on = (tenantId: string, id: string) => ({ id, tenantId, servingRef: 'desk', status: 'active', vertical: 'desk' });
@@ -358,8 +372,8 @@ describe('what the refusal reads', () => {
     };
     const facet = { form: 'facet', moving: null };
 
-    it('asks each team\'s broker once, in the environment whose script it is, and passes where each is in its facet or there is none', async () => {
-      expect(await judge({ t1: facet, t2: facet, t3: null })).toEqual({
+    it('asks each team\'s broker once, in the environment whose script it is, and passes where each is in its facet', async () => {
+      expect(await judge({ t1: facet, t2: facet, t3: facet })).toEqual({
         said: null, asked: ['t1', 't2', 't3'].map((team) => [team, { do: 'state' }, 'staging']),
       });
     });
@@ -367,6 +381,24 @@ describe('what the refusal reads', () => {
     it('counts one on its way between the forms as left, and one that does not answer or read as unread', async () => {
       const { said } = await judge({ t1: { form: 'facet', moving: { to: 'object' } }, t2: new ControlPlaneError(501, 'one form only'), t3: { form: 'other' } });
       expect(said).toContain('1 delivery broker of this app is still in the object form, or being moved, and the form of 2 delivery brokers could not be read');
+    });
+
+    it('counts a script that knows no such address as unread, and a scope on no script as one whose broker may be there', async () => {
+      expect((await judge({ t1: facet, t2: facet, t3: null })).said).toContain('the form of 1 delivery broker could not be read');
+      const adrift = reads({
+        scriptHolds: async () => ({ scopes: [on('t1', 'a'), { ...on('t2', 'b'), servingRef: null }], copies: [], environmentRefs: [] }),
+        getScopeRecord: async () => ({ vertical: 'desk' }),
+      });
+      expect((await judge({ t1: facet }, 'now', 'host', { admin: adrift })).said).toContain('alone: where 1 install of this app keeps its data could not be read');
+    });
+
+    it.each([
+      ['ships the broker\'s facet and no object form', 'supervised', undefined, 'This version serves delivery brokers in their facet alone'],
+      ['recorded no form for its broker', 'silent', '2026-12-20T00:00:00.000Z', 'Whether this version can serve a delivery broker in the object form could not be read'],
+    ])('asks for a version off the host that %s', async (_name, to, createdAt, lead) => {
+      const { said } = await judge({ t1: { form: 'object', moving: null }, t2: facet, t3: facet }, 'now', to, { admin: reads({ getVersion: async () => ({ createdAt }) }) });
+      expect(said).toContain(lead);
+      expect(said).toContain('1 delivery broker of this app is still in the object form');
     });
 
     it('refuses where the client has no such read, and where the teams cannot be listed', async () => {
@@ -377,7 +409,8 @@ describe('what the refusal reads', () => {
     });
 
     it.each([
-      ['a version that is not on the host', 'now', 'supervised', classes],
+      ['a version that ships no facet of its broker', 'supervised', 'now', classes],
+      ['a version that serves brokers in both forms', 'now', 'both', classes],
       ['a script that never ran the platform\'s broker', 'now', 'host', ['ScopeDO']],
       ['a script already on the host', 'host', 'host', classes],
       ['a script whose version serves every broker in its facet', 'supervised', 'host', classes],

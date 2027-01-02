@@ -258,12 +258,17 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    scope is fresh. The control plane refuses the first mistake before anything moves (409,
    `object_scopes_left`, no override, `object-scopes-left.ts` in `control-plane-api`): a version that runs every scope in a
    facet is not served onto a script that still holds a scope in the object form, an archived one and
-   a kept copy included. It says how many there are and names the way forward, `"new-supervised"` below. A promote, a
+   a kept copy included. It says how many there are and names the way forward: the app declares `"new-supervised"` (below)
+   and keeps to it, staff move its installs, and then turn its script to the end form (§7), which takes no push. A version
+   of facets alone is never the step after the moves: a moved scope lives under `SupervisedScopeDO`, and that version
+   has its supervisor over `ScopeDO`'s storage, so `facet_scopes_need_class` refuses it then, before the turn and after
+   it. It is for an app that starts so, and for a new major's own script. A promote, a
    release into an earlier major and an environment's serve ask, and the first two ask again right
    before the upload. Not asked are a new major's fresh script, a script whose own version already runs every
    scope in a facet, and one turned to the end form (§7). A scope the directory places on no script, and a
    script whose scopes cannot all be listed, refuse it as unread. An install that moves to such a script is
-   loaded there as a new scope, in a facet.
+   loaded there as a new scope, in a facet. An install that begins on the script in the seconds between the last look
+   and the upload is not seen: it is down, answering `ScopeFacetFenced`, and nothing of it is lost.
 3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
    time, a list) that sent an existing scope to the new class would open that class's own empty
@@ -990,10 +995,16 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     form, nothing else is reconciled and the change stays unfinished. Asking for that again would meet the same, so
     the script may then be turned again over the scopes begun there that do not answer from their facets, asked with
     their number (`born`): their rows stand in the facets, and what one took in the object form meanwhile stays
-    behind there. No other scope may be in the object form for it. A scope that
+    behind there. No other scope may be in the object form for it. That copy holds the scope's owner and
+    sign-in links, and nothing reaches it while the class is unbound, so its scope is named in the state (`left`)
+    through every later one, staff get an operational failure naming it, and an erasure or a deletion of it is
+    refused, an erasure staying owed with that reason. Nothing clears such a copy yet. An erasure or a deletion is
+    refused for every scope on a script that is on its way back, too: the object form has not been told of them all. A scope that
     began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
     are and goes on when asked with that number (`born`). A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
   - the state goes with a deleted script, whose name may be used again;
+  - **owed before the first app is turned:** a way to clear a copy named in `left`, without which an erasure of its
+    scope stays owed with no end, and a real turn and way back in TEST with a scope begun in between;
   - **before the first app is turned**, every control plane that can upload to it has to run this code, and none
     may be rolled back below it while a script has a state: an older one keeps the record and does not follow
     it, so its next upload would bind the object form again.
@@ -1918,11 +1929,14 @@ confirmed caller alone. Held on workerd through the real exit, gate and fence
 **Not while a broker is an object.** The host registers the supervised broker alone, which refuses an object holding
 a broker's rows. So where a promote, a release into an earlier major or an environment's serve would put a
 version on the host onto a script that runs the platform's broker, the control plane first asks the broker of
-each team with a scope on that script which form it has, and refuses while one is an object, is being moved or
+each team with a scope on that script which form it has (and so for an app's own version that ships the
+broker's facet and no object form, which serves no broker as an object either), and refuses while one is an object, is being moved or
 does not say (409, `object_brokers_left`, no override, `object-brokers-left.ts`), with how many and nothing
-written. Not asked where the script's own version is on the host, or ships the broker's facet without the
+written. A scope the directory places on no script refuses too, since its team's broker may be there. Not asked where the script's own version is on the host, or ships the broker's facet without the
 object form beside it (§8). A broker tells its form through the read staff make before they move one
-(`/internal/broker/move`), so until a script has that read every such version is refused there. A broker of a team
+(`/internal/broker/move`). A script from before that read answers that it knows no such address, which counts as
+not said, so until a script has the read every such version is refused there. With every broker in its facet, an app whose
+installs were moved still stays off the host: `facet_scopes_need_class` refuses that version. A broker of a team
 whose every scope of the app is reaped is not asked for: nothing is left to deliver to.
 
 **An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
