@@ -304,7 +304,7 @@ describe('#1722 directory additions on an existing Durable Object', () => {
       return { migrated, read, staleBind, bind, pin, afterBind, erased, afterErasure, fencedBind, fencedPin };
     });
     expect(result).toEqual({
-      migrated: null, read: 0, staleBind: false, bind: true, pin: true, afterBind: null,
+      migrated: null, read: 0, staleBind: false, bind: 'judged', pin: 'judged', afterBind: null,
       erased: true, afterErasure: 1, fencedBind: false, fencedPin: false,
     });
   });

@@ -301,7 +301,7 @@ describe('K-69 tenant due work', () => {
         expect(answered).toBe(false);
       } finally {
         finish();
-        expect(await moved).toBe(true);
+        expect(await moved).toBe('judged');
       }
     });
 
@@ -1274,7 +1274,7 @@ describe('K-69 tenant due work', () => {
         for (const { s } of scopes) {
           expect(await plane.setScopeServingRef(s, 'copy-destination', 0, {
             moveId: moves.get(s)!, source: 'eligible', sourceMarker: { loadStamp: 'initial', revision: '1' },
-          })).toBe(true);
+          })).toBe('judged');
         }
       });
       return handoffs;
