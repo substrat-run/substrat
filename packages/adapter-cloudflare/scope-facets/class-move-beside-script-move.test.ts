@@ -61,6 +61,15 @@ const loadFor = async ({ t, s }: { t: TenantId; s: ScopeId }, tables: Dump, awai
   await routed.restoreScopeLocal(s, tables, { tenantId: t, sourceScopeId: s, exact: true, ...(awaits ? { loadStamp, expect: expectHere, awaits } : {}) });
 };
 const open = (s: ScopeId, moveId: string) => routed.moveSealLocal(s, { act: 'open', moveId });
+/** A script move takes the scope away from the store that serves it here; its id. */
+const leave = async (s: ScopeId) => {
+  const moveId = ulid();
+  expect(await routed.moveSealLocal(s, { act: 'seal', moveId, ms: 60_000, expect: await routed.loadMarkerLocal(s) })).toEqual({ done: true });
+  expect(await routed.moveSealLocal(s, { act: 'leave', moveId })).toEqual({ done: true });
+  return moveId;
+};
+const requestRollback = (s: ScopeId) =>
+  runInDurableObject(object(s), (instance) => (instance as unknown as { requestFacetRollback(id: string): Promise<unknown> }).requestFacetRollback(s));
 const inFacet = async () => {
   const w = await movedScope();
   await invoke(routed, w.t, w.s, 'facets/touch', { noteId: 'c' });
@@ -138,21 +147,33 @@ it.each([
   });
   const tables = await routed.exportScopeLocal(s);
   const run = await stopBeforeSeal(s, 'object', () => runDurableObjectAlarm(object(s)), async () => {
-    const moveId = ulid();
-    expect(await routed.moveSealLocal(s, { act: 'seal', moveId, ms: 60_000, expect: await routed.loadMarkerLocal(s) })).toEqual({ done: true });
-    expect(await routed.moveSealLocal(s, { act: 'leave', moveId })).toEqual({ done: true });
+    const moveId = await leave(s);
     const back = loaded ? ulid() : moveId;
     if (loaded) await loadFor(w, tables, back);
     expect(await open(s, back)).toEqual({ done: true });
   });
   expect(run.seals).toBe(1);
   const held = () => runInDurableObject(object(s), (_i, state) => state.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY));
-  const stopped = { attempts: 1, stopped: { reason: 'tries', detail: expect.stringMatching(/and back after this rollback was asked for/) } };
+  const stopped = { attempts: 1, stopped: { reason: 'tries', detail: expect.stringMatching(/held for a move to another script after this rollback was asked for/) } };
   await vi.waitFor(async () => expect(await held()).toMatchObject(stopped), { timeout: 10_000 });
   await runInDurableObject(object(s), (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
   await runDurableObjectAlarm(object(s));
   expect(await held()).toMatchObject(stopped);
   expect([await count(routed, t, s), await routed.scopeClassLocal(s), await objectNotes(s)]).toEqual([3, 'supervised', 0]);
+}, 60_000);
+
+it('a rollback asked for again once its scope has gone and come back, the first still waiting after a failed try: it runs', async () => {
+  const { s } = await inFacet();
+  await requestRollback(s);
+  await runInDurableObject(object(s), async (_i, state) => {
+    await state.storage.deleteAlarm();
+    const held = state.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)!;
+    state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, { ...held, attempts: 1, lastError: 'planted', lastTriedAt: new Date().toISOString() });
+  });
+  expect(await open(s, await leave(s))).toEqual({ done: true });
+  await requestRollback(s);
+  await vi.waitFor(async () => expect(await routed.scopeClassLocal(s)).toBe('object'), { timeout: 10_000 });
+  expect([(await notes(s)).length, await facetNotes(s)]).toEqual([3, 0]);
 }, 60_000);
 
 it.each(['withdrawn', 'erased', 'deleted'] as const)('a rollback half way into its object, the facet awaiting a script move, is %s: it finishes, and no copy is left in the object', async (how) => {

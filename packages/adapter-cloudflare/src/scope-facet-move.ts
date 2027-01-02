@@ -218,8 +218,8 @@ export type FacetRollbackFence = { sealed: true } | { fenced: true; left?: true;
 export const FACET_LEFT_REFUSAL = 'the scope was moved to another script, and this facet is the copy it left; nothing was copied';
 /** The same where a move between scripts loaded the facet and has not finished: the scope is not served here yet. */
 export const FACET_AWAITS_REFUSAL = 'a move between scripts brought the scope to this facet and has not finished, so it is not served here yet; nothing was copied';
-/** The same where the scope went to another script and came back after the rollback was asked for. */
-export const FACET_RETURNED_REFUSAL = 'the scope was moved to another script and back after this rollback was asked for; the facet still serves it, whole';
+/** The same where the scope went to another script and came back, or never left since that move failed, after the rollback was asked for. */
+export const FACET_RETURNED_REFUSAL = 'the scope was held for a move to another script after this rollback was asked for; the facet still serves it, whole';
 
 /**
  * A tombstone's refusal at a store that is a script move's (`loadOpen`), as the definite failure it is: the run ends and its

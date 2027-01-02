@@ -19448,7 +19448,8 @@ function scopeClass(
      * Register a rollback that this scope's own wakes run (`FACET_ROLLBACK_REQUEST_KEY`), for a moved scope
      * whose rollback does not fit one platform call. Refused, nothing is written: `not-moved` (no facet
      * serves the scope), `no-class` (the script binds no supervisor class to read the facet through). One
-     * registered already is answered as it stands; one that stopped by itself is asked afresh.
+     * registered already is answered as it stands; one that stopped by itself, or that the scope has gone away and
+     * come back since, is asked afresh.
      */
     async requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer> {
       this.assertObjectForm('requestFacetRollback');
@@ -19463,7 +19464,8 @@ function scopeClass(
       if (record?.class !== 'supervised') return { refused: 'not-moved' };
       const { kv } = this.ctx.storage;
       const held = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
-      const fresh = !held || held.stopped !== undefined || !this.rollbackRequestCurrent(held, record);
+      // Gone and back since `held` was asked for: its next wake would only stop it.
+      const fresh = !held || held.stopped !== undefined || (held.opens ?? 0) !== opens || !this.rollbackRequestCurrent(held, record);
       const request: FacetRollbackRequest = fresh
         ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0, opens, move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) } }
         : held;

@@ -207,7 +207,7 @@ it.each([
   expect(await routed.moveSealLocal(s, { act: 'open', moveId })).toEqual({ done: true });
   await rollback.due();
   expect((await routed.facetMoveStateLocal(s, { wakeRoute: true })).rollback).toEqual({
-    registration: expect.objectContaining({ attempts: 2, stopped: expect.objectContaining({ detail: expect.stringMatching(/and back after this rollback was asked for/) }) }),
+    registration: expect.objectContaining({ attempts: 2, stopped: expect.objectContaining({ detail: expect.stringMatching(/held for a move to another script after this rollback was asked for/) }) }),
   });
   expect([await count(routed, t, s), await routed.scopeClassLocal(s)]).toEqual([3, 'supervised']);
 
