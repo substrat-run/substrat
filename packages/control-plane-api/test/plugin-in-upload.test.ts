@@ -6,11 +6,58 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   PLATFORM_PLUGIN_FACET_MODULE, PLATFORM_PLUGIN_FACTS_MODULE, PLATFORM_PLUGIN_SCOPE_CLASS, PLATFORM_PLUGIN_TEXT_MODULE,
-  PLUGIN_FACET_PROTOCOL, PLUGIN_SCOPE_BINDING, platformActorId, tenantId, type VerticalVersion,
+  PLUGIN_FACET_MAX_BYTES, PLUGIN_FACET_PROTOCOL, PLUGIN_SCOPE_BINDING, platformActorId, scopeId, tenantId, type VerticalVersion,
 } from '@substrat-run/contracts';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { ulid } from '@substrat-run/kernel';
-import { DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle } from '../src/index.js';
+import { DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { pluginForUpload, SCRIPT_WITH_PLUGIN_MAX_BYTES } from '../src/plugin-in-upload.js';
+import { StoreAttachRefused } from '../src/wfp.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
+
+/** A module whose scope host keeps nonces, which a re-wrap asks for. */
+const KEEPS_NONCES = "export default {}; globalThis[Symbol.for('substrat.scope-sweep-host')] = () => host; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+/** What an install asks of an app's deployment, answered as an empty scope does. */
+const answers = {
+  provisionInstance: async (input: { tenantId: string }) => ({ tenantId: input.tenantId }),
+  reconcileInstance: async (input: { tenantId: string; scopeId?: string }) => ({ tenantId: input.tenantId, scopeId: input.scopeId }),
+} as unknown as VerticalClient;
+/** A script's record that lets a re-wrap upload it again, and the keys one gives it. */
+const wire = {
+  perDeployment: false, legacyIdentities: 1,
+  record: { envelope: 1, entrySkipped: null, state: 'legacy-only', nonceStore: 1, audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: ['email-relay'] },
+} as unknown as Parameters<NonNullable<SqliteScopeHost['admin']['recordWireAuth']>>[1];
+const keys = async () => ({ routerKeys: (await generateScopeStoreKeyPair()).publicKey, platformKeys: (await generateScopeStoreKeyPair()).publicKey });
+
+describe('what the platform of today judges of a plugin\'s stored release', () => {
+  const facts = { protocol: PLUGIN_FACET_PROTOCOL, plugin: 'notes', version: '1.0.0', roles: [{ key: 'writer', permissions: ['note:read'], source: 'vertical' }], offers: [], hostRoles: { member: ['writer'] } };
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const read = (version: Record<string, unknown>, over: { facts?: object; facet?: number; own?: number } = {}) =>
+    pluginForUpload({
+      actor: platformActorId.parse(ulid()),
+      admin: {
+        listVerticals: async () => ['todo', 'notes'].map((slug) => ({ slug, ownerTenant: 'one' })),
+        listVersions: async () => [{ id: 'v', version: '1.0.0', deploymentRef: 'notes-v', admission: 'admitted', bundleDigest: 'd', ...version }],
+        versionManifest: async () => '{}',
+      } as never,
+      fetchModules: async () => [
+        { name: PLATFORM_PLUGIN_FACET_MODULE, content: new Uint8Array(over.facet ?? 1), contentType: '' },
+        { name: PLATFORM_PLUGIN_FACTS_MODULE, content: bytes(JSON.stringify({ ...facts, ...over.facts })), contentType: '' },
+      ],
+      judge: async () => {},
+    }, 'todo', { app: 'notes', version: '1.0.0' }, { modules: [{ name: 'worker.js', content: { byteLength: over.own ?? 1 } as Uint8Array, contentType: '' }] });
+
+  it('takes one that is in order', async () => expect(await read({})).toMatchObject({ name: 'notes@1' }));
+  it.each<[string, Parameters<typeof read>, RegExp]>([
+    ['is not admitted', [{ admission: 'pending' }], /is not admitted/],
+    ['has no digest of its bytes', [{ bundleDigest: null }], /before the platform took a digest/],
+    ['speaks another protocol', [{}, { facts: { protocol: PLUGIN_FACET_PROTOCOL + 1 } }], /speaks plugin protocol/],
+    ['is too large', [{}, { facet: PLUGIN_FACET_MAX_BYTES + 1 }], /over the \d+ a script may hold/],
+    ['does not fit in one script with the app', [{}, { own: SCRIPT_WITH_PLUGIN_MAX_BYTES }], /bytes together/],
+  ])('refuses one that %s', async (_what, given, why) => {
+    await expect(read(...given)).rejects.toThrow(why);
+  });
+});
 
 /**
  * D-84: an app's serving script is uploaded with the plugin `PLUGINS_INSIDE` names for it. Through the real push and
@@ -19,12 +66,12 @@ import { withPlatformEntry } from '../src/platform-entry.js';
  */
 describe('PLUGINS_INSIDE', () => {
   it.each([undefined, '', ' ', 'off'])('names no pair for %j', (setting) => expect(pluginPairs(setting)).toEqual({ state: 'none' }));
-  it('reads pairs, each an app, its plugin and the plugin\'s major', () => {
-    expect(pluginPairs('acme/todo=acme/notes@0, desk=crm@12')).toEqual({
-      state: 'selected', pairs: new Map([['acme/todo', { app: 'acme/notes', major: 0 }], ['desk', { app: 'crm', major: 12 }]]),
+  it('reads pairs, each an app, its plugin and the plugin\'s exact version', () => {
+    expect(pluginPairs('acme/todo=acme/notes@0.4.1, desk=crm@12.0.0-rc.1')).toEqual({
+      state: 'selected', pairs: new Map([['acme/todo', { app: 'acme/notes', version: '0.4.1' }], ['desk', { app: 'crm', version: '12.0.0-rc.1' }]]),
     });
   });
-  it.each(['on', 'acme/todo', 'acme/todo=acme/notes', 'acme/todo=acme/notes@1.2', 'Acme=notes@1', 'todo=todo@1', 'todo=notes@1,todo=crm@1', 'todo=notes@1,', 7])(
+  it.each(['on', 'acme/todo', 'acme/todo=acme/notes', 'acme/todo=acme/notes@1', 'Acme=notes@1.0.0', 'todo=todo@1.0.0', 'todo=notes@1.0.0,todo=crm@1.0.0', 'todo=notes@1.0.0,', 7])(
     'refuses %j whole', (setting) => expect(pluginPairs(setting).state).toBe('refused'),
   );
 });
@@ -41,44 +88,51 @@ describe('an app\'s serving script and the plugin it holds', () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
   /** One control plane per setting, over one directory: a setting changes with a deploy of it. */
-  const plane = (setting?: string) => {
+  const plane = (setting?: string, more: Partial<Parameters<typeof createControlPlaneApi>[0]> = {}) => {
     const selection = pluginPairs(setting);
     return createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), humanStaffActor: async () => staff, deployVertical,
       fetchVerticalModules: async (ref) => scripts.get(ref)!.map((m) => ({ ...m, contentType: '' })),
       platformBaseDomains: ['global.substrat.run'],
       ...(selection.state === 'selected' ? { pluginPairs: selection.pairs as PluginPairs } : {}),
+      ...more,
     });
   };
   const role = { key: 'writer', permissions: ['note:read'], source: 'vertical' };
-  const HELD = 'acme/todo=acme/notes@1';
+  const HELD = 'acme/todo=acme/notes@1.0.0';
 
   /** A release's own code: what says its kernel can make the class is the key it registers the maker under. */
   const CAN_HOLD = 'globalThis[Symbol.for("substrat.plugin-scope")]??=()=>class{};export default {}';
-  const push = async (name: string, version: string, code: string, plugin: Record<string, string> = {}, tenant = 'acme') => {
+  const sent = async (name: string, version: string, code: string, plugin: Record<string, string> = {}, tenant = 'acme', more: Record<string, unknown> = {}) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
       bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
       digests: { manifest: 'm', permission: 'p', migration: 'dd9143d490485b4b64144aeafda010bb' }, migrations: [],
       registry: { permissions: [{ key: 'note:read', description: 'Read', declaredBy: [name] }], roles: [role], entityGrants: [] },
+      ...more,
       ...(Object.keys(plugin).length > 0 ? { model: { entities: {}, plugin: true, uses: { '@substrat/identity.person@1': { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } } } } } : {}),
     }));
     fd.set('tenant', tenant);
     fd.set('worker.js', new Blob([code], { type: 'application/javascript+module' }), 'worker.js');
     for (const [module, text] of Object.entries(plugin)) fd.set(module, new Blob([text], { type: 'text/plain' }), module);
-    const res = await plane().request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+    return plane().request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+  };
+  const push = async (...given: Parameters<typeof sent>) => {
+    const res = await sent(...given);
     expect(res.status, await res.clone().text()).toBe(201);
-    return (await res.json()) as VerticalVersion;
+    const v = (await res.json()) as VerticalVersion;
+    if (v.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
+    return v;
   };
   const notes = (version: string, facet: string) =>
     push('notes', version, 'export default {}', {
       [PLATFORM_PLUGIN_FACET_MODULE]: facet,
       [PLATFORM_PLUGIN_FACTS_MODULE]: JSON.stringify({ protocol: PLUGIN_FACET_PROTOCOL, plugin: 'notes', version, roles: [role], offers: [], hostRoles: { member: ['writer'] } }),
     });
-  const promote = (version: VerticalVersion, setting?: string) =>
+  const promote = (version: VerticalVersion, setting?: string, more: Record<string, unknown> = {}) =>
     plane(setting).request(`/verticals/${encodeURIComponent(version.verticalSlug)}/channels/prod/promote`, {
-      method: 'POST', headers: json, body: JSON.stringify({ versionId: version.id }),
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: version.id, ...more }),
     });
   /** What the last upload of the app's serving script held: its classes, what it was migrated from, the plugin's text, and the entry. */
   const uploaded = () => {
@@ -87,10 +141,11 @@ describe('an app\'s serving script and the plugin it holds', () => {
     const text = (name: string) => { const m = all.modules.find((x) => x.name === name); return m && new TextDecoder().decode(m.content); };
     return { ref, before: inPlace?.priorDoClasses, classes: all.doClasses, bindings: all.bindings.filter((b) => b.type !== 'plain_text').map((b) => b.name), plugin: text(PLATFORM_PLUGIN_TEXT_MODULE), entry: text(all.entry)! };
   };
-  const prod = async () => (await host.admin.listChannels(staff, 'acme/todo')).find((c) => c.channel === 'prod')?.versionId;
+  const prod = async (app = 'acme/todo') => (await host.admin.listChannels(staff, app)).find((c) => c.channel === 'prod')?.versionId;
 
   let todo: VerticalVersion;
   let older: VerticalVersion;
+  let candidate: VerticalVersion;
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-plugin-in-upload-'));
     host = new SqliteScopeHost({ dir });
@@ -98,8 +153,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
     await host.admin.createTenant(staff, { id: tenantId.parse(ulid()), slug: 'globex', name: 'globex' });
     older = await push('todo', '1.0.0', 'export default {}');
     todo = await push('todo', '1.1.0', CAN_HOLD);
-    const first = await notes('1.0.0', 'FACET ONE');
-    expect((await promote(first)).status).toBe(200);
+    await notes('1.0.0', 'FACET ONE');
   });
   beforeEach(() => void deployVertical.mockClear());
   afterAll(async () => {
@@ -108,17 +162,19 @@ describe('an app\'s serving script and the plugin it holds', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  const LOADER = { bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }, { type: 'kv_namespace', name: 'SCOPE_LOADER', namespace_id: 'k' }] };
   it.each<[string, string, () => Promise<unknown>, RegExp]>([
-    ['another team\'s plugin', 'acme/todo=globex/crm@1', () => push('crm', '1.0.0', 'export default {}', {}, 'globex'), /do not belong to one team/],
-    ['an app that is not registered', 'acme/todo=acme/gone@1', async () => {}, /no app 'acme\/gone' is registered/],
-    ['a plugin never promoted', 'acme/todo=acme/idle@1', () => push('idle', '1.0.0', 'export default {}'), /no version in production/],
-    ['another major than the setting names', 'acme/todo=acme/notes@2', async () => {}, /its version in production is 1\.0\.0/],
-    ['a release that carries no plugin', 'acme/todo=acme/plain@1', async () => promote(await push('plain', '1.0.0', 'export default {}')), /carries no plugin for inside an app/],
+    ['another team\'s plugin', 'acme/todo=globex/crm@1.0.0', () => push('crm', '1.0.0', 'export default {}', {}, 'globex'), /do not belong to one team/],
+    ['an app that is not registered', 'acme/todo=acme/gone@1.0.0', async () => {}, /no app 'acme\/gone' is registered/],
+    ['a version never pushed', 'acme/todo=acme/notes@1.0.9', async () => {}, /the plugin has no such version/],
+    ['a release that carries no plugin', 'acme/todo=acme/plain@1.0.0', () => push('plain', '1.0.0', 'export default {}'), /carries no plugin for inside an app/],
+    ['an app that binds the loader\'s name itself', 'acme/todo=acme/notes@1.0.0', async () => { candidate = await push('todo', '1.1.1', CAN_HOLD, {}, 'acme', LOADER); }, /binds 'SCOPE_LOADER' itself/],
   ])('is refused before the channel moves for %s', async (_what, setting, given, why) => {
+    candidate = todo;
     await given();
     deployVertical.mockClear();
     const before = await prod();
-    const res = await promote(todo, setting);
+    const res = await promote(candidate, setting);
     expect(res.status).toBe(409);
     const said = await res.text();
     expect(said).toMatch(why);
@@ -127,7 +183,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
     expect(deployVertical).not.toHaveBeenCalled();
   });
 
-  it('holds none with no setting, then the plugin\'s production release, follows it, and keeps the class when the plugin is taken out', async () => {
+  it('holds none with no setting, then the plugin\'s named version, whatever its app releases, and keeps the class when the plugin is taken out', async () => {
     expect((await promote(todo)).status).toBe(200);
     expect(uploaded()).toMatchObject({ classes: ['ScopeDO'], bindings: ['SCOPE'], plugin: undefined });
     expect(uploaded().entry).not.toMatch(/substrat\.plugin/);
@@ -138,11 +194,16 @@ describe('an app\'s serving script and the plugin it holds', () => {
     expect(held.bindings).toEqual(['SCOPE', PLUGIN_SCOPE_BINDING, 'SCOPE_LOADER']);
     expect(held.entry).toContain('"notes@1"');
 
-    // The plugin releases: the app's own next upload, here the version it already runs, carries it.
-    const second = await promote(await notes('1.2.0', 'FACET TWO'));
-    expect(second.status, await second.clone().text()).toBe(200);
-    deployVertical.mockClear();
-    expect((await promote(todo, HELD)).status).toBe(200);
+    // The plugin's app releases on, into another major: the app steps back and forth with the version staff named.
+    await notes('1.2.0', 'FACET TWO');
+    expect((await promote(await notes('2.0.0', 'FACET THREE'))).status).toBe(200);
+    const back = await push('todo', '1.1.2', `${CAN_HOLD}//`);
+    for (const release of [back, todo]) {
+      expect((await promote(release, HELD)).status).toBe(200);
+      expect(uploaded()).toMatchObject({ plugin: 'FACET ONE' });
+    }
+    // Staff name another: the app's own next upload, here the version it already runs, carries it.
+    expect((await promote(todo, 'acme/todo=acme/notes@1.2.0')).status).toBe(200);
     expect(uploaded()).toMatchObject({ plugin: 'FACET TWO', before: ['ScopeDO', PLATFORM_PLUGIN_SCOPE_CLASS] });
 
     // The app goes back to a release from before plugins: served, its plugin shut, the class still there.
@@ -153,12 +214,79 @@ describe('an app\'s serving script and the plugin it holds', () => {
     // And with the pair taken out of the setting, which a person did.
     expect((await promote(todo)).status).toBe(200);
     expect(uploaded()).toMatchObject({ classes: ['ScopeDO', PLATFORM_PLUGIN_SCOPE_CLASS], plugin: undefined });
+    expect(uploaded().bindings).not.toContain('SCOPE_LOADER');
     expect(await stopped()).toBe(1);
+
+    // A release the platform puts no entry in front of could not keep the class.
+    const bare = await push('todo', '1.1.3', 'const l = { substrat: "invocation" };export default {}');
+    deployVertical.mockClear();
+    const refused = await promote(bare);
+    expect([refused.status, await refused.text()]).toEqual([409, expect.stringMatching(/cannot keep the class its data is in/)]);
+    expect([await prod(), deployVertical.mock.calls.length]).toEqual([todo.id, 0]);
+  });
+
+  it('is never given the class\'s name by an app\'s own push', async () => {
+    const res = await sent('todo', '1.9.0', CAN_HOLD, {}, 'acme', { doClasses: ['ScopeDO', PLATFORM_PLUGIN_SCOPE_CLASS] });
+    expect([res.status, await res.text()]).toEqual([403, expect.stringContaining(`the class '${PLATFORM_PLUGIN_SCOPE_CLASS}' is the platform's`)]);
+  });
+
+  it('stays in its major once the script has held a plugin, and an earlier major\'s script gets none', async () => {
+    const SHELF = 'acme/shelf=acme/notes@1.0.0';
+    const one = await push('shelf', '1.0.0', CAN_HOLD);
+    await host.admin.setVerticalListed(staff, 'acme/shelf', true);
+    expect((await promote(one)).status).toBe(200);
+    const two = await push('shelf', '2.0.0', CAN_HOLD);
+    const moved = async (v: VerticalVersion, setting?: string) => { const res = await promote(v, setting); return [res.status, await res.text()]; };
+    expect(await moved(two, SHELF)).toEqual([409, expect.stringMatching(/holds a plugin, and this release starts a new major/)]);
+    expect((await promote(two)).status).toBe(200);
+
+    const within = await push('shelf', '1.0.1', CAN_HOLD);
+    expect((await promote(within, SHELF, { earlierMajor: 1 })).status).toBe(200);
+    expect(uploaded()).toMatchObject({ classes: ['ScopeDO'], plugin: undefined });
+
+    // The current major takes it, and then the next major is refused with the pair taken out too.
+    expect((await promote(two, SHELF)).status).toBe(200);
+    expect(uploaded()).toMatchObject({ plugin: 'FACET ONE' });
+    const three = await push('shelf', '3.0.0', CAN_HOLD);
+    deployVertical.mockClear();
+    expect(await moved(three)).toEqual([409, expect.stringMatching(/has held a plugin, and this release starts a new major/)]);
+    expect([await prod('acme/shelf'), deployVertical.mock.calls.length]).toEqual([two.id, 0]);
+  });
+
+  it('is not given its first plugin by an upload that only repairs the script, and keeps the one it holds', async () => {
+    const DESK = 'acme/desk=acme/notes@1.0.0';
+    const v = await push('desk', '1.0.0', `${CAN_HOLD};${KEEPS_NONCES.replace('export default {};', '')}`, {}, 'acme', { tenantStores: [{ binding: 'DB', kind: 'relational' }] });
+    expect((await promote(v)).status).toBe(200);
+    /** An install whose store cannot be written into the script's settings, so the script is uploaded again. */
+    const attach = async (setting: string) => {
+      const scope = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: scope, vertical: 'acme/desk' } as never);
+      deployVertical.mockClear();
+      const res = await plane(setting, { patchScriptBindings: async (ref) => { throw new StoreAttachRefused(ref, ['X']); }, resolveVertical: async () => answers, resolveVerticalRef: async () => answers })
+        .request('/verticals/acme%2Fdesk/instances', { method: 'POST', headers: json, body: JSON.stringify({ tenantId: t, scopeId: scope, owner: ulid(), slug: scope.toLowerCase(), name: 'Desk' }) });
+      expect(res.status, await res.clone().text()).toBe(201);
+      expect(deployVertical).toHaveBeenCalledOnce();
+    };
+    const rewrap = async (setting: string) => {
+      await host.admin.recordWireAuth!(staff, { ...wire, verticalSlug: 'acme/desk', deploymentRef: uploaded().ref, versionId: v.id, recordedAt: new Date().toISOString() });
+      deployVertical.mockClear();
+      const res = await plane(setting, { versionRewrap: 'on', wireUpload: await keys() }).request('/verticals/acme%2Fdesk/rewrap', { method: 'POST', headers: json, body: '{"apply":true}' });
+      expect(await res.json()).toMatchObject({ scripts: expect.arrayContaining([expect.objectContaining({ action: 'rewrapped' })]) });
+      expect(deployVertical).toHaveBeenCalledOnce();
+    };
+    for (const again of [attach, rewrap]) {
+      await again(DESK);
+      expect(uploaded()).toMatchObject({ classes: ['ScopeDO'], plugin: undefined });
+    }
+    expect((await promote(v, DESK)).status).toBe(200);
+    for (const again of [attach, rewrap]) {
+      await again(DESK);
+      expect(uploaded()).toMatchObject({ classes: ['ScopeDO', PLATFORM_PLUGIN_SCOPE_CLASS], plugin: 'FACET ONE' });
+    }
   });
 
   it('is refused when the plugin\'s stored bytes are not the ones it was pushed with', async () => {
-    const at = (await host.admin.listChannels(staff, 'acme/notes')).find((c) => c.channel === 'prod')!.versionId;
-    const ref = (await host.admin.getVersion(staff, at, 'acme/notes'))!.deploymentRef!;
+    const ref = (await host.admin.listVersions(staff, 'acme/notes')).find((v) => v.version === '1.0.0')!.deploymentRef!;
     const stored = scripts.get(ref)!;
     scripts.set(ref, stored.map((m) => (m.name === PLATFORM_PLUGIN_FACET_MODULE ? { ...m, content: new TextEncoder().encode('OTHER') } : m)));
     try {

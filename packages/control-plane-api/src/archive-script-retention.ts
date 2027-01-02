@@ -4,6 +4,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { MOVED_FROM_NAMES_PER_READ, movedFromHolds, movedFromRefusal, unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { settleRecordsGoneWithScript } from './scope-copy-cleanup.js';
 import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
+import type { PluginPairs } from './plugin-in-upload.js';
 import { classesHeldRefusal, scriptClassesHeld, type ReadScriptBindingsFn } from './uncarried-state.js';
 import { ScriptMissingError } from './wfp.js';
 
@@ -74,6 +75,7 @@ export interface ArchiveScriptHolds {
  * - **It is this version's archive script.** Its name is exactly `deploymentRefFor(slug, version.id)`,
  *   so a serving script (`<stem>`), a major's (`_m<N>`) or an environment's (`_e<ulid>`) is never one.
  * - **It is not pruned already**, and no admission waits on the version.
+ * - **No app is uploaded with it as its plugin** (D-84, `PLUGINS_INSIDE`): each of its uploads reads the plugin from here.
  * - **Production does not run it**: not the serving version, not an earlier major's, and not named by
  *   either's script.
  * - **No scope holds it.** No scope of the app in any status but `reaped` is served from it, bound to
@@ -100,6 +102,8 @@ export function archiveScriptDeleteRefusal(input: {
   readonly graceDays?: number;
   /** The script is deleted already, and only what still needs the version is asked: nothing can be left on it. */
   readonly gone?: boolean;
+  /** D-84: the app whose script is uploaded with this version inside it (`PLUGINS_INSIDE`). */
+  readonly insideOf?: string | undefined;
 }): string | null {
   const { slug, version, holds } = input;
   const ref = version.deploymentRef;
@@ -107,6 +111,7 @@ export function archiveScriptDeleteRefusal(input: {
   const kept = `the archive script '${ref}' of version ${version.id} is kept`;
   if (ref !== deploymentRefFor(slug, version.id)) return `${kept}: it is not the script a push of '${slug}' uploads for that version`;
   if (version.bundlePrunedAt) return `${kept}: it was pruned on ${version.bundlePrunedAt}`;
+  if (input.insideOf !== undefined) return `${kept}: '${input.insideOf}' is uploaded with it as its plugin`;
   if (version.admission === 'pending') return `${kept}: its admission is pending`;
   const v = holds.vertical;
   if (v.servingVersionId === version.id || v.servingRef === ref) return `${kept}: production runs the version`;
@@ -269,6 +274,7 @@ export async function pruneArchiveScripts(
     readonly deletesPerPass?: number;
     readonly graceDays?: number;
     readonly subrequests?: number;
+    readonly pluginPairs?: PluginPairs | undefined;
   },
 ): Promise<ArchiveScriptPass> {
   const { actor } = deps;
@@ -307,9 +313,10 @@ export async function pruneArchiveScripts(
   const graceOpt = opts.graceDays !== undefined ? { graceDays: opts.graceDays } : {};
   const graceMs = (opts.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
   const retryMs = ARCHIVE_SCRIPT_RETRY_DAYS * 86_400_000;
+  const insideOf = (slug: string, version: string) => [...(opts.pluginPairs ?? [])].find(([, p]) => p.app === slug && p.version === version)?.[0];
   // The guard judged as if unmarked: a marked version is retried here only within its retry window.
   const refusal = (slug: string, version: VerticalVersion, holds: ArchiveScriptHolds) =>
-    archiveScriptDeleteRefusal({ slug, version: { ...version, bundlePrunedAt: null }, holds, now: deps.now, ...graceOpt });
+    archiveScriptDeleteRefusal({ slug, version: { ...version, bundlePrunedAt: null }, holds, now: deps.now, ...graceOpt, insideOf: insideOf(slug, version.version) });
   for (let k = 0; k < group; k++) {
     const i = (k + turn) % group;
     if (pass.deleted.length + pass.failed.length >= deletesPerPass) break;

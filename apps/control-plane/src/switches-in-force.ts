@@ -165,7 +165,7 @@ function ofFacets(setting: string, value: string | undefined): SwitchInForce {
 function ofPlugins(value: string | undefined): SwitchInForce {
   const [setting, selection] = [PLUGINS_INSIDE_SETTING, pluginPairs(value)];
   if (selection.state !== 'selected') return { setting, state: selection.state === 'none' ? 'off' : 'unrecognised' };
-  return { setting, state: 'selected', apps: selection.pairs.size, opens: [...selection.pairs].map(([app, p]) => `${app}=${p.app}@${p.major}`).sort() };
+  return { setting, state: 'selected', apps: selection.pairs.size, opens: [...selection.pairs].map(([app, p]) => `${app}=${p.app}@${p.version}`).sort() };
 }
 
 function ofTeams(setting: string, selection: TeamSelection): SwitchInForce {

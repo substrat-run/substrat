@@ -3633,7 +3633,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   const readBindings = readScriptBindingsFor(env);
   if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
-  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000) });
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000), ...pluginUploadOptions(env) });
   if (pass.candidates || pass.unread || pass.failed.length || pass.held.length || pass.skipped.length) {
     console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates, unread: pass.unread,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));

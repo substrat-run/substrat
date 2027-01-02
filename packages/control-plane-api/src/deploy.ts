@@ -17,6 +17,7 @@ import {
   verticalScriptStem,
   type ScopeStoreNeed,
   type StoreDriverRegistration,
+  PLATFORM_PLUGIN_SCOPE_CLASS,
 } from '@substrat-run/contracts';
 import type { PluginInUpload } from './plugin-in-upload.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
@@ -479,6 +480,10 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
   });
   const asScope = supervisorBoundAsScope(m.bindings) ?? supervisorUnbound(m);
   if (asScope !== null) throw substratError('forbidden', `deploy refused: ${asScope} (scope-facets.md §7)`);
+  // D-84: the class a plugin's scopes run in is the platform's, on a script it gives one.
+  if (m.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS)) {
+    throw substratError('forbidden', `deploy refused: the class '${PLATFORM_PLUGIN_SCOPE_CLASS}' is the platform's, for the plugin an app holds. Rename the app's own (scope-facets.md §10)`);
+  }
   const own = new Set(m.doClasses);
   const admissible = new Set<string>(ADMISSIBLE_BINDING_TYPES);
   const doc = 'self-serve-deploy.md §4';

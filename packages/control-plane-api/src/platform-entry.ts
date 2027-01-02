@@ -1117,7 +1117,7 @@ export function withPlatformEntry<
             ...(pluginScope
               ? [{ type: 'durable_object_namespace', name: PLUGIN_SCOPE_BINDING, class_name: PLATFORM_PLUGIN_SCOPE_CLASS } as VerticalBundle['bindings'][number]]
               : []),
-            ...(facet || pluginScope ? [scopeLoaderBinding] : []),
+            ...(facet || plugin ? [scopeLoaderBinding] : []),
           ],
         }
       : {}),

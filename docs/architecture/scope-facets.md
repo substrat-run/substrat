@@ -1998,23 +1998,31 @@ person's profile. The control plane does not run the facet, so taking it does no
 - **A script that serves the app is uploaded without them** (`servedModules`): production's and an environment's.
 
 **How it gets into the app's script.** The control plane's setting `PLUGINS_INSIDE` names pairs,
-`<app>=<plugin app>@<major>` (`acme/todo=acme/notes@1`), an app at most once. At each upload of a named app's serving script
-(`serveVersionInPlace`) the control plane reads the version the plugin's own app runs in production, and adds
+`<app>=<plugin app>@<version>` (`acme/todo=acme/notes@1.2.0`), an app at most once. At each upload of a named app's serving script
+(`serveVersionInPlace`) the control plane reads that version's stored release, and adds
 (`pluginForUpload`, `withPlatformEntry`) its facet as a Text module, its facts, and the class with its binding and its
 migration. The class is made by the app's own `adapter-cloudflare`, which registers the maker as it loads, so a plugin's
 scope and its host run one kernel. The app's release and its digest do not change.
 
-- **What is added is judged again.** Both apps belong to one team. The plugin's version is admitted, of the named major,
-  has the digest taken at its push, and its stored bytes still give it. Its protocol is this platform's, and it is within the
-  size limit. Otherwise the upload is refused, a promote before its channel moves, and the answer says how to serve the app
+- **What is added is judged again.** Both apps belong to one team. The plugin's version is admitted,
+  has the digest taken at its push, and its stored bytes still give it. Its protocol is this platform's, it is within the
+  size limit, and the app and the plugin fit in one script together. The app does not bind `SCOPE_LOADER` itself. Otherwise the upload is refused, a promote before its channel moves, and the answer says how to serve the app
   without the plugin: take the pair out of the setting.
-- **A plugin's new release reaches the app at the app's next upload.** Promoting the version the app already runs is one.
-  A plugin's step back is its own app's.
+- **The version is exact, so nothing but the setting changes it.** A release of the plugin's own app reaches no host, and cannot
+  stand in the way of a host's step back. Another version, newer or older, is in the script from the app's first upload after the
+  setting names it, whatever that upload is for: a promote, or one that only repairs the script (a store attached, a
+  re-wrap). Promoting the version the app already runs is the direct way. The clean-up of stored releases keeps the named one.
+  Another major of a plugin does not open the scopes of this one.
 - **A script that ran the class keeps it**, with no plugin too: then the plugin is shut and its data stays. So it is when the
   pair leaves the setting, and when the app goes back to a release from before plugins. The second is recorded as an
-  operational failure, since nobody asked for the plugin to stop.
-- **Not taken in:** a new major of a listed app is refused while the app is named, since it would be served from another script.
-  An earlier major's script gets no plugin it did not have. An environment and a version's own script get none.
+  operational failure, since nobody asked for the plugin to stop. A release the platform puts no entry in front of could
+  not keep the class, and is refused. The class's name is the platform's: a push that declares it is refused.
+- **This is one way per script.** From the first upload with a plugin the script has the class for good, and a control plane from
+  before this code does not export it, so it can no longer upload that app. Name no pair in an environment before the
+  control plane you would step back to has this code.
+- **Not taken in:** a new major of a listed app is refused while the app is named, and for good once its script has held a plugin,
+  since it would be served from another script and leave the plugin's data behind. An upload that only repairs a script, and a
+  release into an earlier major, bring no plugin the script did not have. An environment and a version's own script get none.
 
 **How it gets into an app and out again.** The app's generated entry needs no change. Its host finds the class by a binding
 of a reserved name (`SUBSTRAT_PLUGIN_SCOPE`), and the platform's surface has routes of its own under `/internal/plugins/`,
@@ -2046,7 +2054,7 @@ plugin's facts carry for each member.
 
 Not done: a person's erasure does not reach the
 plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
-door's question, which no router signed, so the plugin is shut there. Before any plugin is installed anywhere, the control
+door's question (`askPersonForPlugin`), which no router signed, so the plugin is shut there: give no app with that setting a plugin. Before any plugin is installed anywhere, the control
 plane must refuse the home's record of a plugin (`substrat:plugin:…`) at every door that takes a caller's settings.
 
 `scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
