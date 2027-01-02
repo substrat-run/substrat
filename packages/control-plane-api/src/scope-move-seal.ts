@@ -223,6 +223,8 @@ export async function hasBeenOn(admin: HostAdmin, actor: PlatformActorId, scope:
  * what is there is a copy of its data, in whatever state moves and clean-ups have brought it. A move with the data loads
  * over it and is fenced on what it finds, so it is not held to this. The move without data writes an entry of its
  * own that names no load, so one that failed can be made again. This stays whichever way an install may be moved.
+ *
+ * Not to be loosened: the clean-up of an old copy relies on it.
  */
 export async function refuseOntoEarlierLoad(
   { admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string,

@@ -408,7 +408,7 @@ import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRe
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { AUDITED_CALL_DEADLINE_MS, COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -470,7 +470,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -10876,22 +10876,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     protectIfChanged = false,
     /** The move whose load is to go, where it left the store shut: one opened since was served, and stays. */
     expectAwaits?: string,
+    /** Sent under the scope's mark (`whileRoutedTo`): once, since a call that gave no answer may still run. `notAfter`, where the store judges one. */
+    underMark?: { notAfter?: string },
   ): Promise<'wiped' | 'refused' | 'unfenced'> => {
     const at = new Date().toISOString();
     // #2005 (Codex #2008 r10): the directory's word that the scope is not primary goes with the
     // wipe, so a copy made before the marker leaves it marked — tombstoned or kept.
     const markCopy = copyLineageOf(scope);
-    const fenced = await retryTransient(() =>
+    const fenced = await (underMark ? <T>(send: () => Promise<T>) => send() : retryTransient)(() =>
       holder.wipeCarriedCopy({
         scopeId: scope.id,
         expectLoadStamp: expect.loadStamp,
         ...(expect.revision !== undefined ? { expectRevision: expect.revision } : {}),
         ...(protectIfChanged ? { protectIfChanged: true } : {}),
         ...(expectAwaits ? { expectAwaits } : {}),
+        ...(underMark?.notAfter ? { notAfter: underMark.notAfter } : {}),
         carriedTo,
         at,
         ...(markCopy ? { markCopy } : {}),
-      }),
+      }, ...(underMark ? [{ deadlineMs: AUDITED_CALL_DEADLINE_MS }] : [])),
     );
     if (fenced === 'unfenced') return 'unfenced';
     return fenced.wiped ? 'wiped' : 'refused';
@@ -11279,6 +11282,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The source wipe, fenced on what the export read. Refused means the copy changed after the
    * export: a write from a request still routed there before the bind, which the carry never
    * copied. The copy is then kept, holding that write, and recorded so it can be recovered.
+   *
+   * Under the scope's mark, as the clean-up's own wipe is (`whileRoutedTo`), so no move brings the scope back while it is
+   * under way. Where the scope has no mark to give, or is routed elsewhere by now, the entry stays as it is, for the clean-up.
    */
   const keepOrWipeSource = async (
     c: ReqCtx,
@@ -11287,14 +11293,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     carried: Carried,
     expect: { loadStamp: string | null; revision: string | null },
   ): Promise<void> => {
+    const ids = { tenantId: scope.tenantId, scopeId: scope.id };
+    const underMark = <T>(act: (until: number) => Promise<T>) => whileRoutedTo({ admin: c.var.admin, actor: c.get('actor') }, ids, carried.to, act);
     const wipedNow = async (): Promise<void> => {
-      if (!isPrimaryScope(scope)) await dropPeopleLeft(carried.source, { tenantId: scope.tenantId, scopeId: scope.id, moveId: carried.moveId });
+      if (!isPrimaryScope(scope)) {
+        const gone = await underMark(async () => { await dropPeopleLeft(carried.source, { ...ids, moveId: carried.moveId }); return true; });
+        if (gone === null) return;
+      }
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
     };
     // The caller read the route elsewhere, so a copy that changed in any way since the export (a
     // load as much as a write: a staff restore-forward into it racing this carry, Codex #2008 r8)
     // is kept in the store rather than left an unmarked orphan.
-    const wiped = await wipeCarriedCopy(carried.source, scope, expect, carried.to, true);
+    const at = await retryTransient(() => carried.source.loadMarker(scope.id));
+    const judgesTime = at !== 'unfenced' && at.shutSince !== undefined;
+    const wiped = await underMark((until) => wipeCarriedCopy(carried.source, scope, expect, carried.to, true, undefined,
+      judgesTime ? { notAfter: new Date(until).toISOString() } : {}));
+    if (wiped === null) return;
     if (wiped === 'wiped') {
       await wipedNow();
       return;
