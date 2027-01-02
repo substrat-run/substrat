@@ -194,6 +194,15 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     expect(await host.admin.listOpsFailures(staff, { vertical: slug })).toHaveLength(1);
   });
 
+  it('a promote of a version the platform holds no manifest of is refused before the channel moves', async () => {
+    const { slug, first } = await tenantApp(false);
+    vi.spyOn(host.admin, 'versionManifest').mockResolvedValue(null);
+    const res = await promote(slug, first.id);
+    vi.restoreAllMocks();
+    expect([res.status, await res.text()]).toEqual([502, expect.stringContaining('nothing was promoted. Push the app again')]);
+    expect(await prodOf(slug)).toBeNull();
+  });
+
   it('an app is listed only while the bytes of the version on prod are the stored ones', async () => {
     const { slug, first } = await tenantApp(false);
     readBack = [module('worker.js', SOURCE)];

@@ -465,7 +465,7 @@ import { establishedInstall } from './established-install.js';
 import { ownerNamingRefusal } from './owner-naming.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
-import { bundlePrunedRefusal } from './archive-script-retention.js';
+import { bundlePrunedRefusal, scriptGoneRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
@@ -8831,6 +8831,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       `scope ${scope.id} has data in the script app '${scope.vertical}' is served from, and the platform has no record that it runs there, ` +
         `so it would start without that data. Nothing was changed. Platform staff look at where the scope's data is before it moves: ask them`,
     );
+  };
+
+  /**
+   * Refuses to route a scope to a version whose script is gone, asked before anything moves. The script is asked one
+   * thing, and only where the runtime does not find it is the namespace's own list read (`noLongerThere`). Any other
+   * failure refuses nothing here: a script just pushed is not found for a while either, and a bind can be made again.
+   */
+  const refuseGoneScript = async (c: ReqCtx, scope: Scope, version: VerticalVersion): Promise<void> => {
+    const { listNamespaceScripts: listScripts } = options;
+    if (!listScripts || !version.deploymentRef) return;
+    const script = await options.resolveVerticalVersion?.(version.verticalSlug, version.id, c.get('actor'), scope);
+    try {
+      await script?.loadMarker(scope.id);
+    } catch (e) {
+      if (await noLongerThere({ listScripts }, version.deploymentRef, e)) throw scriptGoneRefusal(version.verticalSlug, version, 'nothing was changed', e);
+    }
   };
 
   /** Two refusals of a scope that has sign-in records, asked by an environment's serve before its upload as well. */
@@ -19531,6 +19547,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
         if (scope.status === 'provisioning') unrecordedTo = target.deploymentRef;
       }
+      // One on a serving script keeps running there, whatever version it is bound to.
+      if (scope && target && (!scope.servingRef || repairPreviewPin)) await refuseGoneScript(c, scope, target);
     }
     // Judged before anything moves, and again right before the bind when something was copied in between.
     let approval = scope ? await approveInstallMove(c, scope, versionId) : undefined;
@@ -21471,8 +21489,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * listing asks it of the version on prod. Null when the version passes; bytes that do not pass throw as
    * they do at an upload. A script that cannot be read is not judged, so it is refused too: the caller tries
    * again, and it is logged rather than filed, since nothing changed and the next try may read it. One that is
-   * gone is filed, since no later try reads it. A version with no manifest is the serve's to refuse, and a
-   * control plane that serves nothing in place reads none.
+   * gone is filed, since no later try reads it; so is a promote of a version with no manifest, which no serve can
+   * read either. A control plane that serves nothing in place reads none.
    */
   const judgeArchivedBytes = async (
     c: Context<{ Variables: Vars }>,
@@ -21485,6 +21503,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!options.deployVertical || !options.fetchVerticalModules || !version.deploymentRef) return null;
     const actor = c.get('actor');
     const manifestJson = await c.var.admin.versionManifest(actor, slug, version.id);
+    if (!manifestJson && door === 'promote') {
+      throw new ControlPlaneError(502, `the platform holds no manifest of version ${version.id}; nothing was promoted. Push the app again as a new version and promote that one`);
+    }
     if (!manifestJson) return null;
     const { entry, doClasses } = storedDeployManifest.parse(JSON.parse(manifestJson));
     let modules: VerticalBundle['modules'];
@@ -22385,7 +22406,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following].map(running));
     }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
-    const modules = await deps.fetchVerticalModules(archiveRef);
+    const modules = await deps.fetchVerticalModules(archiveRef).catch((e: unknown) => {
+      if (e instanceof ScriptMissingError) throw scriptGoneRefusal(slug, version, `the environment '${name}' is as it was`, e);
+      throw new ControlPlaneError(503, `the script of version ${versionId} could not be read; the environment '${name}' is as it was. Try again`, undefined, { cause: e });
+    });
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules }, 'environment');
     const lost = keptClassRefusal({ entry: manifest.entry, modules }, base?.doClasses, manifest.doClasses);
@@ -27769,11 +27793,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'validation_failed', `preview '${body.tag}' is no environment, so it has no checkpoints to acknowledge`);
     }
     // A preview is served from its version's archive script: one the retention deleted cannot serve it.
-    {
-      const target = await c.var.admin.getVersion(actor, body.versionId, slug);
-      const pruned = target ? bundlePrunedRefusal(slug, target) : null;
-      if (pruned) throw pruned;
-    }
+    const target = await c.var.admin.getVersion(actor, body.versionId, slug);
+    const pruned = target ? bundlePrunedRefusal(slug, target) : null;
+    if (pruned) throw pruned;
     try {
       const denied = await createRefusal(c, tenantId, slug, body.tag, source);
       if (denied) return refuse(c, 'forbidden', denied);
@@ -27804,6 +27826,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       return c.json(out, out.reused ? 200 : 201);
     } catch (e) {
+      if (target?.deploymentRef && (await noLongerThere({ listScripts: options.listNamespaceScripts }, target.deploymentRef, e))) {
+        return relayRefusal(c, scriptGoneRefusal(slug, target, `preview '${body.tag}' was not made or moved`, e));
+      }
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }

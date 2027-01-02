@@ -59,7 +59,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; lookAlike?: string; marks?: Record<string, string>; wiping?: (notAfter?: string) => void | Promise<void>; unmarked?: string; mark?: (ref: string) => string | null } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; lookAlike?: string; marks?: Record<string, string>; wiping?: (notAfter?: string) => void | Promise<void>; unmarked?: string; mark?: (ref: string) => string | null; gone?: string } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -103,6 +103,7 @@ describe('a move whose source changes after its copy was read', () => {
         rows: sid === hooks.scope && to !== null ? [[CARRIED_AWAY_KEY, JSON.stringify({ to, at: '2026-10-03T00:00:00.000Z' })]] : storeOf(ref, sid).carriedAway ? [[CARRIED_AWAY_KEY, '{}']] : [],
       }; },
       loadMarker: async (sid: string) => {
+        if (hooks.gone === ref) throw new ControlPlaneError(502, 'app is not reachable: Worker not found.');
         if (sid === hooks.scope) hooks.asked?.(ref);
         if (ref === hooks.unmarked) return 'unfenced';
         return signIn.marked(ref, sid, { loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) });
@@ -345,6 +346,7 @@ describe('a move whose source changes after its copy was read', () => {
     delete hooks.found;
     delete hooks.listing;
     delete hooks.wiping;
+    delete hooks.gone;
     delete hooks.platformRows;
     delete hooks.marks;
     delete hooks.lookAlike;
@@ -2152,6 +2154,23 @@ describe('a move whose source changes after its copy was read', () => {
       const res = await post(`/tenants/${t}/scopes/${w.sid}/version`, { versionId: w.v2 });
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('ask them')]);
       await asItWas(w);
+    });
+
+    it('a bind of one still provisioning to a version whose own script is gone writes nothing, and says first where its rows are, if it has any', async () => {
+      const plane = createControlPlaneApi({ ...options, listNamespaceScripts: async () => ['another'] });
+      const w = await world({ status: 'provisioning' });
+      hooks.gone = (await host.admin.getVersion(staff, w.v2, w.slug))!.deploymentRef!;
+      const log = () => host.admin.auditLog(staff, { tenantId: t, scopeId: w.sid, limit: 200 });
+      const before = await log();
+      const bind = async () => {
+        const res = await plane.request(`/tenants/${t}/scopes/${w.sid}/version`, { method: 'POST', headers, body: JSON.stringify({ versionId: w.v2 }) });
+        return [res.status, await res.text()];
+      };
+      expect(await bind()).toEqual([409, expect.stringMatching(/its script is gone; nothing was changed\. Push the app again/)]);
+      w.fill(w.earlier);
+      expect(await bind()).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
+      await asItWas(w);
+      expect(await log()).toEqual(before);
     });
 
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {
