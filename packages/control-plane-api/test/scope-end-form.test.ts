@@ -452,6 +452,40 @@ describe('a script turned to the end form, and back', () => {
     expect(await recorded(w.ref)).toBe('supervised');
   });
 
+  it('is turned, promoted and turned back beside the rule on versions with no object form, which holds before, during and after', async () => {
+    const w = await world('joined', 1);
+    const alone = await push('joined', '0.3.0', { bindings: [SCOPE] });
+    const inFacets = async () => Promise.all(w.scopes.map(async (s) => (await deployment(w.ref).facetMoveState(s)).class));
+    expect((await change(w.slug, w.ref, 'supervised')).status).toBe(200);
+    // A version with no object form is not one the script can be turned back to.
+    await refusedWith(await promote(w.slug, alone.id), 'without the class');
+    const next = await promote(w.slug, w.two.id);
+    expect(next.status, await next.clone().text()).toBe(200);
+    expect([boundTo(w.ref), await recorded(w.ref)]).toEqual([END, 'supervised']);
+    const back = await change(w.slug, w.ref, 'object');
+    expect(back.status, await back.clone().text()).toBe(200);
+    expect([boundTo(w.ref), await recorded(w.ref)]).toEqual([BOTH, null]);
+    // No record says its form now, so the rule judges: a version with both classes is taken, one without is not.
+    const again = await promote(w.slug, w.one.id);
+    expect(again.status, await again.clone().text()).toBe(200);
+    puts.length = 0;
+    await refusedWith(await promote(w.slug, alone.id), 'without the class');
+    expect([puts, await inFacets(), begun, (await host.admin.verticalServing(staff, w.slug))!.ref]).toEqual([[], ['supervised'], [], w.ref]);
+  });
+
+  it('is not turned where the version has no object form, and such a script with a scope takes no version with both classes', async () => {
+    const alone = await push('joined-alone', '0.1.0', { bindings: [SCOPE] });
+    const slug = alone.verticalSlug;
+    expect((await promote(slug, alone.id)).status).toBe(200);
+    const { ref } = (await host.admin.verticalServing(staff, slug))!;
+    await scopeOn(slug, ref);
+    const both = await push('joined-alone', '0.2.0');
+    puts.length = 0;
+    await refusedWith(await promote(slug, both.id), 'serves every scope from a facet');
+    await refusedWith(await change(slug, ref, 'supervised'), 'does not run both scope classes');
+    expect(puts).toEqual([]);
+  });
+
   it('judges again when the script lost the end form to an upload that did not know of it', async () => {
     const w = await turned('lost-form');
     live.set(w.ref, [SCOPE, SUPERVISED]);
