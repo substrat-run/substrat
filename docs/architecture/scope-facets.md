@@ -1420,10 +1420,17 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 | `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
 | `undo` | recovers the object to where `shut` left it |
 
-**The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a served version with both forms, so an app on the platform's host goes back in this order:
-serve such a version, move each broker, then the script. A put-back is for a facet whose own rows cannot be
-trusted or read. It restores none of the messages the facet took since the switch. A message that waited at the
-switch and was delivered since is offered again and not acted on again, however long ago the switch was:
+**The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a
+served version with both forms, so an app on the platform's host goes back in this order: serve such a version,
+move each broker, then the script.
+
+A put-back is for a facet whose own rows can be read but not trusted. It restores none of the messages the facet
+took since the switch. **A facet that cannot be read has no way back for staff today**: `shut` reads it, and where
+it does not answer the broker stays shut and nothing is recorded, which `put-back` needs; a move to `object` reads
+the same rows. Owed before the first real move of a broker.
+
+After a put-back, a message that waited at the switch and was delivered since is offered again and not acted on
+again, however long ago the switch was:
 
 - **An intent, a peer call, an event for the lake**: the receiver first asks the sending scope, and a row the scope
   has settled or pruned since reads as done (`liveIntentReceiver`, `peerIntentReceiver`, `lakeEventReceiver`). Tested
