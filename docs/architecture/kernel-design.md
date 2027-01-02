@@ -1862,6 +1862,10 @@ the platform's audit records and the scope's own records):
    The other in-repo models still warned on by `lint:model` are shop, tock, todo,
    callout, meridian, and engine-invites. Their own subject links need
    adoption before their table data is inside this guarantee.
+   A database or bucket an app keeps per tenant (`tenantStores`, `blobStores`) is outside every scope,
+   and nothing in it is erased. The receipt names each in `unreachedStores` and the status is never
+   `done` while one the app declared exists; the platform's own `ATTACHMENTS` bucket is named and
+   keeps nothing open. An erasure owed at a reaped install stays owed while such a store exists.
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until
    backup retention rotates it out. Both are the ordinary limit of erasure against copies

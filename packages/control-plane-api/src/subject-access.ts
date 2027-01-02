@@ -26,6 +26,8 @@
  * (`notSearched`), in the package, its HTML page and the receipt.
  */
 import {
+  mergeUndeclaredTables,
+  type AccessKept,
   type Actor,
   type SubjectAccessReceipt,
   type SubjectEvent,
@@ -149,7 +151,7 @@ export interface SubjectAccessPackage {
   categories: { entities: { entityType: string; fields: string[] }[]; events: string[] };
   storage: typeof SUBJECT_ACCESS_STORAGE;
   recipients: { status: 'not-available'; reason: string };
-  unreached: { entities: UnreachedEntity[]; limits: typeof SUBJECT_ACCESS_LIMITS };
+  unreached: { entities: UnreachedEntity[]; limits: typeof SUBJECT_ACCESS_LIMITS; /** Modules that do not say which of their records are a person's. */ undeclared?: string[] } & Pick<SubjectAccessReceipt, 'undeclaredTables' | 'undeclaredTablesPartly' | 'kept'>;
   /**
    * What the file walks did not search, in words: the person's record types with no single-column key,
    * and where the walks stopped when the request's limit on walk pages was reached. Absent: nothing.
@@ -179,8 +181,20 @@ export interface SubjectAccessInput {
  */
 const idIn = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 
+/**
+ * What any page says is kept: each version's table and reason stands. An entity one place read is in the copy, so it is
+ * `read` on every line, whatever another place could not look for.
+ */
+function keptOfPages(pages: readonly SubjectReadPage[]): AccessKept[] {
+  const all = pages.flatMap((page) => page.kept ?? []);
+  const entity = (e: AccessKept) => JSON.stringify([e.module, e.entityType]);
+  const read = new Set(all.filter((e) => e.read).map(entity));
+  return [...new Map(all.map((e) => [JSON.stringify([e.module, e.entityType, e.table, e.reason]), { ...e, read: read.has(entity(e)) }])).values()];
+}
+
 /** Fold the pages: events in order, each entity's rows concatenated under its first listing. */
 function fold(pages: readonly SubjectReadPage[]) {
+  const kept = keptOfPages(pages);
   const events: SubjectEvent[] = [];
   const fileEvents: SubjectFileEvent[] = [];
   const runs: SubjectRun[] = [];
@@ -207,6 +221,11 @@ function fold(pages: readonly SubjectReadPage[]) {
     records: [...records.values()],
     unreachedEntities: first?.unreachedEntities ?? [],
     hookEntities: first?.hookEntities ?? [],
+    undeclared: [...new Set(pages.flatMap((page) => page.undeclared ?? []))],
+    tables: {
+      ...mergeUndeclaredTables(pages),
+      ...(kept.length > 0 ? { kept } : {}),
+    },
   };
 }
 
@@ -412,7 +431,7 @@ export async function assembleSubjectAccess(
     categories,
     storage: SUBJECT_ACCESS_STORAGE,
     recipients: { status: 'not-available', reason: 'the disclosure register is not built' },
-    unreached: { entities: [...folded.unreachedEntities, ...folded.hookEntities], limits: SUBJECT_ACCESS_LIMITS },
+    unreached: { entities: [...folded.unreachedEntities, ...folded.hookEntities], limits: SUBJECT_ACCESS_LIMITS, ...(folded.undeclared.length ? { undeclared: folded.undeclared } : {}), ...folded.tables },
     ...(notSearched.length ? { notSearched: notSearched.map((n) => ({ ...n, text: notSearchedText(n) })) } : {}),
   };
   const receipt: SubjectAccessReceipt = {
@@ -431,6 +450,8 @@ export async function assembleSubjectAccess(
     stores: [],
     unreachedEntities: folded.unreachedEntities,
     hookEntities: folded.hookEntities,
+    ...(folded.undeclared.length ? { undeclared: folded.undeclared } : {}),
+    ...folded.tables,
     ...(notSearched.length ? { notSearched } : {}),
     recipients: 'not-available',
   };
@@ -532,7 +553,17 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
     })
     .join('');
   const runRows = pkg.runs.map(runRow).join('');
-  const unreached = pkg.unreached.entities.map((u) => `<li>${escapeHtml(u.entityType)}</li>`).join('');
+  // Read and kept: an erasure blanks the declared fields and leaves the rest, so it is said apart from what is not in the copy.
+  const keptInCopy = (pkg.unreached.kept ?? []).filter((e) => e.read)
+    .map((e) => `<p>Some of what this copy holds of ${escapeHtml(e.entityType)} in ${escapeHtml(e.module)} stays after an erasure: ${escapeHtml(e.reason)}</p>`).join('');
+  const unreached = [
+    ...pkg.unreached.entities.map((u) => escapeHtml(u.entityType)),
+    ...(pkg.unreached.undeclared ?? []).map((m) => `everything in ${escapeHtml(m)}, which does not say which of its records are about you: what you wrote there is not in this copy`),
+    ...(pkg.unreached.undeclaredTables ?? []).map(({ module, tables, more }) =>
+      `${escapeHtml(tables.join(', '))}${more > 0 ? ` and ${more} more` : ''} in ${escapeHtml(module)}, which does not say whether ${tables.length + more === 1 ? 'it holds' : 'they hold'} people`),
+    ...(pkg.unreached.kept ?? []).filter((e) => !e.read).map((e) => `${escapeHtml(e.entityType)} in ${escapeHtml(e.module)}, which is not in this copy; the app keeps what it holds about a person also after an erasure: ${escapeHtml(e.reason)}`),
+    ...(pkg.unreached.undeclaredTables === undefined || pkg.unreached.undeclaredTablesPartly ? ['other tables of this app, which could not be named: its version does not name them'] : []),
+  ].map((line) => `<li>${line}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -570,7 +601,7 @@ th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem
 <p>Events: ${escapeHtml(pkg.categories.events.join(', ') || 'none')}.</p>
 <h2>Where copies are kept</h2><ul>${storage}</ul>
 <h2>Recipients</h2><p>Not available from the platform: ${escapeHtml(pkg.recipients.reason)}.</p>
-<h2>Not covered by this copy</h2>${unreached ? `<ul>${unreached}</ul>` : ''}<p>${escapeHtml(pkg.unreached.limits.join(', '))}</p>
+${keptInCopy}<h2>Not covered by this copy</h2>${unreached ? `<ul>${unreached}</ul>` : ''}<p>${escapeHtml(pkg.unreached.limits.join(', '))}</p>
 </body></html>
 `;
 }

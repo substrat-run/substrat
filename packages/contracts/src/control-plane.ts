@@ -18,7 +18,7 @@ import {
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
 import { entityRef } from './events.js';
-import { erasedEntityCount, erasureHookCount, erasureRemainder, unreachedEntity } from './subject-erasure.js';
+import { erasedEntityCount, erasureHookCount, erasureRemainder, keptEntity, notDeclared, receiptUndeclared, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure, dependentNotReached } from './people.js';
 import { hostnameBinding } from './routing.js';
 import {
@@ -620,6 +620,8 @@ export const forkErasure = z.object({
   /** Archived (or archiving): it is erased when it is restored, before it serves. */
   archived: z.boolean(),
   outcome: z.enum(['erased', 'owed']),
+  /** What its own erasure's receipt names as not declared. Absent when there is none, or while it is owed. */
+  notDeclared: z.array(notDeclared).optional(),
 });
 export type ForkErasure = z.infer<typeof forkErasure>;
 
@@ -632,6 +634,18 @@ export const strandedCopy = z.object({
   reason: z.string().min(1),
 });
 export type StrandedCopy = z.infer<typeof strandedCopy>;
+
+/**
+ * #37: a database or file bucket an app keeps for the tenant outside its scopes, which no subject erasure reaches. By
+ * app, binding and kind; never its id, nor anything it holds. `reason` says in words what that means for the person.
+ */
+export const unreachedStore = z.object({
+  vertical: verticalSlug,
+  binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
+  kind: z.enum(['relational', 'blob']),
+  reason: z.string().min(1),
+});
+export type UnreachedStore = z.infer<typeof unreachedStore>;
 
 export const subjectShredReceipt = z.object({
   subjectId: z.string().min(1),
@@ -716,6 +730,10 @@ export const subjectShredReceipt = z.object({
    * on a receipt from an app deployed before the count existed, never read as nothing left.
    */
   remaining: erasureRemainder.optional(),
+  /** What nothing declares in the places the erasure reached. Absent on a receipt made before it, and then not known. */
+  undeclared: receiptUndeclared.optional(),
+  /** What the app says it keeps of the person, each with its reason. Absent when there is none. */
+  kept: z.array(keptEntity).optional(),
   /** `remaining` in words (`erasureRemainderNotes`), the "not counted" case included. Absent on a receipt minted before it. */
   remainingNotes: z.array(z.string()).optional(),
   /**
@@ -737,6 +755,14 @@ export const subjectShredReceipt = z.object({
   stranded: z.array(strandedCopy).optional(),
   /** #5537: such copies could not all be read or followed back, so whether one holds the person is not known. */
   strandedUnread: z.string().min(1).optional(),
+  /**
+   * #37: the tenant's databases and file buckets of this app, and of each app that takes its people from it, which the
+   * erasure did not reach (`unreachedStore`). The `ATTACHMENTS` bucket is named here and keeps no status open. Absent
+   * when there is none, and on a receipt from before they were named: there it is not known.
+   */
+  unreachedStores: z.array(unreachedStore).optional(),
+  /** #37: the stores could not be read, so whether one may hold the person is not known. */
+  unreachedStoresUnread: z.string().min(1).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -924,6 +950,25 @@ export const subjectShredStillOwed = z.object({
    * while present.
    */
   strandedUnread: z.string().min(1).optional(),
+  /**
+   * #37: the stores on the receipt that the app declared itself, as the ledger has them when the status is read. No
+   * erasure reaches one, nothing retries it, and an app has no way to say that it erased the person there, so the status
+   * is not `done` for as long as one exists. The `ATTACHMENTS` bucket is on the receipt alone. Absent when there is none.
+   */
+  unreachedStores: z.array(unreachedStore).optional(),
+  /** #37: the stores could not be read, so the status cannot tell; never `done` while present. */
+  unreachedStoresUnread: z.string().min(1).optional(),
+  /**
+   * What the receipts of this scope, of the apps that take their people from it and of the copies of each name as not declared (`notDeclaredOf`):
+   * nothing asked it and nothing says whether it holds people. Never `done` while one is named: the app declares it, is
+   * pushed, and the erasure is asked again. Absent when there is none.
+   */
+  notDeclared: z.array(notDeclared.extend({ scopeId })).optional(),
+  /**
+   * The scopes among them whose receipt says that an app version could not say which tables it does not erase or keeps
+   * (`undeclared.partly`): never `done` while one is named. A receipt from before the tables were recorded is not one.
+   */
+  notDeclaredUnread: z.array(scopeId).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
@@ -933,7 +978,7 @@ export function shredErasedNoteOf(open: string): string {
 }
 
 /**
- * The opening of a `done-here` status's `note`: that this scope is done, that the erasure is not finished, and what is
+ * The opening of a `done-here` status's `note`: that this scope is erased as far as its app declares, that the erasure is not finished, and what is
  * still owed, not confirmed or not known, by app slug or count, each naming the `stillOwed` field that has the detail.
  * Read before "Done here means …", so a reader of the note alone does not take `done-here` for finished.
  */
@@ -958,7 +1003,16 @@ export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   if (s.recordUnread !== undefined) parts.push('what is left open is not known in full: the record was not read back far enough (recordUnread)');
   if ((s.stranded ?? []).length > 0) parts.push(`it may still be held by ${count(s.stranded!.length, 'removed copy', 'removed copies')} of this scope whose storage was left, which nothing retries (stranded)`);
   if (s.strandedUnread !== undefined) parts.push('whether a removed copy of this scope still holds the person is not known (strandedUnread)');
-  return `This scope is done, but the erasure is not finished: ${parts.length > 0 ? parts.join('; ') : 'see stillOwed'}.`;
+  if ((s.unreachedStores ?? []).length > 0) parts.push(`it does not reach ${s.unreachedStores!.map((u) => `${u.binding} of ${u.vertical}`).join(', ')}, which may still hold the person and which nothing retries (unreachedStores)`);
+  if (s.unreachedStoresUnread !== undefined) parts.push("whether a store kept for the tenant still holds the person is not known (unreachedStoresUnread)");
+  if ((s.notDeclared ?? []).length > 0) {
+    parts.push(`${[...new Set(s.notDeclared!.map((d) => `'${d.module}'`))].join(', ')} ${new Set(s.notDeclared!.map((d) => d.module)).size === 1 ? 'has' : 'have'} ` +
+      'records nothing was asked about and nothing declares: declare them (a published module\'s come with its next version), push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)');
+  }
+  if ((s.notDeclaredUnread ?? []).length > 0) {
+    parts.push(`an app version at ${count(s.notDeclaredUnread!.length, 'scope', 'scopes')} could not say which of its tables it does not erase or keeps: push the app and erase again (notDeclaredUnread)`);
+  }
+  return `This scope is erased as far as its app declares, but the erasure is not finished: ${parts.length > 0 ? parts.join('; ') : 'see stillOwed'}.`;
 }
 
 /**

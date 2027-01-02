@@ -89,7 +89,7 @@ type Measure = ReadonlyMap<string, TableCount>;
 const COLUMNS_PER_SCAN = Math.floor(DO_SQL_LIMITS.columns / CLASSES.length);
 
 /** SQLite folds ASCII letters only: `"ä"` and `"Ä"` are two tables, and must stay two keys. */
-const lower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+export const lower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 const total = (c: Classes): number => CLASSES.reduce((n, k) => n + c[k], 0);
 const NONE: Classes = { integer: 0, real: 0, text: 0, blob: 0 };

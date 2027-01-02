@@ -28,6 +28,8 @@ import { isKernelNamespace } from './object-ref.js';
 import type { EntityStateDeclaration } from './entity-state.js';
 import type { UpdatedStampDeclaration } from './entity-stamps.js';
 import {
+  ERASURE_REASON_MAX,
+  type DeclaredEntity,
   subjectErasureDeclaration,
   type EntityErasure,
   type SubjectErasureDeclaration,
@@ -167,6 +169,17 @@ export interface EntityDef<Names extends string = string> {
    * fields and no `erasure` is unreached, and every receipt says so.
    */
   readonly erasure?: EntityErasureDef;
+  /**
+   * The reason this entity holds no people: no name, no contact details and no free text a person may have typed. An
+   * id alone does not count as holding people. Refused beside `erasable`, which says the opposite, and beside
+   * `keepsPeople`. Without one of the three the entity is not known to hold none, and an erasure receipt names it.
+   */
+  readonly holdsNoPeople?: string;
+  /**
+   * The reason what this entity holds of a person stays after an erasure: a signature, a line of bookkeeping. Every
+   * receipt prints it. Beside `erasable` it speaks of the columns that list leaves out.
+   */
+  readonly keepsPeople?: string;
   /**
    * Columns filled from the invocation rather than from the input (#2157, #2166) —
    * `{ column: kind }`:
@@ -411,6 +424,9 @@ export interface EmittedEntity {
   readonly trash?: { readonly permission: string; readonly purgeAfterDays?: number; readonly purgeEarly?: boolean };
   /** How a subject erasure reaches it (#2068), when declared. `subjects` sorted. */
   readonly erasure?: { readonly mode: 'blank' | 'delete' | 'custom'; readonly subjects?: readonly string[] };
+  /** Why it holds no people, or why what it holds of one stays, when declared. */
+  readonly holdsNoPeople?: string;
+  readonly keepsPeople?: string;
   /** The columns stamped from the invocation (#2157, #2166), keyed sorted. */
   readonly stamps?: Readonly<Record<string, StampKind>>;
 }
@@ -575,6 +591,8 @@ export const emittedEntity = z.object({
   erasure: z
     .object({ mode: z.enum(['blank', 'delete', 'custom']), subjects: z.array(z.string()).optional() })
     .optional(),
+  holdsNoPeople: z.string().optional(),
+  keepsPeople: z.string().optional(),
   // A string, not `STAMP_KINDS`: carried, never acted on — see `emittedHandler` for why a reader
   // must not refuse a kind a newer emitter knows.
   stamps: z.record(z.string(), z.string().min(1)).optional(),
@@ -698,6 +716,8 @@ export function emitModel<T extends Record<string, EntityDef>>(
           }
         : {}),
       ...(e.erasure ? { erasure: emittedErasure(e.erasure) } : {}),
+      ...(e.holdsNoPeople !== undefined ? { holdsNoPeople: e.holdsNoPeople } : {}),
+      ...(e.keepsPeople !== undefined ? { keepsPeople: e.keepsPeople } : {}),
       ...(e.stamps && Object.keys(e.stamps).length ? { stamps: sortedStamps(name, e) } : {}),
     };
   }
@@ -1080,8 +1100,8 @@ function blankOf(schema: z.ZodType): null | '' | undefined {
 
 /**
  * The `erasure` manifest block (#2068), derived from each entity's `erasable` and `erasure`.
- * Undefined when no entity declares either, so a model with nothing personal in it emits a
- * manifest byte-for-byte what it was before.
+ * With them the entities that say they hold no people, or keep what they hold of one (`holdsNoPeople`, `keepsPeople`).
+ * Undefined when no entity declares any, so such a model emits a manifest byte-for-byte what it was before.
  *
  * Refuses, at emit and at manifest time alike:
  * - an `erasure` on an entity with no `erasable` fields — it would reach nothing;
@@ -1089,14 +1109,28 @@ function blankOf(schema: z.ZodType): null | '' | undefined {
  * - a `blank` that would write into the primary key, or write `''` into a `key` column (a
  *   second blanked row would collide with the first and fail the erasure mid-way) — such an
  *   entity is the person's data whole, and declares `mode: 'delete'`;
- * - a blank of a field that admits neither NULL nor `''`.
+ * - a blank of a field that admits neither NULL nor `''`;
+ * - `holdsNoPeople` beside `erasable` or `keepsPeople`, and either of the two without a reason.
  */
 export function subjectErasureOf(entities: Record<string, EntityDef>): SubjectErasureDeclaration | undefined {
   const out: EntityErasure[] = [];
+  const holdsNoPeople: DeclaredEntity[] = [];
+  const keepsPeople: DeclaredEntity[] = [];
   for (const name of Object.keys(entities).sort()) {
     const entity = entities[name];
     if (!entity) continue;
     const erasable = entity.erasable ?? [];
+    for (const [word, list] of [['holdsNoPeople', holdsNoPeople], ['keepsPeople', keepsPeople]] as const) {
+      const reason = entity[word];
+      if (reason === undefined) continue;
+      if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > ERASURE_REASON_MAX) {
+        throw new Error(`model: ${name}.${word} is the reason, in at most ${ERASURE_REASON_MAX} characters — every erasure receipt prints it`);
+      }
+      list.push({ entityType: name, table: entity.table, reason: reason.trim() });
+    }
+    if (entity.holdsNoPeople !== undefined && (erasable.length > 0 || entity.keepsPeople !== undefined)) {
+      throw new Error(`model: ${name} declares \`holdsNoPeople\` and ${erasable.length > 0 ? '`erasable` fields' : '`keepsPeople`'} — it holds people or it does not`);
+    }
     if (erasable.length === 0) {
       if (entity.erasure) {
         throw new Error(`model: ${name} declares an \`erasure\` but no \`erasable\` fields — it would reach nothing`);
@@ -1138,9 +1172,11 @@ export function subjectErasureOf(entities: Record<string, EntityDef>): SubjectEr
       fields,
     });
   }
-  if (out.length === 0) return undefined;
+  if (out.length + holdsNoPeople.length + keepsPeople.length === 0) return undefined;
   const tables = [...new Set(Object.values(entities).map((e) => e.table))].sort();
-  return subjectErasureDeclaration.parse({ tables, entities: out });
+  return subjectErasureDeclaration.parse({
+    tables, entities: out, ...(holdsNoPeople.length > 0 ? { holdsNoPeople } : {}), ...(keepsPeople.length > 0 ? { keepsPeople } : {}),
+  });
 }
 
 export function manifestEntities<

@@ -8,7 +8,7 @@ import {
   type ScopedSql,
   type SqlValue,
 } from '../src/index.js';
-import { assertWithinErasureReach, tablesCreatedBy } from '../src/module-erasure.js';
+import { assertWithinErasureReach, tablesCreatedBy, undeclaredOf, undeclaredTablesOf } from '../src/module-erasure.js';
 
 /**
  * #2068 — the registration-time refusals and the hook's reach, which the contract suite drives
@@ -62,8 +62,9 @@ const erase = (input: Omit<Parameters<typeof eraseSubjectFromModules>[0], 'migra
 };
 
 describe('moduleErasurePlan (#2068)', () => {
-  it('is absent for a module with nothing erasable and no hook', () => {
-    expect(moduleErasurePlan(registration())).toBeUndefined();
+  it('erases nothing for a module that declares no erasure, and is there for the receipt to name; absent where it keeps no table', () => {
+    expect(moduleErasurePlan(registration())).toMatchObject({ declaration: { entities: [] }, ownTables: new Set() });
+    expect(moduleErasurePlan({ ...registration(), migrations: [] })).toBeUndefined();
   });
 
   it('refuses a hook with no erasure block — it would have no reach declared', () => {
@@ -98,6 +99,34 @@ describe('moduleErasurePlan (#2068)', () => {
   });
 });
 
+describe('undeclaredTablesOf', () => {
+  const of = (declared: SubjectErasureDeclaration | undefined, hook?: () => undefined, ddl?: string) => {
+    const plans = [moduleErasurePlan(registration(declared, hook, ddl))!];
+    return { modules: undeclaredOf(plans), tables: undeclaredTablesOf(plans).map(({ tables, more }) => ({ tables, more })) };
+  };
+  const only = (more: Partial<SubjectErasureDeclaration>): SubjectErasureDeclaration => ({ tables: ['notes', 'ratings'], entities: [], ...more });
+
+  it('names the tables nothing speaks for, and a module that says nothing by its name alone', () => {
+    expect(of(undefined)).toEqual({ modules: [expect.any(String)], tables: [] });
+    expect(of(erasure('blank'))).toEqual({ modules: [], tables: [{ tables: ['ratings'], more: 0 }] });
+    // A hook speaks for the entity declared `custom`, never for the rest of the model.
+    expect(of(erasure('custom'), () => undefined)).toEqual({ modules: [], tables: [{ tables: ['notes'], more: 0 }] });
+    expect(of(only({}), () => undefined)).toEqual({ modules: [], tables: [{ tables: ['notes', 'ratings'], more: 0 }] });
+  });
+
+  it('takes either word for a table, and for the module', () => {
+    const line = (table: string) => [{ entityType: table, table, reason: 'r' }];
+    expect(of(only({ holdsNoPeople: line('ratings') }))).toEqual({ modules: [], tables: [{ tables: ['notes'], more: 0 }] });
+    expect(of(only({ holdsNoPeople: line('ratings'), keepsPeople: line('NOTES') }))).toEqual({ modules: [], tables: [] });
+  });
+
+  it('names at most fifty and counts the rest', () => {
+    const ddl = `${OWN_DDL} ${Array.from({ length: 50 }, (_, i) => `CREATE TABLE t${i} (id TEXT);`).join(' ')}`;
+    const [line] = of(erasure('blank'), undefined, ddl).tables;
+    expect([line?.tables.length, line?.more]).toEqual([50, 1]);
+  });
+});
+
 describe('tablesCreatedBy (#2068)', () => {
   it('follows CREATE, RENAME and DROP across migrations, in order, and ignores TEMP and views', () => {
     const owned = tablesCreatedBy([
@@ -106,6 +135,13 @@ describe('tablesCreatedBy (#2068)', () => {
       { sql: 'ALTER TABLE notes RENAME COLUMN id TO note_id; DROP TABLE IF EXISTS idx; CREATE TABLE gone (x TEXT); DROP TABLE gone;' },
     ]);
     expect([...owned].sort()).toEqual(['notes', 'scores']);
+  });
+
+  it('keeps a quoted name with a dot whole, and two names that differ in a letter SQLite does not fold apart', () => {
+    const sql = 'CREATE TABLE "App.Notes" (id TEXT); CREATE TABLE "main"."kept" (id TEXT); CREATE TABLE "ä" (id TEXT); CREATE TABLE "Ä" (id TEXT);';
+    expect([...tablesCreatedBy([{ sql }])].sort()).toEqual(['app.notes', 'kept', 'Ä', 'ä']);
+    const declaration: SubjectErasureDeclaration = { tables: ['kept'], entities: [], holdsNoPeople: [{ entityType: 'a', table: 'kept', reason: 'r' }] };
+    expect(undeclaredTablesOf([moduleErasurePlan(registration(declaration, undefined, sql))!])).toMatchObject([{ tables: ['app.notes', 'Ä', 'ä'] }]);
   });
 });
 

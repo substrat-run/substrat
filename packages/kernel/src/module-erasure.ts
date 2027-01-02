@@ -43,6 +43,10 @@ import {
   namesSpineTable,
   substratError,
   subjectErasureDeclaration,
+  UNDECLARED_TABLES_NAMED,
+  type KeptEntity,
+  type ModuleDeclarations,
+  type UndeclaredTables,
   tokenizeSql,
   type ErasedEntityCount,
   type ErasureHookCount,
@@ -91,6 +95,8 @@ export interface ModuleErasurePlan {
    * at registration to be created by the module's own migrations. The hook's whole reach.
    */
   readonly ownTables: ReadonlySet<string>;
+  /** Every table the module's migrations leave it with, folded as SQLite folds a name: `"ä"` and `"Ä"` are two. */
+  readonly created: ReadonlySet<string>;
 }
 
 /** What the module half of one erasure did — the receipt's three new lines. */
@@ -103,17 +109,31 @@ export interface ModuleErasureCounts {
    * answer of a deployment built before the count, which a receipt reports as not counted.
    */
   remaining?: ErasureRemainder;
+  /** What the modules say of their tables (`moduleDeclarations`). Absent from the answer of a deployment built before it. */
+  declarations?: ModuleDeclarations;
 }
 
+/** What the modules say of their tables, for the receipt and for a subject access. */
+export const declarationsOf = (plans: readonly ModuleErasurePlan[]): ModuleDeclarations => ({
+  undeclared: undeclaredOf(plans),
+  undeclaredTables: undeclaredTablesOf(plans),
+  kept: keptOf(plans),
+});
+
+/** Kept per migrations array: each scope's object registers the same modules again when it starts, and large SQL is slow to read. */
+const createdBy = new WeakMap<readonly { readonly sql: string }[], ReadonlySet<string>>();
+
 /**
- * The tables a module's own migration TEXT creates, lowercased — read at registration, where no
+ * The tables a module's own migration TEXT creates, in lower case (ASCII letters, as SQLite folds) — read at registration, where no
  * scope exists yet, as early feedback only: it can refuse a module whose erasure names a table it
  * plainly never creates, and it never grants anything. `CREATE TABLE IF NOT EXISTS` on another
  * module's table reads as a creation here and creates nothing in a scope, which is why the
  * authority is the ownership each scope RECORDS as its migrations run (`table-ownership.ts`),
  * checked by the erasure itself before it writes.
  */
-export function tablesCreatedBy(migrations: readonly { readonly sql: string }[]): Set<string> {
+export function tablesCreatedBy(migrations: readonly { readonly sql: string }[]): ReadonlySet<string> {
+  const known = createdBy.get(migrations);
+  if (known !== undefined) return known;
   const owned = new Set<string>();
   for (const migration of migrations) {
     for (const st of tableStatements(migration.sql)) {
@@ -123,11 +143,12 @@ export function tablesCreatedBy(migrations: readonly { readonly sql: string }[])
       } else owned.delete(st.table);
     }
   }
+  createdBy.set(migrations, owned);
   return owned;
 }
 
 /**
- * The erasure plan for one registration, or undefined when it has nothing to erase. Throws,
+ * The erasure plan for one registration, or undefined when it keeps no table. Throws,
  * at registration, for every way a module can claim an erasure it cannot deliver, or one that
  * would reach past itself:
  *
@@ -152,7 +173,9 @@ export function moduleErasurePlan(registration: ModuleRegistration): ModuleErasu
           "hook's reach is that block's `tables`. Spread `manifestEntities(...)` into the manifest",
       );
     }
-    return undefined;
+    // It erases nothing, and is planned all the same, so the receipt names it (`undeclared`).
+    const tables = [...tablesCreatedBy(registration.migrations ?? [])];
+    return tables.length === 0 ? undefined : { moduleId: manifest.id, declaration: { tables, entities: [] }, ownTables: new Set(), created: new Set(tables) };
   }
   const declaration = subjectErasureDeclaration.parse(manifest.erasure);
   const custom = declaration.entities.filter((e) => e.mode === 'custom');
@@ -180,8 +203,33 @@ export function moduleErasurePlan(registration: ModuleRegistration): ModuleErasu
     declaration,
     ...(hook ? { hook } : {}),
     ownTables: new Set(claimed.map((t) => t.toLowerCase())),
+    created,
   };
 }
+
+/** The modules that keep tables and say of none of their records whether it is a person's: neither an erasure nor an access read looks there. */
+export const undeclaredOf = (plans: readonly ModuleErasurePlan[]): string[] =>
+  plans.filter((p) => saysNothing(p)).map((p) => p.moduleId);
+
+const saysNothing = ({ declaration: d, hook }: ModuleErasurePlan): boolean =>
+  d.entities.length + (d.holdsNoPeople?.length ?? 0) + (d.keepsPeople?.length ?? 0) === 0 && !hook;
+
+/** What each module says it keeps of a person, with its reason. */
+export const keptOf = (plans: readonly ModuleErasurePlan[]): KeptEntity[] =>
+  plans.flatMap((p) => (p.declaration.keepsPeople ?? []).map((e) => ({ ...e, module: p.moduleId })));
+
+/**
+ * The tables each module has and says nothing of, for a module that says something. A table is accounted for when an
+ * entity in it is erased, or named as not reached, or said to hold no people or to keep them. A hook accounts for
+ * none by itself: its reach is every table of the model, so one would speak for them all. An entity it handles is
+ * declared `custom`.
+ */
+export const undeclaredTablesOf = (plans: readonly ModuleErasurePlan[]): UndeclaredTables =>
+  plans.filter((p) => !saysNothing(p)).flatMap(({ moduleId, declaration: d, created }) => {
+    const said = new Set([...d.entities, ...(d.holdsNoPeople ?? []), ...(d.keepsPeople ?? [])].map((e) => e.table.toLowerCase()));
+    const tables = [...created].filter((t) => !said.has(t)).sort();
+    return tables.length === 0 ? [] : [{ module: moduleId, tables: tables.slice(0, UNDECLARED_TABLES_NAMED), more: Math.max(0, tables.length - UNDECLARED_TABLES_NAMED) }];
+  });
 
 /** The statements a hook may run. Everything else — DDL, PRAGMA, ATTACH, VACUUM, WITH — is refused. */
 const HOOK_VERBS = new Set(['select', 'update', 'delete', 'insert', 'replace']);
@@ -402,7 +450,7 @@ export function eraseSubjectFromModules(input: {
   readonly migrationSqlOf: (moduleId: string, version: string) => string | undefined;
 }): ModuleErasureCounts {
   const { sql, plans, subjectId, at } = input;
-  const out: ModuleErasureCounts = { verticalRows: [], hookRows: [], unreachedEntities: [] };
+  const out: ModuleErasureCounts = { verticalRows: [], hookRows: [], unreachedEntities: [], declarations: declarationsOf(plans) };
   // Before anything is written: every table this erasure would touch must be recorded, in THIS
   // scope, as created by the erasing module's own migrations.
   for (const plan of plans) assertTablesOwned(sql, plan.moduleId, plan.ownTables, input.migrationSqlOf, at);

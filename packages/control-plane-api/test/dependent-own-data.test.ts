@@ -15,6 +15,7 @@ import {
   scopeId,
   SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
+  TABLES_NOT_RECORDED_NOTE,
   substratError,
   tenantId,
   type ErasureRemainder,
@@ -68,6 +69,19 @@ describe("a dependent's own data on the receipt (K-63)", () => {
  * has answered. A dependent declaring no erasure of its own is said to, never called erased. One that does not answer
  * stays owed for the scheduled pass and keeps no other app from being erased.
  */
+/** The erasure module with a word for every table, so an erasure of it has nothing undeclared to stay open for. */
+const declaredWhole: typeof erasureMod = {
+  ...erasureMod,
+  manifest: {
+    ...erasureMod.manifest,
+    erasure: {
+      ...erasureMod.manifest.erasure!,
+      entities: erasureMod.manifest.erasure!.entities.filter((e) => e.mode !== 'unreached'),
+      holdsNoPeople: ['er_loose', 'er_bombs'].map((table) => ({ entityType: table, table, reason: 'The suite\'s own switches.' })),
+    },
+  },
+};
+
 describe("an erasure at the master erases each dependent's own data, after its door (K-63)", () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -195,7 +209,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-dependent-own-data-'));
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(6)), checker: UNSAFE_allowAllChecker });
-    host.registerModule(erasureMod);
+    host.registerModule(declaredWhole);
     await host.admin.createTenant(staff, { id: t, slug: `own-data-${t.toLowerCase()}`, name: 'Own data' });
     await host.admin.grantEntitlement(staff, t, 'erasure');
     for (const slug of ['todo', 'notes', 'tock', 'ticket0', 'manyfold', 'board']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
@@ -256,7 +270,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)).toMatchObject({ ownData: { outcome: 'erased' } });
     // The dependent's line says what its scope kept, as the master's status does beside `done`.
     const distantLine = done.state === 'done' ? done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData : undefined;
-    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
+    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope under this id\. Some records are kept/) });
     // The receipt held here is the master's: the line never points at its remainingNotes, which are about the master's scope.
     expect(distantLine?.outcome === 'erased' && distantLine.note).not.toContain("the receipt's remainingNotes");
     // The app's own status, the same read at its scope by the same caller, is where its own notes are.
@@ -688,7 +702,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
         stillOwed: { unconfirmed: [end], unconfirmedApps: [{ vertical: 'board', scopeId: end, via: 'notes', reason: 'not-found', next: SHRED_UNCONFIRMED_NEXT['not-found'] }] },
       });
       expect(first.state === 'done-here' && first.note).toMatch(
-        /^This scope is done, but the erasure is not finished: it is not confirmed at board: nothing was found there under the person's id \(unconfirmedApps\)\. Done here means /,
+        /^This scope is erased as far as its app declares, but the erasure is not finished: it is not confirmed at board: nothing was found there under the person's id \(unconfirmedApps\)\. Done here means /,
       );
       plantOthers(201, { action: 'eraseAtDependents', tenant: tn });
       expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
@@ -1058,6 +1072,77 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
+  it("is never done while a receipt names what nothing declares or could not say: the scope's own, a dependent app's, or a copy's of either", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('not-declared');
+    const m = await at('todo');
+    const fork = await at('todo', undefined, m);
+    const dep = await at('notes', { master: 'todo' });
+    const depFork = await at('notes', { master: 'todo' }, dep);
+    const subject = dataSubjectId.parse(ulid());
+    const own = await post(m, subject);
+    const nothing = { modules: [], tables: [] };
+    expect(own.undeclared).toEqual(nothing);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+    const again = (scope: ScopeId, more: Partial<SubjectShredReceipt>) => plantRow({ action: 'shredSubject', tenant: tn, scope, after: { ...own, ...more } });
+
+    // What a module keeps is declared, and a receipt from before the tables were recorded says nothing either way.
+    again(m, { undeclared: nothing, kept: [{ module: '@test/a', entityType: 'bill', table: 'bills', reason: 'The law asks for it.' }] });
+    expect(await read(m, subject)).toMatchObject({ state: 'done', note: expect.stringContaining('bill holds of the person is kept: The law asks for it.') });
+    again(m, { undeclared: undefined });
+    expect(await read(m, subject)).toMatchObject({ state: 'done', note: expect.stringContaining(TABLES_NOT_RECORDED_NOTE) });
+
+    // Asked again, which also writes what was held at the copies anew.
+    await post(m, subject);
+    const tables = [{ module: '@test/b', tables: ['b_rows'], more: 0 }];
+    const line = (scope: ScopeId) => ({ ...tables[0], entityTypes: [], scopeId: scope });
+    for (const scope of [fork, dep, depFork]) {
+      again(scope, { undeclared: { ...nothing, tables } });
+      const open = await read(m, subject);
+      expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([line(scope)]);
+      if (scope === fork) expect(open.receipt?.forks).toContainEqual(expect.objectContaining({ scopeId: fork, notDeclared: [{ ...tables[0], entityTypes: [] }] }));
+      again(scope, { undeclared: { ...nothing, partly: true } });
+      const unsaid = await read(m, subject);
+      expect(unsaid.state === 'done-here' && [unsaid.stillOwed.notDeclared, unsaid.stillOwed.notDeclaredUnread]).toEqual([undefined, [scope]]);
+      again(scope, { undeclared: nothing });
+      expect((await read(m, subject)).state).toBe('done');
+    }
+
+    // An app deleted since is not judged by the receipt it left, and the copy of it that is still there is.
+    again(dep, { undeclared: { ...nothing, tables } });
+    again(depFork, { undeclared: { ...nothing, tables } });
+    await host.admin.archiveScope(staff, tn, dep);
+    await host.admin.reapScope(staff, tn, dep);
+    const left = await read(m, subject);
+    expect(left.state === 'done-here' && left.stillOwed.notDeclared).toEqual([line(depFork)]);
+    again(depFork, { undeclared: nothing });
+    expect((await read(m, subject)).state).toBe('done');
+
+    again(m, { undeclared: { modules: ['@test/a'], tables: [] }, unreachedEntities: [{ module: '@test/c', entityType: 'remark' }] });
+    const open = await read(m, subject);
+    expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([
+      { module: '@test/a', tables: [], more: 0, entityTypes: [], scopeId: m },
+      { module: '@test/c', tables: [], more: 0, entityTypes: ['remark'], scopeId: m },
+    ]);
+    expect(open.note).toMatch(/^This scope is erased as far as its app declares, but the erasure is not finished: '@test\/a', '@test\/c' have records nothing was asked about/);
+
+    // Other people's rows of copies push this one's off the first page, and then past what is read.
+    await post(m, subject);
+    again(fork, { undeclared: { ...nothing, tables } });
+    plantOthers(201, { action: 'eraseAtForks', tenant: tn, scope: m });
+    const far = await read(m, subject);
+    expect(far.state === 'done-here' && far.stillOwed.notDeclared).toEqual([line(fork)]);
+    const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(short.state === 'done-here' && short.stillOwed.recordUnread).toContain(`the rows of the copies of scope ${m}`);
+
+    // With this scope's own receipt lost, the receipts that are left still say what nothing declares.
+    again(depFork, { undeclared: { ...nothing, partly: true } });
+    const db = new Database(join(dir, '_directory.sqlite'));
+    db.prepare("DELETE FROM _substrat_admin_log WHERE action = 'shredSubject' AND scope_id = ?").run(m);
+    db.close();
+    const lost = await read(m, subject);
+    expect(lost.state === 'erased' && [lost.stillOwed.notDeclared, lost.stillOwed.notDeclaredUnread]).toEqual([[line(fork)], [depFork]]);
+  });
+
   it("keeps a dependent line unconfirmed while its own data is not known to be erased, and not where its scope is gone", async () => {
     const { tn, at, post, read } = await tenantOfItsOwn('no-own-receipt');
     const m = await at('todo');
@@ -1081,7 +1166,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       (s.state === 'done-here' || s.state === 'erased' ? s.stillOwed.unconfirmedApps ?? [] : []).map((a) => [a.vertical, a.scopeId, a.reason, a.next]).sort();
     const expected = [['manyfold', silent, 'own-data-unknown', SHRED_UNCONFIRMED_NEXT['own-data-unknown']], ['tock', direct, 'own-data-unknown', SHRED_UNCONFIRMED_NEXT['own-data-unknown']]].sort();
     expect(ownUnknown(status)).toEqual(expected);
-    expect(status.state === 'done-here' && status.note).toMatch(/^This scope is done, but the erasure is not finished: it is not confirmed at (manyfold, tock|tock, manyfold): the app's own data is not known to be erased \(unconfirmedApps\)\. Done here means /);
+    expect(status.state === 'done-here' && status.note).toMatch(/^This scope is erased as far as its app declares, but the erasure is not finished: it is not confirmed at (manyfold, tock|tock, manyfold): the app's own data is not known to be erased \(unconfirmedApps\)\. Done here means /);
     // The master's receipt lost, its key a tombstone: the same lines, first-level apps among them, are unconfirmed.
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
@@ -1093,7 +1178,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(lost.state === 'erased' && [...(lost.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
     expect(ownUnknown(lost)).toEqual(expected);
     // Erased, not done: its note says first what is still open, then that the receipt is lost.
-    expect(lost.state === 'erased' && lost.note).toMatch(/^This scope is done, but the erasure is not finished: it is not confirmed at .*\. Here, this person's key at this scope is recorded as destroyed/);
+    expect(lost.state === 'erased' && lost.note).toMatch(/^This scope is erased as far as its app declares, but the erasure is not finished: it is not confirmed at .*\. Here, this person's key at this scope is recorded as destroyed/);
 
     // Its twin: the only line is a scope no longer in the directory, which holds nothing to erase.
     const twin = dataSubjectId.parse(ulid());

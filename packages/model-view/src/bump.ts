@@ -565,21 +565,31 @@ const MODEL_KEYS = new Set(['entities', 'lifecycles', 'handlers', 'exports', 've
 /** Entity keys read on their meaning. */
 const ENTITY_KEYS = new Set([
   'table', 'fields', 'erasable', 'erasure', 'parents', 'key', 'primaryKey', 'archive', 'trash', 'stamps', 'outsideText',
+  'holdsNoPeople', 'keepsPeople',
 ]);
 
 export function classifyModel(baseText: string | null, headText: string | null): Classification {
   const out: Change[] = [];
   const base = parseJson(baseText, 'model.json (base)');
   const head = parseJson(headText, 'model.json');
-  if (presence('model', base, head, out)) return classification(out);
   const push = pusher('model', out);
+  if (presence('model', base, head, out)) {
+    // A model's first version can carry claims, and each is for the reader as a later one is.
+    if (base === null && head !== null) {
+      for (const [name, entity] of Object.entries(recordOf(head.entities))) classifyPeopleClaims(push, `entities.${name}`, {}, recordOf(entity));
+    }
+    return classification(out);
+  }
   const b = base!;
   const h = head!;
 
   const baseEntities = recordOf(b.entities);
   keyed(baseEntities, recordOf(h.entities), {
     removed: (name) => push('major', `entities.${name}`, 'entity removed'),
-    added: (name) => push('minor', `entities.${name}`, 'entity added'),
+    added: (name, he) => {
+      push('minor', `entities.${name}`, 'entity added');
+      classifyPeopleClaims(push, `entities.${name}`, {}, recordOf(he));
+    },
     both: (name, be, he) => classifyEntity(push, `entities.${name}`, recordOf(be), recordOf(he)),
   });
 
@@ -727,6 +737,13 @@ function classifyOfferedEntity(push: Push, path: string, b: Record<string, unkno
   });
 }
 
+/** A claim that nothing is to be erased here is the owner's to read, so a new or reworded one is flagged, on a new entity too. */
+function classifyPeopleClaims(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  for (const word of ['holdsNoPeople', 'keepsPeople'] as const) {
+    if (b[word] !== h[word]) push('minor', `${path}.${word}`, h[word] === undefined ? `${word} no longer declared` : `${word}: ${String(h[word])}`, h[word] !== undefined);
+  }
+}
+
 function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
   if (b.table !== h.table) push('major', `${path}.table`, `table renamed from ${String(b.table)} to ${String(h.table)}`);
   compareSchema(push, 'output', `${path}.fields`, resolveRefs(b.fields), resolveRefs(h.fields));
@@ -737,6 +754,7 @@ function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h:
     push('minor', `${path}.erasable`, `no longer erasable — a subject erasure stops reaching: ${erasable.removed.join(', ')}`, true);
   }
   if (canon(b.erasure, false) !== canon(h.erasure, false)) push('minor', `${path}.erasure`, 'subject erasure declaration changed');
+  classifyPeopleClaims(push, path, b, h);
 
   const parents = setDiff(b.parents, h.parents);
   if (parents.removed.length) push('major', `${path}.parents`, `parent edge removed: ${parents.removed.join(', ')}`);
