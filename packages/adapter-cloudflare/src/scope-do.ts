@@ -14487,14 +14487,21 @@ function scopeClass(
      * The lifecycle the platform last delivered to this scope (#1713), or null for none. `background`: what a
      * host's background pass holds this scope's work by, so whether it is a kept copy (#1722) or awaits its move as well. An
      * argument and not a method of its own, because a host can be newer than the scope's code: code from
-     * before it answers the lifecycle alone. `deleted`: its storage was destroyed, asked first, since the
-     * tables the rest is read from went with it.
+     * before it answers the lifecycle alone. `deleted`: its storage was destroyed, and its tables
+     * with it. Asked only where no lifecycle is stored, since every scope at rest is asked this and pays for each read (D-79).
      */
     lifecycle(): StoredScopeLifecycle | null;
     lifecycle(background: true): { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean; deleted?: true };
     lifecycle(background?: true): StoredScopeLifecycle | null | { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean; deleted?: true } {
-      if (background && this.ctx.storage.kv.get<boolean>(REAPED_MARKER) === true) return { lifecycle: null, keptCopy: false, deleted: true };
-      const lifecycle = readLifecycle(this.switchSql());
+      const deleted = () => this.ctx.storage.kv.get<boolean>(REAPED_MARKER) === true;
+      let lifecycle: StoredScopeLifecycle | null;
+      try {
+        lifecycle = readLifecycle(this.switchSql());
+      } catch (e) {
+        if (background && deleted()) return { lifecycle: null, keptCopy: false, deleted: true };
+        throw e;
+      }
+      if (background && lifecycle === null && deleted()) return { lifecycle, keptCopy: false, deleted: true };
       return background ? { lifecycle, keptCopy: this.isKeptCopy() || this.moveAwaits !== null } : lifecycle;
     }
 
