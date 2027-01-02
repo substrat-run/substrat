@@ -390,7 +390,6 @@ export const INDEX_VALUE_EXPORTS = [
   'MOVE_SEAL_MAX_MS',
   'MOVE_SEAL_MS',
   'NEWEST_EVENT_SQL',
-  'seedIntentSql',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
   // #2316: the text a connector sweep row carries when a connection has no binding.
@@ -2041,6 +2040,7 @@ export const INDEX_VALUE_EXPORTS = [
   'secretBoxCanaryPreflight',
   // #3464: the K-24 receipt that preflight leaves, verdicts only, the same on both adapters.
   'secretBoxCanaryReceipt',
+  'seedIntentSql',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
   'sendPacked',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.
