@@ -23,9 +23,7 @@ describe('the registry agrees with the migration journal', () => {
     });
   }
 
-  it('describes only what the platform can point at', () => {
-    // Three tables, one entity: the ledger and the requests are rows this
-    // engine owns — an accrual is not something a grant narrows to.
-    expect(Object.keys(absenceEntities)).toEqual(['leave-type']);
+  it('describes every table the journal leaves, so an erasure can reach each', () => {
+    expect(Object.values(absenceEntities).map((e) => e.table).sort()).toEqual([...journal.keys()].sort());
   });
 });

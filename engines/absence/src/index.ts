@@ -25,6 +25,7 @@ import {
   type EntityRef,
   type ListPage,
   type Page,
+  subjectErasureOf,
   substratError,
 } from '@substrat-run/contracts';
 
@@ -80,7 +81,7 @@ export {
 } from './events.js';
 import { emitAbsenceEvent, absenceEmitDeclarations, absenceEmittedPayloads } from './events.js';
 import { absenceOperations } from './operations.js';
-import { leaveTypeRow } from './entities.js';
+import { absenceEntities, leaveTypeRow } from './entities.js';
 import { columnsOf, returns } from './seam.js';
 import {
   absenceDay,
@@ -143,7 +144,7 @@ export const absenceManifest = moduleManifest.parse({
   id: '@substrat-run/engine-absence',
   // Versions the manifest SHAPE, not the package (#976): bumped only when this
   // declaration changes, and read by `src/model.ts`, which carries it into `model.json`.
-  version: '0.0.2',
+  version: '0.0.3',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'absence:read', description: 'Read balances, requests, entries and availability' },
@@ -158,6 +159,8 @@ export const absenceManifest = moduleManifest.parse({
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   attachmentTargets: [],
   entityRelations: [],
+  // What a subject erasure reaches here (K-46), derived from the entities.
+  erasure: subjectErasureOf(absenceEntities),
   entitlementKey: 'absence',
   // A request still 'requested' past its start date can no longer be approved —
   // a date-triggered rule (#383): the sweep cancels it under the system actor,
@@ -241,38 +244,10 @@ export const absenceMigrations = [
  */
 type LeaveTypeRow = z.infer<typeof leaveTypeRow>;
 
-const entryRow = z.object({
-  id: z.string(),
-  subject_type: z.string(),
-  subject_id: z.string(),
-  data_subject_id: z.string(),
-  leave_type_key: z.string(),
-  entry_kind: entryKind,
-  delta: signedDecimal,
-  effective_date: isoDate,
-  request_id: z.string().nullable(),
-  note: z.string().nullable(),
-  created_by: z.string(),
-  created_at: z.string(),
-});
+const entryRow = absenceEntities['absence-entry'].fields;
 type EntryRow = z.infer<typeof entryRow>;
 
-const requestRow = z.object({
-  id: z.string(),
-  subject_type: z.string(),
-  subject_id: z.string(),
-  data_subject_id: z.string(),
-  leave_type_key: z.string(),
-  start_date: isoDate,
-  end_date: isoDate,
-  days: posDecimal,
-  status: requestStatus,
-  note: z.string().nullable(),
-  decided_by: z.string().nullable(),
-  decided_at: z.string().nullable(),
-  created_by: z.string(),
-  created_at: z.string(),
-});
+const requestRow = absenceEntities['absence-request'].fields;
 type RequestRow = z.infer<typeof requestRow>;
 
 /**
@@ -919,11 +894,9 @@ export function availability(
  *
  * `pageOverFold` is `@substrat-run/contracts`'; what is particular to this engine
  * is that none of its three reads CAN be kernel-composed, and the reason is
- * structural rather than a shortcut: `absenceEntities` declares exactly one
- * entity, `leave-type`. The ledger and the request book are ROWS this engine
- * owns — an accrual is not something a grant narrows to — so `paged.over` has
- * nothing to name for them, and the leave-type read answers the PROJECTION
- * (`active` as a boolean) rather than the stored row.
+ * structural rather than a shortcut: each answers a PROJECTION rather than the
+ * stored row. An entry and a request publish their subject as one `EntityRef`,
+ * and a leave type publishes `active` as a boolean.
  *
  * The cursor must be UNIQUE among the rows and must move in the direction they
  * are sorted; each declaration in `operations.ts` says which field that is.
