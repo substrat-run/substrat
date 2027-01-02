@@ -59,6 +59,11 @@ import {
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_PLUGIN_FACET_MODULE,
   PLATFORM_PLUGIN_FACTS_MODULE,
+  PLATFORM_PLUGIN_SCOPE_CLASS,
+  PLATFORM_PLUGIN_SCOPE_KEY,
+  PLATFORM_PLUGIN_TEXT_MODULE,
+  PLATFORM_PLUGINS_KEY,
+  PLUGIN_SCOPE_BINDING,
   PLUGIN_INSIDE_MODULES,
   pluginFacts,
   pluginInsideProblems,
@@ -123,6 +128,7 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_ROUTES_MODULE,
   PLATFORM_FACET_EGRESS_MODULE,
   PLATFORM_IDENTITY_MODULE,
+  PLATFORM_PLUGIN_TEXT_MODULE,
 ]);
 
 /** A module's name as a path from the script root, lower-cased: `./x.js`, `a/../X.js` and `x.js` are one name. */
@@ -911,6 +917,7 @@ export function deployedDoClasses(
   supplySweeper: boolean | undefined,
   supplyBroker?: boolean,
   supplyPasses?: boolean,
+  supplyPluginScope?: boolean,
 ): string[] {
   return [
     ...new Set([
@@ -918,6 +925,7 @@ export function deployedDoClasses(
       ...(supplySweeper ? [PLATFORM_SWEEPER_CLASS] : []),
       ...(supplyBroker ? [PLATFORM_BROKER_CLASS] : []),
       ...(supplyPasses ? [PLATFORM_PASS_BOX_CLASS] : []),
+      ...(supplyPluginScope ? [PLATFORM_PLUGIN_SCOPE_CLASS] : []),
     ]),
   ];
 }
@@ -983,6 +991,7 @@ export function withPlatformEntry<
         | 'supplyScopeFacet'
         | 'supplyBrokerFacet'
         | 'supplyRoutesFacet'
+        | 'pluginScope'
         | 'compatibilityFlags'
         | 'compatibilityDate'
       >
@@ -995,6 +1004,8 @@ export function withPlatformEntry<
   const passes = bundle.supplyPasses === true;
   // 25d A: only beside a supervised scope's facet, whose loader binding it loads through.
   const routes = bundle.supplyRoutesFacet === true && facet;
+  const pluginScope = bundle.pluginScope;
+  const plugin = pluginScope?.plugin;
   if (platformEntrySkipReason(bundle) !== undefined) return bundle;
   const own = bundle.modules.filter((m) => !PLATFORM_MODULES.has(m.name));
   const encode = (text: string) => new TextEncoder().encode(text);
@@ -1038,6 +1049,17 @@ export function withPlatformEntry<
     source += `import __substratBrokerFacet from "./${PLATFORM_BROKER_FACET_MODULE}";\n`;
     source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_BROKER_FACET_KEY)}), { value: __substratBrokerFacet });\n`;
   }
+  // D-84: the plugin's text and facts, published where `carriedPlugin` reads them, and the class its scopes run in,
+  // made by the app's own kernel. The app's bundle is imported first, so the maker is registered by now.
+  if (plugin) {
+    source += `import __substratPluginText from "./${PLATFORM_PLUGIN_TEXT_MODULE}";\n`;
+    source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_PLUGINS_KEY)}), { value: Object.freeze({ ${JSON.stringify(plugin.name)}: Object.freeze({ ...JSON.parse(${JSON.stringify(JSON.stringify({ ...plugin.facts, digest: plugin.digest }))}), text: __substratPluginText }) }) });\n`;
+  }
+  if (pluginScope) {
+    // A script keeps the class once it ran it, also under an app release from before plugins, which can only refuse.
+    source += `const __substratPluginScope = globalThis[Symbol.for(${JSON.stringify(PLATFORM_PLUGIN_SCOPE_KEY)})];\n`;
+    source += `export const ${PLATFORM_PLUGIN_SCOPE_CLASS} = __substratPluginScope ? __substratPluginScope({ app: ${JSON.stringify(pluginScope.app)} }) : class { constructor() { throw new Error("this release of the app predates plugins, so its plugin is shut"); } };\n`;
+  }
   const kind = 'application/javascript+module';
   // 25d A: the app's routes run under the compatibility its release declares, and the module reaches
   // its handles through `ctx.exports`.
@@ -1062,18 +1084,19 @@ export function withPlatformEntry<
       ...(routesSource !== undefined ? [{ name: PLATFORM_ROUTES_MODULE, content: encode(routesSource), contentType: kind }] : []),
       ...(identitySource !== undefined ? [{ name: PLATFORM_IDENTITY_MODULE, content: encode(identitySource), contentType: kind }] : []),
       ...(facet ? [{ name: PLATFORM_FACET_EGRESS_MODULE, content: encode(PLATFORM_FACET_EGRESS_SOURCE), contentType: kind }] : []),
+      ...(plugin ? [{ name: PLATFORM_PLUGIN_TEXT_MODULE, content: plugin.text, contentType: TEXT_MODULE }] : []),
       // A facet, or a platform host's data, is the vertical's own module, kept in the archive script; it is
       // always a Text module, whatever type a copy read back from the archive came with.
       ...own.map((m) => (TEXT_MODULES.has(m.name) ? { ...m, contentType: TEXT_MODULE } : m)),
     ],
-    ...(facet && !(supply || broker || passes)
+    ...(facet && !(supply || broker || passes || pluginScope)
       ? { bindings: [...(bundle.bindings ?? []), scopeLoaderBinding] }
       : {}),
-    ...(supply || broker || passes
+    ...(supply || broker || passes || pluginScope
       ? {
           // Deduplicated: a vertical that dropped its own `SweeperDO` keeps the class in its
           // migration history, and the class must be declared once.
-          doClasses: deployedDoClasses(bundle.doClasses ?? [], supply, broker, passes),
+          doClasses: deployedDoClasses(bundle.doClasses ?? [], supply, broker, passes, pluginScope !== undefined),
           bindings: [
             ...(bundle.bindings ?? []),
             ...(supply
@@ -1091,7 +1114,10 @@ export function withPlatformEntry<
             ...(passes
               ? [{ type: 'durable_object_namespace', name: PLATFORM_PASSES_BINDING, class_name: PLATFORM_PASS_BOX_CLASS } as VerticalBundle['bindings'][number]]
               : []),
-            ...(facet ? [scopeLoaderBinding] : []),
+            ...(pluginScope
+              ? [{ type: 'durable_object_namespace', name: PLUGIN_SCOPE_BINDING, class_name: PLATFORM_PLUGIN_SCOPE_CLASS } as VerticalBundle['bindings'][number]]
+              : []),
+            ...(facet || pluginScope ? [scopeLoaderBinding] : []),
           ],
         }
       : {}),

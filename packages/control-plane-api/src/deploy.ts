@@ -18,6 +18,7 @@ import {
   type ScopeStoreNeed,
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
+import type { PluginInUpload } from './plugin-in-upload.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type { AssetRouting, DeclaredBinding, DeclaredMigration, DeployManifest, StoredDeployManifest } from '@substrat-run/contracts';
 import {
@@ -139,6 +140,11 @@ export interface VerticalBundle {
    * to the routes facet, loaded through the scope facet's Worker Loader.
    */
   supplyRoutesFacet?: boolean;
+  /**
+   * Carry the class a plugin's scopes run in (D-84, scope-facets.md §10), and the plugin the app holds. Without a
+   * `plugin` the class alone, on a serving script that already has it: its scopes are then shut and keep their data.
+   */
+  pluginScope?: { readonly app: string; readonly plugin?: PluginInUpload };
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller

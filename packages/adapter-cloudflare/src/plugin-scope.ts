@@ -14,7 +14,7 @@
  * - **Deleting the scope loads no plugin code**, so it works for a plugin this script no longer carries.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { carriedPlugin, PLUGIN_FACET_PROTOCOL, substratError, type CarriedPlugin, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
+import { carriedPlugin, PLATFORM_PLUGIN_SCOPE_KEY, PLUGIN_FACET_PROTOCOL, substratError, type CarriedPlugin, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { assertPluginName } from './plugin-name.js';
 import { pluginEntrySource, encodeSeam, readSeam } from './plugin-seam.js';
@@ -236,4 +236,9 @@ function pluginFacetOf(plugin: string): PluginFacet {
     throw substratError('unavailable', `plugin scope: '${plugin}' was packaged for protocol ${found.protocol}, and this script speaks ${PLUGIN_FACET_PROTOCOL}: package it again`);
   }
   return found;
+}
+
+/** Lets the platform's entry make the class from this kernel, where the uploader put a plugin in the script. */
+export function registerPluginScope(): void {
+  (globalThis as Record<symbol, unknown>)[Symbol.for(PLATFORM_PLUGIN_SCOPE_KEY)] ??= definePluginScopeDO;
 }

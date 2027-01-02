@@ -971,7 +971,7 @@ import {
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
 import { assertPluginName } from './plugin-name.js';
-import type { PluginScopeState, PluginScopeStub } from './plugin-scope.js';
+import { registerPluginScope, type PluginScopeState, type PluginScopeStub } from './plugin-scope.js';
 
 /**
  * `CloudflareScopeHost` — the coordinator (design doc §5.7). It runs in the
@@ -4644,6 +4644,9 @@ export type BrokerRetirementVerdict = 'exempt' | 'unreadable' | 'withoutBroker' 
 
 /** The `by` of an admin row written from a report a scope made over its app's door: a claim, not the platform's finding. */
 export const SCOPE_DOOR_CLAIM = 'scope-door-claim';
+
+// D-84: at module load, so the class is there to make when the platform's entry, which imports this bundle, runs.
+registerPluginScope();
 
 export class CloudflareScopeHost implements ScopeHost {
   readonly admin: HostAdmin;

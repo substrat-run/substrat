@@ -26,6 +26,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { deriveDeclaredSurface, sweeperClassesOf } from '../packages/cli/dist/push.js';
 import { platformBrokerDecision, platformSweeperDecision, withPlatformEntry } from '../packages/control-plane-api/dist/platform-entry.js';
+import { holdsPlugins } from '../packages/control-plane-api/dist/plugin-in-upload.js';
 import { storeDriverReleaseDigest } from '../packages/contracts/dist/store-release-digest.js';
 import { withStoreEntry, withSupervisedStoreEntry } from '../packages/control-plane-api/dist/store-entry.js';
 import { bundledEntry } from './bundled-entry.mjs';
@@ -55,10 +56,12 @@ export { bundledEntry };
 /**
  * @param {string} dir  the vertical's directory
  * @param {Record<string, any>} derived  its wrangler config, as `resolveWranglerConfig` derived it
+ * @param {{ out?: string, pluginScope?: import('../packages/control-plane-api/dist/deploy.js').VerticalBundle['pluginScope'] }} [options]
+ *   `out` names a directory of its own under `.workerd-uploaded`; `pluginScope` is the plugin the app holds (D-84)
  * @returns {Promise<Record<string, any>>} the config to hand the workers pool
  */
-export async function asUploaded(dir, derived) {
-  const cacheDir = join(dir, '.workerd-uploaded');
+export async function asUploaded(dir, derived, { out = '', pluginScope } = {}) {
+  const cacheDir = join(dir, '.workerd-uploaded', out);
   mkdirSync(cacheDir, { recursive: true });
   const main = resolve(dir, String(derived.main));
   const { schedules, sweeperClasses } = await declaredSweeper(dir, derived);
@@ -75,6 +78,7 @@ export async function asUploaded(dir, derived) {
   if ('refuse' in decision) throw new Error(`the control plane would refuse this push: ${decision.refuse}`);
   // A5: the broker as the push route decides it, from the same minified bytes.
   const broker = platformBrokerDecision({ bindings }, { entry, modules });
+  if (pluginScope && !holdsPlugins({ entry, modules })) throw new Error('the control plane would upload this release without its plugin: its kernel registers no plugin scope class');
   const uploaded = withPlatformEntry({
     entry,
     modules,
@@ -82,6 +86,7 @@ export async function asUploaded(dir, derived) {
     bindings,
     supplySweeper: decision.supply,
     supplyBroker: broker.supply,
+    ...(pluginScope ? { pluginScope } : {}),
     // #2245: the uploader may add `nodejs_als`, which the entry's AsyncLocalStorage needs.
     compatibilityFlags: derived.compatibility_flags ?? [],
   });
@@ -94,6 +99,7 @@ export async function asUploaded(dir, derived) {
   return {
     ...derived,
     main: join(cacheDir, uploaded.entry),
+    ...(added.some((b) => b.type === 'worker_loader') ? { worker_loaders: added.filter((b) => b.type === 'worker_loader').map((b) => ({ binding: b.name })) } : {}),
     compatibility_flags: uploaded.compatibilityFlags,
     durable_objects: {
       bindings: [

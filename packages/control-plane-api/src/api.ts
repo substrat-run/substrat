@@ -243,6 +243,7 @@ import {
   PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_PLUGIN_SCOPE_CLASS,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
@@ -775,6 +776,7 @@ import {
   reservedModuleName,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
+import { holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs } from './plugin-in-upload.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -1391,6 +1393,11 @@ export interface ControlPlaneApiOptions {
    * of use beside it, since a broker's facet ships only beside a scope's.
    */
   brokerFacetApps?: ReadonlySet<string> | 'all';
+  /**
+   * D-84 (scope-facets.md §10): the plugin each app's serving script is uploaded with (`pluginPairs`). Absent ⇒ none.
+   * A script that ran a plugin's class keeps it whatever this says.
+   */
+  pluginPairs?: PluginPairs;
   /**
    * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
    * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
@@ -20962,7 +20969,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
     { entry, modules }: Pick<VerticalBundle, 'entry' | 'modules'>,
-    upload: 'serve' | 'environment' | 'rewrap' | 'promote' | 'listing',
+    upload: 'serve' | 'environment' | 'rewrap' | 'promote' | 'listing' | 'plugin',
   ): Promise<void> => {
     const nothing = upload === 'promote' ? 'nothing was promoted' : upload === 'listing' ? 'the app was not listed' : 'nothing was uploaded';
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
@@ -20984,6 +20991,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const refusal = await undigestedListedRefusal(admin, actor, slug, version);
       if (refusal) throw refusal;
     }
+  };
+
+  /**
+   * D-84: the plugin `slug`'s serving script is uploaded with beside this release, read and judged again, or
+   * undefined: no pair names the app, or the release is from before plugins and can hold none.
+   */
+  const pluginToCarry = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+    newMajor: boolean,
+  ): Promise<PluginInUpload | undefined> => {
+    const pair = options.pluginPairs?.get(slug);
+    if (!pair || !options.fetchVerticalModules) return undefined;
+    // Its own script, whose scopes would leave the plugin's behind.
+    if (newMajor) throw pluginNotCarried(slug, pair, 'this release starts a new major, which an app that holds a plugin cannot do yet');
+    if (!holdsPlugins(bundle)) return undefined;
+    return pluginForUpload(
+      {
+        admin,
+        actor,
+        fetchModules: options.fetchVerticalModules,
+        judge: (app, version, manifestJson, modules) =>
+          judgeUploadBytes(admin, actor, app, version, { entry: storedDeployManifest.parse(JSON.parse(manifestJson)).entry, modules }, 'plugin'),
+      },
+      slug,
+      pair,
+    );
   };
 
   /**
@@ -21020,6 +21056,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'unavailable', `the script of version ${version.id} could not be read, so it could not be judged; ${nothing}. Try again`);
     }
     await judgeUploadBytes(c.var.admin, actor, slug, version, { entry, modules }, door);
+    // D-84: what the serve would refuse for its plugin is refused before the channel moves.
+    if (door === 'promote' && options.pluginPairs?.has(slug)) {
+      await pluginToCarry(c.var.admin, actor, slug, { entry, modules }, (await newMajorOf(c.var.admin, actor, slug, version.id)) !== null);
+    }
     return null;
   };
 
@@ -21463,7 +21503,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
-    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
+    // D-84: the plugin the app holds. The class stays on a script that ran it, with no plugin too. A re-serve of
+    // what runs adds no class, so it brings no first plugin, and an earlier major's script gets none it did not have.
+    const ranPlugins = prior?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
+    const plugin = ranPlugins || (!opts.whileServed && !target)
+      ? await pluginToCarry(admin, actor, slug, { entry: manifest.entry, modules }, newMajor !== null)
+      : undefined;
+    // Taking the pair out of the setting is a person's own act; this is not.
+    if (ranPlugins && !plugin && options.pluginPairs?.has(slug)) {
+      recordFailure({
+        actor, operation: 'deploy.plugin', stage: 'serve', vertical: slug, version: versionId,
+        message: `'${ref}' is served without the plugin it held, whose scopes are shut and keep their data: this release of the app predates plugins`,
+      });
+    }
+    const pluginScope = ranPlugins || plugin ? { app: slug, ...(plugin ? { plugin } : {}) } : undefined;
+    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses, pluginScope !== undefined);
     if (opts.whileServed && (!prior || doClasses.some((cls) => !prior.doClasses.includes(cls)))) {
       throw new ControlPlaneError(409, `serving version ${versionId} of '${slug}' again would add a Durable Object class to '${ref}': nothing was uploaded; promote it instead`);
     }
@@ -21543,6 +21597,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
+        ...(pluginScope ? { pluginScope } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
         ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
