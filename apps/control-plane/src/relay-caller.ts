@@ -100,21 +100,15 @@ export function relayCallerOf(request: Request): RelayCaller | undefined {
 }
 
 /**
- * The relay's platform check, and the one place a route says whether the proof may stand in for
- * it (K-58 step 6, #3374 decision (d)(2)). Answers the refusal, or `undefined` to go on.
+ * The relay's platform check. Answers the refusal, or `undefined` to go on.
  *
  * With `proofSuffices`, a call the gateway proved needs no shared credential: the proof is the
- * dispatch the router made, which the deployment does not hold. That is for a synchronous read
- * made on a worker's own request path. A call with no proven caller still presents the credential:
- * one made from inside a Durable Object (no outbound worker sees it, so it can never be proven),
- * or by a version whose egress predates the gateway. That half goes with step 7. The proof never
- * widens what a call may reach: every route still holds the scope it names to `checkRelayCaller`.
+ * dispatch the router made, which the deployment does not hold. No route asks with it now: a route
+ * the proof opens takes the proof alone (`provenCallRefusal` in `worker.ts`, K-58 step 7), and the
+ * up-call line asks with it to tell an app's own refused call from a stranger's.
  *
- * Without `proofSuffices`, the credential is required whoever calls. That is every write: under
- * (d)(1) a write becomes an intent, and one whose export nothing calls goes with it (d)(3).
- *
- * `RELAY_REQUIRE_CALLER` plays no part here. Unset, a call with neither the proof nor the
- * credential is still refused, because only the proof lets the credential be left out.
+ * Without it, the credential is required whoever calls. That is the drain prompt, which a script's
+ * Durable Objects make and which can carry no proof.
  */
 export function platformCallRefusal(
   request: Request,

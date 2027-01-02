@@ -315,7 +315,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
   forward. `synchronous-read` over-counts: since decision (d)(2) such a read on the worker's own
   request path may leave the credential out, which the text cannot show, so read the counters for it. Each page
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
-  families. A record written before uploads read them is named as unknown: push it again. These are
+  families. The routes of every family but `drain-prompt` no longer take the shared credential (K-58
+  step 7), so a version that still names one is refused there and loses nothing more by the withdrawal:
+  the 410 or 403 it gets is in the `relay-refused` lines. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
 - **The up-calls that arrive** (K-58 step 7, W3). The control plane writes an `up-call` line for every
   call a credential-gated route lets in. Each page reads, over the cutover window, the calls let in on

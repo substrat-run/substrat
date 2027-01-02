@@ -2933,8 +2933,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * The origin hosting provider CONSENT rounds and the `redirect_uri` registered with
    * each provider (`https://app.substrat.net` — the dashboard worker, which holds the
-   * client credentials). Read only by `/internal/connections/connect-url` (§3.5.3), to
-   * build the URL it hands a vertical. A checked-in `var` for the same reasons as
+   * client credentials). Read by whatever mints a consent round (`mintConnectRound`,
+   * §3.5.3), to build the URL the browser is sent to. A checked-in `var` for the same reasons as
    * PLATFORM_CP_URL: public, and different per environment.
    *
    * Deliberately NOT the same origin as this worker. The registered `redirect_uri` is
@@ -8456,7 +8456,7 @@ async function drainOneScope(
       [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
-      // the row from. The routes stay accepted until step 7.
+      // the row from.
       ...relayWriteIntentHandlers(relayWriteIntentDepsFor(env, host)),
       // #574 phase 3: the outbound half of the platform-run connector pass. A CP-less
       // vertical routed a connector delivery here as an intent; this host holds the
@@ -10806,12 +10806,12 @@ export default {
       }
     });
 
-    // The connect-LINK relays (connections.md §3.5.4) — the mailed sibling of the URL above.
+    // The connect-LINK relays (connections.md §3.5.4) — the mailed sibling of the round above.
     // A bureau's staff start the round, but the person who must approve at Fortnox is the
     // client company's administrator, who opens a mailed link days later. So the link is a
     // directory row the signed state names: the dashboard's callback consumes it before
-    // storing (single-use), and revoking it kills the URL. Same gate and same derivation as
-    // connect-url; list and revoke are confined to the named scope by the store's own key.
+    // storing (single-use), and revoking it kills the URL. The list is confined to the named scope by
+    // the store's own key.
     // The list is a read a proven caller makes, with no credential in the proof's place; the mint and the
     // revoke are retired (K-58 step 7).
     const connectLinkRelay =

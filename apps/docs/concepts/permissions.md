@@ -364,10 +364,10 @@ A connection holds a key in a scope on one target at a time: granting it again o
 entity, or on the whole scope, moves it. The entity is not checked to exist; the key is held
 on the reference as given. A platform rolled back to a version from before this cannot
 see such a grant: its revoke finds nothing and leaves the key live on its one entity, never
-wider, until a current one takes it back. An app binds a connection this way through its own route,
-`/internal/connections/bind-entity` (`bindConnectionOnEntity` in `@substrat-run/vertical-host`).
-A platform that predates the route answers 404 and grants nothing, and the helper says so
-rather than reading it as a bind. The platform's own checks before a sweep or a write-back
+wider, until a current one takes it back. An app binds a connection this way from its
+operation, with `requestConnectionBind` and an `entity`; the outcome comes back as an event.
+(`bindConnectionOnEntity` in `@substrat-run/vertical-host` called a route that is retired: it binds
+nothing and throws the platform's answer.) The platform's own checks before a sweep or a write-back
 ask for the key on the whole scope, so a binding whose key is held on one entity is refused
 there.
 

@@ -77,22 +77,19 @@ Beyond the base registry, a few capabilities have landed that are worth naming:
   never the app's: the binding draws on the platform's AI account, and nothing about it
   lives in the bundle. One bound is worth stating: an app holding the binding can call
   `env.AI.run()` outside the metered path.
-- **Platform-mediated credential handover: the connection relay.** The inbound twin of
-  the above. Connecting a provider (Scrive, Fortnox) is a *tenant admin's* act, so the natural place to
-  paste a provider credential is the app's own admin screen — but a hosted app must never
-  store one (plaintext in a scope row would ride every export, backup, and PITR window). Instead the
-  app permission-checks the act with its own `ctx.check`, hands the secret to its harness as an
-  effect stripped from the response, and the harness POSTs
-  `POST /internal/connections/upsert` — `{tenant, scope, provider, secret, grants?, createdBy}` —
-  to the control plane, which seals it into the connection store with the platform's `SecretBox`.
-  Upserts are keyed (tenant, app, provider, account): a live connection is rotated **in
-  place**, so its id and every permission granted to it survive — credential rotation is self-serve,
-  no support ticket. The same trust derivation as the email relay applies (the shared secret never
-  says *which* app; the platform's own scope record does), and the audit records the
-  authorizing tenant principal (`createdBy`/`rotatedBy`) — metadata only, never the credential.
-  Unlike the email relay there is no staff-granted capability: the tenant hands over its *own*
-  credential for its *own* app, and the store's grant guards already pin the blast radius to
-  that (tenant, app).
+- **Platform-mediated credential handover.** Connecting a provider (Scrive, Fortnox) is a *tenant
+  admin's* act, and it starts in the app's own admin screen, but a hosted app must never hold the
+  credential (plaintext in a scope row would ride every export, backup, and PITR window). So the app
+  permission-checks the act with its own `ctx.check` and writes a request that names no value
+  (`requestConnectCredential`), and its worker sends the browser to a form the **platform** serves. The
+  person types the credential there, and the control plane seals it into the connection store with the
+  platform's `SecretBox`. Connections are keyed (tenant, app, provider, account): a live one is
+  rotated **in place**, so its id and every permission granted to it survive — credential rotation is
+  self-serve, no support ticket. The audit records the tenant principal whose operation asked
+  (`createdBy`/`rotatedBy`) — metadata only, never the credential. There is no staff-granted
+  capability: the tenant hands over its *own* credential for its *own* app, and the store's grant
+  guards already pin the blast radius to that (tenant, app). An app built before this, which posts the
+  credential to `/internal/connections/upsert`, is answered `410`: rebuild it on the form.
 
 ## Backup and recovery
 

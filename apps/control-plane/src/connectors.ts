@@ -481,14 +481,13 @@ export interface ConnectorRegistration {
   /**
    * The BROWSER CONSENT ROUND that creates this provider's connection, when the platform
    * hosts one (connections.md §3.5.3). Absent means the credential is pasted instead —
-   * a complete connector, just a different door (`/internal/connections/upsert`).
+   * a complete connector, just a different door (the dashboard's, or the platform's form).
    *
    * Only the entry path is declared here, and deliberately so: the round itself lives on
    * the platform origin that owns the provider's registered `redirect_uri`, which is not
-   * this worker. What this array decides is whether `/internal/connections/connect-url`
-   * will mint a state for the provider at all — so a vertical asking to connect something
-   * with no consent round gets a 404 naming the paste door, rather than a URL that
-   * dead-ends.
+   * this worker. What this array decides is whether a round's state is minted for the
+   * provider at all — so a vertical asking to connect something with no consent round is
+   * refused, naming the paste door, rather than sent to a URL that dead-ends.
    */
   readonly consent?: {
     /** Absolute path on the connect origin, taking the signed state as `?token=`. */
@@ -865,7 +864,7 @@ const FORTNOX: ConnectorRegistration = {
  * Planima (#1308) — planned facility maintenance, poll-only and read-only. No dispatch
  * (this connector never writes to Planima), no callback (Planima pushes nothing) and no
  * consent round: the credential is one static API token a person mints in Planima and
- * pastes into the dashboard's door, so `/internal/connections/upsert` is the whole
+ * pastes into the dashboard's door, so storing what was pasted is the whole
  * connect path.
  *
  * Which makes the connect-time probe the only thing standing between a typo and a
@@ -1649,7 +1648,7 @@ const MICROSOFT365: ConnectorRegistration = {
 
 /**
  * Inbound mail (#2611) — a scope's address on the platform's receiving subdomain. Each address is
- * its own connection, minted by the platform when a scope asks (`/internal/mail-in/address`, the
+ * its own connection, minted by the platform when a scope asks (a `mail-in-address` intent, the
  * dashboard), so there is no door and no credential. Email Routing hands each message to the
  * `email()` handler, which accepts or refuses it at SMTP time; this sweep is the retry floor for
  * deliveries that did not land straight after accept. No dispatch: nothing in a scope sends
@@ -1901,7 +1900,7 @@ export function connectionBindersFor(env: ConnectorEnv): Record<string, Connecti
 }
 
 /**
- * The `{ provider → consent flow }` shape the connect-url relay takes (§3.5.3), derived
+ * The `{ provider → consent flow }` shape a consent round is minted from (§3.5.3), derived
  * from the same array as everything else — so a connector that declares a round gets one
  * and a poll-only paste-credential connector cannot accidentally be offered one.
  */

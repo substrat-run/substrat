@@ -567,12 +567,14 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. Its replacement asks by writing without carrying the value, §3h; the relay stays for versions
-not rebuilt, as the drain prompts do. Minting a mailed connect link is not a relay
+scope. Its replacement asks by writing without carrying the value, §3h; the relay is retired. Minting a mailed connect link is not a relay
 write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
 result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
-The relay routes stay accepted until K-58 step 7, so a version not rebuilt keeps working.
+The relay routes are retired (K-58 step 7). Each answers 410 `application/problem+json` naming the
+helper above, acts on nothing in the body, and writes a `relay-refused` log line with the reason
+`retired` when an app calls it. The one action left on `/internal/mail-in/address` is the read
+(`action: 'get'`), for the proven caller alone.
 
 ### 3g. A mailed connect link — the platform mints it and mails it (#3374, decision (b))
 
@@ -610,7 +612,7 @@ attempts the handler revokes the link and gives up with `gaveUp: true`. A mail a
 then lost is mailed again for the same link: the row still opens once.
 
 **Always on.** The setting that held it off until production had proven it is gone (#3374). The relay
-route stays accepted until K-58 step 7.
+route is retired (K-58 step 7).
 
 ### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
 
@@ -637,7 +639,7 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   random token.
 - **POST** is refused, storing and spending nothing, without that pair or from another origin. Only
   the fields the form asked for are read; a required one left empty shows the form again. The value
-  goes to the upsert relay's own core (`relayConnectionUpsert`) with the relay route's options and
+  goes to the upsert relay's own core (`relayConnectionUpsert`) with the options its route gave it and
   the scope proven, so the preview refusal, the scope-own rules, the account keying and the probe
   before the store (#605) are the relay's. Stored, the intent settles `done` with
   `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
@@ -665,7 +667,7 @@ transiently, and sent without its event only when the app's platform surface ref
 to check it, as on the relay; an unreachable provider not keyed on its account is stored unverified,
 as on the relay (#605). A
 double submission stores twice, the second a rotation of the first with the same value, and one
-settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
+settle lands. The upsert relay is retired (K-58 step 7); its core is the form's.
 
 ### 3i. A queued call to another app — it reports back (D-90)
 
