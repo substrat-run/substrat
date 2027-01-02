@@ -188,6 +188,23 @@ describe('a scope served by its supervisor (Track B)', () => {
     expect((await supervisorSide(s)).alarm).toBeNull();
   });
 
+  it("is pinned by a directory fan-out naming the tenant its receipt does, and by none naming another", async () => {
+    const { t, s } = await freshScope();
+    // As a scope provisioned before a provision pinned its tenant: its receipt written, no pin.
+    await runInDurableObject(stub(s) as DurableObjectStub, (_i, state) => {
+      state.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'tenant'`);
+    });
+    await reset(s);
+    // What the directory's fan-out sends each scope (`applyProjectionReply`), for `tenant`.
+    const fanOut = (tenant: TenantId) =>
+      (stub(s) as unknown as { applyProjectionReply(...args: unknown[]): Promise<unknown> }).applyProjectionReply(tenant, [], [], undefined, undefined, undefined, undefined);
+
+    await fanOut(tenantId.parse(ulid()));
+    expect((await supervisorSide(s)).record.tenant).toBeUndefined();
+    await fanOut(t);
+    expect((await supervisorSide(s)).record.tenant).toBe(t);
+  });
+
   it('restarts the facet under its tenant only once no call is inside it, a catch-up included', async () => {
     const { t, s } = await freshScope();
     // As a scope provisioned before a provision pinned its tenant: no pin, so the facet runs unbound.

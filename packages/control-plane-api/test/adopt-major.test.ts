@@ -17,6 +17,9 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * K-65 (#3539 part 3): an install of a listed app moves from an earlier major to the newest one by
@@ -58,7 +61,7 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
   /** Hooks a case sets, read by the fake deployments. */
   const hooks: { onExport?: () => Promise<void>; failRestore?: boolean; size?: number } = {};
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => {
         await hooks.onExport?.();
@@ -79,7 +82,7 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   const rows = (...ids: string[]): ScopeDumpTable[] => [
     { name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: ids.map((id) => [id]) },
   ];

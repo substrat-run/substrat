@@ -11,6 +11,9 @@ import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, SERVICE_TOKEN
 import { bindsSignInStore, classesLeftBy, classesNotNamedRefusal, uncarriedClassesOf } from '../src/uncarried-state.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /** A Durable Object binding of a pushed manifest. */
 const bound = (name: string, class_name: string, script_name?: string) => ({ type: 'durable_object_namespace', name, class_name, ...(script_name ? { script_name } : {}) });
@@ -65,7 +68,7 @@ describe('a scope whose version holds state a move does not carry stays where it
   const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
   const storeOf = (ref: string) => stores.get(ref) ?? stores.set(ref, new Map()).get(ref)!;
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       ...NO_SERVICE_ACCOUNTS,
       appliedMigrations: async () => [{ moduleId: 'fixture', version: '0001-fixture', appliedAt: null, durationMs: null, rowsChanged: null }],
       listScopeTables: async (sid: string) => (storeOf(ref).get(sid) ?? []).map((x) => ({ name: x.name, rowCount: x.rows.length, system: false })),
@@ -78,7 +81,7 @@ describe('a scope whose version holds state a move does not carry stays where it
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
   const push = async (name: string, version: string, own: readonly string[] = [], more: readonly { type: string; name: string; id: string }[] = [], publisher = 'acme', history: readonly string[] = []) => {

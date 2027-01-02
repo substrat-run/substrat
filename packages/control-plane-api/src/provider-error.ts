@@ -13,7 +13,7 @@
  * numeric `status` — so the drain never has to import a provider's error class to classify it,
  * and a connector gets the behaviour by raising the status it already knows.
  */
-import { isSubstratError, SCOPE_MOVED_HEADER } from '@substrat-run/contracts';
+import { isSubstratError, SCOPE_MOVED_HEADER, SCOPE_MOVED_REASON, SCOPE_MOVING_REASON } from '@substrat-run/contracts';
 
 /**
  * 4xx statuses that are nevertheless worth retrying: the provider is refusing this attempt,
@@ -59,6 +59,24 @@ export function isScopeMovedAnswer(error: unknown): boolean {
   if (providerErrorStatus(error) !== 409) return false;
   const headers = (error as { headers?: unknown }).headers;
   return headers instanceof Headers && headers.get(SCOPE_MOVED_HEADER) !== null;
+}
+
+/**
+ * A scope's store refused a call of the platform because a move holds it: `moving` for the seconds its route changes,
+ * `moved` where it is not opened yet, or no longer the one served. Nothing of the call ran. Null for any other error.
+ */
+export function scopeMoveRefusalOf(error: unknown): 'moving' | 'moved' | null {
+  const body = (error as { body?: unknown } | null)?.body;
+  if (typeof body !== 'string') return null;
+  let reason: unknown;
+  try {
+    reason = (JSON.parse(body) as { reason?: unknown } | null)?.reason;
+  } catch {
+    return null;
+  }
+  const status = providerErrorStatus(error);
+  if (status === 503 && reason === SCOPE_MOVING_REASON) return 'moving';
+  return status === 409 && reason === SCOPE_MOVED_REASON ? 'moved' : null;
 }
 
 /**

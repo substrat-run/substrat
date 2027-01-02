@@ -493,7 +493,7 @@ describe('storageReaderFor (#1524)', () => {
   });
 
   it('fails, rather than reading a placeholder, when no deployment resolves', async () => {
-    await expect(storageReaderFor(async () => undefined)(scope('todo'))).rejects.toThrow(/no deployment resolves for app 'todo'/);
+    await expect(storageReaderFor(async () => undefined)(scope('todo'))).rejects.toMatchObject({ message: expect.stringMatching(/no deployment resolves for app 'todo'/), visitFailure: 'no-deployment' });
   });
 
   /** A real `VerticalClient` whose deployment answers `res` — the producer the reader classifies. */

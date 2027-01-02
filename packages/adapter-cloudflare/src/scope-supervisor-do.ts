@@ -14,7 +14,8 @@
  *   the Worker Loader with `globalOutbound: null` and an empty env, and runs as the facet `scope`
  *   with a SQLite database of its own the supervisor never reads.
  *
- * **The isolate id** is `(release, tenant, app)` (RFC §6.3): two tenants never share one. A scope
+ * **The isolate id** is `(release, tenant, app)` (RFC §6.3), and the scope's object too while the
+ * egress gate is on (`#isolateId`): two tenants never share one. A scope
  * is not provisioned for a tenant until its first provision has run in the facet, so until the
  * facet reports its tenant the id names this object instead (`unbound-<object id>`), which shares
  * an isolate with nobody. The first idle moment after the tenant is known, the facet is restarted
@@ -332,6 +333,7 @@ export const SUPERVISED_READS: ReadonlySet<string> = new Set([
   'lifecycle',
   'migrationFailure',
   'peerDoorState',
+  'refuseUnlessServed',
   'scheduleLastRun',
   'scopeTypeHere',
   'systemDoorState',
@@ -977,10 +979,21 @@ export function defineScopeSupervisorDO(
       return this.env.SUBSTRAT_VERTICAL ?? options.app;
     }
 
-    /** `(release, tenant, app)`, or this object alone until the facet has reported its tenant. */
+    /**
+     * `(release, tenant, app)`, or this object alone until the facet has reported its tenant. With the
+     * gate on, `(release, tenant, app, this object)` (D-91): an isolate has one exit and the exit names
+     * one scope (`#facetOutbound`), so a preview, a fork or a child of the same tenant on the same
+     * release never calls out as the install. The routes facet does the same (`suppliedRoutes`).
+     */
     #isolateId(): string {
       const tenant = this.#tenant();
-      return `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
+      const id = `${this.#release()}:${tenant ?? `unbound-${this.ctx.id.toString()}`}:${this.#app()}`;
+      return this.#gated() ? `${id}:${this.ctx.id.toString()}` : id;
+    }
+
+    /** Whether this deployment points its facets at the platform's egress gate, and binds it. */
+    #gated(): boolean {
+      return this.env.SUBSTRAT_FACET_EGRESS === FACET_EGRESS_GATE && !!this.env.SUBSTRAT_EGRESS_GATE;
     }
 
     /**
@@ -1083,10 +1096,11 @@ export function defineScopeSupervisorDO(
      * The facet's network: none, unless the switch says `gate` and the platform's gate is bound, when
      * it is this script's own exit to the gate with the pinned tenant and this scope in its props. Read at the
      * facet's load; the isolate id names the tenant once it is pinned, so a pin reloads the facet and
-     * its exit names it. An exit the script does not export leaves the facet with no network.
+     * its exit names it, and this object, so no other scope's facet calls out through this exit. An
+     * exit the script does not export leaves the facet with no network.
      */
     #facetOutbound(): Fetcher | null {
-      if (this.env.SUBSTRAT_FACET_EGRESS !== FACET_EGRESS_GATE || !this.env.SUBSTRAT_EGRESS_GATE) return null;
+      if (!this.#gated()) return null;
       const exits = (this.ctx as unknown as { exports?: Record<string, ((options: { props: FacetEgressProps }) => Fetcher) | undefined> })
         .exports;
       // Only the platform's name (#3476): the supervisor is built in the app's own entry, so an option naming
@@ -1605,7 +1619,11 @@ export function defineScopeSupervisorDO(
         );
       }
       console.warn(JSON.stringify({ supervisor: 'signed-platform-refused', method, reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
-      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope`);
+      // Two packages of the app update apart, so the routes in front may leave out a field this supervisor compares.
+      const older = verdict.reason === 'call'
+        ? ". What the app's routes handed on is not what was signed: where the app runs an older @substrat-run/vertical-host than its @substrat-run/adapter-cloudflare, update both to the same release and push the app again"
+        : '';
+      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope${older}`);
     }
 
     // -- a relayed message, signed -----------------------------------------------------------

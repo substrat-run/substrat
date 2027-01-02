@@ -11,6 +11,7 @@
  *     the log, and the claim stripped before the call leaves;
  *   - a claim the bundle writes itself is replaced by the pin, and on a scope with no pin there is
  *     no claim at all;
+ *   - each scope calls out as itself, whichever scope of its tenant called first;
  *   - an undeclared host and a platform host are refused, and nothing is sent.
  *
  * Every scope is fresh, and each call's URL carries its own id: storage and the recorded lists carry
@@ -88,6 +89,29 @@ describe("a supervised scope's facet reaches the internet only through the egres
       },
     ]);
     expect(gateLimited.slice(limited)).toEqual([{ tenant: t, app: EGRESS_APP, host: EGRESS_DECLARED_HOST }]);
+  });
+
+  it("names each scope itself after the install has called, so a preview, a fork and a child never go out as the install (D-91)", async () => {
+    const { t, s: install } = await pinnedScope();
+    const caller = async (s: ScopeId) => {
+      const path = `/${ulid()}`;
+      expect(await stub(s).egressFetch(`https://${EGRESS_DECLARED_HOST}${path}`, {})).toEqual({ status: 200, body: 'sent' });
+      return sentTo(path).map((f) => JSON.parse(f.caller!) as unknown);
+    };
+    const provision = async (more: { parentScopeId?: ScopeId } = {}) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, ...more });
+      return s;
+    };
+    // The install loads first: an isolate it shared would keep naming it.
+    expect(await caller(install)).toEqual([{ tenant: t, scope: install }]);
+
+    const preview = await provision();
+    const child = await provision({ parentScopeId: install });
+    const fork = await provision();
+    await host.restoreScopeLocal(fork, await host.exportScopeLocal(install), { tenantId: t, sourceScopeId: install });
+    for (const s of [preview, fork, child]) expect(await caller(s)).toEqual([{ tenant: t, scope: s }]);
+    expect(await caller(install)).toEqual([{ tenant: t, scope: install }]);
   });
 
   it('refuses an undeclared host and a platform host, and sends neither', async () => {
