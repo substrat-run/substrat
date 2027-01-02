@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SHRED_UNCONFIRMED_NEXT, shredStillOwedNoteOf, shredUnconfirmedAppOf, type SubjectShredStillOwed } from '../src/control-plane.js';
-import { DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE, erasureRemainderFields, OTHER_EVENTS_NOTE, PLATFORM_RECORDS_KEPT_NOTE, TABLES_NOT_RECORDED_NOTE, TABLES_NOT_SAID_NOTE, shredStatusNoteOf, type ErasureRemainder, type ModuleDeclarations, type UndeclaredTables } from '../src/index.js';
+import { DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE, erasureRemainderFields, notDeclaredOf, notDeclaredWords, OTHER_EVENTS_NOTE, PLATFORM_RECORDS_KEPT_NOTE, TABLES_NOT_RECORDED_NOTE, TABLES_NOT_SAID_NOTE, shredStatusNoteOf, type ErasureRemainder, type ModuleDeclarations, type UndeclaredTables } from '../src/index.js';
 
 const one = (files: number | null, total: number, outside: number | null): ErasureRemainder => ({
   attachmentsOnReached: [{ module: 'm', entityType: 'card', mode: 'blank', files }],
@@ -52,6 +52,20 @@ describe('the tables a module does not declare, and what it says it keeps', () =
     expect(fields.remainingNotes).toContain(TABLES_NOT_SAID_NOTE);
     expect(erasureRemainderFields([{}]).undeclared).toEqual({ ...nothing, partly: true });
     expect(erasureRemainderFields([{ declarations: said([]) }]).undeclared).toEqual(nothing);
+  });
+
+  it('keeps what each version says of one record type and one module: every table kept with its reason, and a module unsaid by one named whole', () => {
+    const other = { ...kept, table: 'invoice_history', reason: 'The books are kept.' };
+    const old = said([], { kept: [kept], undeclared: ['n'] });
+    const now = said([{ module: 'n', tables: ['drafts'], more: 0 }], { kept: [other, kept] });
+    for (const answers of [[old, now], [now, old]]) {
+      const fields = erasureRemainderFields(answers.map((declarations) => ({ declarations })));
+      expect(fields.kept).toHaveLength(2);
+      expect(fields.kept).toEqual(expect.arrayContaining([kept, other]));
+      for (const reason of ['seven years.', 'The books are kept.']) expect(fields.remainingNotes.join(' ')).toContain(reason);
+      const lines = notDeclaredOf({ ...fields, unreachedEntities: [{ module: 'n', entityType: 'remark' }] });
+      expect(notDeclaredWords(lines)).toBe("all of it in 'n'");
+    }
   });
 
   it('names each on the receipt and again beside done, with the record types no erasure reaches and the copies of the scope', () => {

@@ -372,6 +372,32 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     expect(redacted).toContain(archived);
   });
 
+  it("keeps what a fork's erasure said nothing declares when other people's erasures put its receipt past what is read, until the fork is deleted", async () => {
+    const target = await scope();
+    const fork = await scope(target);
+    const short = createControlPlaneApi({ ...apiOptions, erasureStatusLog: { page: 1, pages: 2 } });
+    const subject = dataSubjectId.parse(ulid());
+    const shred = (s: string, who: string) => app.request(`/tenants/${t}/scopes/${s}/subjects/${who}/shred`, { method: 'POST', headers: auth });
+    const status = async () => (await (await short.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect((await shred(target, subject)).status).toBe(200);
+    const notDeclared = [{ module: 'm', tables: ['drafts'], more: 0, entityTypes: [] }];
+    // As a fork whose version leaves a table undeclared is recorded: this host judges its own modules, which leave none.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      expect(db.prepare("UPDATE _substrat_admin_log SET after = json_set(after, '$.forks[0].notDeclared', json(?)) WHERE action = 'eraseAtForks' AND scope_id = ?").run(JSON.stringify(notDeclared), target).changes).toBe(1);
+    } finally {
+      db.close();
+    }
+    const near = await status();
+    expect(JSON.stringify(near)).not.toContain('drafts');
+    for (let i = 0; i < 3; i += 1) await shred(fork, dataSubjectId.parse(ulid()));
+    expect(await status()).toMatchObject({ receipt: { forks: [{ scopeId: fork, notDeclared }] }, stillOwed: { recordUnread: expect.stringContaining(fork) }, note: expect.stringContaining("drafts in 'm'") });
+    await host.deleteSnapshot(staff, t, fork);
+    const gone = await status();
+    expect(gone).toMatchObject({ receipt: { forks: [{ scopeId: fork }] } });
+    expect(JSON.stringify(gone)).not.toContain('drafts');
+  });
+
   it('an erasure owed first keeps its forks on the status when it lands, and erases a fork made while it was owed', async () => {
     const target = await scope();
     const early = await scope(target);

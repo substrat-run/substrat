@@ -1,6 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
-import { notDeclaredOf, stillOwedIsClear } from '@substrat-run/contracts';
+import { notDeclaredOf, stillOwedIsClear, type NotDeclared } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import { facetUsageQuery } from '@substrat-run/contracts';
 import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
@@ -15283,8 +15283,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *   again, which also ends two apps naming each other.
      * - `none`: none, for the try at a dependent made from its master's erasure, which reached the whole chain itself.
      */
-    { walk = 'all', unmarked, part, found = [], keepFound }: {
+    { walk = 'all', unmarked, part, found = [], keepFound, listed }: {
       walk?: 'all' | 'new' | 'none';
+      /** The tenant's scopes as the search for forks read them, for the receipt. Read for it where none is given. */
+      listed?: ListedScopes;
       /**
        * Filled with each script that has not taken the person's mark in its sign-in records, for the caller to keep
        * the erasure owed. Everything else of it lands: such a script holds nothing else back.
@@ -15338,7 +15340,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(await strandedCopiesOf(c, tenantId, scopeId)),
       // #37: the tenant's databases and buckets of this app and its plugins, which no erasure reaches.
       ...(await (async () => {
-        const { stores, ...rest } = await withEarlierStorage(c.var.admin, c.get('actor'), await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone]), [receipt]);
+        const { stores, ...rest } = await withEarlierStorage(c.var.admin, c.get('actor'), await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone], listed?.scopes), [receipt]);
         return { ...(stores.length > 0 ? { unreachedStores: stores } : {}), ...rest };
       })()),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
@@ -15637,7 +15639,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      */
     beforeSettle?: () => Promise<void>,
     /** Passed to `shredOnce`. */
-    shredOptions: { walk?: 'all' | 'new' | 'none' } = {},
+    shredOptions: { walk?: 'all' | 'new' | 'none'; listed?: ListedScopes } = {},
     /**
      * K-63: an erasure that lands and still owes another round (a dependent's own data with no people door): the reason
      * the row is kept owed under, from the receipt, instead of settling it. The row moves one try on its ladder.
@@ -15919,6 +15921,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
+  /** The tenant's scopes as an erasure last listed them, handed on so that one erasure does not list them again for its receipt. */
+  interface ListedScopes { scopes?: readonly Scope[] }
+
   /** Every scope of the tenant, page by page. */
   const scopesOfTenant = async (c: ReqCtx, tenantId: TenantId): Promise<Scope[]> => {
     const scopes: Scope[] = [];
@@ -15957,9 +15962,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     subjectId: string,
     actors: readonly string[] | undefined,
     known: Set<string>,
+    listed: ListedScopes = {},
   ): Promise<{ scope: Scope; archived: boolean; owed: DueOwedErasure }[]> => {
     const held: { scope: Scope; archived: boolean; owed: DueOwedErasure }[] = [];
-    for (const f of await forksOfScope(c, target)) {
+    listed.scopes = await scopesOfTenant(c, target.tenantId);
+    for (const f of await forksOfScope(c, target, listed.scopes)) {
       if (known.has(f.scope.id)) continue;
       known.add(f.scope.id);
       held.push({ ...f, owed: await c.var.admin.holdOwedErasure!(c.get('actor'), f.scope.tenantId, f.scope.id, subjectId, actors ?? null) });
@@ -16000,7 +16007,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     /** The forks an earlier row of this erasure kept, carried into the new row as they were. */
     previous: readonly ForkErasure[] = [],
     /** Passed to each fork's `shredOnce`: a dependent's forks walk no chain, which its master's erasure holds. */
-    shredOptions: { walk?: 'all' | 'new' | 'none' } = {},
+    shredOptions: { walk?: 'all' | 'new' | 'none'; listed?: ListedScopes } = {},
   ): Promise<{ forks: ForkErasure[]; forkNotes: string[] }> => {
     const forks: ForkErasure[] = [...previous];
     for (const f of held) {
@@ -16053,11 +16060,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ? ((await keptForksOf(c, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId))?.after as { forks: ForkErasure[] } | undefined)
       : undefined;
     const known = new Set<string>([...(options.skip ?? []), ...(kept?.forks ?? []).map((f) => f.scopeId as string)]);
-    const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known) : [];
+    const listed: ListedScopes = {};
+    const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known, listed) : [];
     const tried = await tryOwedErasure(c, scope, row, actors,
-      searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known))) : undefined,
-      options.shredOptions ?? {}, options.stayOwed, options.claimed ?? false);
-    if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? [], options.forkWalk ?? {});
+      searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known, listed))) : undefined,
+      { ...options.shredOptions, listed }, options.stayOwed, options.claimed ?? false);
+    if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? [], { ...options.forkWalk, listed });
     return tried;
   };
 
@@ -16319,12 +16327,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // between is held too; and again by the pass if this erasure is still owed when it lands.
     const searching = admin.recordForkErasures !== undefined;
     const known = new Set<string>();
-    const heldForks = searching ? await holdNewForks(c, scope, subjectId, actors, known) : [];
+    const listed: ListedScopes = {};
+    const heldForks = searching ? await holdNewForks(c, scope, subjectId, actors, known, listed) : [];
     const held = await admin.holdOwedErasure(c.get('actor'), tenantId, scopeId, subjectId, actors ?? null);
     const tryActors = actors ?? held.actors ?? undefined;
     const tried = await tryOwedErasure(c, scope, held, tryActors,
-      searching ? async () => void heldForks.push(...(await holdNewForks(c, scope, subjectId, tryActors, known))) : undefined);
-    const forked = searching ? await reachForks(c, scope, subjectId, heldForks, tryActors) : undefined;
+      searching ? async () => void heldForks.push(...(await holdNewForks(c, scope, subjectId, tryActors, known, listed))) : undefined, { listed });
+    const forked = searching ? await reachForks(c, scope, subjectId, heldForks, tryActors, [], { listed }) : undefined;
     if ('receipt' in tried) return c.json(forked ? { ...tried.receipt, ...forked } : tried.receipt);
     if ('owed' in tried) {
       // The forks found and waiting, when there are any (the status read answers them once it lands).
@@ -16650,13 +16659,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * fork of it, since a fork may run on a script, and declare a class, the scope it was made from never had.
    */
   const storesSeen = async (
-    c: ReqCtx, tenantId: TenantId, scopes: readonly (Scope | { readonly scopeId: string; readonly vertical: string })[], gone: readonly string[] = [],
+    c: ReqCtx, tenantId: TenantId, scopes: readonly (Scope | { readonly scopeId: string; readonly vertical: string })[], gone: readonly string[] = [], listed?: readonly Scope[],
   ) => {
     const idOf = (at: (typeof scopes)[number]) => ('id' in at ? at.id : at.scopeId) as ScopeId;
     const forks = new Map<string, Scope>();
     const unlisted: string[] = [];
     try {
-      const all = await scopesOfTenant(c, tenantId);
+      const all = listed ?? await scopesOfTenant(c, tenantId);
       for (const at of scopes) for (const f of await forksOfScope(c, { tenantId, id: idOf(at) }, all)) forks.set(f.scope.id, f.scope);
     } catch (err) {
       unlisted.push(`the copies made of this app could not be listed (${mapError(err).status})`);
@@ -16671,7 +16680,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * is `notReachedNow`'s to say, from the same read. A receipt leaves out a script its erasure found deleted; here only one
    * marked deleted is left out, so a status can name a class its receipt does not: too strict, never the other way.
    */
-  const storesNow = async (c: ReqCtx, tenantId: TenantId, scopeRead: Promise<Scope | undefined>, lines: readonly DependentErasure[], receipts: readonly SubjectShredReceipt[] = []) => {
+  const storesNow = async (c: ReqCtx, tenantId: TenantId, scopeRead: Promise<Scope | undefined>, lines: readonly DependentErasure[], receipts: readonly Pick<SubjectShredReceipt, 'earlierStorage'>[] = []) => {
     const scope = await scopeRead.catch(() => undefined);
     const { stores, saidToHoldNoPeople, ...unread } = await withEarlierStorage(c.var.admin, c.get('actor'), await storesSeen(c, tenantId, [...(scope ? [scope] : []), ...lines]), receipts);
     const open = holdingOpen(stores);
@@ -16714,21 +16723,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const previous = mine[1];
       const forkRow = await keptForksOf(c, tenantId, scopeId, subjectId);
       const kept = forkRow && !(previous && forkRow.at <= previous.at) ? (forkRow.after as { forks: ForkErasure[] }) : undefined;
-      /** The person's receipt at each of these copies that is not owed and not deleted since: one deleted holds nothing more. */
-      const forkReceipts = async (lines: readonly ForkErasure[]): Promise<{ scopeId: ScopeId; receipt: SubjectShredReceipt }[]> => {
-        const found: { scopeId: ScopeId; receipt: SubjectShredReceipt }[] = [];
+      /** What nothing declares at a scope, and whether a place its erasure reached could not say. */
+      interface Judged extends Pick<SubjectShredReceipt, 'earlierStorage'> { scopeId: ScopeId; notDeclared: NotDeclared[]; partly: boolean }
+      const judgedOf = (at: ScopeId, receipt: SubjectShredReceipt): Judged => ({ scopeId: at, notDeclared: notDeclaredOf(receipt), partly: receipt.undeclared?.partly === true, earlierStorage: receipt.earlierStorage });
+      /**
+       * The same of each of these copies that is not owed and not deleted since: one deleted holds nothing more. From the
+       * person's receipt there, and where that lies past what was read, what the erasure recorded of the copy stands.
+       */
+      const forksJudged = async (lines: readonly ForkErasure[]): Promise<Judged[]> => {
+        const found: Judged[] = [];
         for (const f of lines) {
           if (owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId) || (await scopeLeftNothing(c, tenantId, f.scopeId))) continue;
           const own = await newestReceiptAt(c, tenantId, f.scopeId, subjectId);
           if (!own.complete) unread.push(`the erasure rows of scope ${f.scopeId}`);
-          if (own.receipt) found.push({ scopeId: f.scopeId, receipt: own.receipt });
+          if (own.receipt) found.push(judgedOf(f.scopeId, own.receipt));
+          else if (!own.complete && f.notDeclared) found.push({ scopeId: f.scopeId, notDeclared: f.notDeclared, partly: false });
         }
         return found;
       };
-      const ofForks = await forkReceipts(kept?.forks ?? []);
+      const ofForks = await forksJudged(kept?.forks ?? []);
       const forks = kept?.forks.map(({ notDeclared: _, ...f }): ForkErasure => {
-        const own = ofForks.find((o) => o.scopeId === f.scopeId);
-        return { ...f, outcome: owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId) ? 'owed' : 'erased', ...(own ? undeclaredLine(own.receipt) : {}) };
+        const notDeclared = ofForks.find((o) => o.scopeId === f.scopeId)?.notDeclared ?? [];
+        return { ...f, outcome: owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId) ? 'owed' : 'erased', ...(notDeclared.length > 0 ? { notDeclared } : {}) };
       });
       // The dependents, from their own rows (the host's receipt row is written before they are asked), newest
       // outcome per dependent, and outstanding where the ledger still holds it.
@@ -16736,7 +16752,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const dependents: DependentErasure[] = [];
       /** The receipts that say what nothing declares: this scope's, each dependent app's, and each copy's of either. */
-      const judged: { scopeId: ScopeId; receipt: SubjectShredReceipt }[] = [];
+      const judged: Judged[] = [];
       /** `not-found` lines whose earlier records were not read in full (`seenAt`). */
       const shallow = new Set<string>();
       /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
@@ -16752,15 +16768,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (own.at !== undefined) finished.push(own.at);
         // An app deleted since holds nothing more, whatever its receipt named: nobody could push it to declare it.
         const leftNothing = await scopeLeftNothing(c, tenantId, d.scopeId);
-        if (own.receipt && !leftNothing) judged.push({ scopeId: d.scopeId, receipt: own.receipt });
-        judged.push(...(await forkReceipts(((await keptForksOf(c, tenantId, d.scopeId, subjectId))?.after as { forks?: ForkErasure[] } | undefined)?.forks ?? [])));
+        if (own.receipt && !leftNothing) judged.push(judgedOf(d.scopeId, own.receipt));
+        judged.push(...(await forksJudged(((await keptForksOf(c, tenantId, d.scopeId, subjectId))?.after as { forks?: ForkErasure[] } | undefined)?.forks ?? [])));
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (!own.ownData && !leftNothing) unknownOwn.push(d);
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
       const scopeRead = c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
       const own = subjectShredReceipt.parse(done.after);
-      const { stores, saidToHoldNoPeople, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines, [own, ...ofForks.map((f) => f.receipt), ...judged.map((j) => j.receipt)]);
+      const { stores, saidToHoldNoPeople, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines, [own, ...ofForks, ...judged]);
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),
         // As they stand now: what an app has said since holds for an erasure made before it.
@@ -16780,9 +16796,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...unknownOwn.map((d) => shredUnconfirmedAppOf(d, 'own-data-unknown')),
       ];
       const unconfirmed = unconfirmedApps.map((a) => a.scopeId);
-      judged.unshift({ scopeId, receipt }, ...ofForks);
-      const notDeclared = judged.flatMap((j) => notDeclaredOf(j.receipt).map((line) => ({ ...line, scopeId: j.scopeId })));
-      const notDeclaredUnread = judged.filter((j) => j.receipt.undeclared?.partly).map((j) => j.scopeId);
+      judged.unshift(judgedOf(scopeId, receipt), ...ofForks);
+      const notDeclared = judged.flatMap((j) => j.notDeclared.map((line) => ({ ...line, scopeId: j.scopeId })));
+      const notDeclaredUnread = judged.filter((j) => j.partly).map((j) => j.scopeId);
       // Nor while an app is left out today (`notReached`), or the installs could not be read to tell, or the record
       // was not read back far enough to tell (`recordUnread`).
       const stillOwed: SubjectShredStillOwed = {

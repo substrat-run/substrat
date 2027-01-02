@@ -8,6 +8,7 @@ it('a claim that an entity holds no people, or keeps them, is minor and flagged 
   for (const word of ['holdsNoPeople', 'keepsPeople']) {
     expect(classifyModel(model({}), model({ [word]: 'why' }))).toMatchObject({ bump: 'minor', changes: [{ flagged: true }] });
     expect(classifyModel(model({ [word]: 'why' }), model({ [word]: 'another reason' }))).toMatchObject({ bump: 'minor', changes: [{ flagged: true }] });
+    expect(classifyModel(JSON.stringify({ entities: {} }), model({ [word]: 'why' })).changes.filter((c) => c.flagged).map((c) => c.path)).toEqual([`entities.note.${word}`]);
     expect(classifyModel(model({ [word]: 'why' }), model({})).changes.some((c) => c.flagged)).toBe(false);
   }
 });
