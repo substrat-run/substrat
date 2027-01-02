@@ -1,7 +1,7 @@
 import { notMovedIn, notMovedSentence } from '../src/not-moved.js';
 import { ApiError as TeamApiError } from '../web/src/lib/api.generated.js';
 import { describe, expect, it } from 'vitest';
-import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, type MigrationDiff } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_BROKERS_LEFT_REASON, OBJECT_SCOPES_LEFT_REASON, facetScopesWithoutClassRefusal, objectBrokersLeftRefusal, objectScopesLeftRefusal, type MigrationDiff } from '@substrat-run/contracts';
 import { diffRegistries, grantShapeHolderNotes, hasRegistryChange, registryDirection, type RegistryLike } from '../web/src/lib/registry-diff.js';
 import {
   classifyRefusal,
@@ -968,6 +968,16 @@ describe('a promote refused while installs live in facets (Track B)', () => {
     expect(promoteFailureToast(new TeamApiError(409, said, { reason: FACET_SCOPES_NEED_CLASS_REASON }))).toEqual({
       title: 'Not promoted: installs live in facets',
       detail: said,
+    });
+    const left = objectScopesLeftRefusal({ installs: 2, copies: 0, unread: 0 })!;
+    expect(promoteFailureToast(new TeamApiError(409, left, { reason: OBJECT_SCOPES_LEFT_REASON }))).toEqual({
+      title: 'Not promoted: installs are still in the object form',
+      detail: left,
+    });
+    const brokers = objectBrokersLeftRefusal({ version: 'host', left: 1, unread: 0, unplaced: 0 })!;
+    expect(promoteFailureToast(new TeamApiError(409, brokers, { reason: OBJECT_BROKERS_LEFT_REASON }))).toEqual({
+      title: 'Not promoted: delivery brokers are still in the object form',
+      detail: brokers,
     });
     expect(promoteFailureToast(new TeamApiError(409, 'version v2 is pending, not admitted', {}))).toEqual({
       title: 'Promotion failed',

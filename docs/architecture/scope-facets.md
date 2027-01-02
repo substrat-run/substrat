@@ -276,7 +276,20 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    by the forward fence (`ScopeFacetFenced`), and an app that opts out again has every supervised
    scope refused by the rollback fence (`ScopeSupervisedFenced`). Either mistake fails loudly, and
    neither shows an empty scope. A switch is therefore for an app with no scopes yet, whose every
-   scope is fresh.
+   scope is fresh. The control plane refuses the first mistake before anything moves (409,
+   `object_scopes_left`, no override, `object-scopes-left.ts` in `control-plane-api`): a version that runs every scope in a
+   facet is not served onto a script that still holds a scope in the object form, an archived one and
+   a kept copy included. It says how many there are and names the way forward: the app declares `"new-supervised"` (below)
+   and keeps to it, staff move its installs, and then turn its script to the end form (§7), which takes no push. A version
+   of facets alone is never the step after the moves: a moved scope lives under `SupervisedScopeDO`, and that version
+   has its supervisor over `ScopeDO`'s storage, so `facet_scopes_need_class` refuses it then, before the turn and after
+   it. It is for an app that starts so, and for a new major's own script. A promote, a
+   release into an earlier major and an environment's serve ask, and the first two ask again right
+   before the upload. Not asked are a new major's fresh script, a script whose own version already runs every
+   scope in a facet, and one turned to the end form (§7). A scope the directory places on no script, and a
+   script whose scopes cannot all be listed, refuse it as unread. An install that moves to such a script is
+   loaded there as a new scope, in a facet. An install that begins on the script in the seconds between the last look
+   and the upload is not seen: it is down, answering `ScopeFacetFenced`, and nothing of it is lost.
    The control plane holds the way back before the upload (`supervised-form.ts`): while a script runs a
    version of this spelling and holds a scope or a copy of one, a promote, a release into an earlier major
    and an environment serve onto it take a version of the same spelling only (409,
@@ -1970,6 +1983,19 @@ call (a revoked build's calls are refused, an unknown build is no mark), takes o
 asks the directory whose scope it is, whether it is active and whether it is the install. Injection follows that
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
+
+**Not while a broker is an object.** The host registers the supervised broker alone, which refuses an object holding
+a broker's rows. So where a promote, a release into an earlier major or an environment's serve would put a
+version on the host onto a script that runs the platform's broker, the control plane first asks the broker of
+each team with a scope on that script which form it has (and so for an app's own version that ships the
+broker's facet and no object form, which serves no broker as an object either), and refuses while one is an object, is being moved or
+does not say (409, `object_brokers_left`, no override, `object-brokers-left.ts`), with how many and nothing
+written. A scope the directory places on no script refuses too, since its team's broker may be there. Not asked where the script's own version is on the host, or ships the broker's facet without the
+object form beside it (§8). A broker tells its form through the read staff make before they move one
+(`/internal/broker/move`). A script from before that read answers that it knows no such address, which counts as
+not said, so until a script has the read every such version is refused there. With every broker in its facet, an app whose
+installs were moved still stays off the host: `facet_scopes_need_class` refuses that version. A broker of a team
+whose every scope of the app is reaped is not asked for: nothing is left to deliver to.
 
 **An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
 so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the

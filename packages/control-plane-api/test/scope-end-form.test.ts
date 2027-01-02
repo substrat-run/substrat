@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, SCOPE_END_FORM_MARK, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, SCOPE_END_FORM_MARK, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { ControlPlaneError, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
@@ -450,6 +450,35 @@ describe('a script turned to the end form, and back', () => {
     expect(boundTo(w.ref)).toEqual(END);
     expect(asked).toEqual([]);
     expect(await recorded(w.ref)).toBe('supervised');
+  });
+
+  it('is how an app with installs comes to facets alone: both forms, every install moved, the turn, and the next version of both forms', async () => {
+    const w = await world('whole-way', 0);
+    const scopes = [await scopeOn(w.slug, w.ref, { held: 'object' }), await scopeOn(w.slug, w.ref, { held: 'object' })];
+    const alone = await push('whole-way', '0.3.0', { bindings: [SCOPE] });
+    puts.length = 0;
+    const classNow = async (s: ScopeId) => ((await (await app.request(`/tenants/${t}/scopes/${s}/facet-move`, { headers: auth })).json()) as { class: string }).class;
+    const aloneIsRefused = async (text: string, reason: string) => {
+      expect((await refusedWith(await promote(w.slug, alone.id), text)).reason).toBe(reason);
+      expect((await host.admin.verticalServing(staff, w.slug))?.versionId).toBe(w.one.id);
+    };
+    await aloneIsRefused('2 installs of this app are still in the object form', OBJECT_SCOPES_LEFT_REASON);
+
+    // One moved, one still an object: neither the turn nor that version.
+    facets.add(`${w.ref} ${scopes[0]}`);
+    await refusedWith(await change(w.slug, w.ref, 'supervised'), `1 of 2 scopes are not in a facet, or not held there at all: ${scopes[1]}`);
+    await aloneIsRefused('1 install of this app lives in a facet', FACET_SCOPES_NEED_CLASS_REASON);
+    facets.add(`${w.ref} ${scopes[1]}`);
+    await aloneIsRefused('2 installs of this app live in a facet', FACET_SCOPES_NEED_CLASS_REASON);
+    expect([puts, boundTo(w.ref)]).toEqual([[], BOTH]);
+
+    const turn = await change(w.slug, w.ref, 'supervised');
+    expect(turn.status, await turn.clone().text()).toBe(200);
+    await aloneIsRefused('2 installs of this app live in a facet', FACET_SCOPES_NEED_CLASS_REASON);
+    const next = await promote(w.slug, w.two.id);
+    expect(next.status, await next.clone().text()).toBe(200);
+    expect([(await host.admin.verticalServing(staff, w.slug))?.versionId, boundTo(w.ref)]).toEqual([w.two.id, END]);
+    expect([await Promise.all(scopes.map(classNow)), begun]).toEqual([['supervised', 'supervised'], []]);
   });
 
   it('judges again when the script lost the end form to an upload that did not know of it', async () => {

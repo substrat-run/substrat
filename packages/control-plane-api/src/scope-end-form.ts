@@ -21,6 +21,7 @@ import { endFormBindings, type VerticalBundle } from './deploy.js';
 import { ownScripts } from './platform-entry.js';
 import type { ClientScope } from './platform-wire.js';
 import { SCOPE_STORAGE_BINDING, routeOfScope } from './scope-copy-cleanup.js';
+import { appNamesIn, registeredSlugOf } from './scope-deployment.js';
 import { SCRIPT_FORM_HOLD_MS, scopeFormRefusal as refusal, scriptFormHoldKey } from './script-form-hold.js';
 import type { ReadScriptBindingsFn } from './uncarried-state.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -83,6 +84,8 @@ interface Standing {
   tenantId: TenantId;
   scopeId: ScopeId;
   copy: boolean;
+  /** A move that names this script is open for it: it may be on its way here. */
+  open: boolean;
   /** When each move that names this scope and this script began, off the copy ledger. */
   moves: readonly number[];
 }
@@ -96,17 +99,14 @@ const movedAt = (moveId: string): number => {
   }
 };
 
-/**
- * The scopes that name the app `<team>/<name>` as `<name>` alone (`registeredSlugOf`): that team's own, where no app is
- * registered under the bare name. A read of a team that fails is thrown, since its scopes may be among them.
- */
+/** The scopes that name the app `<team>/<name>` as `<name>` alone, and mean it ({@link registeredSlugOf}). */
 async function namedBare(admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string): Promise<ScriptHoldScope[]> {
-  const cut = slug.indexOf('/');
-  const name = slug.slice(cut + 1);
-  if (cut < 0 || (await admin.listVerticals(actor)).some((v) => v.slug === name)) return [];
+  if (!slug.includes('/')) return [];
+  const name = slug.slice(slug.indexOf('/') + 1);
   const named = (await admin.scriptHolds(actor, { refs: [ref], vertical: name, limit: END_FORM_ROWS_MAX })).scopes.filter((s) => s.vertical === name);
-  const teams = [...new Set(named.map((s) => s.tenantId))];
-  const own = new Set((await mapConcurrent(teams, ASKED_AT_ONCE, async (id) => ((await admin.getTenant(actor, id))?.slug === slug.slice(0, cut) ? [id] : []))).flat());
+  const names = appNamesIn(admin);
+  const own = new Set((await mapConcurrent([...new Set(named.map((s) => s.tenantId))], ASKED_AT_ONCE, async (id) =>
+    ((await registeredSlugOf(names, actor, id, name)) === slug ? [id] : []))).flat());
   return named.filter((s) => own.has(s.tenantId));
 }
 
@@ -118,13 +118,13 @@ async function namedBare(admin: HostAdmin, actor: PlatformActorId, slug: string,
  * team's prefix (#417), and is one of the app's all the same ({@link namedBare}). `unplaced` are the app's scopes that
  * neither says, which may be anywhere.
  */
-async function standingsOn({ admin, actor }: EndFormDeps, slug: string, ref: string): Promise<{ asked: Standing[]; unplaced: ScopeId[] }> {
+export async function standingsOn({ admin, actor }: Pick<EndFormDeps, 'admin' | 'actor'>, slug: string, ref: string): Promise<{ asked: Standing[]; unplaced: ScopeId[] }> {
   const held = await admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: END_FORM_ROWS_MAX });
   const asked = new Map<ScopeId, Standing>();
   // A kept sign-in record is no scope's store.
   const entries = held.copies.filter((c) => c.scriptRef === ref && c.moveId !== SIGN_IN_RECORDS_MOVE_ID);
   const movesOf = (id: ScopeId) => entries.filter((c) => c.scopeId === id).map((c) => movedAt(c.moveId));
-  const add = (at: { tenantId: TenantId; scopeId: ScopeId }, copy: boolean) => asked.set(at.scopeId, { tenantId: at.tenantId, scopeId: at.scopeId, copy, moves: movesOf(at.scopeId) });
+  const add = (at: { tenantId: TenantId; scopeId: ScopeId }, copy: boolean) => asked.set(at.scopeId, { tenantId: at.tenantId, scopeId: at.scopeId, copy, open: entries.some((c) => c.scopeId === at.scopeId && c.state === 'pending'), moves: movesOf(at.scopeId) });
   // `done` was wiped. Every other copy is counted, a stranded one too: its rows are still there.
   for (const c of entries) if (c.state !== 'done') add(c, true);
   const bare = await namedBare(admin, actor, slug, ref);

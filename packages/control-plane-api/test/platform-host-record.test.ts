@@ -14,6 +14,7 @@ import {
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   platformActorId,
+  scopeId,
   tenantId,
   type DeploymentWireAuthInput,
 } from '@substrat-run/contracts';
@@ -169,6 +170,26 @@ describe('the platform host a capability record names follows the code a serving
     expect(await res.text()).toMatch(/could not be read/);
     expect(since(mark, serving)).toEqual([]);
     expect((await host.admin.verticalServing(staff, slug))?.versionId).toBe(onHost);
+  });
+
+  it('a refusal at the last check before the upload leaves the host on record: the script still runs it', async () => {
+    const { tenant, slug, serving, own } = await world('ph-refused');
+    const t = (await host.admin.listTenants(staff)).find((x) => x.slug === tenant)!.id;
+    const real = host.admin.promoteVersion.bind(host.admin);
+    vi.spyOn(host.admin, 'promoteVersion').mockImplementation(async (...args) => {
+      const moved = await real(...args);
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.setScopeServingRef(staff, t, s, serving);
+      return moved;
+    });
+    watchWrites();
+    const mark = log.length;
+    const res = await promote(slug, own);
+    expect(res.status, await res.clone().text()).toBe(409);
+    expect(since(mark, serving)).toEqual([]);
+    expect((await recordOf(slug, serving))?.platformHost).toEqual({ digest: DIGEST });
   });
 
   it('a lost write after an upload onto the host leaves the record naming no host', async () => {

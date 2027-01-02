@@ -179,6 +179,14 @@ describe('a script that serves every scope from a facet takes only a version tha
     await refused(w, back, 'the script holds 1 install.');
   });
 
+  it('counts an install that no script and no version is on record for, as one that could not be read', async () => {
+    const w = await world('supervised', 0);
+    const s = await install(w.t, w.slug, w.ref);
+    (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory
+      .prepare('UPDATE scopes SET serving_ref = NULL, vertical_version_id = NULL WHERE scope_id = ?').run(s);
+    await refused(w, await push(w.tenant, 'object'), 'where 1 install keeps its data could not be read');
+  });
+
   it('reads the running version\'s bundle where its push recorded no form', async () => {
     const w = await world('supervised');
     unrecorded(w.running);

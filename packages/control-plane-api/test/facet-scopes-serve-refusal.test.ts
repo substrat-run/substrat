@@ -238,6 +238,16 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(puts.length).toBe(putsBefore);
   });
 
+  it('takes an install on the script that names its app without the team\'s prefix for one that is there, not for one that arrives', async () => {
+    const w = await world('bare-stands', 1);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: w.slug.slice(w.slug.indexOf('/') + 1) });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, w.ref);
+    const res = await promote(w.slug, w.without.id);
+    expect(res.status, await res.clone().text()).toBe(200);
+  });
+
   it('refuses while a move of an install to the script is open, and while one arrives between the two reads, and serves it after', async () => {
     const w = await world('arriving', 1);
     const s = scopeId.parse(ulid());
