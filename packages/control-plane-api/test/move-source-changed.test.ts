@@ -1,6 +1,7 @@
+import { closeThrowaway } from './helpers/close-throwaway.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -352,8 +353,7 @@ describe('a move whose source changes after its copy was read', () => {
   });
   afterAll(async () => {
     vi.unstubAllGlobals();
-    await host.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeThrowaway(host, dir);
   });
 
   const write = (ref: string, sid: ScopeId, id: string) => {

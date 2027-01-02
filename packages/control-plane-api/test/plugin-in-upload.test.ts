@@ -222,7 +222,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
     const bare = await push('todo', '1.1.3', 'const l = { substrat: "invocation" };export default {}');
     deployVertical.mockClear();
     const refused = await promote(bare);
-    expect([refused.status, await refused.text()]).toEqual([409, expect.stringMatching(/cannot keep the class its data is in/)]);
+    expect([refused.status, await refused.text()]).toEqual([422, expect.stringMatching(new RegExp(`the platform keeps .*${PLATFORM_PLUGIN_SCOPE_CLASS}.* on the script`))]);
     expect([await prod(), deployVertical.mock.calls.length]).toEqual([todo.id, 0]);
   });
 

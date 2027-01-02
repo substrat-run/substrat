@@ -771,6 +771,8 @@ import {
   brokerHandOffRefusal,
   deployedDoClasses,
   keepsSupervisorClass,
+  keepsSweeperClass,
+  keptClassRefusal,
   platformBrokerDecision,
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
@@ -795,7 +797,6 @@ import {
   platformSweeperDecision,
   ownReservedModule,
   reservedModuleName,
-  platformEntrySkipReason,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
 import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
@@ -21590,7 +21591,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * D-84: the plugin `slug`'s serving script is uploaded with beside this release, read and judged again, or
    * undefined: no pair names the app, this upload brings none, or the release is from before plugins and can hold none.
-   * What a script that ran the class cannot be given is refused here too, with a pair or without one.
+   * A new major of an app that has held a plugin is refused here too, with a pair or without one.
    */
   const pluginToCarry = async (
     admin: HostAdmin,
@@ -21603,11 +21604,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A new major is a script of its own, and an install that moves to it would leave its plugin's data behind.
     if (script.newMajor && (pair || script.ran)) {
       throw substratError('conflict', `'${slug}' ${pair ? 'holds' : 'has held'} a plugin, and this release starts a new major, which such an app cannot do yet: nothing was uploaded`, { reason: PLUGIN_NOT_CARRIED_REASON });
-    }
-    // Without the platform's entry the class is not exported, and a script cannot drop one that holds data.
-    const bare = script.ran ? platformEntrySkipReason(bundle) : undefined;
-    if (bare !== undefined) {
-      throw substratError('conflict', `the script of '${slug}' has held a plugin, and this release cannot keep the class its data is in (${bare}): nothing was uploaded`, { reason: PLUGIN_NOT_CARRIED_REASON });
     }
     if (!pair || !options.fetchVerticalModules || !(script.ran || script.first) || !holdsPlugins(bundle)) return undefined;
     if (bundle.bindings.some((b) => b.name === PLATFORM_SCOPE_LOADER_BINDING)) {
@@ -21644,13 +21640,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest' | 'deploymentRef'>,
     door: 'promote' | 'listing',
-    earlierMajor?: number,
+    /** What else a promote asks of the bundle read here. A throw refuses it, with nothing moved. */
+    also?: (bundle: Pick<VerticalBundle, 'entry' | 'modules' | 'bindings'>, declared: readonly string[]) => Promise<void>,
   ): Promise<Response | null> => {
     if (!options.deployVertical || !options.fetchVerticalModules || !version.deploymentRef) return null;
     const actor = c.get('actor');
     const manifestJson = await c.var.admin.versionManifest(actor, slug, version.id);
     if (!manifestJson) return null;
-    const { entry, bindings } = storedDeployManifest.parse(JSON.parse(manifestJson));
+    const { entry, doClasses, bindings } = storedDeployManifest.parse(JSON.parse(manifestJson));
     let modules: VerticalBundle['modules'];
     try {
       modules = await options.fetchVerticalModules(version.deploymentRef);
@@ -21666,17 +21663,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'unavailable', `the script of version ${version.id} could not be read, so it could not be judged; ${nothing}. Try again`);
     }
     await judgeUploadBytes(c.var.admin, actor, slug, version, { entry, modules }, door);
-    // D-84: what the serve would refuse for its plugin is refused before the channel moves.
-    if (door === 'promote') {
-      const into = earlierMajor !== undefined;
-      const serving = await c.var.admin.verticalServing(actor, slug);
-      const script = into ? (await verticalOf(c.var.admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) : serving;
-      const ran = script?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
-      if (ran || options.pluginPairs?.has(slug)) {
-        const newMajor = !into && (await newMajorOf(c.var.admin, actor, slug, version.id, serving)) !== null;
-        await pluginToCarry(c.var.admin, actor, slug, { entry, modules, bindings }, { ran, newMajor, first: !into });
-      }
-    }
+    await also?.({ entry, modules, bindings }, doClasses);
     return null;
   };
 
@@ -21815,9 +21802,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * The script a promote to prod would replace: the app's serving script, or an earlier major's for a release
+   * into it. None for a first serve, and for a new major, whose fresh script no install is on yet.
+   */
+  const promoteScriptOf = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    earlierMajor?: number,
+  ): Promise<{ ref: string; versionId: string; doClasses: readonly string[] } | null> => {
+    if (earlierMajor !== undefined) {
+      return (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
+    }
+    const serving = await admin.verticalServing(actor, slug);
+    return serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
+  };
+
+  /**
    * A promote to prod, judged before anything moves (its channel included): the script the serve would
-   * replace (the app's serving script, or an earlier major's for a release into it), never a new major's
-   * fresh script, which no install is on yet. `serveVersionInPlace` judges the same again right before
+   * replace (`promoteScriptOf`). `serveVersionInPlace` judges the same again right before
    * its upload, after the channel moved, which is what holds against a move registered meanwhile.
    */
   const promoteFacetRefusal = async (
@@ -21829,13 +21833,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<SubstratError | null> => {
     const target = await versionClassesOf(admin, actor, slug, versionId);
     if (declaresSupervisedClass(target)) return null;
-    let script: { ref: string; doClasses: readonly string[] } | null;
-    if (earlierMajor !== undefined) {
-      script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
-    } else {
-      const serving = await admin.verticalServing(actor, slug);
-      script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
-    }
+    const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
     return script ? inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target) : null;
   };
 
@@ -21920,13 +21918,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     earlierMajor?: number,
   ): Promise<string | null> => {
-    let script: { ref: string; versionId: string; doClasses: readonly string[] } | null;
-    if (earlierMajor !== undefined) {
-      script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
-    } else {
-      const serving = await admin.verticalServing(actor, slug);
-      script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
-    }
+    const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
     if (!script || script.versionId === versionId) return null;
     const current = await brokerFacetRecordOf(admin, actor, slug, script, false);
     if (!current?.recorded) return null;
@@ -22102,6 +22094,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules: archived }, 'serve');
     const modules = servedModules(archived);
+    // Before the stores below, and for a backout's or a re-serve's upload, which no promote judged.
+    const lost = keptClassRefusal({ entry: manifest.entry, modules }, prior?.doClasses, manifest.doClasses);
+    if (lost) throw new ControlPlaneError(422, lost);
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -22216,6 +22211,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(keepsSupervisorClass(prior?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
+        ...(keepsSweeperClass(prior?.doClasses, manifest.doClasses, manifest.platformSweeper) ? { keepSweeperClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
@@ -22570,6 +22566,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, { entry: manifest.entry, modules: archived }, 'environment');
     const modules = servedModules(archived);
+    const lost = keptClassRefusal({ entry: manifest.entry, modules }, base?.doClasses, manifest.doClasses);
+    if (lost) throw new ControlPlaneError(422, lost);
     // D-85 (#3752): the pass box, read from the version's own bundle (it carries `substrat-passes.js`)
     // and kept on a serving script that already has its class, as the broker is.
     const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
@@ -22634,6 +22632,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(keepsSupervisorClass(base?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
+        ...(keepsSweeperClass(base?.doClasses, manifest.doClasses, manifest.platformSweeper) ? { keepSweeperClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
@@ -23429,7 +23428,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3612: the bytes the serve will read back are judged now, before a copy is taken or the channel moves; the
     // serve judges them again right before its upload. One that is not admitted is the host's to refuse, below.
     if (channel === 'prod' && incoming?.admission === 'admitted') {
-      const unread = await judgeArchivedBytes(c, slug, incoming, 'promote', earlierMajor);
+      const unread = await judgeArchivedBytes(c, slug, incoming, 'promote', async (bundle, declared) => {
+        const [admin, actor] = [c.var.admin, c.get('actor')];
+        const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
+        const lost = keptClassRefusal(bundle, script?.doClasses, declared);
+        if (lost) throw new ControlPlaneError(422, lost);
+        // D-84: and what the serve would refuse for the plugin. A new major replaces no script, and is asked of the one that serves now.
+        const into = earlierMajor !== undefined;
+        const serving = script ?? (into ? null : await admin.verticalServing(actor, slug));
+        const ran = serving?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
+        if (ran || options.pluginPairs?.has(slug)) {
+          await pluginToCarry(admin, actor, slug, bundle, { ran, newMajor: script === null && serving !== null, first: !into });
+        }
+      });
       if (unread) return unread;
     }
     // #2351: a version whose bundle was never read is read now, before anything moves.
