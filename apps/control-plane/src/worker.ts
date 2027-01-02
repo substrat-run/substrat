@@ -5418,20 +5418,19 @@ function deploymentValuesFor(env: Env, routed?: RoutedScopeRead): DeploymentValu
 }
 
 /**
- * The platform check every credential-gated up-call route makes (`platformCallAdmissionFor`), and the
- * up-call line for a call it lets in, written after the answer (W3, `up-call-line.ts`). Answers the
- * refusal, or `undefined` to go on.
+ * The platform check of the one up-call route that still takes a credential, the drain prompt
+ * (`platformCallAdmissionFor`), and the up-call line for a call it lets in, written after the answer
+ * (W3, `up-call-line.ts`). Answers the refusal, or `undefined` to go on.
  */
 async function upCallRefusal(
   c: Context<{ Bindings: Env }>,
-  options: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
   route: RelayRoute,
   /** The request's one read of the named scope's record, where the route reads it too (`RoutedScopeRead`). */
   routed?: RoutedScopeRead,
 ): Promise<Response | undefined> {
   const values = deploymentValuesFor(c.env, routed);
-  const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
+  const admission = await platformCallAdmissionFor(c.req.raw, c.env, { proofSuffices: false }, named, values);
   if ('refusal' in admission) return admission.refusal;
   afterAnswer(c, writeUpCallLine(c.req.raw, route, admission, named, values));
   return undefined;
@@ -10424,7 +10423,7 @@ export default {
       const raw: unknown = await c.req.json().catch(() => ({}));
       // The up-call line and the drain read the routed scope's record once between them.
       const routed = routedScopeReadOf(c.env, scopeNamedBy(raw));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route, routed);
+      const unauthorized = await upCallRefusal(c, scopeNamedBy(raw), route, routed);
       if (unauthorized) return unauthorized;
       if (relayCallerRequirementOf(c.env.RELAY_REQUIRE_CALLER).routes.has(RELAY_DRAIN_ROUTE)) {
         const caller = await relayCallerFor(c, scopeNamedBy(raw), route);
@@ -10548,8 +10547,8 @@ export default {
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         if (c.env.SOURCE_ITEM_PRESIGN !== 'on') return refuse('not_found', 'no such route');
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
-        if (unauthorized) return unauthorized;
+        const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+        if (unproven) return unproven;
         const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         const host = hostFor(c.env);
@@ -10615,8 +10614,8 @@ export default {
       // The step's own route, from the parsed step, never the request's text.
       const route = `${SOURCE_UPLOAD_RELAY_PREFIX}${step.data}` as const;
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
+      const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+      if (unproven) return unproven;
       const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const host = hostFor(c.env);

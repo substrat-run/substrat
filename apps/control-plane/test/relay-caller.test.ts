@@ -216,14 +216,11 @@ describe('the relay holds a proven caller to its own scope', () => {
       }
     });
 
-    it.each(['/internal/connections/upload/%73tart', '/internal/drain-%73cope'])(
-      'the setting is judged on the matched route: %s is refused like its plain spelling',
-      async (path) => {
-        const res = await direct(path, ids(tA, sA), {}, { RELAY_REQUIRE_CALLER: `/internal/connections/upload/start,${DRAIN}`, SOURCE_ITEM_UPLOAD: 'on' });
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ detail: UNPROVEN });
-      },
-    );
+    it('the setting is judged on the matched route: another spelling is refused like the plain one', async () => {
+      const res = await direct('/internal/drain-%73cope', ids(tA, sA), {}, LISTED);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ detail: UNPROVEN });
+    });
 
     it('the up-call and relay-refused lines name the matched route, never the request\'s spelling', async () => {
       const lines: { substrat: string; path: string; family: string | null }[] = [];
@@ -385,6 +382,15 @@ describe('the relay holds a proven caller to its own scope', () => {
         const problem = (await unknown.json()) as { reason?: string; detail?: string };
         expect(problem.reason, path[0]).toBe('source_read_refused');
         expect(JSON.stringify(problem)).not.toContain('q3.pdf');
+      }
+    });
+
+    it('the credential does not stand in for the proof, on a read or on an upload step (K-58 step 7)', async () => {
+      const on = { SOURCE_ITEM_PRESIGN: 'on', SOURCE_ITEM_UPLOAD: 'on' };
+      for (const path of ['presign', 'process', 'upload/start']) {
+        const res = await direct(`/internal/connections/${path}`, read(tA, sA), callerHeader(tA, sA), on);
+        expect(res.status, path).toBe(403);
+        expect(await res.json(), path).toMatchObject({ detail: expect.stringContaining('only on the proven caller') });
       }
     });
   });
