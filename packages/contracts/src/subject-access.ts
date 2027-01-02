@@ -274,6 +274,8 @@ export const subjectReadPage = z.object({
   records: z.array(subjectRecords),
   unreachedEntities: z.array(unreachedEntity),
   hookEntities: z.array(unreachedEntity),
+  /** The modules that keep tables and declare no erasure, by id: no row of theirs was looked at. Absent: none, or an older kernel's page. */
+  undeclared: z.array(z.string().min(1)).optional(),
   /**
    * File events that are the subject's and not keyed to them: on their records (`via: 'record'`), or
    * naming them on a record not matched to them (`via: 'named'`). Read after the records. Absent from a
@@ -371,6 +373,8 @@ export const subjectAccessReceipt = z.object({
   stores: z.array(z.object({ binding: z.string().min(1), rows: z.number().int().nonnegative() })),
   unreachedEntities: z.array(unreachedEntity),
   hookEntities: z.array(unreachedEntity),
+  /** The modules that do not declare which of their records are a person's, so none of theirs is in the package. Absent: none, or not said yet. */
+  undeclared: z.array(z.string().min(1)).optional(),
   /** Where the bounded walks stopped, when the request's limit on walk pages was reached. Absent: they ran to the end. */
   notSearched: z.array(subjectNotSearched).optional(),
   recipients: z.literal('not-available'),

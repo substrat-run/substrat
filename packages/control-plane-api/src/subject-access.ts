@@ -149,7 +149,7 @@ export interface SubjectAccessPackage {
   categories: { entities: { entityType: string; fields: string[] }[]; events: string[] };
   storage: typeof SUBJECT_ACCESS_STORAGE;
   recipients: { status: 'not-available'; reason: string };
-  unreached: { entities: UnreachedEntity[]; limits: typeof SUBJECT_ACCESS_LIMITS };
+  unreached: { entities: UnreachedEntity[]; limits: typeof SUBJECT_ACCESS_LIMITS; /** Modules that do not say which of their records are a person's. */ undeclared?: string[] };
   /**
    * What the file walks did not search, in words: the person's record types with no single-column key,
    * and where the walks stopped when the request's limit on walk pages was reached. Absent: nothing.
@@ -209,6 +209,7 @@ function fold(pages: readonly SubjectReadPage[]) {
     records: [...records.values()],
     unreachedEntities: named((page) => page.unreachedEntities),
     hookEntities: named((page) => page.hookEntities),
+    undeclared: [...new Set(pages.flatMap((page) => page.undeclared ?? []))],
   };
 }
 
@@ -414,7 +415,7 @@ export async function assembleSubjectAccess(
     categories,
     storage: SUBJECT_ACCESS_STORAGE,
     recipients: { status: 'not-available', reason: 'the disclosure register is not built' },
-    unreached: { entities: [...folded.unreachedEntities, ...folded.hookEntities], limits: SUBJECT_ACCESS_LIMITS },
+    unreached: { entities: [...folded.unreachedEntities, ...folded.hookEntities], limits: SUBJECT_ACCESS_LIMITS, ...(folded.undeclared.length ? { undeclared: folded.undeclared } : {}) },
     ...(notSearched.length ? { notSearched: notSearched.map((n) => ({ ...n, text: notSearchedText(n) })) } : {}),
   };
   const receipt: SubjectAccessReceipt = {
@@ -433,6 +434,7 @@ export async function assembleSubjectAccess(
     stores: [],
     unreachedEntities: folded.unreachedEntities,
     hookEntities: folded.hookEntities,
+    ...(folded.undeclared.length ? { undeclared: folded.undeclared } : {}),
     ...(notSearched.length ? { notSearched } : {}),
     recipients: 'not-available',
   };
@@ -534,7 +536,10 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
     })
     .join('');
   const runRows = pkg.runs.map(runRow).join('');
-  const unreached = pkg.unreached.entities.map((u) => `<li>${escapeHtml(u.entityType)}</li>`).join('');
+  const unreached = [
+    ...pkg.unreached.entities.map((u) => escapeHtml(u.entityType)),
+    ...(pkg.unreached.undeclared ?? []).map((m) => `the records of ${escapeHtml(m)}, which does not say which of them are about you, are not in this copy; what its history says about you is`),
+  ].map((line) => `<li>${line}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
