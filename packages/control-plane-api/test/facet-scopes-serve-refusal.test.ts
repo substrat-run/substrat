@@ -31,6 +31,10 @@ const marked = storeMarks();
  */
 describe('a version without the supervisor class is refused while scopes live in facets', () => {
   const ENTRY = 'export default {}';
+  /** It writes the invocation line with a kernel from before the platform stamp, so it gets no platform entry. */
+  const UNWRAPPED = 'console.log(JSON.stringify({ substrat: "invocation", status: 200 })); export default {}';
+  /** Each archive script's entry, where it is not {@link ENTRY}. */
+  const entries = new Map<string, string>();
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff };
@@ -51,6 +55,8 @@ describe('a version without the supervisor class is refused while scopes live in
   /** Scopes with a copy marked in their facet, and those whose deployment predates saying so. */
   const keptInFacet = new Set<string>();
   const silent = new Set<string>();
+  /** Scopes of a plugin inside its host app, whose answer has no such mark. */
+  const plugins = new Set<string>();
   const asked: string[] = [];
   const moveCalls: string[] = [];
   /** Run when a move is registered, before the door reads what serves the scope again. */
@@ -73,6 +79,7 @@ describe('a version without the supervisor class is refused while scopes live in
     facetMoveState: async (s: string) => {
       asked.push(s);
       if (unreachable.has(s)) throw new ControlPlaneError(502, 'the deployment did not answer');
+      if (plugins.has(s)) return { class: 'plugin', registration: null };
       return {
         class: nowhere.has(s) ? 'none' : supervised.has(s) ? 'supervised' : 'object',
         registration: registered.has(s) ? { scopeId: s, requestedAt: '2026-12-26T00:00:00.000Z', attempts: 0 } : null,
@@ -93,8 +100,8 @@ describe('a version without the supervisor class is refused while scopes live in
       // A person acknowledges the missing safety copy of a release that migrates installs.
       humanStaffActor: async () => staff,
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
-      fetchVerticalModules: async () => [
-        { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
+      fetchVerticalModules: async (ref) => [
+        { name: 'worker.js', content: new TextEncoder().encode(entries.get(ref) ?? ENTRY), contentType: 'application/javascript+module' },
       ],
       resolveVerticalRef: async (ref) => marked(ref, deployment),
       resolveVerticalVersion: async (slug, id) => marked(`${slug} ${id}`, deployment),
@@ -137,7 +144,7 @@ describe('a version without the supervisor class is refused while scopes live in
     { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
   ];
   const SUPERVISED = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: 'SupervisedScopeDO' };
-  const push = async (name: string, version: string, withClass: boolean): Promise<{ id: string; verticalSlug: string }> => {
+  const push = async (name: string, version: string, withClass: boolean, entry = ENTRY): Promise<{ id: string; verticalSlug: string }> => {
     const bindings = withClass ? [...BASE, SUPERVISED] : BASE;
     const manifest = await heldManifest({
       version,
@@ -151,10 +158,12 @@ describe('a version without the supervisor class is refused while scopes live in
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(manifest));
     fd.set('tenant', 'facet-serve');
-    fd.set('worker.js', new Blob([ENTRY], { type: 'application/javascript+module' }), 'worker.js');
+    fd.set('worker.js', new Blob([entry], { type: 'application/javascript+module' }), 'worker.js');
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
-    return res.json();
+    const v = (await res.json()) as { id: string; verticalSlug: string };
+    entries.set((await host.admin.getVersion(staff, v.id, v.verticalSlug))!.deploymentRef!, entry);
+    return v;
   };
   /** Promote with the migration acknowledgement a class change asks for, read off the review as a person would. */
   const promote = async (slug: string, versionId: string) => {
@@ -214,10 +223,11 @@ describe('a version without the supervisor class is refused while scopes live in
   });
 
   it.each([
-    ['a move left a copy in an install\'s facet', keptInFacet, '1 install of this app lives in a facet'],
-    ['an install\'s deployment does not say whether one did', silent, 'could not be read'],
-  ] as const)('refuses a version without the class while %s', async (_name, which, text) => {
-    const w = await world(`kept-${which === silent ? 'silent' : 'copy'}`);
+    ['a move left a copy in an install\'s facet', 'copy', keptInFacet, '1 install of this app lives in a facet'],
+    ['an install\'s deployment does not say whether one did', 'silent', silent, 'could not be read'],
+    ['an install is a plugin\'s, in its facet', 'plugin', plugins, '1 install of this app lives in a facet'],
+  ] as const)('refuses a version without the class while %s', async (_name, slug, which, text) => {
+    const w = await world(`kept-${slug}`);
     which.add(w.scopes[0]!);
     const putsBefore = puts.length;
     const res = await promote(w.slug, w.without.id);
@@ -331,6 +341,18 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(uploads).toHaveLength(before);
   });
 
+  it('refuses a version the platform cannot add the kept class to, before its channel moves', async () => {
+    const w = await world('kept-unwrapped', 0);
+    const old = await push('kept-unwrapped', '0.3.0', false, UNWRAPPED);
+    const before = uploads.length;
+    const res = await promote(w.slug, old.id);
+    expect([res.status, await res.text()]).toEqual([422, expect.stringMatching(/keeps SupervisedScopeDO .*predates the platform stamp.*Nothing was uploaded/)]);
+    expect([await prodOf(w.slug), uploads.length]).toEqual([w.withClass.id, before]);
+    // A script that has run none of them takes it as before.
+    const plain = await push('never-kept', '0.1.0', false, UNWRAPPED);
+    expect((await promote(plain.verticalSlug, plain.id)).status).toBe(200);
+  });
+
   it('asks no deployment for an app whose serving script never had the class', async () => {
     const a = await push('never-class', '0.1.0', false);
     const b = await push('never-class', '0.2.0', false);
@@ -441,6 +463,14 @@ describe('a version without the supervisor class is refused while scopes live in
     });
     expect(res.status, await res.clone().text()).toBe(200);
     expect(keptOn(ref)).toEqual(KEPT);
+    // Nor is one served there that the platform cannot add it to.
+    const old = await push('env-kept', '0.3.0', false, UNWRAPPED);
+    const before = uploads.length;
+    const shown = (await (await app.request(`${base}/versions/${old.id}/migrations?base=${w.without.id}`, { headers: auth })).json()) as { review: unknown };
+    const refused = await app.request(`${base}/environments/staging/serve`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: old.id, acknowledge: { migrationChange: true, review: shown.review } }),
+    });
+    expect([refused.status, await refused.text(), uploads.length]).toEqual([422, expect.stringContaining('keeps SupervisedScopeDO'), before]);
   });
 
   it('asks the deployment of a preview whose script classes cannot be read, and refuses the environment serve when it stands in a facet', async () => {

@@ -936,6 +936,27 @@ export function keepsSupervisorClass(scriptClasses: readonly string[] | undefine
   return (scriptClasses?.includes(SUPERVISED_SCOPE_CLASS) ?? false) && !declared.includes(SUPERVISED_SCOPE_CLASS);
 }
 
+/** The classes the platform itself exports, from its entry, on a script that has run them. */
+const PLATFORM_KEPT_CLASSES: readonly string[] = [PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, SUPERVISED_SCOPE_CLASS];
+
+/**
+ * Why `bundle` cannot be uploaded to a script that has run `scriptClasses`, or null: a class the platform keeps
+ * there would be exported by nobody, since this bundle gets no platform entry (`platformEntrySkipReason`) and does
+ * not declare the class. Cloudflare refuses that upload, so a promote asks before its channel moves.
+ */
+export function keptClassRefusal(
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+  scriptClasses: readonly string[] | undefined,
+  declared: readonly string[],
+): string | null {
+  const kept = PLATFORM_KEPT_CLASSES.filter((cls) => scriptClasses?.includes(cls) && !declared.includes(cls));
+  const skip = kept.length > 0 ? platformEntrySkipReason(bundle) : undefined;
+  return skip === undefined
+    ? null
+    : `the platform keeps ${kept.join(', ')} on the script this version would be served from, and cannot add ${kept.length === 1 ? 'it' : 'them'} to this version: ${skip}. ` +
+      'Update @substrat-run/vertical-host, push the app again and release that version. Nothing was uploaded';
+}
+
 /**
  * The class such an upload exports. Nothing binds it, and no scope lives in it: a serve of a version without the
  * supervisor is refused while one does (`FACET_SCOPES_NEED_CLASS_REASON`). What still reaches an object of it, a
