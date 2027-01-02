@@ -15,6 +15,7 @@ import {
   scopeId,
   SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
+  TABLES_NOT_RECORDED_NOTE,
   substratError,
   tenantId,
   type ErasureRemainder,
@@ -68,6 +69,19 @@ describe("a dependent's own data on the receipt (K-63)", () => {
  * has answered. A dependent declaring no erasure of its own is said to, never called erased. One that does not answer
  * stays owed for the scheduled pass and keeps no other app from being erased.
  */
+/** The erasure module with a word for every table, so an erasure of it has nothing undeclared to stay open for. */
+const declaredWhole: typeof erasureMod = {
+  ...erasureMod,
+  manifest: {
+    ...erasureMod.manifest,
+    erasure: {
+      ...erasureMod.manifest.erasure!,
+      entities: erasureMod.manifest.erasure!.entities.filter((e) => e.mode !== 'unreached'),
+      holdsNoPeople: ['er_loose', 'er_bombs'].map((table) => ({ entityType: table, table, reason: 'The suite\'s own switches.' })),
+    },
+  },
+};
+
 describe("an erasure at the master erases each dependent's own data, after its door (K-63)", () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -195,7 +209,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-dependent-own-data-'));
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(6)), checker: UNSAFE_allowAllChecker });
-    host.registerModule(erasureMod);
+    host.registerModule(declaredWhole);
     await host.admin.createTenant(staff, { id: t, slug: `own-data-${t.toLowerCase()}`, name: 'Own data' });
     await host.admin.grantEntitlement(staff, t, 'erasure');
     for (const slug of ['todo', 'notes', 'tock', 'ticket0', 'manyfold', 'board']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
@@ -1056,6 +1070,50 @@ describe("an erasure at the master erases each dependent's own data, after its d
     } finally {
       onceOnly.delete(end);
     }
+  });
+
+  it("is never done while a receipt names what nothing declares or could not say: the scope's own, a dependent app's, or a copy's of either", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('not-declared');
+    const m = await at('todo');
+    const fork = await at('todo', undefined, m);
+    const dep = await at('notes', { master: 'todo' });
+    const depFork = await at('notes', { master: 'todo' }, dep);
+    const subject = dataSubjectId.parse(ulid());
+    const own = await post(m, subject);
+    const nothing = { modules: [], tables: [] };
+    expect(own.undeclared).toEqual(nothing);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+    const again = (scope: ScopeId, more: Partial<SubjectShredReceipt>) => plantRow({ action: 'shredSubject', tenant: tn, scope, after: { ...own, ...more } });
+
+    // What a module keeps is declared, and a receipt from before the tables were recorded says nothing either way.
+    again(m, { undeclared: nothing, kept: [{ module: '@test/a', entityType: 'bill', table: 'bills', reason: 'The law asks for it.' }] });
+    expect(await read(m, subject)).toMatchObject({ state: 'done', note: expect.stringContaining('bill holds of the person is kept: The law asks for it.') });
+    again(m, { undeclared: undefined });
+    expect(await read(m, subject)).toMatchObject({ state: 'done', note: expect.stringContaining(TABLES_NOT_RECORDED_NOTE) });
+
+    // Asked again, which also writes what was held at the copies anew.
+    await post(m, subject);
+    const tables = [{ module: '@test/b', tables: ['b_rows'], more: 0 }];
+    const line = (scope: ScopeId) => ({ ...tables[0], entityTypes: [], scopeId: scope });
+    for (const scope of [fork, dep, depFork]) {
+      again(scope, { undeclared: { ...nothing, tables } });
+      const open = await read(m, subject);
+      expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([line(scope)]);
+      if (scope === fork) expect(open.receipt?.forks).toContainEqual(expect.objectContaining({ scopeId: fork, notDeclared: [{ ...tables[0], entityTypes: [] }] }));
+      again(scope, { undeclared: { ...nothing, partly: true } });
+      const unsaid = await read(m, subject);
+      expect(unsaid.state === 'done-here' && [unsaid.stillOwed.notDeclared, unsaid.stillOwed.notDeclaredUnread]).toEqual([undefined, [scope]]);
+      again(scope, { undeclared: nothing });
+      expect((await read(m, subject)).state).toBe('done');
+    }
+
+    again(m, { undeclared: { modules: ['@test/a'], tables: [] }, unreachedEntities: [{ module: '@test/c', entityType: 'remark' }] });
+    const open = await read(m, subject);
+    expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([
+      { module: '@test/a', tables: [], more: 0, entityTypes: [], scopeId: m },
+      { module: '@test/c', tables: [], more: 0, entityTypes: ['remark'], scopeId: m },
+    ]);
+    expect(open.note).toMatch(/^This scope is done, but the erasure is not finished: '@test\/a', '@test\/c' have records nothing was asked about/);
   });
 
   it("keeps a dependent line unconfirmed while its own data is not known to be erased, and not where its scope is gone", async () => {

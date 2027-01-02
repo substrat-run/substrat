@@ -389,7 +389,7 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     const near = await status();
     expect(JSON.stringify(near)).not.toContain('drafts');
     for (let i = 0; i < 3; i += 1) await shred(fork, dataSubjectId.parse(ulid()));
-    expect(await status()).toMatchObject({ receipt: { forks: [{ scopeId: fork, notDeclared }] }, stillOwed: { recordUnread: expect.stringContaining(fork) }, note: expect.stringContaining("drafts in 'm'") });
+    expect(await status()).toMatchObject({ receipt: { forks: [{ scopeId: fork, notDeclared }] }, stillOwed: { recordUnread: expect.stringContaining(fork), notDeclared: [{ ...notDeclared[0], scopeId: fork }] }, note: expect.stringContaining("drafts in 'm'") });
     await host.deleteSnapshot(staff, t, fork);
     const gone = await status();
     expect(gone).toMatchObject({ receipt: { forks: [{ scopeId: fork }] } });
