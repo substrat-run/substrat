@@ -365,20 +365,16 @@ control plane accepts the app's up-calls on it for the scopes that script serves
 
 - **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
   or that is given no lists, keeps the shared ones: it could be reached on nothing else.
-- **Only where the envelope alone proves every call.** Its record must say its host keeps
-  nonces (its scope host, or the auth server's issuer object), its entry verifies version 2 and binds
-  streamed uploads (the holds `signed-only` reads). In `dual` the entry hands a call it cannot prove all
-  the way (no store to spend a state-changing call's nonce in, a streamed upload with no marker) on as
-  it came, with the shared value, and the app's own check would refuse that against a value of its own
-  (403 `not a platform call`). Such an app keeps the shared ones until a push gives it the store; the
-  re-wrap answers `no-nonce-store` for it.
+- **An app that keeps no nonces holds values of its own too.** In `dual` the entry hands on a call that an
+  envelope proves but for its nonce with the script's own value, and counts the fault (`no-nonce-store`),
+  so the app is reached as before. What `signed-only` asks besides is still asked there.
 - **A script that does not qualify keeps the shared values, and says so.** One
   `wire-own-values-kept-shared` line names the script and why, once per script and reason in a control
   plane isolate. Not a refusal: an app built before any of this keeps its way in.
 - **A script already holding values of its own** is given new ones by name on a store attach, a version
   script's re-upload and the re-wrap; an upload that could not hold them is refused (409, nothing
   uploaded) rather than carry the shared ones onto it. A push or promote of a bundle that cannot hold
-  them (one that only names the nonce store) gives its serving script the shared ones back, with the line.
+  them gives its serving script the shared ones back, with the line.
 - **Every upload, not only the serving one**: a version's own script at its push (what an install bound
   to that version, a preview of it and a named environment before its first serve run on), and an
   environment's script at its serve. A version pushed before this release keeps the shared ones, since

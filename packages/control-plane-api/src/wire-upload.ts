@@ -96,16 +96,15 @@ export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'st
  * K-58 step 7 (W6): why one upload cannot give its script values of its own in place of the shared
  * legacy credentials, read off the record of that upload; empty when it can. Decided per script on every
  * upload, with no setting: a script holding values of its own refuses a call no envelope proves, so it
- * needs an entry that verifies, the lists to verify with, and everything `wireSignedOnlyHolds` asks
- * (version 2, the stream marker, the scope's nonce store), or a call it could not prove all the way would
- * reach its own check with the shared value and be refused. A script that does not qualify keeps the
- * shared values, as every upload gave them before, so an app built before any of these keeps its way in.
- * Fixed sentences, never a key.
+ * needs an entry that verifies and the lists to verify with. Nothing more: the entry an upload gives
+ * verifies version 2 and the stream marker, and a call proved but for a nonce store the app does not keep
+ * is handed on with the script's own value in `dual` (#4523, `wire-gate.ts`), so what `signed-only` asks
+ * besides is not asked here. Fixed sentences, never a key.
  */
-export function wireOwnValuesHolds(record: Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'withheld' | 'streamMarker' | 'nonceStore'>): string[] {
+export function wireOwnValuesHolds(record: Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'withheld'>): string[] {
   if (record.envelope === null) return [`its entry would verify nothing (${record.entrySkipped ?? 'no platform entry'})`];
   if (record.withheld !== null) return [`it would be given no key lists (${record.withheld})`];
-  return wireSignedOnlyHolds(record);
+  return [];
 }
 
 /** What one upload gives its deployment, and the record of it. */

@@ -347,7 +347,9 @@ describe('the uploader gives every deployment its lists, audience and state once
 
   it('a record that cannot be written never fails the upload: the push answers as it would, and the failure is logged', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable'));
+    // The write before a first push's upload is refused as the slug is not registered yet; the one after is lost.
+    const record = host.admin.recordWireAuth!.bind(host.admin);
+    vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable')).mockImplementationOnce(record);
     const { id, verticalSlug } = await push(appWith(fleet()), await tenantOf('wire-unrecorded'));
     expect(wireOf(deploymentRefFor(verticalSlug, id))[WIRE_STATE_VAR]?.text).toBe('dual');
     expect(errors.mock.calls.map(([line]) => String(line))).toContainEqual(expect.stringContaining('"substrat":"wire-upload-record-failed"'));
@@ -373,8 +375,9 @@ describe('the uploader gives every deployment its lists, audience and state once
       const { id, verticalSlug, scripts } = await serve(appWith(settings), tenant);
       const [archive, serving] = scripts;
       expect(order.indexOf(`register ${verticalSlug}`)).toBeGreaterThanOrEqual(0);
-      expect(order.indexOf(`register ${verticalSlug}`)).toBeLessThan(order.indexOf(`record ${archive}`));
-      expect(order.indexOf(`record ${serving}`)).toBeGreaterThan(order.indexOf(`record ${archive}`));
+      // The last write of each: one that names the values an upload is about to give comes before the upload.
+      expect(order.indexOf(`register ${verticalSlug}`)).toBeLessThan(order.lastIndexOf(`record ${archive}`));
+      expect(order.lastIndexOf(`record ${serving}`)).toBeGreaterThan(order.lastIndexOf(`record ${archive}`));
       const records = await recordsOf(verticalSlug);
       expect(Object.keys(records).sort()).toEqual([archive, serving].sort());
       expect(records[archive]?.versionId).toBe(id);

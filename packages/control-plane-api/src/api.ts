@@ -20650,8 +20650,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
     // keeps the values' digests, which is what the control plane accepts the platform one against.
     // K-58 step 7 (W6): the shared legacy credentials withdrawn, per script, with no setting. Every upload
-    // whose record proves the envelope can carry every call (`wireOwnValuesHolds`: an entry that verifies,
-    // the lists given, version 2, the stream marker, the scope's nonce store) gives the script values
+    // whose record proves the envelope can carry every call (`wireOwnValuesHolds`: an entry that verifies
+    // and the lists given) gives the script values
     // minted for it alone, as the re-wrap does: the entry hands its own checks that value for a call an
     // envelope proved, and the control plane accepts its up-calls on it for the scopes it serves. Every
     // upload alike: the serving one, a version's own script at its push, an environment's at its serve
