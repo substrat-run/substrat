@@ -1,6 +1,206 @@
 {
-  "version": "0.0.2",
+  "version": "0.0.3",
   "entities": {
+    "absence-entry": {
+      "table": "absence_ledger",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "subject_type": {
+            "type": "string"
+          },
+          "subject_id": {
+            "type": "string"
+          },
+          "data_subject_id": {
+            "type": "string"
+          },
+          "leave_type_key": {
+            "type": "string"
+          },
+          "entry_kind": {
+            "type": "string",
+            "enum": [
+              "accrual",
+              "booking",
+              "correction",
+              "carryover",
+              "reversal"
+            ]
+          },
+          "delta": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+          },
+          "effective_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject_type",
+          "subject_id",
+          "data_subject_id",
+          "leave_type_key",
+          "entry_kind",
+          "delta",
+          "effective_date",
+          "request_id",
+          "note",
+          "created_by",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "note"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "data_subject_id"
+        ]
+      }
+    },
+    "absence-request": {
+      "table": "absence_requests",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "subject_type": {
+            "type": "string"
+          },
+          "subject_id": {
+            "type": "string"
+          },
+          "data_subject_id": {
+            "type": "string"
+          },
+          "leave_type_key": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "days": {
+            "type": "string",
+            "pattern": "^\\d+(\\.\\d{1,6})?$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "approved",
+              "rejected",
+              "cancelled"
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject_type",
+          "subject_id",
+          "data_subject_id",
+          "leave_type_key",
+          "start_date",
+          "end_date",
+          "days",
+          "status",
+          "note",
+          "decided_by",
+          "decided_at",
+          "created_by",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "note"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "data_subject_id"
+        ]
+      }
+    },
     "leave-type": {
       "table": "absence_leave_types",
       "fields": {

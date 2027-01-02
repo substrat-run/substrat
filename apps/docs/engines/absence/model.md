@@ -14,7 +14,7 @@ absence_leave_types (
   created_at      TEXT NOT NULL
 )
 
-absence_ledger (                        -- APPEND-ONLY. No UPDATE. No DELETE. Ever.
+absence_ledger (                        -- APPEND-ONLY. Only an erasure changes a row: its note.
   id              TEXT PRIMARY KEY,     -- ulid()
   subject_type    TEXT NOT NULL,        -- the opaque ref, stored as its pair
   subject_id      TEXT NOT NULL,
@@ -57,6 +57,11 @@ Three deliberate shapes:
   re-supplying it. The app decides what that id shreds to.
 - **Money-style decimals** (`delta`, `days`, `floor`) are strings folded with
   `addDecimal`/`compareDecimal` — never floats.
+
+**A subject erasure** blanks `note` on every entry and request whose `data_subject_id` is the
+person erased, whoever wrote the note. The rows, their dates and their leave type stay, so the
+balance is unchanged. Erasing somebody who only recorded or decided an absence changes none of
+these rows: their id stays in `created_by` and `decided_by`.
 
 ## The five entry kinds
 
