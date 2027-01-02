@@ -108,7 +108,8 @@ export async function signInRecordsToMove(input: SourceInput): Promise<SignInRec
     if (!other || other.status === 'reaped' || (await routeOfScope({ admin: admin as HostAdmin, actor }, other)) !== from) continue;
     throw new InstallNotMovable(scopeId, `another site of this app runs on the same script (${site}), and sites cannot be moved together yet`);
   }
-  if (held.empty) {
+  // Who was erased is no record of who signs in.
+  if (onlyErasureMarks(held.rows)) {
     const seat = await retry(() => source.ownerSeat(tenantId, scopeId)).catch((e: unknown) => {
       if (e instanceof ControlPlaneError && e.status === 501) return { state: 'unknown' as const };
       throw e;
@@ -376,7 +377,7 @@ export async function keepsSignInRecords(holder: VerticalClient, tenantId: Tenan
  * signs in. These may then be the only ones.
  */
 export const onlyInKeptCopy = (kept: SignInRecords, live: SignInRecords | null): boolean =>
-  !kept.empty && (live === null || live.empty || ((kept.rows[LOGINS_TABLE] ?? []).length > 0 && (live.rows[LOGINS_TABLE] ?? []).length === 0));
+  !kept.empty && (live === null || onlyErasureMarks(live.rows) || ((kept.rows[LOGINS_TABLE] ?? []).length > 0 && (live.rows[LOGINS_TABLE] ?? []).length === 0));
 
 /** Whether these records name anyone who signs in. */
 export const signsInAnyone = (held: SignInRecords | null): boolean => (held?.rows[LOGINS_TABLE] ?? []).length > 0;
