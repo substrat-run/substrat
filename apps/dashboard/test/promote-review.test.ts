@@ -974,7 +974,7 @@ describe('a promote refused while installs live in facets (Track B)', () => {
       title: 'Not promoted: installs are still in the object form',
       detail: left,
     });
-    const brokers = objectBrokersLeftRefusal({ left: 1, unread: 0 })!;
+    const brokers = objectBrokersLeftRefusal({ version: 'host', left: 1, unread: 0, unplaced: 0 })!;
     expect(promoteFailureToast(new TeamApiError(409, brokers, { reason: OBJECT_BROKERS_LEFT_REASON }))).toEqual({
       title: 'Not promoted: delivery brokers are still in the object form',
       detail: brokers,

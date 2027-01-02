@@ -530,7 +530,7 @@ describe('deployments: reads and the two writes', () => {
   it.each([
     ['a rollback refused while installs live in facets', FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal({ inFacets: 2, unread: 0 })!],
     ['a promote refused while installs are in the object form', OBJECT_SCOPES_LEFT_REASON, objectScopesLeftRefusal({ installs: 2, copies: 0, unread: 0 })!],
-    ['a promote refused while a delivery broker is in the object form', OBJECT_BROKERS_LEFT_REASON, objectBrokersLeftRefusal({ left: 1, unread: 0 })!],
+    ['a promote refused while a delivery broker is in the object form', OBJECT_BROKERS_LEFT_REASON, objectBrokersLeftRefusal({ version: 'host', left: 1, unread: 0, unplaced: 0 })!],
   ])('%s answers 409 with the plane\'s sentence and its reason (Track B)', async (_name, reason, said) => {
     const { a } = await teams();
     planeAnswers = (method, path) =>
