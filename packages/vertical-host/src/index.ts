@@ -359,7 +359,10 @@ import {
   jsonTables,
   scopeDumpRows,
   scopeMovingOf,
+  pluginSetting,
+  pluginsInstalledIn,
 } from '@substrat-run/contracts';
+import { pluginHere, pluginRecord, type PluginScopeVerbs } from './plugin-inside.js';
 
 /** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
 export interface LocalLoadResult {
@@ -392,6 +395,8 @@ export interface VerticalScopeHost {
    * scope's supervisor the control plane's proof of it. Where it is absent, the door's calls carry none.
    */
   withPlatformProof?(proof: SignedPlatformProof | null): VerticalScopeHost;
+  /** D-84: this host for the scopes of one plugin it holds, `<app>@<major>`. Absent: a host built before plugins ran inside an app. */
+  forPlugin?(plugin: string): VerticalScopeHost & PluginScopeVerbs;
   /** Delivered connector grants, read where the target scope is served. */
   connectionGrantsInScope?(tenantId: TenantId, scopeId: ScopeId): Promise<ProjectedConnectionGrant[]>;
 
@@ -1588,6 +1593,23 @@ const stageChangesBody = z.object({
   tables: z.array(pageTable.extend({ deleted: z.array(z.number().int()) })),
 });
 
+/** D-84: a plugin's own scope, and the home scope of this app it is for. */
+const pluginScopeRef = z.object({ scopeId: scopeIdOf, plugin: z.string().min(1) });
+const pluginOfHomeBody = pluginScopeRef.extend({ tenantId: tenantIdOf, home: scopeIdOf }).strict();
+const pluginProvisionBody = pluginOfHomeBody
+  .extend({
+    /** This app, as the plugin's scope is to know its caller. */
+    app: verticalSlugOf,
+    /** The contracts of the plugin's this app uses as the person. */
+    contracts: z.array(z.string().min(1)).min(1),
+    /** This app's operation that says who a login is. */
+    resolve: z.string().min(1),
+    /** The caller's word that the scope exists already, as on `/internal/provision`. */
+    existing: z.literal(true).optional(),
+  })
+  .strict();
+const pluginRestoreBody = pluginScopeRef.extend({ tenantId: tenantIdOf, tables: dumpTables }).strict();
+
 const configureBody = z.object({
   tenantId: tenantIdOf,
   scopeId: scopeIdOf,
@@ -2070,6 +2092,15 @@ export interface PlatformSurfaceDeps<Env> {
    * `substrat:` entry. Answers the keys it removed when that is fewer than it was handed.
    */
   onUnconfigure?: (env: Env, body: UnconfigureBody) => Promise<void | string[]>;
+  /**
+   * D-84: the settings of a home scope that say which plugins run inside it (`pluginSetting`), read and written
+   * by the platform's plugin routes. Supplied by a door that answers a plugin's contracts from them (the
+   * generated entry's). Omit ⇒ `/internal/plugins/provision`, `remove` and `delete-scope` answer 501.
+   */
+  pluginSettings?: {
+    read(env: Env, home: { tenantId: TenantId; scopeId: ScopeId }): Promise<Record<string, string>>;
+    write(env: Env, home: { tenantId: TenantId; scopeId: ScopeId }, key: string, value: string): Promise<void>;
+  };
   /** Read requested per-scope settings for a preview fork; the platform asks only for declared, non-secret opt-ins. */
   onReadPreviewConfig?: (env: Env, body: ReadPreviewConfigBody) => Promise<Record<string, string>>;
   /**
@@ -4403,6 +4434,88 @@ export function mountPlatformSurface<Env extends object>(
       event: body.event ?? null,
     });
     return c.json({ ok: true });
+  });
+
+  // ── D-84: a plugin inside this app, each of its scopes an object of its own in this script ──
+
+  const pluginView = (host: VerticalScopeHost, plugin: string) => {
+    if (!host.forPlugin) throw new HTTPException(501, { message: "this deployment's host runs no plugin inside it" });
+    return host.forPlugin(plugin);
+  };
+  const pluginSettings = () => {
+    if (!deps.pluginSettings) throw new HTTPException(501, { message: 'this app keeps no record of a plugin inside it' });
+    return deps.pluginSettings;
+  };
+
+  // Into the app: the plugin's scope, bound to the home scope it is for, and then the home's record of it, from
+  // which the door answers the contracts. Safe to repeat, and what an update, a restore or a new script of the
+  // app's needs. Nobody is seated: the scope's owner is a principal no login has (the scope's own id), and a
+  // person holds what the host says of them on each call.
+  app.post('/internal/plugins/provision', async (c) => {
+    const body = pluginProvisionBody.parse(await c.req.json());
+    const { tenantId, scopeId, home, plugin, app: host, contracts, resolve } = body;
+    const view = pluginView(await signedHostFor(c), plugin);
+    const settings = pluginSettings();
+    const at = { tenantId, scopeId: home };
+    const carried = pluginHere(plugin);
+    const record = pluginRecord(carried, await settings.read(c.env, at), { plugin, scopeId, app: host, contracts, resolve });
+    await view.provisionScopeLocal({
+      tenantId,
+      scopeId,
+      owner: principalIdOf.parse(scopeId),
+      roles: carried.roles,
+      ownerRoleKey: Object.values(carried.hostRoles)[0]![0]!,
+      parentScopeId: home,
+      contractBindings: [{ callerScopeId: home, vertical: host, contracts, person: contracts }],
+      ...(body.existing ? { existing: true } : {}),
+    });
+    await settings.write(c.env, at, pluginSetting(plugin), record);
+    return c.json({ tenantId, scopeId, home, plugin, version: carried.version }, 201);
+  });
+
+  app.get('/internal/plugins/state', async (c) => {
+    const { scopeId, plugin } = pluginScopeRef.parse(c.req.query());
+    return c.json(await pluginView(await signedHostFor(c), plugin).pluginStateLocal(scopeId));
+  });
+
+  app.get('/internal/plugins/export', async (c) => {
+    const { scopeId, plugin } = pluginScopeRef.parse(c.req.query());
+    return c.json(jsonTables(await pluginView(await signedHostFor(c), plugin).exportScopeLocal(scopeId)));
+  });
+
+  // The plugin's own copy, loaded back. The load drops the binding to the home scope, which is the directory's to
+  // say: every call is refused until the plugin is provisioned again.
+  app.post('/internal/plugins/restore', async (c) => {
+    const body = pluginRestoreBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), body.plugin);
+    const { tables } = await view.restoreScopeLocal(body.scopeId, body.tables, { tenantId: body.tenantId, roles: pluginHere(body.plugin).roles });
+    return c.json({ tables });
+  });
+
+  // Out of the app: the home's record first, so no new call starts, then the binding. The data stays. A plugin
+  // this script no longer carries has no code to take its binding away with, and answers nobody either way.
+  app.post('/internal/plugins/remove', async (c) => {
+    const { tenantId, scopeId, home, plugin } = pluginOfHomeBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), plugin);
+    const settings = pluginSettings();
+    const at = { tenantId, scopeId: home };
+    const held = pluginsInstalledIn(await settings.read(c.env, at)).some((p) => p.plugin === plugin && p.scopeId === scopeId);
+    if (held) await settings.write(c.env, at, pluginSetting(plugin), '');
+    const state = await view.pluginStateLocal(scopeId);
+    const unbound = state.carried === 'yes' && !state.deleted;
+    if (unbound) await view.applyContractBindingsLocal(tenantId, scopeId, []);
+    return c.json({ removed: held, unbound });
+  });
+
+  // The plugin's data, gone for good: only once it is out of the home scope. No code of the plugin's runs.
+  app.post('/internal/plugins/delete-scope', async (c) => {
+    const { tenantId, scopeId, home, plugin } = pluginOfHomeBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), plugin);
+    if (pluginsInstalledIn(await pluginSettings().read(c.env, { tenantId, scopeId: home })).some((p) => p.scopeId === scopeId)) {
+      throw substratError('conflict', `'${plugin}' still runs inside this app: remove it first`);
+    }
+    await view.deleteScopeLocal(scopeId, tenantId);
+    return c.json({ deleted: scopeId });
   });
 
   // ── Flavored routes: platform owns the gate + parse + envelope, vertical owns the hook ──

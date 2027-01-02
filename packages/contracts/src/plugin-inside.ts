@@ -8,7 +8,8 @@
  * and nothing there imports them; a script that serves the plugin as an app of its own is uploaded without them.
  */
 import { z } from 'zod';
-import { verticalSlug } from './ids.js';
+import { canonicalContractName } from './app-contracts.js';
+import { permissionKey, scopeId, verticalSlug } from './ids.js';
 import { semverVersion } from './manifest.js';
 import { roleDefinition, roleKey } from './permission.js';
 
@@ -25,6 +26,11 @@ export const PLATFORM_PLUGIN_FACET_MODULE = 'substrat-plugin-facet.txt';
 export const PLATFORM_PLUGIN_FACTS_MODULE = 'substrat-plugin-facts.txt';
 /** Both, as an upload names them: a release carries both or neither. */
 export const PLUGIN_INSIDE_MODULES: readonly string[] = [PLATFORM_PLUGIN_FACET_MODULE, PLATFORM_PLUGIN_FACTS_MODULE];
+
+/** Where a host's script publishes the plugins it holds ({@link CarriedPlugin}), by `<app>@<major>`: set before any handler runs, never replaced. */
+export const PLATFORM_PLUGINS_KEY = 'substrat.plugins';
+/** The binding a host's script has to the class its plugins' scopes run in. The uploader binds it, and no app declares it. */
+export const PLUGIN_SCOPE_BINDING = 'SUBSTRAT_PLUGIN_SCOPE';
 
 /** The plane judges and keeps the two modules. One that does not list it would store them unread, so a push asks first. */
 export const PLATFORM_FEATURE_PLUGIN_INSIDE = 'plugin-inside';
@@ -45,8 +51,18 @@ export const pluginFacts = z.strictObject({
   plugin: verticalSlug.refine((s) => !s.includes('/'), 'is the app\'s slug without its workspace'),
   version: semverVersion,
   roles: z.array(roleDefinition),
-  /** The contracts it offers, sorted. */
-  offers: z.array(z.string().min(1)),
+  /**
+   * The contracts it offers, sorted: each member with the operation that serves it, and the keys those check,
+   * which is all a call through the contract may use. The host's door reads both here, where the plugin's own
+   * door would read its model.
+   */
+  offers: z.array(
+    z.strictObject({
+      contract: canonicalContractName,
+      operations: z.record(z.string().min(1), z.string().min(1)),
+      permissions: z.array(permissionKey),
+    }),
+  ),
   hostRoles,
 });
 export type PluginFacts = z.infer<typeof pluginFacts>;
@@ -56,11 +72,21 @@ export interface PluginRelease {
   /** Its slug, with its workspace or without. */
   readonly slug: string;
   readonly version: string;
-  readonly model?: { readonly plugin?: true | undefined } | undefined;
+  readonly model?:
+    | {
+        readonly plugin?: true | undefined;
+        readonly offers?: Readonly<Record<string, { readonly operations?: Readonly<Record<string, { readonly operation: string }>> | undefined }>> | undefined;
+      }
+    | undefined;
   readonly registry?:
-    | { readonly roles: readonly unknown[]; readonly offers?: readonly { readonly contract: string }[] | undefined }
+    | {
+        readonly roles: readonly unknown[];
+        readonly offers?: readonly { readonly contract: string; readonly permissions: readonly string[] }[] | undefined;
+      }
     | undefined;
 }
+
+const byName = ([a]: readonly [string, unknown], [b]: readonly [string, unknown]) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** The facts of a release, from what it declares and how it maps the host's roles. */
 export const pluginFactsOf = (release: PluginRelease, roles: PluginInsideDeclaration['roles'], protocol: number): PluginFacts => ({
@@ -68,7 +94,16 @@ export const pluginFactsOf = (release: PluginRelease, roles: PluginInsideDeclara
   plugin: release.slug.slice(release.slug.lastIndexOf('/') + 1),
   version: release.version,
   roles: z.array(roleDefinition).parse(release.registry?.roles ?? []),
-  offers: [...new Set((release.registry?.offers ?? []).map((o) => o.contract))].sort(),
+  offers: [...(release.registry?.offers ?? [])]
+    .map((o) => [o.contract, o] as const)
+    .sort(byName)
+    .map(([contract, o]) => ({
+      contract,
+      operations: Object.fromEntries(
+        Object.entries(release.model?.offers?.[contract]?.operations ?? {}).map(([member, serves]) => [member, serves.operation] as const).sort(byName),
+      ),
+      permissions: [...o.permissions].sort() as PluginFacts['offers'][number]['permissions'],
+    })),
   hostRoles: roles,
 });
 
@@ -94,3 +129,37 @@ export function pluginInsideProblems(release: PluginRelease, facts: PluginFacts,
   if (facetBytes > PLUGIN_FACET_MAX_BYTES) problems.push(`its packaged module is ${facetBytes} bytes, over the ${PLUGIN_FACET_MAX_BYTES} a host's script may hold`);
   return problems;
 }
+
+/** One plugin version as a host's script carries it: its facts, and the facet's text with the sha256 the control plane took of it. */
+export type CarriedPlugin = PluginFacts & { readonly digest: string; readonly text: string };
+
+/** The plugin this script carries under `<app>@<major>`, or undefined. */
+export function carriedPlugin(plugin: string): CarriedPlugin | undefined {
+  const plugins = (globalThis as Record<symbol, unknown>)[Symbol.for(PLATFORM_PLUGINS_KEY)] as Readonly<Record<string, CarriedPlugin>> | undefined;
+  return plugins && Object.hasOwn(plugins, plugin) ? plugins[plugin] : undefined;
+}
+
+/**
+ * A plugin in one home scope of its host, as that home's settings hold it: what the host's door reads to know
+ * that a contract is answered in this script, and where. The control plane's directory is the record, and a
+ * provision of the plugin writes it here again.
+ */
+export const pluginInstalled = z.strictObject({
+  plugin: z.string().min(1),
+  /** The plugin's own scope. */
+  scopeId,
+  /** The host app, as the plugin's scope knows its caller. */
+  app: verticalSlug,
+  /** The contracts of the plugin's that the host uses as the person. */
+  contracts: z.array(canonicalContractName).min(1),
+  /** The host's operation that says who a login is (`identity.person`'s `resolve`). */
+  resolve: z.string().min(1),
+});
+export type PluginInstalled = z.infer<typeof pluginInstalled>;
+
+const PLUGIN_SETTING = 'substrat:plugin:';
+/** The setting of the home scope that holds one plugin's {@link pluginInstalled}, JSON. Empty once it was removed. */
+export const pluginSetting = (plugin: string): string => `${PLUGIN_SETTING}${plugin}`;
+/** Every plugin a home scope's settings hold. */
+export const pluginsInstalledIn = (settings: Readonly<Record<string, string>>): PluginInstalled[] =>
+  Object.entries(settings).flatMap(([key, value]) => (key.startsWith(PLUGIN_SETTING) && value !== '' ? [pluginInstalled.parse(JSON.parse(value))] : []));

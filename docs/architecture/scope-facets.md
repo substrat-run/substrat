@@ -1952,7 +1952,7 @@ needed:
 
 `definePluginScopeDO` (`packages/adapter-cloudflare/src/plugin-scope.ts`) stands in front of a plugin's facet as the
 supervisor of §1 stands in front of an app's. **No deployed app defines it**: a plugin's release can carry its code
-(below), and nothing puts that code in a host's script or installs a plugin there.
+(below) and an app can take one in (below), and nothing puts that code in a host's script or asks for an install.
 
 - **It is a class of its own, and holds only what a plugin is lent.** There is no alarm, socket, broker, sweeper,
   directory or egress gate in it, whatever the app turns on. The facet has no network, its env is two constants, and a
@@ -1985,7 +1985,8 @@ supervisor of §1 stands in front of an app's. **No deployed app defines it**: a
 **How a plugin's release carries its code.** An app that declares `substrat.plugin` in package.json (`inside: true`, and
 `roles`, what each of the host's roles is worth here) gets two more Text modules in its one release:
 `substrat-plugin-facet.txt`, the facet `substrat push` packages from the versions the app pins, and
-`substrat-plugin-facts.txt`, its name, version, protocol, roles, offers and that map. The push and the control plane
+`substrat-plugin-facts.txt`, its name, version, protocol, roles, that map, and each contract it offers with the operation
+behind every member and the keys those check. The push and the control plane
 judge them by one function (`pluginInsideProblems` in contracts): both or neither, the facts repeat what the release
 says, the protocol is known, a mapped role is the app's own and one a person may hold, and the facet is within its
 limit. The push also refuses an app whose door maps the same roles otherwise, and one whose own files read a
@@ -1996,5 +1997,33 @@ person's profile. The control plane does not run the facet, so taking it does no
   later upload reads it back and takes its digest again.
 - **A script that serves the app is uploaded without them** (`servedModules`): production's and an environment's.
 
-`scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-releases/` runs `demos/notes` in Todo's
+**How it gets into an app and out again.** The app's generated entry needs no change. Its host finds the class by a binding
+of a reserved name (`SUBSTRAT_PLUGIN_SCOPE`), and the platform's surface has routes of its own under `/internal/plugins/`,
+which a host built before them answers 404. With the signed platform switch on, each is the control plane's signed
+call: the scope's object checks the export, the load and the deletion itself, and the route checks the rest.
+
+- **`provision`** opens the plugin's scope with the home scope as its parent, binds it to that home for the contracts the
+  app uses as the person, and then writes the plugin into the home scope's settings. It may be repeated, and an
+  update, a load or a new script of the app's needs it again. Nobody is seated in the scope: its owner is its own id,
+  which no login has.
+- **`export` and `restore`** copy the plugin's scope alone, and a copy of the home scope holds none of it. A load drops the
+  binding, so every call is refused until the scope is provisioned again. Loading the home scope back leaves the plugin's
+  data as it is.
+- **`remove`** takes it out of the home's settings first and then unbinds it. The data stays. **`delete-scope`** is refused
+  until then.
+
+**How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
+anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the
+login is (`identity.person`, as a dependent would), on every call, so access taken away holds from the next one. The
+answer must be the person signed in, its roles are mapped by the plugin's facts, and the call carries them with the
+contract's keys as its ceiling, which the plugin's scope counts only while it is bound to that home. A plugin that is
+in the settings and not in the script is unavailable, and never looked for as another app. In the first version a
+plugin and its host have the same owner; another owner waits until the host's own code runs isolated too.
+
+Not done: the door does not hold an answer to the contract's output schema, a person's erasure does not reach the
+plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
+door's question, which no router signed, so the plugin is shut there.
+
+`scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
+removal inside Todo's own generated entry. `demos/todo/test/workerd-plugin-releases/` runs it in Todo's
 own script under the class, its facet from an older release and then from this one. Nothing here has run on the edge.

@@ -173,6 +173,7 @@ import { mcpChannelOf, mcpScopeOptions, type McpChannel } from './mcp.js';
 import { carriesAct } from './mcp-guard.js';
 import type { McpAppRoute } from './mcp-apps.js';
 import { peerClient, peerTargetLabel, type PeerTarget } from './peer-client.js';
+import { callPluginAsPerson, pluginAnswering, type PluginDoorHost } from './plugin-inside.js';
 import type { MembersHook, PlatformSurfaceDeps, SeedWorldHook } from './index.js';
 
 export { IdentityDO };
@@ -189,7 +190,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore' | 'getChildScope' | 'getChildScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore' | 'getChildScope' | 'getChildScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'> & PluginDoorHost;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -896,7 +897,7 @@ export interface WorkerDoor<E extends object> {
   inviteDesk(c: Context<{ Bindings: E }>): Promise<DoorInviteDesk>;
   /** Spread into `mountPlatformSurface`, so what the platform delivers lands in the directory. */
   platform: DoorHooks<E> &
-    Required<Pick<PlatformSurfaceDeps<E>, 'peerClient'>> &
+    Required<Pick<PlatformSurfaceDeps<E>, 'peerClient' | 'pluginSettings'>> &
     Pick<PlatformSurfaceDeps<E>, 'delegatedPeer' | 'erasePerson' | 'loginsOf'> & { seedWorld?: SeedWorldHook<E>; members?: MembersHook<E> };
 }
 
@@ -2000,8 +2001,25 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (!deps.refreshTokens) throw new Error('workerDoor: peerAs needs `refreshTokens: true`, or no session keeps what it needs');
       const { node, subject, principal, instance } = await callerOf(c.env, c.req.raw);
       if (!principal || !subject) throw new HTTPException(401, { message: 'unauthorized' });
-      if (!subject.sid) throw substratError('unauthenticated', 'sign in again to act at another app');
       const own = clientOf(instance);
+      // D-84: a contract a plugin inside this app answers never leaves the script, so nothing below is asked for it.
+      const inside = typeof vertical === 'string' ? undefined : pluginAnswering(instance.config, vertical.contract);
+      if (inside && typeof vertical !== 'string' && (options?.scopeId === undefined || options.scopeId === inside.scopeId)) {
+        return callPluginAsPerson<O>(
+          deps.hostFor(c.env),
+          node,
+          { principal: principalId.parse(principal), issuer: own?.issuer ?? null, sub: subject.sub, verifiedEmail: verifiedEmailOf(subject) },
+          inside,
+          {
+            contract: vertical.contract,
+            member: operation,
+            input,
+            keys: options?.scope,
+            ...(options?.idempotencyKey === undefined ? {} : { options: { idempotencyKey: options.idempotencyKey } }),
+          },
+        );
+      }
+      if (!subject.sid) throw substratError('unauthenticated', 'sign in again to act at another app');
       if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot act for a person');
       const audience = await peerClientIdOf(node.tenantId, vertical, options?.scopeId);
       if (audience === null) throw substratError('forbidden', `'${peerTargetLabel(vertical)}' takes no calls for a person`);
@@ -2072,6 +2090,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         return keys;
       },
       onReadPreviewConfig: (env, b) => deps.directory(env, b).getScopeConfig(b.scopeId),
+      pluginSettings: {
+        read: (env, home) => deps.directory(env, home).getScopeConfig(home.scopeId),
+        write: (env, home, key, value) => deps.directory(env, home).setScopeConfig(home.scopeId, [{ key, value }]),
+      },
       serviceAccounts: {
         read: async (env, node) => (await servicesOf(env, node)) ?? {},
         carry: async (env, body) => (deps.services ? carryServices(env, body, deps.services) : { missing: [] }),

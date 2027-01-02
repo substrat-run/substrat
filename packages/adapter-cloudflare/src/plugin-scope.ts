@@ -14,7 +14,7 @@
  * - **Deleting the scope loads no plugin code**, so it works for a plugin this script no longer carries.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { PLUGIN_FACET_PROTOCOL, substratError, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
+import { carriedPlugin, PLUGIN_FACET_PROTOCOL, substratError, type CarriedPlugin, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { assertPluginName } from './plugin-name.js';
 import { pluginEntrySource, encodeSeam, readSeam } from './plugin-seam.js';
@@ -24,18 +24,8 @@ import { argsWithSignedTables } from './signed-dump.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { signedPlatformArgs, wireNoncesOf } from './supervisor-signed.js';
 
-/** Where a script's plugins are published, by `<app>@<major>`: set before any handler runs, never replaced. */
-export const PLATFORM_PLUGINS_KEY = 'substrat.plugins';
-
-/** One plugin version as the host's script carries it: what the control plane read of it, and the facet's text. */
-export interface PluginFacet {
-  /** The plugin's release. Its events carry it, not the host's. */
-  readonly version: string;
-  /** The sha256 of the facet's text, as the control plane took it. */
-  readonly digest: string;
-  readonly protocol: number;
-  readonly text: string;
-}
+/** What this class reads of a plugin its script carries. `version` is the plugin's release: its events carry it, not the host's. */
+export type PluginFacet = Pick<CarriedPlugin, 'version' | 'digest' | 'protocol' | 'text'>;
 
 /** Whether a script can open a plugin's scope: `missing` and `protocol` are a scope that is shut and keeps its data. */
 export type PluginCarried = 'yes' | 'missing' | 'protocol';
@@ -232,13 +222,8 @@ export function definePluginScopeDO(
   };
 }
 
-function published(plugin: string): PluginFacet | undefined {
-  const plugins = (globalThis as Record<symbol, unknown>)[Symbol.for(PLATFORM_PLUGINS_KEY)] as Readonly<Record<string, PluginFacet>> | undefined;
-  return plugins && Object.hasOwn(plugins, plugin) ? plugins[plugin] : undefined;
-}
-
 function carriedHere(plugin: string): PluginCarried {
-  const found = published(plugin);
+  const found: PluginFacet | undefined = carriedPlugin(plugin);
   return !found ? 'missing' : found.protocol === PLUGIN_FACET_PROTOCOL ? 'yes' : 'protocol';
 }
 
@@ -246,7 +231,7 @@ function carriedHere(plugin: string): PluginCarried {
 function pluginFacetOf(plugin: string): PluginFacet {
   const carried = carriedHere(plugin);
   if (carried === 'missing') throw substratError('unavailable', `plugin scope: this script carries no '${plugin}', so the scope is shut; its data is kept`);
-  const found = published(plugin)!;
+  const found: PluginFacet = carriedPlugin(plugin)!;
   if (carried === 'protocol') {
     throw substratError('unavailable', `plugin scope: '${plugin}' was packaged for protocol ${found.protocol}, and this script speaks ${PLUGIN_FACET_PROTOCOL}: package it again`);
   }

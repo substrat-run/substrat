@@ -385,6 +385,7 @@ import {
   type DeclaredMigration,
   ATTACHMENT_BLOB_BINDING,
   blobStoreBindingName,
+  PLUGIN_SCOPE_BINDING,
   lifecycleDelivery,
   scopeLifecycle,
   type LifecycleDelivery,
@@ -3909,7 +3910,8 @@ export interface CloudflareScopeHostOptions {
   newScopes?: 'supervised';
   /**
    * #3535: the class the scopes of this app's plugins run in (`definePluginScopeDO`), in a script that holds
-   * plugins: what `forPlugin` addresses. Absent (every deployment today), no call reaches a plugin's scope.
+   * plugins: what `forPlugin` addresses. Absent, the script's own binding `SUBSTRAT_PLUGIN_SCOPE`, which the
+   * uploader gives a script that holds plugins (none does today). With neither, no call reaches a plugin's scope.
    */
   pluginScope?: DurableObjectNamespace;
   /**
@@ -4850,7 +4852,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.supervisedNs = options.supervisedScope;
-    this.pluginNs = options.pluginScope;
+    this.pluginNs = options.pluginScope ?? (ambientBinding(PLUGIN_SCOPE_BINDING) as DurableObjectNamespace | null) ?? undefined;
     this.newScopesSupervised = options.newScopes === 'supervised';
     if (this.newScopesSupervised && !this.supervisedNs) {
       throw new Error("newScopes: 'supervised' needs the scope supervisor class beside the object form (option supervisedScope)");

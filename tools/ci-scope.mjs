@@ -483,6 +483,12 @@ export const READS = [
     paths: /^demos\/notes\/(?:src|spec)\//,
     suite: 'demos/todo/test/workerd-plugin-releases/plugin-releases.test.ts',
   },
+  // Notes' release for inside its host, packaged from its directory as a push packages it (D-84).
+  {
+    reader: '@substrat-run/demo-todo',
+    paths: /^demos\/notes\/(?:(?:src|spec)\/|(?:package|model)\.json$)/,
+    suite: 'demos/todo/test/workerd-plugin-inside/notes-inside-todo.test.ts',
+  },
   { reader: '@substrat-run/console', paths: /^engines\/[^/]+\/src\/index\.ts$/, suite: 'apps/console/test/skus.test.ts' },
   // The engine keys contracts publishes, held to what every engine declares on disk.
   {

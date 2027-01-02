@@ -437,6 +437,11 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/connector-entity-grant': ['writeConnectionKeyPlatform'],
   '/internal/connector-revoke': ['revokeConnectionKeyPlatform'],
   '/internal/import-cursor': ['importCursorMovePlatform'],
+  // D-84: the same calls on a plugin's own scope. Routes of their own: a door built before them answers 404, where
+  // the app's own route would take a plugin's scope for one of the app's.
+  '/internal/plugins/export': ['exportDump'],
+  '/internal/plugins/restore': ['importDumpChecked', 'importDumpJudged'],
+  '/internal/plugins/delete-scope': ['destroyStorage'],
 });
 
 /**

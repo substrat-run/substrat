@@ -8,6 +8,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
+import { wirePlatformCallOnlyPath } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 // The route table's source, as text: which host a route serves with is not visible from outside it.
@@ -44,6 +45,13 @@ const ANSWERED_FOR_THE_DEPLOYMENT: Readonly<Record<string, readonly [host: strin
   '/internal/switch-holds': ['switchHoldsLocal', 'switchHoldsStub', 'SWITCH_HOLDS_NAME', 'switchHoldsRead'],
 };
 
+/**
+ * D-84: the routes that open, read and close a plugin's scope, whose calls its object does not hold to a signature
+ * (as the app's own provision is not held). The route holds them instead: with the switch on, it answers only a call
+ * the control plane signed.
+ */
+const HELD_BY_THE_ROUTE: readonly string[] = ['/internal/plugins/provision', '/internal/plugins/state', '/internal/plugins/remove'];
+
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
 const UNHELD = 59;
 
@@ -69,7 +77,7 @@ function internalRoutes(supplied = false): string[] {
 describe('the control plane routes the supervisor holds', () => {
   const routes = internalRoutes(true);
   const held = new Set(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS));
-  const named = new Set([...Object.keys(ANSWERED_BY_THE_APP), ...Object.keys(ANSWERED_BY_THE_OBJECT_FORM), ...Object.keys(ANSWERED_FOR_THE_DEPLOYMENT)]);
+  const named = new Set([...Object.keys(ANSWERED_BY_THE_APP), ...Object.keys(ANSWERED_BY_THE_OBJECT_FORM), ...Object.keys(ANSWERED_FOR_THE_DEPLOYMENT), ...HELD_BY_THE_ROUTE]);
 
   it('holds or names every route, and counts the rest', () => {
     const rest = routes.filter((r) => !held.has(r) && !named.has(r));
@@ -91,6 +99,10 @@ describe('the control plane routes the supervisor holds', () => {
   it('names only routes that are registered, and holds none of those it names', () => {
     for (const r of [...held, ...named]) expect(routes, r).toContain(r);
     for (const r of named) expect(held.has(r), r).toBe(false);
+  });
+
+  it('names as held by the route only what the signed platform switch holds', () => {
+    for (const r of HELD_BY_THE_ROUTE) expect(wirePlatformCallOnlyPath(r), r).toBe(true);
   });
 
   it('serves every held route with the proof of the call, or the supervisor refuses all of it', () => {
