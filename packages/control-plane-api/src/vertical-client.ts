@@ -37,6 +37,7 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  type PluginInstalled,
 } from '@substrat-run/contracts';
 import { SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
 import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, QUEUED_PEER_CALL_TARGET, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest, switchHolds, type SwitchHolds } from '@substrat-run/contracts';
@@ -705,6 +706,17 @@ export interface InstallerSetup {
   principal: PrincipalId;
   expiresAt: number;
 }
+
+/** D-84: one plugin of one home scope, as the app that holds it is asked about it. */
+export interface PluginAt {
+  tenantId: TenantId;
+  home: ScopeId;
+  plugin: string;
+  scopeId: ScopeId;
+}
+/** What the plugin's own object says of its scope: `plugin` null where it was never made, `carried` whether the app's script has its code. */
+const pluginHeld = z.object({ plugin: z.string().nullable(), carried: z.string().nullable(), deleted: z.boolean() });
+export type PluginHeld = z.infer<typeof pluginHeld>;
 
 export interface ProvisionInstanceInput {
   installerSetup?: InstallerSetup;
@@ -2720,6 +2732,20 @@ export class VerticalClient {
    */
   async deleteScope(input: { tenantId: TenantId; scopeId: ScopeId }): Promise<void> {
     await this.postInternal<unknown>('/internal/delete-scope', input, 'delete-scope');
+  }
+
+  /** D-84: the four calls for a plugin inside this app. Each is safe to repeat. */
+  async provisionPlugin(at: PluginAt, installed: PluginInstalled, opts: { version?: string; existing?: true }): Promise<void> {
+    await this.postInternal<unknown>('/internal/plugins/provision', { ...installed, ...at, ...opts }, 'plugins/provision');
+  }
+  async pluginState(at: PluginAt): Promise<PluginHeld> {
+    return pluginHeld.parse(await this.getInternal<unknown>(`/internal/plugins/state?scopeId=${encodeURIComponent(at.scopeId)}&plugin=${encodeURIComponent(at.plugin)}`));
+  }
+  async removePlugin(at: PluginAt): Promise<void> {
+    await this.postInternal<unknown>('/internal/plugins/remove', at, 'plugins/remove');
+  }
+  async deletePluginScope(at: PluginAt): Promise<void> {
+    await this.postInternal<unknown>('/internal/plugins/delete-scope', at, 'plugins/delete-scope');
   }
 
   /**

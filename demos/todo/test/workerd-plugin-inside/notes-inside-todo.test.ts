@@ -137,6 +137,29 @@ describe('Notes inside Todo', () => {
     expect((await install()).status, 'a deleted scope is not opened again').toBe(409);
   });
 
+  it('is put back as the directory records it with every reconcile, and an install names the version that was reviewed', async () => {
+    const { at, notes, install, texts, write } = await world();
+    await write('kept');
+    const settings = e.AUTH.get(e.AUTH.idFromName(at.tenantId)) as unknown as Directory;
+    const recorded = { plugin: PLUGIN, scopeId: notes, app: 'todo', contracts: [NOTEPAD_CONTRACT], resolve: 'todo/resolve-person' };
+    const reconcile = (plugins?: object[]) => platform('reconcile', { ...at, ...(plugins ? { plugins } : {}) });
+
+    await settings.setScopeConfig(at.scopeId, [{ key: pluginSetting(PLUGIN), value: '' }]);
+    expect((await reconcile([{ ...recorded, state: 'installed' }])).status).toBe(200);
+    expect(await texts()).toEqual(['kept']);
+    expect((await reconcile()).status).toBe(200);
+    expect(await texts(), 'a platform that sends no plugins changes none').toEqual(['kept']);
+    expect((await reconcile([{ ...recorded, state: 'removed' }])).status).toBe(200);
+    expect((await settings.getScopeConfig(at.scopeId))[pluginSetting(PLUGIN)]).toBe('');
+
+    // One its script cannot open is the plugin's trouble: the app's own reconcile is done.
+    carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = {};
+    expect((await reconcile([{ ...recorded, state: 'installed' }])).status).toBe(200);
+    carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = PLUGINS;
+    expect((await install({ version: '99.0.0', existing: true })).status).toBe(409);
+    expect(await texts()).toBe(401);
+  });
+
   it('is removed and deleted only under its own home and tenant, whether the script carries it or not', async () => {
     const { ref, texts, write } = await world();
     const other = await world();

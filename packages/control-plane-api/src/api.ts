@@ -119,6 +119,7 @@ import {
   PRE_PROMOTE_COPY_SKIPPED_REASON,
   PRE_PROMOTE_NO_COPY_REASON,
   type PromoteCopySkip,
+  type ScopePlugin,
   type ScopeStatus,
   heldScopeAcknowledgement,
   type HeldScopeAcknowledgement,
@@ -778,7 +779,8 @@ import {
   platformEntrySkipReason,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
-import { PLUGIN_NOT_CARRIED_REASON, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs } from './plugin-in-upload.js';
+import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
+import { deletePlugin, installPlugin, pluginOnOffer, removePlugin, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -13387,6 +13389,74 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ applied: input.entries.length, enforces, ...(input.remove ? { removed } : {}) });
   });
 
+  // D-84 (`plugin-install.ts`): the plugin inside an app's home scope. Staff only, by default-deny: on neither
+  // BUILDER_ROUTES nor TENANT_ROUTES. The read says what is recorded, what the app itself says of it, and what an
+  // install would be, which is what a person reviews; the install names that plugin and version again. All three
+  // writes hold the scope against a move, which would leave the plugin's data behind.
+  const pluginScopeOf = async (c: Context<{ Variables: Vars }>) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeIdSchema.parse(c.req.param('scopeId')));
+    if (!scope) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${c.req.param('scopeId')})`);
+    return scope;
+  };
+  const pluginOfferFor = async (c: ReqCtx, scope: Scope, held: readonly ScopePlugin[]): Promise<PluginOnOffer | null> => {
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const pair = scope.vertical ? options.pluginPairs?.get(scope.vertical) : undefined;
+    if (!scope.vertical || !pair || !options.fetchVerticalModules) return null;
+    const { name, facts } = await pluginForUpload(pluginReleases(admin, actor, options.fetchVerticalModules), scope.vertical, pair, { modules: [] });
+    const { versionId } = await runningVersionOf(admin, actor, scope);
+    const plugin = (await admin.listVersions(actor, pair.app)).find((v) => v.version === pair.version);
+    return pluginOnOffer({
+      scope, pair, facts, name, held,
+      hostManifest: versionId ? await admin.versionManifest(actor, scope.vertical, versionId) : null,
+      pluginManifest: plugin ? await admin.versionManifest(actor, pair.app, plugin.id) : null,
+      boundElsewhere: (await admin.peerBindings(actor, scope.tenantId, scope.id)).flatMap((b) => b.contracts ?? []),
+    });
+  };
+  const atPlugin = async <T,>(c: ReqCtx, scope: Scope, run: (at: Parameters<typeof removePlugin>[0]) => Promise<T>): Promise<T> =>
+    whileNotMoving(deliveryDeps(c), scope.tenantId, scope.id, async () => {
+      // Read under the mark: where the scope runs may have changed while this waited.
+      const now = (await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.id)) ?? scope;
+      const vertical = await verticalForScope(c, now);
+      if (!vertical) throw new ControlPlaneError(501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), now));
+      return run({ admin: c.var.admin, actor: c.get('actor'), scope: now, app: vertical });
+    });
+  app.get('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
+    const scope = await pluginScopeOf(c);
+    const held = await c.var.admin.scopePlugins(c.get('actor'), scope.tenantId, scope.id);
+    const vertical = held.length > 0 ? await verticalForScope(c, scope) : undefined;
+    const plugins = await Promise.all(held.map(async (p) => ({
+      ...p,
+      there: vertical
+        ? await vertical.pluginState({ tenantId: scope.tenantId, home: scope.id, plugin: p.plugin, scopeId: p.scopeId }).catch((e: unknown) => ({ error: messageOfThrow(e) }))
+        : null,
+    })));
+    return c.json({ plugins, offer: await pluginOfferFor(c, scope, held) });
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
+    const body = await readJsonBody(c, z.object({ plugin: z.string().min(1), version: z.string().min(1) }).strict());
+    const scope = await pluginScopeOf(c);
+    const installed = await atPlugin(c, scope, async (at) => {
+      const offer = await pluginOfferFor(c, at.scope, await at.admin.scopePlugins(at.actor, at.scope.tenantId, at.scope.id));
+      if (!offer) throw substratError('conflict', `no plugin is named for '${scope.vertical}' (${PLUGINS_INSIDE_SETTING}), so its script carries none`);
+      if (offer.plugin !== body.plugin || offer.version !== body.version) {
+        throw substratError('conflict', `'${scope.vertical}' is to carry '${offer.plugin}' at ${offer.version}, not '${body.plugin}' at ${body.version}: nothing was installed`);
+      }
+      return installPlugin(at, offer);
+    });
+    return c.json(installed, 201);
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins/remove', async (c) => {
+    const { plugin } = await readJsonBody(c, z.object({ plugin: z.string().min(1) }).strict());
+    return c.json(await atPlugin(c, await pluginScopeOf(c), (at) => removePlugin(at, plugin)));
+  });
+  // `withoutCopy`: the platform keeps no copy of a plugin's data yet, so a person says that they know.
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins/delete-data', async (c) => {
+    const { plugin } = await readJsonBody(c, z.object({ plugin: z.string().min(1), withoutCopy: z.literal(true) }).strict());
+    await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin));
+    return c.json({ deleted: plugin });
+  });
+
   // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):
   // converge it on what the app's RUNNING version declares (registered, re-scoped, or removed when it
   // declares none), or remove it at an auth-server of the tenant the caller names (an Identity change,
@@ -21031,19 +21101,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (bundle.bindings.some((b) => b.name === PLATFORM_SCOPE_LOADER_BINDING)) {
       throw pluginNotCarried(slug, pair, `this release binds '${PLATFORM_SCOPE_LOADER_BINDING}' itself, the name the platform loads the plugin through`);
     }
-    return pluginForUpload(
-      {
-        admin,
-        actor,
-        fetchModules: options.fetchVerticalModules,
-        judge: (app, version, manifestJson, modules) =>
-          judgeUploadBytes(admin, actor, app, version, { entry: storedDeployManifest.parse(JSON.parse(manifestJson)).entry, modules }, 'plugin'),
-      },
-      slug,
-      pair,
-      bundle,
-    );
+    const plugin = await pluginForUpload(pluginReleases(admin, actor, options.fetchVerticalModules), slug, pair, bundle);
+    // Another major is another plugin to the scopes the one before has: they would be shut by this upload.
+    if (script.ran) {
+      for (const scope of await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] })) {
+        const runs = isPrimaryScope(scope) ? (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state === 'installed' && p.plugin !== plugin.name) : undefined;
+        if (runs) throw pluginNotCarried(slug, pair, `scope ${scope.id} runs '${runs.plugin}', which that version would shut: remove it there first, and its data stays`);
+      }
+    }
+    return plugin;
   };
+  const pluginReleases = (admin: HostAdmin, actor: PlatformActorId, fetchModules: NonNullable<typeof options.fetchVerticalModules>): PluginReleaseDeps => ({
+    admin,
+    actor,
+    fetchModules,
+    judge: (app, version, manifestJson, modules) =>
+      judgeUploadBytes(admin, actor, app, version, { entry: storedDeployManifest.parse(JSON.parse(manifestJson)).entry, modules }, 'plugin'),
+  });
 
   /**
    * The same judgement where nothing is uploaded yet: a promote asks it before the channel moves, and a
