@@ -9607,8 +9607,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * After a prod in-place serve, own the owned-scope adopt+rebind the host cascade
    * delegated to us for a dispatch-backed vertical (#321): adopt any still-legacy scope
-   * onto the serving script (data survives), and advance every owned scope's version
-   * pointer to the promoted version so Update stops offering a crossing already made.
+   * onto the serving script (data survives), and advance the version pointer of every owned
+   * scope on that script to the promoted version, so Update stops offering a crossing already
+   * made. One served from another script (an earlier major's, K-65) does not run the promoted
+   * version, and its record is left as it is.
    *
    * Gated exactly where the host cascade would have run: PRIVATE (owned, unlisted) only,
    * active non-fork, non-preview scopes only. Runs only when a serving script exists —
@@ -9656,8 +9658,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // then bind to the serving version. Data-first, so a failure here leaves the
           // scope intact on its old script for the next promote to retry.
           unheld.push(...unheldInstall(s.id, await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits })));
-        } else if (s.verticalVersionId !== versionId) {
-          // Already on the serving script (born there, or adopted earlier): routing is
+        } else if (s.servingRef === serving.ref && s.verticalVersionId !== versionId) {
+          // Already on the script this promote serves (born there, or adopted earlier): routing is
           // pinned to servingRef, so advancing the version pointer only affects Update
           // offers. Its copy was taken before the serve (K-79, `copyBeforePromote`).
           const outgoing = s.verticalVersionId
@@ -23330,8 +23332,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, beforeUpload: noRewindOpened, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
         served = true;
-        // Adopt any still-legacy owned scope onto the serving script and advance every
-        // owned scope's version — the rebind the host cascade delegated to us for a
+        // Adopt any still-legacy owned scope onto the serving script and advance the version of every
+        // owned scope on it — the rebind the host cascade delegated to us for a
         // dispatch-backed vertical (#321), in the correct order (serve → adopt → rebind),
         // so a legacy scope's data survives the promote instead of being stranded on a
         // fresh per-version script. Retry-safe: nothing rebound these scopes yet.
