@@ -13,12 +13,13 @@
  * upload, so a run cut short is on record as unfinished, refuses every other upload to the script, and is
  * continued by asking again.
  */
-import { SCOPE_END_FORM_MARK, SCOPE_SUPERVISED_BINDING, SUPERVISED_SCOPE_CLASS, type PlatformActorId, type ScopeId, type ScriptScopeForm, type SwitchHolds, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_HOST_MODULE, SCOPE_END_FORM_MARK, SCOPE_SUPERVISED_BINDING, SUPERVISED_SCOPE_CLASS, type PlatformActorId, type PlatformHostBuild, type ScopeId, type ScriptScopeForm, type SwitchHolds, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { SIGN_IN_RECORDS_MOVE_ID, ulid, ulidTime, type HostAdmin, type ScriptHoldScope } from '@substrat-run/kernel';
 import { appsNamed, type AppSelection } from './app-selection.js';
 import { endFormBindings, type VerticalBundle } from './deploy.js';
 import { ownScripts } from './platform-entry.js';
+import { hostAsEndForm, hostOnTurned } from './host-on-turned.js';
 import type { ClientScope } from './platform-wire.js';
 import { SCOPE_STORAGE_BINDING, routeOfScope } from './scope-copy-cleanup.js';
 import { appNamesIn, registeredSlugOf } from './scope-deployment.js';
@@ -66,6 +67,8 @@ export interface EndFormDeps {
   readonly clientFor: (ref: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
   /** What the script binds now, as the runtime says it. Without it the script itself is asked. */
   readonly readBindings?: ReadScriptBindingsFn;
+  /** The host builds to judge by; {@link PLATFORM_HOST_BUILDS} unless a test says otherwise. */
+  readonly hostBuilds?: readonly PlatformHostBuild[];
 }
 
 /** The form the script runs now, from the runtime where it can be read: an app that does not answer still has bindings. Throws when unread. */
@@ -234,6 +237,26 @@ export function endFormBundle(bundle: VerticalBundle, ref: string): VerticalBund
   return { ...bundle, bindings: bindings!, supervisorAsScope: true };
 }
 
+/** {@link endFormBundle} for a version going onto a script that is turned already: the platform's host too, where it is taken. */
+export async function bundleOnTurned(bundle: VerticalBundle, ref: string, form: ScriptScopeForm, builds?: readonly PlatformHostBuild[], again = false): Promise<VerticalBundle> {
+  const host = await hostOnTurned(form, bundle, builds, again);
+  if (!host) return endFormBundle(bundle, ref);
+  const turned = 'takes' in host ? hostAsEndForm(bundle) : null;
+  if (turned) return turned;
+  throw refusal(`every scope on '${ref}' is in a facet and SCOPE binds ${SUPERVISED_SCOPE_CLASS} there, and this version cannot run so: ${'refuse' in host ? host.refuse : 'it binds no scope class, or ships no facet for its scopes'}. Nothing was uploaded`);
+}
+
+/** Why a script that runs the platform's host is not taken back to both forms: the host has one alone. */
+export const hostHasOneForm = (ref: string, wayBack?: string) =>
+  refusal(`'${ref}' runs the platform's host, which has no object form to go back to. Promote a version with both scope classes first` +
+    `${wayBack ? ` (version ${wayBack} is kept for that)` : ''}, then ask again. Nothing was changed`);
+
+/** A script that runs the host and binds the object form. Where its record says `supervised`, serving the host again binds it so. */
+const hostIsNotTurned = (ref: string, form: ScriptScopeForm | null) =>
+  refusal(`'${ref}' runs the platform's host, which has one form and is not turned. ${form?.state === 'supervised'
+    ? 'Its record says it was turned already: promote the version it runs again, which binds what the record says'
+    : 'Promote a version with both scope classes first, then ask again'}. Nothing was changed`);
+
 /** What a caller of the upload function that changes the form hands it. */
 export interface ScopeFormChange {
   readonly to: FormNow;
@@ -246,7 +269,7 @@ export interface ScopeFormChange {
  * Every upload path goes through it, so none can undo a turn or leave it half done.
  */
 export async function bundleForScript(
-  deps: EndFormDeps, slug: string, ref: string, bundle: VerticalBundle, change?: ScopeFormChange,
+  deps: EndFormDeps, slug: string, ref: string, bundle: VerticalBundle, change?: ScopeFormChange, again = false,
 ): Promise<{ bundle: VerticalBundle; rightBefore: () => Promise<void> }> {
   const read = async () => (await deps.admin.scriptScopeForm?.(deps.actor, ref)) ?? null;
   const form = await read();
@@ -260,8 +283,10 @@ export async function bundleForScript(
   };
   same(form);
   const asSupervisor = change ? change.to === 'supervised' : form !== null;
+  // The change itself is for a version with both forms, either way.
+  if (change?.to === 'object' && bundle.entry === PLATFORM_HOST_MODULE) throw hostHasOneForm(ref, form?.wayBack);
   return {
-    bundle: asSupervisor ? endFormBundle(bundle, ref) : bundle,
+    bundle: !asSupervisor ? bundle : change ? endFormBundle(bundle, ref) : await bundleOnTurned(bundle, ref, form!, deps.hostBuilds, again),
     rightBefore: async () => {
       same(await read());
       if (change) return change.rightBefore();
@@ -286,6 +311,8 @@ export interface ChangeFormDeps extends EndFormDeps {
   readonly born?: number;
   /** Told of the scopes whose objects a second turn left behind, once it is done (`ScriptScopeForm.left`). */
   readonly leftBehind?: (scopes: readonly ScopeId[]) => void;
+  /** Whether the version the script runs is on the platform's host: it is neither turned nor taken back from there. */
+  readonly onHost?: () => Promise<boolean>;
   /** {@link SCOPE_FORM_SETTLE_MS}, unless a test says less. */
   readonly settleMs?: number;
   readonly now?: () => Date;
@@ -357,10 +384,12 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     let state = form?.state ?? null;
     let left = form?.left ?? [];
     const write = async (expected: typeof state, next: ScriptScopeForm['state']) => {
-      await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next: { state: next, at, ...(left.length > 0 ? { left: [...left] } : {}) } });
+      await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next: { ...form, state: next, at, ...(left.length > 0 ? { left: [...left] } : {}) } });
       state = next;
     };
     const now = await formNowOf(deps, ref);
+    // Before anything is written: the host has one form, so the upload of a turn would refuse it with the state half way.
+    if (now === 'object' && (await deps.onHost?.())) throw hostIsNotTurned(ref, form);
     const empty = form && now === 'object' && (form.state === 'returning' || left.length > 0) ? await emptyOnes(deps, slug, ref, form) : undefined;
     // A retry from `turning` writes no state before it is `supervised`, so one more found there would stand in memory
     // alone until then. None can be: nothing begins on a script while it has that state.
@@ -409,6 +438,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
   return asHolder(deps, ref, async (renew) => {
     const form = await admin.scriptScopeForm!(actor, ref);
     if (!form) throw refusal(`'${ref}' binds what its version says already. Nothing was changed`);
+    if (await deps.onHost?.()) throw hostHasOneForm(ref, form.wayBack);
     const now = await formNowOf(deps, ref);
     const returning = { ...form, state: 'returning' as const };
     if (now === 'object' && form.state === 'turning' && !form.left?.length) {

@@ -63,6 +63,8 @@ export interface ArchiveScriptHolds {
   readonly environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[];
   /** Every copy-ledger entry of the app's scopes, in any state. */
   readonly copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
+  /** Track B: the versions the app's scripts go back through from the platform's host (`ScriptScopeForm.wayBack`). */
+  readonly wayBacks: ReadonlySet<string>;
 }
 
 /**
@@ -79,6 +81,7 @@ export interface ArchiveScriptHolds {
  * - **No scope holds it.** No scope of the app in any status but `reaped` is served from it, bound to
  *   the version or provisioned at it. Archived and suspended scopes keep their data, so they count.
  * - **No environment names it**, as its serving script or a script it left for a newer major.
+ * - **No script goes back through it**: none that runs the platform's host names it as its way back.
  * - **No copy is left on it, and no living scope was moved from it.** No copy-ledger entry names it in any
  *   state but `done`, nor in any state for a scope not reaped ({@link movedFromRefusal}). A scope that has
  *   since moved to another app is not in these holds; the pass asks for those by script name before a delete.
@@ -117,6 +120,7 @@ export function archiveScriptDeleteRefusal(input: {
   if (holds.environments.some((e) => e.serving?.ref === ref || (e.earlierMajors ?? []).some((m) => m.ref === ref))) {
     return `${kept}: a named environment serves from it`;
   }
+  if (holds.wayBacks.has(version.id)) return `${kept}: it is the way back for a script that took the platform's host`;
   const copy = holds.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
   const moved = input.gone ? null : movedFromRefusal(ref, holds.copies, holds.scopes) ?? unrecordedMovesRefusal(version.createdAt);
@@ -205,15 +209,29 @@ async function heldCopies(
   return out;
 }
 
+const environmentsOf = async (admin: HostAdmin, actor: PlatformActorId, vertical: Vertical): Promise<readonly AppEnvironment[]> =>
+  vertical.ownerTenant ? admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
+
+/** Every script the app or one of its environments is served from, and each earlier major's: one record is read for each. */
+function servedScriptsOf(vertical: Vertical, environments: readonly AppEnvironment[]): ReadonlySet<string> {
+  const refs = [vertical.servingRef, ...(vertical.earlierMajors ?? []).map((m) => m.ref), ...environments.flatMap((e) => [e.serving?.ref, ...(e.earlierMajors ?? []).map((m) => m.ref)])];
+  return new Set(refs.filter((ref): ref is string => !!ref));
+}
+
 /** Everything the guard reads of one app. */
 export async function archiveScriptHoldsOf(
   admin: HostAdmin, actor: PlatformActorId, vertical: Vertical,
-  /** The app's scopes when the caller already read them. */
-  read?: readonly Scope[],
+  /** The app's scopes and its environments when the caller already read them. */
+  read?: { readonly scopes: readonly Scope[]; readonly environments: readonly AppEnvironment[] },
 ): Promise<ArchiveScriptHolds> {
-  const scopes = read ?? await admin.listScopes(actor, { vertical: vertical.slug });
-  const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
+  const scopes = read?.scopes ?? await admin.listScopes(actor, { vertical: vertical.slug });
+  const environments = read?.environments ?? await environmentsOf(admin, actor, vertical);
   const promoted = await promotionHoldsOf(admin, actor, vertical.slug);
+  const wayBacks = new Set<string>();
+  for (const ref of servedScriptsOf(vertical, environments)) {
+    const back = (await admin.scriptScopeForm?.(actor, ref))?.wayBack;
+    if (back) wayBacks.add(back);
+  }
   return {
     vertical,
     recentlyPromoted: promoted.recent,
@@ -221,6 +239,7 @@ export async function archiveScriptHoldsOf(
     scopes,
     environments,
     copies: await heldCopies(admin, actor, scopes.filter((s) => s.status !== 'reaped')),
+    wayBacks,
   };
 }
 
@@ -324,20 +343,24 @@ export async function pruneArchiveScripts(
     const scopes = await admin.listScopes(actor, { vertical: vertical.slug });
     const reading = Math.min(ARCHIVE_SCRIPTS_READ_PER_APP, versions.length);
     const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, reading);
-    // One read of the holds is the environments, the promotions and one ledger page per live scope. Then the scopes
-    // moved from the scripts read, by name, the serving script's bindings, and two reads a script. A delete pass
-    // reads all but the last twice (the holds with the app and its scopes again) and spends up to three
-    // calls a version (mark, delete, and the undo or the ledger read after the delete), and one a script whose
+    // One read of the holds is the promotions, what each script served from goes back through and one ledger page per
+    // live scope. Then the scopes moved from the scripts read, by name, the serving script's bindings, and two
+    // reads a script. A delete pass reads all but the last twice (the holds with the app, its scopes and its
+    // environments again) and spends up to three calls a version (mark, delete, and the undo or the ledger read after the delete), and one a script whose
     // earlier mark is taken back.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
-    const read = live + 3;
     const named = Math.ceil(reading / MOVED_FROM_NAMES_PER_READ) + 1;
-    const cost = read + named + 2 * reading + (opts.mode === 'delete' ? read + 2 + named + 3 * room + reading : 0);
-    if (pass.subrequests + cost > budget) {
+    const fits = (environments: readonly AppEnvironment[]) => {
+      const read = live + 1 + servedScriptsOf(vertical, environments).size;
+      return pass.subrequests + read + named + 2 * reading + (opts.mode === 'delete' ? read + 3 + named + 3 * room + reading : 0) <= budget;
+    };
+    // Asked before the environments are read too, so an app that is skipped for its size costs nothing more.
+    const environments = fits([]) ? await environmentsOf(admin, actor, vertical) : null;
+    if (!environments || !fits(environments)) {
       pass.skipped.push(vertical.slug);
       continue;
     }
-    const before = await archiveScriptHoldsOf(admin, actor, vertical, scopes);
+    const before = await archiveScriptHoldsOf(admin, actor, vertical, { scopes, environments });
     const chosen = versions.filter((v) => refusal(vertical.slug, v, before) === null);
     // Unmarked first: a version an earlier pass marked is only a retry of a delete that may have failed,
     // and taken oldest-first it would fill every batch for the retry window while new candidates wait.

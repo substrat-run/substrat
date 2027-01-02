@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { appendRow, baseProblems, baseSource, bundledDigest, floorProblems, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
+import { appendRow, baseProblems, baseSource, bundledDigest, floorProblems, FLOORS, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
 
 const D = (c: string) => c.repeat(64);
 const table = (...lines: string[]) => ['export const X = [', '  // platform-host-builds: rows', ...lines.map((l) => `  ${l},`), '  // platform-host-builds: end', '];'].join('\n');
@@ -49,11 +49,13 @@ test("a new row is the version this tree releases, trusted, with the digest this
   assert.match(baseProblems([], [A, B], '0.2.0', () => D('b')).join('\n'), /2 rows were added/);
 });
 
-test("the gate's floor may rise and never fall, and is never dropped", () => {
-  const at = (v: string) => `export const EGRESS_GATE_HOST_FLOOR = '${v}';`;
-  assert.deepEqual([floorProblems(at('0.99.0'), at('0.313.0')), floorProblems('', at('0.313.0'))], [[], []]);
-  assert.match(floorProblems(at('0.313.0'), at('0.99.0'))[0]!, /lowered from 0\.313\.0 to 0\.99\.0/);
-  assert.equal(floorProblems(at('0.313.0'), '').length, 1);
+test('a floor may rise and never fall, and is never dropped', () => {
+  const at = (...v: string[]) => FLOORS.map((floor, i) => `export const ${floor} = '${v[i]}';`).join('\n');
+  const now = at('0.313.0', '0.314.0');
+  assert.deepEqual([floorProblems(at('0.99.0', '0.99.0'), now), floorProblems('', now)], [[], []]);
+  assert.match(floorProblems(now, at('0.99.0', '0.314.0')).join('\n'), /^EGRESS_GATE_HOST_FLOOR was lowered from 0\.313\.0 to 0\.99\.0$/);
+  assert.match(floorProblems(now, at('0.313.0', '0.99.0')).join('\n'), /^MOVED_APP_HOST_FLOOR was lowered from 0\.314\.0 to 0\.99\.0$/);
+  assert.equal(floorProblems(now, '').length, 2);
 });
 
 test('appends a row the parser reads back', () => {

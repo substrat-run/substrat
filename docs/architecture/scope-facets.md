@@ -1989,9 +1989,35 @@ does not say (409, `object_brokers_left`, no override, `object-brokers-left.ts`)
 written. A scope the directory places on no script refuses too, since its team's broker may be there. Not asked where the script's own version is on the host, or ships the broker's facet without the
 object form beside it (§8). A broker tells its form through the read staff make before they move one
 (`/internal/broker/move`). A script from before that read answers that it knows no such address, which counts as
-not said, so until a script has the read every such version is refused there. With every broker in its facet, an app whose
-installs were moved still stays off the host: `facet_scopes_need_class` refuses that version. A broker of a team
+not said, so until a script has the read every such version is refused there. A broker of a team
 whose every scope of the app is reaped is not asked for: nothing is left to deliver to.
+
+**An app whose installs were moved.** Its script binds both scope classes until it is turned to the end form (§7),
+and the host is refused there (`facet_scopes_need_class`): on such a script `ScopeDO` is where the scopes were moved
+out of, and the host's class of that name would mark each of those objects as its own, so the version with both forms
+could not find its facets through them again. Once the script's record says `supervised`, and only then, it takes a
+version on the host. One function answers that at every door (`hostOnTurned`, `host-on-turned.ts`): a promote, a
+release into an earlier major, an environment's serve, a move between majors, and the upload itself. It judges the host
+by its digest: a trusted build of `MOVED_APP_HOST_FLOOR` (0.314.0) or later, the first that exports the supervisor as
+`SupervisedScopeDO` too. A script whose record names a scope in `left` (§7) takes no host: the second copy in that
+scope's old object would be out of reach of whoever has to clear it. A build that was revoked, or that a
+risen floor left behind, is refused to a new version, and still taken when the version the script runs is uploaded
+again, for its keys or a store. Every other version with `SCOPE` over `ScopeDO` alone stays refused, before the turn and
+after it. The upload binds `SCOPE` to `SupervisedScopeDO`, so each scope is found in the facet it has, and the platform
+puts a class of its own in the place of the host's `ScopeDO`, which answers no call and writes nothing: a late
+alarm on an object a scope was moved out of changes nothing in it. An app that has kept data in a class of its own
+is refused before its channel moves, since the host exports no such class.
+
+The way back is through the version with both forms: promote it onto the turned script, and then take the script back
+(§7). From the host itself that is refused, since the host has no object form. The version the script ran before its first
+host is named on the script's record (`wayBack`), and the retention keeps its archive script while it stands there. A script
+that runs the host is not turned either: that is refused before its record changes.
+
+What §7 says of a script with a state holds here too: no control plane that can upload to it goes back to a release
+from before that record, which would bind the object form again. A release that has the record and not this refuses the host.
+
+Held in local workerd over one app all the way (`packages/adapter-cloudflare/facet-move-fixture/onto-host.test.ts`),
+and through the routes in `packages/control-plane-api/test/host-on-turned.test.ts`. No app has taken this way yet.
 
 **An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
 so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the

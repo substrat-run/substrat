@@ -45,14 +45,18 @@ const DIGEST = /^[0-9a-f]{64}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** The gate's floor (`EGRESS_GATE_HOST_FLOOR`) as a table's source states it, or null for one without. */
-export const floorOf = (source: string): string | null => /EGRESS_GATE_HOST_FLOOR = '(\d+\.\d+\.\d+)'/.exec(source)?.[1] ?? null;
+/** The oldest host each of these takes: the egress gate (D-91), and a script turned to the end form (scope-facets.md §7). */
+export const FLOORS = ['EGRESS_GATE_HOST_FLOOR', 'MOVED_APP_HOST_FLOOR'] as const;
+/** A floor as a table's source states it, or null for one without. */
+export const floorOf = (source: string, floor: (typeof FLOORS)[number]): string | null => new RegExp(`${floor} = '(\\d+\\.\\d+\\.\\d+)'`).exec(source)?.[1] ?? null;
 
-/** The floor may only rise: it is the first host whose scopes each have an isolate of their own while the gate is on (D-91). */
+/** A floor may only rise: an older host lacks what it is the first to have. */
 export function floorProblems(base: string, head: string): string[] {
-  const [was, is] = [floorOf(base), floorOf(head)];
-  if (is === null) return [`${TABLE}: EGRESS_GATE_HOST_FLOOR is missing, or is not one version`];
-  return was !== null && was.localeCompare(is, 'en', { numeric: true }) > 0 ? [`EGRESS_GATE_HOST_FLOOR was lowered from ${was} to ${is}`] : [];
+  return FLOORS.flatMap((floor) => {
+    const [was, is] = [floorOf(base, floor), floorOf(head, floor)];
+    if (is === null) return [`${TABLE}: ${floor} is missing, or is not one version`];
+    return was !== null && was.localeCompare(is, 'en', { numeric: true }) > 0 ? [`${floor} was lowered from ${was} to ${is}`] : [];
+  });
 }
 
 /** The rows a table's source holds, or a problem naming the line that is not a row. */

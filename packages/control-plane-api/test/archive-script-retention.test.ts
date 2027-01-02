@@ -40,6 +40,7 @@ describe('archiveScriptDeleteRefusal', () => {
   const holds: ArchiveScriptHolds = {
     vertical: { servingRef: 'acme-ledger', servingVersionId: ulid(), earlierMajors: [] },
     recentlyPromoted: new Set(),
+    wayBacks: new Set(),
     unreadablyPromoted: new Set(),
     scopes: [],
     environments: [],
@@ -64,6 +65,7 @@ describe('archiveScriptDeleteRefusal', () => {
     ['a copy not done', { holds: { ...holds, copies: [{ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state: 'kept' as const }] } }, 'kept copy'],
     ['a living scope moved from it, its own copy there done', { holds: { ...holds, scopes: [{ ...scope, status: 'archived' as const, servingRef: slug }], copies: [{ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state: 'done' as const }] } }, '(archived) was moved from it'],
     ['a push inside the grace', { version: { ...version, createdAt: new Date(now - 13 * DAY).toISOString() } }, 'less than 14 days'],
+    ['the way back of a script on the host', { holds: { ...holds, wayBacks: new Set([id]) } }, 'way back'],
     ['a recent promotion', { holds: { ...holds, recentlyPromoted: new Set([id]) } }, 'last 5 promotions'],
     ['a history row that cannot be read', { holds: { ...holds, unreadablyPromoted: new Set([id]) } }, 'cannot read'],
   ])('keeps it for %s', (_what, change, reason) => {
@@ -299,6 +301,21 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(pass.subrequests).toBeLessThanOrEqual(3);
   });
 
+  it('spends no more than its budget where the app has environments, each with a script of its own to ask about', async () => {
+    const verticals = (await host.admin.listVerticals(staff)).filter((v) => v.slug === slug).map((v) => ({ ...v, ownerTenant: ulid() }));
+    const environments = Array.from({ length: 8 }, (_, i) => ({ serving: { ref: `${slug}-env${i}` }, earlierMajors: [{ ref: `${slug}-env${i}-old` }] }));
+    const apps = vi.spyOn(host.admin, 'listVerticals').mockResolvedValue(verticals as never);
+    const envs = vi.spyOn(host.admin, 'listEnvironments').mockResolvedValue(environments as never);
+    const run = (subrequests?: number) => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() + 3000 }, { mode: 'report', rotation: 0, ...(subrequests ? { subrequests } : {}) });
+    try {
+      const whole = (await run()).subrequests;
+      for (let budget = 4; budget <= whole; budget++) expect((await run(budget)).subrequests, `a budget of ${budget}`).toBeLessThanOrEqual(budget);
+    } finally {
+      apps.mockRestore();
+      envs.mockRestore();
+    }
+  });
+
   it('reads the whole copy ledger of a scope, past its first page, and keeps a script an entry on a later page names', async () => {
     const id = ulid();
     await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.11', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
@@ -383,7 +400,7 @@ describe("a script that declares a data class of the app's own", () => {
         const value = Reflect.get(target, key, receiver) as unknown;
         if (typeof value !== 'function') return value;
         return async (...args: unknown[]) => {
-          if (!/^(list|version|scriptHolds)/.test(String(key))) writes.push(String(key));
+          if (!/^(list|version|scriptHolds|scriptScopeForm)/.test(String(key))) writes.push(String(key));
           if (key === 'listVerticals') return (await real.listVerticals(staff)).filter((v) => v.slug === slug).map((v) => ({ ...v, servingRef: slug }));
           return (value as (...a: unknown[]) => unknown).apply(target, args);
         };
@@ -480,8 +497,8 @@ describe("a script that declares a data class of the app's own", () => {
     const asked = () => new Set(w.readBindings.mock.calls.map(([ref]) => ref).filter((ref) => ref !== w.slug));
     const first = await w.run('report', 0);
     expect([first.held.length, first.unread, first.candidates, asked().size]).toEqual([ARCHIVE_SCRIPTS_READ_PER_APP, 2, 0, ARCHIVE_SCRIPTS_READ_PER_APP]);
-    // The app list, its versions, scopes, environments (none: no owner) and history, the moves by name, the serving script, and two a script.
-    expect(first.subrequests).toBe(6 + 2 * ARCHIVE_SCRIPTS_READ_PER_APP);
+    // The app list, its versions, scopes, environments (none: no owner) and history, what the serving script goes back through, the moves by name, the serving script, and two a script.
+    expect(first.subrequests).toBe(7 + 2 * ARCHIVE_SCRIPTS_READ_PER_APP);
     await w.run('report', 1);
     expect(asked().size).toBe(ARCHIVE_SCRIPTS_READ_PER_APP + 2);
   });

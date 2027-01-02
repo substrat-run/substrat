@@ -970,14 +970,21 @@ export function keptClassRefusal(
  * supervisor is refused while one does (`FACET_SCOPES_NEED_CLASS_REASON`). What still reaches an object of it, a
  * late alarm say, is refused in words and never served as an empty scope. Its storage is not touched.
  */
-const KEPT_SUPERVISOR_SOURCE = `import { DurableObject as __SubstratKeptObject } from "cloudflare:workers";
-export class ${SUPERVISED_SCOPE_CLASS} extends __SubstratKeptObject {
+const keptClassSource = (cls: string, says: string) => `import { DurableObject as __SubstratKeptObject } from "cloudflare:workers";
+export class ${cls} extends __SubstratKeptObject {
   constructor(ctx, env) {
     super(ctx, env);
-    throw new Error("this version of the app does not serve scopes from facets: the platform keeps the class ${SUPERVISED_SCOPE_CLASS} so that the script can be updated, and it answers no call");
+    throw new Error("${says}: the platform keeps the class ${cls} so that the script can be updated, and it answers no call");
   }
 }
 `;
+const KEPT_SUPERVISOR_SOURCE = keptClassSource(SUPERVISED_SCOPE_CLASS, 'this version of the app does not serve scopes from facets');
+/**
+ * The platform's host on a script turned to the end form: the objects of \`ScopeDO\` there are the ones its scopes were
+ * moved out of, and the host's own class of that name is the supervisor. A late alarm on one would begin a supervisor
+ * over it, so it meets this class, which writes nothing: what the object keeps is there for the way back.
+ */
+const KEPT_OBJECT_FORM_SOURCE = keptClassSource('ScopeDO', 'the scopes of this app were moved out of this class');
 
 /**
  * The sweeper's class where the version has nothing to sweep. An alarm still standing ends here, and its list of
@@ -1049,6 +1056,7 @@ export function withPlatformEntry<
         | 'supplyPasses'
         | 'keepSupervisorClass'
         | 'keepSweeperClass'
+        | 'supervisorAsScope'
         | 'supplyScopeFacet'
         | 'supplyBrokerFacet'
         | 'supplyRoutesFacet'
@@ -1082,6 +1090,7 @@ export function withPlatformEntry<
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
   if (bundle.keepSupervisorClass === true) source += KEPT_SUPERVISOR_SOURCE;
   if (bundle.keepSweeperClass === true) source += KEPT_SWEEPER_SOURCE;
+  if (bundle.supervisorAsScope === true && bundle.entry === PLATFORM_HOST_MODULE) source += KEPT_OBJECT_FORM_SOURCE;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
   // D-85: the jobs `substrat push` wrote, imported for the registry they fill, and the box beside them.
   // A serving script keeps the box's class after a backout to a version with no container jobs

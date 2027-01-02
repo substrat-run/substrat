@@ -4,6 +4,7 @@ import {
   UNHELD_MIGRATION_DIGEST_PREFIX,
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
+  PLATFORM_HOST_MODULE,
   scopeStoreScriptName,
   RELAY_IMPORTS_BINDING,
   relayImportsText,
@@ -449,6 +450,17 @@ export function endFormBindings<B extends { readonly name: string; readonly clas
   const supervised = bindings.filter((b) => b.name === SCOPE_SUPERVISED_BINDING && b.class_name === SUPERVISED_SCOPE_CLASS && b.script_name === undefined);
   if (own.length !== 1 || supervised.length !== 1 || own[0]!.class_name === SUPERVISED_SCOPE_CLASS) return null;
   return bindings.filter((b) => b !== supervised[0]).map((b) => (b === own[0] ? { ...b, class_name: SUPERVISED_SCOPE_CLASS } : b));
+}
+
+/**
+ * The bindings a script turned to the end form holds, of a version with this entry: `endFormBindings`, or, for a version
+ * on the platform's host, `SCOPE` under the supervisor's own class name, which the host exports too. Null for any other.
+ */
+export function turnedBindings<B extends { readonly name: string; readonly class_name?: unknown; readonly script_name?: unknown }>(bindings: readonly B[], entry: string | undefined): B[] | null {
+  const both = endFormBindings(bindings);
+  if (both || entry !== PLATFORM_HOST_MODULE) return both;
+  const scope = bindings.filter((b) => b.name === 'SCOPE' && typeof b.class_name === 'string' && b.script_name === undefined);
+  return scope.length === 1 ? bindings.map((b) => (b === scope[0] ? { ...b, class_name: SUPERVISED_SCOPE_CLASS } : b)) : null;
 }
 
 /**

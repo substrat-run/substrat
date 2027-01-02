@@ -11,12 +11,16 @@ import { fileURLToPath } from 'node:url';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  MOVED_APP_HOST_FLOOR,
+  PLATFORM_HOST_CLASSES,
   PLATFORM_HOST_DATA_MODULE,
   PLATFORM_HOST_DATA_VERSION,
   PLATFORM_HOST_MODULE,
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   RUNTIME_BASELINE,
+  SCOPE_END_FORM_MARK,
+  type PlatformHostBuild,
 } from '@substrat-run/contracts';
 import { platformHostDecision, TEXT_MODULE, withPlatformEntry } from '@substrat-run/control-plane-api';
 import { appDeclarationsOf } from '@substrat-run/kernel';
@@ -64,6 +68,22 @@ const release = {
     text(PLATFORM_ROUTES_FACET_MODULE, ROUTES),
   ],
 };
+
+it('exports every class the control plane takes it to have, which is what a script that has run one is judged by', () => {
+  const exported = /export\{([^{}]*)\};?\s*$/.exec(HOST.toString('utf8'))![1]!.split(',').map((e) => e.split(' as ').at(-1)!.trim());
+  expect(exported.filter((e) => e.endsWith('DO')).sort()).toEqual([...PLATFORM_HOST_CLASSES].sort());
+});
+
+it("carries no end-form mark, which an app's own entry is asked for: a build is taken by its digest in the table alone", async () => {
+  expect(HOST.toString('utf8')).not.toContain(SCOPE_END_FORM_MARK);
+  const digest = createHash('sha256').update(HOST).digest('hex');
+  const table: PlatformHostBuild[] = [{ version: MOVED_APP_HOST_FLOOR, digest, state: 'trusted' }];
+  expect(await platformHostDecision(release, table)).toMatchObject({ supply: true, digest, state: 'trusted' });
+  // And the mark makes no build known: a turned script refuses this one (control-plane-api's host-on-turned suite).
+  const marked = new TextEncoder().encode(`${HOST.toString('utf8')}\n/* ${SCOPE_END_FORM_MARK} */`);
+  const modules = release.modules.map((m) => (m.name === PLATFORM_HOST_MODULE ? { ...m, content: marked } : m));
+  expect(await platformHostDecision({ ...release, modules }, table)).toMatchObject({ state: 'unknown' });
+});
 
 describe('the published host, as uploaded and run on workerd (RFC §6.4)', () => {
   let mf: Miniflare;

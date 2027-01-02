@@ -4048,6 +4048,11 @@ export const scriptScopeForm = z.object({
    * named here, in every later state, until the object form answers for the scope's facet.
    */
   left: z.array(scopeId).optional(),
+  /**
+   * The version with both scope classes the script ran when the platform's host was first served over it: the way
+   * back goes through it, since the host has no object form. Its archive script is kept while it is named here.
+   */
+  wayBack: z.string().min(1).optional(),
 });
 export type ScriptScopeForm = z.infer<typeof scriptScopeForm>;
 /** One step of it: written only where the script's record still holds `expected`. `next` null forgets it. */

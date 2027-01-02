@@ -11,14 +11,17 @@
  *
  * Built output, like the other suites that call the CLI and control-plane-api: build first.
  */
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { PLATFORM_SECRET_HEADER, SCOPE_FACET_MOVE_VAR, SUPERVISED_SCOPE_CLASS, type DeployManifest } from '@substrat-run/contracts';
+import { MOVED_APP_HOST_FLOOR, PLATFORM_HOST_MODULE, PLATFORM_SECRET_HEADER, SCOPE_FACET_MOVE_VAR, SUPERVISED_SCOPE_CLASS, type DeployManifest } from '@substrat-run/contracts';
 import { emitEntry } from '../../cli/dist/entry.js';
 import { buildRelease, readVerticalMeta } from '../../cli/dist/push.js';
-import { platformBrokerDecision, platformScopeFacetDecision, platformSweeperDecision, TEXT_MODULE, withPlatformEntry } from '../../control-plane-api/dist/platform-entry.js';
+import { bundleOnTurned } from '../../control-plane-api/dist/scope-end-form.js';
+import { platformBrokerDecision, platformRoutesFacetDecision, platformScopeFacetDecision, platformSweeperDecision, TEXT_MODULE, withPlatformEntry } from '../../control-plane-api/dist/platform-entry.js';
 import type { VerticalBundle } from '../../control-plane-api/dist/deploy.js';
 import { createDevIssuer } from '../../dev-issuer/dist/index.js';
 import { pick } from '../../../examples/facet-move/pick-version.mjs';
@@ -27,7 +30,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(here, '../../../examples/facet-move');
 const WORK = join(here, '../.workerd-uploaded');
 
-export type Version = 'a' | 'b' | 'b2' | 'c';
+/** `h` is `b2` on the platform's own host: every scope in its facet, the routes in theirs, no code of the app's in the script. */
+export type Version = 'a' | 'b' | 'b2' | 'c' | 'h';
 export const PLATFORM_SECRET = 'test-platform-secret';
 const ROUTER_SECRET = 'test-router-secret';
 const APP = 'https://facet-move.test';
@@ -40,7 +44,7 @@ export const OWNER = { sub: 'dev|owner', name: 'Olle Owner', email: 'owner@examp
 interface Runtime {
   dispatchFetch(url: string, init?: RequestInit): Promise<Response>;
   setOptions(options: object): Promise<void>;
-  getDurableObjectNamespace(binding: string): Promise<{ idFromName(name: string): unknown; get(id: unknown): { sweepNow(): Promise<unknown> } }>;
+  getDurableObjectNamespace(binding: string): Promise<{ idFromName(name: string): unknown; get(id: unknown): { sweepNow(): Promise<unknown>; fetch(url: string): Promise<Response> } }>;
   dispose(): Promise<void>;
 }
 const { Miniflare } = createRequire(join(here, '../../control-plane-api/package.json'))('miniflare') as { Miniflare: new (options: object) => Runtime };
@@ -55,12 +59,18 @@ async function releaseOf(version: Version, dir: string): Promise<Release> {
   mkdirSync(dir, { recursive: true });
   for (const part of ['src', 'spec', 'public', 'tsconfig.json', 'model.json', 'PERMISSIONS.md']) cpSync(join(FIXTURE, part), join(dir, part), { recursive: true });
   const read = (file: string) => readFileSync(join(FIXTURE, file), 'utf8');
-  const picked = pick(version, read('package.json'), read('src/release.ts'));
+  const picked = pick(version === 'h' ? 'b2' : version, read('package.json'), read('src/release.ts'));
+  if (version === 'h') {
+    const pkg = JSON.parse(picked.packageJson) as { substrat: { entry: object } };
+    Object.assign(pkg.substrat.entry, { scopes: 'supervised', routesFacet: true, platformHost: true });
+    picked.packageJson = JSON.stringify(pkg);
+  }
   writeFileSync(join(dir, 'package.json'), picked.packageJson);
   writeFileSync(join(dir, 'src/release.ts'), picked.release);
   // Every other package is found in this one's node_modules, further up. Its own name is not there.
   mkdirSync(join(dir, 'node_modules/@substrat-run'), { recursive: true });
   symlinkSync(join(here, '..'), join(dir, 'node_modules/@substrat-run/adapter-cloudflare'));
+  symlinkSync(join(here, '../../platform-host'), join(dir, 'node_modules/@substrat-run/platform-host'));
   await emitEntry(dir);
   const { form } = await buildRelease({ ...readVerticalMeta(dir), dir, slug: 'facet-move', version: `0.0.0-${version}`, controlPlaneUrl: 'https://build.invalid', authHeader: {}, tenant: undefined });
   const modules: VerticalBundle['modules'] = [];
@@ -72,22 +82,23 @@ async function releaseOf(version: Version, dir: string): Promise<Release> {
 }
 
 /** The four releases, built one after another: each is a wrangler build of its own. */
-export async function releases(): Promise<{ of: Record<Version, Release>; remove(): void }> {
+export async function releases(versions: readonly Version[] = ['a', 'b', 'b2', 'c']): Promise<{ of: Record<Version, Release>; remove(): void }> {
   mkdirSync(WORK, { recursive: true });
   const root = mkdtempSync(join(WORK, 'facet-move-'));
   const of = {} as Record<Version, Release>;
-  for (const version of ['a', 'b', 'b2', 'c'] as const) of[version] = await releaseOf(version, join(root, version));
+  for (const version of versions) of[version] = await releaseOf(version, join(root, version));
   return { of, remove: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 /** The script the uploader makes of a release: its modules, its bindings and the switches it binds. */
-function script({ manifest, modules }: Release) {
+async function script({ manifest, modules, turned }: Release & { turned?: boolean }) {
   const bundle = { entry: manifest.entry, modules };
   const taken = <T extends object>(what: string, d: T | { refuse: string }): T => {
     if ('refuse' in d) throw new Error(`the push route would refuse this release (${what}): ${d.refuse}`);
     return d;
   };
-  const uploaded = withPlatformEntry({
+  const facet = taken('scope facet', platformScopeFacetDecision(manifest, bundle));
+  const declared = {
     ...bundle,
     doClasses: manifest.doClasses,
     bindings: manifest.bindings,
@@ -95,8 +106,12 @@ function script({ manifest, modules }: Release) {
     compatibilityFlags: manifest.compatibilityFlags ?? [],
     supplySweeper: taken('sweeper', platformSweeperDecision(manifest, bundle)).supply,
     supplyBroker: platformBrokerDecision(manifest, bundle).supply,
-    supplyScopeFacet: taken('scope facet', platformScopeFacetDecision(manifest, bundle)).supply,
-  } as VerticalBundle);
+    supplyScopeFacet: facet.supply,
+    supplyRoutesFacet: taken('routes facet', platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags ?? [] } as never, facet as never)).supply,
+  } as VerticalBundle;
+  // The host these packages build is on no list until they are released, so it is put on one here, by its digest.
+  const builds = modules.filter((m) => m.name === PLATFORM_HOST_MODULE).map((m) => ({ digest: createHash('sha256').update(m.content).digest('hex'), version: MOVED_APP_HOST_FLOOR, state: 'trusted' as const }));
+  const uploaded = withPlatformEntry(turned ? await bundleOnTurned(declared, 'facet-move', { state: 'supervised', at: new Date().toISOString() as never }, builds) : declared);
   const bindings = uploaded.bindings as { type: string; name: string; class_name?: string; text?: string }[];
   const ofType = (type: string) => bindings.filter((b) => b.type === type);
   return {
@@ -104,7 +119,11 @@ function script({ manifest, modules }: Release) {
     modulesRoot: '/',
     compatibilityDate: uploaded.compatibilityDate ?? manifest.compatibilityDate,
     compatibilityFlags: uploaded.compatibilityFlags,
-    durableObjects: Object.fromEntries(ofType('durable_object_namespace').map((b) => [b.name, { className: b.class_name, useSQLite: true }])),
+    // `OLD_SCOPE`: the objects the scopes were moved out of, which nothing binds once the script is turned.
+    durableObjects: {
+      OLD_SCOPE: { className: 'ScopeDO', useSQLite: true },
+      ...Object.fromEntries(ofType('durable_object_namespace').map((b) => [b.name, { className: b.class_name, useSQLite: true }])),
+    },
     workerLoaders: Object.fromEntries(ofType('worker_loader').map((b) => [b.name, {}])),
     bindings: {
       ...Object.fromEntries(ofType('plain_text').map((b) => [b.name, b.text])),
@@ -123,11 +142,11 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
   mkdirSync(WORK, { recursive: true });
   const storage = mkdtempSync(join(WORK, 'facet-move-storage-'));
   const issuer = createDevIssuer({ personas: [OWNER], issuer: ISSUER, allowedRedirectPrefixes: [`${APP}/`] });
-  const options = (release: Release) => ({
-    ...script(release),
+  const options = async (release: Release & { turned?: boolean }) => ({
+    ...(await script(release)),
     name: 'facet-move',
     // The app's lines are not this suite's to print.
-    handleRuntimeStdio: () => {},
+    handleRuntimeStdio: (out: { resume(): void }, err: { resume(): void }) => { out.resume(); err.resume(); },
     durableObjectsPersist: join(storage, 'do'),
     r2Persist: join(storage, 'r2'),
     r2Buckets: [`ATTACHMENTS__${at.tenant}`],
@@ -137,13 +156,13 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
       return issuer.fetch(request);
     },
   });
-  const mf = new Miniflare(options(first));
+  const mf = new Miniflare(await options(first));
   const routed = { 'x-substrat-router': ROUTER_SECRET, 'x-substrat-tenant': at.tenant, 'x-substrat-scope': at.scope, 'x-substrat-vertical': 'facet-move', 'x-substrat-surface': 'app' };
   const json = { 'content-type': 'application/json' };
   const cookies = (r: Response) => r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
   return {
     /** Put another version on the same script and storage. */
-    promote: (release: Release) => mf.setOptions(options(release)),
+    promote: async (release: Release & { turned?: boolean }) => mf.setOptions(await options(release)),
     /** A call as the control plane makes it. */
     platform: (path: string, body?: unknown) =>
       mf.dispatchFetch(`${APP}${path}`, {
@@ -171,6 +190,30 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
     async sweep(): Promise<unknown> {
       const sweepers = await mf.getDurableObjectNamespace('SWEEPER');
       return sweepers.get(sweepers.idFromName(SWEEPER_NAME)).sweepNow();
+    },
+    /** Every store the objects of a class have on disk, their facets' included, and all that is in each. */
+    stores(className: string): Record<string, Record<string, unknown[]>> {
+      const dir = join(storage, 'do', `facet-move-${className}`);
+      return Object.fromEntries(readdirSync(dir).filter((f) => !/-(wal|shm)$/.test(f)).sort().map((f) => {
+        if (!f.endsWith('.sqlite')) return [f, { bytes: [readFileSync(join(dir, f)).toString('hex')] }];
+        const db = new DatabaseSync(join(dir, f), { readOnly: true });
+        try {
+          const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[];
+          return [f, Object.fromEntries(tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]))];
+        } finally {
+          db.close();
+        }
+      }));
+    },
+    /** Wake the object a scope was moved out of, which is all a late alarm needs to do harm: what it answers, or the words it refuses with. */
+    async wakeOld(scope: string): Promise<unknown> {
+      const old = await mf.getDurableObjectNamespace('OLD_SCOPE');
+      try {
+        const answer = await old.get(old.idFromName(scope)).fetch('https://old.invalid/');
+        return `${answer.status} ${await answer.text()}`;
+      } catch (e) {
+        return (e as Error).message;
+      }
     },
     async stop(): Promise<void> {
       await mf.dispose();

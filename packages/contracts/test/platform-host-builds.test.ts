@@ -1,6 +1,6 @@
 /** RFC §6.4: what a deployment says of a host build, by its digest. Only a trusted one carries the mark. */
 import { describe, expect, it } from 'vitest';
-import { EGRESS_GATE_HOST_FLOOR, gateHostState, PLATFORM_HOST_BUILDS, platformHostBuildState, type PlatformHostBuild } from '../src/platform-host-builds.js';
+import { EGRESS_GATE_HOST_FLOOR, gateHostState, MOVED_APP_HOST_FLOOR, movedAppHostState, PLATFORM_HOST_BUILDS, platformHostBuildState, type PlatformHostBuild } from '../src/platform-host-builds.js';
 
 const BUILDS: PlatformHostBuild[] = [
   { digest: 'a'.repeat(64), version: '0.1.0', state: 'trusted' },
@@ -41,4 +41,10 @@ describe('gateHostState', () => {
   it('keeps revoked and unknown as they are', () => {
     expect([gateHostState('b'.repeat(64), BUILDS), gateHostState(digest, BUILDS)]).toEqual(['revoked', 'unknown']);
   });
+});
+
+it('a moved app\'s script takes a trusted host from its own floor on, which is not the gate\'s', () => {
+  const digest = 'd'.repeat(64);
+  const at = (version: string) => movedAppHostState(digest, [{ digest, version, state: 'trusted' }]);
+  expect([at(MOVED_APP_HOST_FLOOR), at(EGRESS_GATE_HOST_FLOOR), movedAppHostState('b'.repeat(64), BUILDS), movedAppHostState(digest, BUILDS)]).toEqual(['trusted', 'too-old', 'revoked', 'unknown']);
 });
