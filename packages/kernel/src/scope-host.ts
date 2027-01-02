@@ -326,7 +326,7 @@ import type { PruneDrainedEventsInput } from './outbox-prune.js';
 import type { AccessSummaryResult } from './access-summary.js';
 import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
-import type { HostnameUnbindOutcome } from './held-hostnames.js';
+import type { ArchiveScopeOutcome, HostnameUnbindOutcome, KeptAddresses } from './held-hostnames.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -3788,9 +3788,12 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     /** Which end of the move this script is, and for a destination the load stamp its restore
      *  will leave: what a crash-recovery sweep fences its wipe on. The entry is leased to the
-     *  recording move for `leaseMs` (default `SCOPE_COPY_LEASE_MS`). */
-    opts?: { role?: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number },
-  ): Promise<void>;
+     *  recording move for `leaseMs` (default `SCOPE_COPY_LEASE_MS`).
+     *  `unlessMoving`: record nothing while another move of the scope may still land, judged in the write itself.
+     *  It lists the caller's own earlier moves, which do not count. Absent, the entry is recorded whatever is open. */
+    opts?: { role?: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number; unlessMoving?: readonly string[] },
+    /** `movingUntil`: nothing was recorded, and the other move has ended by then at the latest. */
+  ): Promise<{ movingUntil: string } | undefined>;
   /**
    * Renew the lease of every entry `moveId` recorded for this scope (#2450), to `leaseMs` from now
    * (default `SCOPE_COPY_LEASE_MS`): all of them, or none. Only while each is still pending,
@@ -4048,6 +4051,11 @@ export interface HostAdmin {
     owner?: { tenantId: TenantId; scopeId: ScopeId },
     opts?: { free?: boolean },
   ): Promise<HostnameUnbindOutcome>;
+  /**
+   * How many platform addresses the tenant's archived apps keep, and its limit (#5796). With `archiving`,
+   * also which kept addresses archiving those scopes in that order would release. A forecast: the archive judges again.
+   */
+  keptAddresses(actor: PlatformActorId, tenantId: TenantId, opts?: { archiving?: readonly ScopeId[] }): Promise<KeptAddresses>;
   /**
    * Ordered by hostname; the cursor is a hostname.
    *
@@ -5298,8 +5306,12 @@ export interface HostAdmin {
    * change only: the storage stays until `reapScope`. Records the status it left as
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
+   *
+   * Its platform addresses stay kept for the team (`hostnameIsHeld`). One that takes the team past its
+   * limit (`KEPT_ADDRESS_LIMIT`, #5796) releases the team's oldest in the same unit, each with its own
+   * admin row, and answers them. The archive is never refused for it.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<ArchiveScopeOutcome>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
@@ -6556,7 +6568,7 @@ export interface HostAdmin {
   recordBuilderSenderErasure(actor: PlatformActorId, entry: BuilderSenderErasureAudit): Promise<void>;
   /**
    * Track B (scope-facets.md §6): one staff move on a scope's place (a move registered, withdrawn, or a
-   * rollback), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
+   * rollback, asked for now or of the scope's own wakes), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
    * when the row cannot be written.
    */
   recordFacetMove(actor: PlatformActorId, entry: FacetMoveAudit): Promise<void>;

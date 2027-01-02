@@ -61,11 +61,15 @@ it('sends the plan with the archive, and answers a moved one to be confirmed aga
   const archiveScope = vi.fn()
     .mockRejectedValueOnce(Object.assign(new Error('refused'), { body: JSON.stringify({ reason: 'plan_changed', ...moved }) }))
     .mockRejectedValueOnce(Object.assign(new Error('another app is bound to this one'), { body: '{"reason":"other"}' }))
-    .mockResolvedValue({});
-  const again = await archiveAsConfirmed({ archiveScope }, scope, plan);
+    .mockResolvedValue({ releasedAddresses: ['older.example.com'] });
+  const keptAddresses = vi.fn().mockResolvedValue({ kept: 20, limit: 20, releases: ['oldest.example.com'] });
+  const api = { archiveScope, keptAddresses };
+  const again = (await archiveAsConfirmed(api, scope, plan)) as { moved: ArchiveAsk };
   expect(archiveScope).toHaveBeenCalledWith('t', 'a', { plan });
-  expect(again).toEqual(moved);
-  expect(shown(again!)).toContain('late.example.com was bound to a');
-  await expect(archiveAsConfirmed({ archiveScope }, scope, moved.plan)).rejects.toThrow('another app is bound');
-  await expect(archiveAsConfirmed({ archiveScope }, scope, moved.plan)).resolves.toBeNull();
+  expect(again).toEqual({ moved: { ...moved, releases: ['oldest.example.com'] } });
+  expect(shown(again.moved)).toContain('late.example.com was bound to a');
+  // #5796: named before the confirm; the archive's own answer says what went.
+  expect(shown(again.moved)).toContain('oldest.example.com');
+  await expect(archiveAsConfirmed(api, scope, moved.plan)).rejects.toThrow('another app is bound');
+  await expect(archiveAsConfirmed(api, scope, moved.plan)).resolves.toEqual({ released: ['older.example.com'] });
 });

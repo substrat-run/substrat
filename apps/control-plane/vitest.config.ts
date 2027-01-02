@@ -3,6 +3,7 @@ import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { ownSourceMaps } from '../../tools/vitest/own-source-maps.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 /**
@@ -86,11 +87,13 @@ export default defineConfig(async () => ({
     __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql', '0006_region_withheld.sql', '0007_region_status.sql']
       .map(file => readFileSync(fileURLToPath(new URL('./migrations/' + file, import.meta.url).href), 'utf8')).join('\n')),
     __PROBE_REDACTION_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_REDACTION_COST === '1'),
+    __PROBE_IDLE_SCOPE_DAY__: JSON.stringify(process.env.SUBSTRAT_PROBE_IDLE_SCOPE_DAY === '1'),
   },
   // The directory persists across requests within a run — a tenant written
   // by one request must be readable by the next, which is the durability
   // this slice exists to prove. Do NOT roll storage back per test.
   plugins: [
+    ownSourceMaps(),
     cloudflareTest({
       miniflare: {
         // Enables the UNSAFE dev-actor stub for the test only (never in

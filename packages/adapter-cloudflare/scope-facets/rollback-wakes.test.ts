@@ -12,7 +12,7 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { unwrapReply } from '../src/do-reply.js';
 import { CloudflareScopeHost } from '../src/host.js';
@@ -152,6 +152,94 @@ it('rolls a moved scope back over many wakes, each pausing at its budget, and dr
   expect([pausedSeen, failed]).toEqual([true, undefined]);
   expect(await count(paged, t, s)).toBe(42);
   expect(await kvOf(e.OBJECT_SCOPE_PAGED, s, FACET_ROLLBACK_REQUEST_KEY)).toBeNull();
+});
+
+it('loses no write a person makes while the wakes copy, and serves each once from the object form after', { timeout: 30_000 }, async () => {
+  const paged = hostOver(e.OBJECT_SCOPE_PAGED, e.SCOPE);
+  const { t, s } = await movedScope(paged, e.OBJECT_SCOPE_PAGED);
+  expect(await paged.requestFacetRollbackLocal(s)).toMatchObject({ registered: { attempts: 0 } });
+  // One write after another through the app's route, across every wake, the seal and the route back. Each is
+  // taken by the facet and carried, held at the seal and run where the scope is served next, or refused as
+  // `unavailable` with nothing run, and then made again as its caller would. Any other refusal fails the test.
+  const write = async (noteId: string): Promise<unknown> => {
+    for (;;) {
+      try {
+        return await invoke(paged, t, s, 'facets/touch', { noteId });
+      } catch (err) {
+        if (errorCodeOf(err) !== 'unavailable') throw err;
+      }
+    }
+  };
+  const during: number[] = [];
+  let n = 0;
+  const until = Date.now() + 20_000;
+  while ((await paged.scopeClassLocal(s)) === 'supervised' && Date.now() < until) {
+    await write(`w${n++}`);
+    during.push((await kvOf<{ copy: FacetMoveCopyProgress }>(e.OBJECT_SCOPE_PAGED, s, FACET_ROLLBACK_KEY))?.copy.pages ?? 0);
+  }
+  expect(await paged.scopeClassLocal(s)).toBe('object');
+  // Written while pages were being read, not only before the first or after the last.
+  expect(during.filter((pages) => pages > 0).length).toBeGreaterThan(2);
+  const rows = await runInDurableObject(stubOf(e.OBJECT_SCOPE_PAGED, s), (_i, state) =>
+    state.storage.sql.exec(`SELECT id, n FROM fixture_notes WHERE id LIKE 'w%'`).toArray());
+  expect(new Map(rows.map((r) => [r['id'], r['n']]))).toEqual(new Map(Array.from({ length: n }, (_v, i) => [`w${i}`, 1])));
+  expect(await count(paged, t, s)).toBe(42 + n);
+});
+
+it('shows staff where a rollback by wakes stands, from its request to its seal, and why one stopped', { timeout: 20_000 }, async () => {
+  const { t, s } = await movedScope(routed, e.OBJECT_SCOPE);
+  const read = async () => (await routed.facetMoveStateLocal(s, { wakeRoute: true })).rollback;
+  expect(await read()).toBeNull();
+  await plantRequest(e.OBJECT_SCOPE, s);
+  // The move it undoes is the scope's own bookkeeping, and is not shown.
+  const registration = { scopeId: s, requestedAt: expect.any(String), attempts: 0 };
+  expect(await read()).toEqual({ registration, progress: { phase: 'waiting', run: 'idle', try: 1 } });
+  const wake = await pausedWake(t, s);
+  expect(await read()).toEqual({ registration, progress: { phase: 'copying', run: 'running', try: 1, copy: 1, pages: 1 } });
+  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: wake.fence, maxBytes: 512, resume: wake.progress });
+  expect(await read()).toEqual({ registration, progress: { phase: 'sealed', try: 1 } });
+  // That rollback lands, and a new move and request are recorded, while the facet answers the read: its seal is not the new one's.
+  const overtaken = await runInDurableObject(stubOf(e.OBJECT_SCOPE, s), async (instance, state) => {
+    const form = instance as unknown as { env: Record<string, unknown>; facetMoveState(o: object): Promise<{ rollback?: unknown }> };
+    const { env: own } = form;
+    const record = state.storage.kv.get<ScopeClassRecord>(SCOPE_CLASS_KEY)!;
+    const request = state.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)!;
+    const since = new Date(Date.parse(record.since) + 1).toISOString();
+    const moveCheck = async () => {
+      const answer = await (stubOf(e.SCOPE, s) as unknown as FacetMoveSide).moveCheck();
+      state.storage.kv.put(SCOPE_CLASS_KEY, { ...record, since });
+      state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, { ...request, move: { ...request.move, since } });
+      return answer;
+    };
+    form.env = { ...own, SCOPE_SUPERVISED: { idFromName: (n: string) => n, get: () => ({ moveCheck }) } };
+    try {
+      return (await form.facetMoveState({ wakeRoute: true })).rollback;
+    } finally {
+      form.env = own;
+      state.storage.kv.put(SCOPE_CLASS_KEY, record);
+      state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, request);
+    }
+  });
+  expect(overtaken).toMatchObject({ progress: { phase: expect.not.stringMatching(/^sealed$/) } });
+  await objectForm(s).setScopeClassHere('object', wake.fence);
+  expect(await read()).toBeNull();
+
+  // Two tries that copied have failed; the third finds its copy stalled, and stops the rollback in its own words.
+  const second = await movedScope(routed, e.OBJECT_SCOPE);
+  await plantRequest(e.OBJECT_SCOPE, second.s);
+  const stalled = await pausedWake(second.t, second.s, 1);
+  await runInDurableObject(stubOf(e.OBJECT_SCOPE, second.s), (_i, state) => {
+    const kv = state.storage.kv;
+    kv.put(FACET_ROLLBACK_REQUEST_KEY, { ...kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)!, attempts: 2, copiedTries: 2 });
+    kv.put(FACET_ROLLBACK_KEY, { fence: stalled.fence, copy: { ...stalled.progress, stalls: 99 } });
+    return state.storage.setAlarm(Date.now() + 3_600_000);
+  });
+  await runDurableObjectAlarm(stubOf(e.OBJECT_SCOPE, second.s));
+  const stopped = (await routed.facetMoveStateLocal(second.s, { wakeRoute: true })).rollback;
+  expect(stopped).toEqual({
+    registration: expect.objectContaining({ attempts: 3, stopped: expect.objectContaining({ reason: 'tries', detail: expect.stringMatching(/^the rollback failed 3 tries.*The facet serves the scope, whole/) }) }),
+  });
+  expect([await routed.scopeClassLocal(second.s), await count(routed, second.t, second.s)]).toEqual(['supervised', 42]);
 });
 
 it('refuses the platform call beside a registered request, and drops a request whose move is not the one routed now', async () => {

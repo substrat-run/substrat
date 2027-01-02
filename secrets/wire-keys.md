@@ -245,10 +245,18 @@ most a setting or a vertical, never a key, a key id or a tenant.
   a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
   credentials back.
 
+- **Without the cutover counts (`counts: false`).** The counts are most of a first page's work. Left out,
+  `counts`, and the first page's `faults`, say they were not read (never zero) and every gate is blocked
+  on it, so this is for reading the scripts, never for judging a flip, a drop or a withdrawal.
+
+- **A page can hold fewer than `limit` scripts.** One that has run long ends early and answers `next`, so
+  walk by `next` until it is `null`, as for a full page.
+
 - **Whether signals for reads are bound (`bindings: true`).** Asked for, a page also reads each of its
-  scripts' settings, one call per script and so at most `limit`, and each script says `readSignalsBound`:
+  scripts' settings, one call per script and so at most `limit`, a few at a time, and each script says `readSignalsBound`:
   `true` when its settings hold the plain-text `SUBSTRAT_READ_SIGNALS` binding the uploader gives an app it
-  binds signals for (K-78), `false` when they do not, absent when they could not be read. Judged by the
+  binds signals for (K-78), `false` when they do not, absent when they could not be read or were not
+  answered in time (`readSignalsUnread` says which; ask for the page again). Judged by the
   binding's name and type, never its value. The page counts them (`readSignals.bound`, `unbound`, `unknown`,
   and `reads`, the settings calls it made). Not asked, it makes no such call. A control plane with no
   script-settings endpoint answers `501` rather than a page that reads as unbound:
@@ -428,20 +436,34 @@ shared value. With signing off, such a call is refused and not sent (`wire-sign-
 
 ## The drain prompts without the credential
 
-A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. With
-`SCOPE_PROMPTS_SERVICE` set on a control plane to that control plane's own Worker service name, every
-upload and in-place serve binds the drain door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the
-binding's props, and a script whose `@substrat-run/adapter-cloudflare` knows the door asks over it and
-sends no credential. No committed config and no env file carries the setting.
+A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. Where the
+control plane names its own Worker service as the door, every upload and in-place serve binds the drain
+door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the binding's props, and a script whose
+`@substrat-run/adapter-cloudflare` knows the door asks over it and sends no credential.
+
+Two names can say it, and the var wins:
+
+- **`SCOPE_PROMPTS_WORKER`**, a var in `apps/control-plane/wrangler.jsonc`: an environment states its own
+  Worker's name there. TEST's line is committed; production states its line once the door has answered
+  in TEST. `test/scope-prompts.test.ts` pins the committed value, so a change to the line changes that
+  test too.
+- **`SCOPE_PROMPTS_SERVICE`**, the secret the var replaces, read only where the var is absent (the control
+  plane warns once that it used it). Keep it where it is set until production states its line: a control
+  plane rolled back to a build from before the var reads only the secret.
+
+A value that is empty or not a Worker service name binds nothing, and the control plane warns once.
 
 - **When.** Only after a control plane that serves `ScopePrompts` is deployed: before that, an ask over
   the binding has nothing to answer it. It reaches a script at its next upload, so nothing changes
   until then.
 - **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
   up-calls, and its `up-call` lines of that family stop while its intents are still drained.
-- **Revert.** Delete the setting and serve the app again: the upload leaves the binding out, and the
-  script asks on the credential. A script that still holds the door keeps working meanwhile, since the
-  control plane answers it whatever the setting says.
+- **Revert.** State `SCOPE_PROMPTS_WORKER` as an empty string (`""`), deploy the control plane, then serve
+  the app again: the upload leaves the binding out, and the script asks on the credential. Taking the
+  var's line out is not a revert while the secret is set, since the control plane falls back to the
+  secret and keeps binding the door; only the line out and the secret deleted together do the same as the
+  empty string. Either way the config test is edited with it. A script that still holds the door keeps
+  working meanwhile, since the control plane answers it whatever the setting says.
 
 ## Version 2 only (W9)
 

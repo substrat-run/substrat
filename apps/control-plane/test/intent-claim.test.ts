@@ -6,6 +6,7 @@ import type { PlatformRequestOutcome } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { INTENT_CLAIM_MS, INTENT_CLAIM_PREFIX, INTENT_DONE_KEPT_MS, decideIntentClaim, type IntentClaimState } from '../src/intent-claim.js';
 import worker, { PlatformDrainKickDO, claimIntentFor } from '../src/worker.js';
+import { RETURNED_KICK } from '../src/scope-wake.js';
 import { warmControlPlane } from './do-warmup.js';
 
 const actor = platformActorId.parse(ulid());
@@ -224,6 +225,14 @@ describe('one mail, two drains at once', () => {
     w.journal.pending = false;
     await w.returns();
     expect(await w.kept()).toBeUndefined();
+  });
+
+  it('a scope back from being held was told to stop asking, so its object runs what is left at every return', async () => {
+    const w = await world();
+    w.holdSend(async () => { throw new Error('the mail service is down'); });
+    await w.kicked(['intents', 'broker', RETURNED_KICK]);
+    for (let i = 0; i < 5; i++) await w.returns();
+    expect(w.sends).toHaveLength(6);
   });
 
   it('K-74: a retired pass hands an overdue intent on, to an object that takes it once', async () => {

@@ -6,7 +6,7 @@ and its delivery broker runs as a facet too (`substrat.entry.broker: "supervised
 person can push it to TEST under an owned slug and watch the ordinary broker lifecycle on a deployed
 script, with no external account and no customer.
 
-It is the environment-effects fixture's app (one entity, three operations, two worker-only routes),
+It is the environment-effects fixture's app (one entity, three operations, one worker-only route),
 renamed and declared supervised. It installs from npm and is **not** a workspace member, so no
 workspace gate reads it. The worker entry `src/worker.generated.ts` is rendered by `substrat entry`.
 
@@ -28,7 +28,8 @@ pnpm run push      # renders the entry, then `substrat push` to the plane you ar
 ```
 
 `substrat push` asks the control plane for the `scope-facet` and `broker-facet` features and refuses
-unless it lists both; that is `SCOPE_FACETS`, on in TEST and off in production. `substrat push
+unless it lists both; that is `SCOPE_FACETS` and `BROKER_FACETS`, each
+opening every app or the apps it names. `substrat push
 --check` refuses by itself, since nothing offline can say a plane ships them. Never push to production.
 
 ## What to look at

@@ -81,7 +81,8 @@ describe('connector registry', () => {
     expect(options({ form: 'sie', years: 'all' })).toEqual({ form: 'sie', years: 'all' });
     expect(options({ form: 'sie', years: 3 })).toEqual({ form: 'sie', years: 3 });
     expect(() => options({ form: 'pdf' })).toThrow();
-    expect(() => options({ years: 3 })).toThrow("years applies to a binding with form 'sie'");
+    expect(options({ years: 3 })).toEqual({ years: 3 });
+    expect(() => options({ kind: 'supplier-invoice', years: 3 })).toThrow("years applies to a ledger binding, not to 'supplier-invoice'");
     expect(() => options({ kind: 'supplier-invoice', form: 'sie' })).toThrow('form applies to a ledger binding');
     expect(options({ kind: 'supplier-invoice', firstPass: 'all' })).toEqual({ kind: 'supplier-invoice', firstPass: 'all' });
     expect(options({ kind: 'supplier-invoice', firstPass: 365 })).toEqual({ kind: 'supplier-invoice', firstPass: 365 });
@@ -102,6 +103,9 @@ describe('connector registry', () => {
     const sie = { scopeId: 'scope', operation: 'ledger/record-file', permission: 'ledger:record', form: 'sie', years: 3 };
     expect(options(undefined, sie)).toEqual({ form: 'sie', years: 3 });
     expect(options({ years: 'all' }, sie)).toEqual({ form: 'sie', years: 'all' });
+    // A summary's years are the declaration's alone: left out, as after a rollback, they are off.
+    const summary = { ...sie, form: undefined };
+    expect(options(undefined, summary)).toEqual({});
     const legacy = { ...invoice, kind: undefined };
     expect(options(undefined, legacy)).toEqual({ kind: undefined });
     expect(() => options({ kind: 'future-kind' })).toThrow();

@@ -733,7 +733,23 @@ read says nothing about the scope, so the ask is kept at those steps.
 An archived or suspended scope can come back with its intents. Its drain object keeps the ask, does not
 call the app for it and reads the record again a day later. Unarchiving or unsuspending the scope kicks the
 object as its last step (`afterScopeReturns`, a host option both adapters run), so the kept ask runs then
-and not at that day's end. Events asked for the lake are still shipped while a scope is held.
+and not at that day's end. A suspended tenant holds its scopes the same way, and making it active again
+kicks each of its active scopes. Events asked for the lake are still shipped while a scope is held.
+
+The scope's own wake is answered `pass` for its intents while it is held, so it stops asking instead of
+asking every fifteen minutes. An ask reads only the scope's record, which says `active` under a suspended
+tenant, so there the first ask is answered `scope` and the second `pass`, once the drain between them has
+read the tenant. What waits is then the drain object's: the run after the return comes back by itself for
+an intent it left pending, at the steps below and for as long as one is pending. A scope still being
+provisioned is held too, but its activation kicks nothing, so it goes on asking.
+
+A kick that does not reach the drain object is not tried again at once: the object may be overloaded, which
+another call makes worse. The scope goes on asking instead, and a held scope is answered `pass` only when its
+drain object took the kick. Two kicks have no ask of the scope's behind them, a return from a hold and a failed
+request staff made pending again: one of those that is lost is tried once more 15 seconds later
+(`DRAIN_KICK_LATER_TRY_MS`), after the caller has its answer. That try is not stored: where it is lost too, or the
+worker stops before it, the request waits for the platform's next look at the scope, which is up to a day away once
+the scheduled pass is gone.
 
 **What a broker's drain leaves pending (K-74).** An intent can stay pending for hours: a provider's
 `Retry-After`, or a person who has not given consent. Where the app is broker-live, the drain object
@@ -789,7 +805,7 @@ The intent phase is the scopes' wherever the control plane binds the drain objec
 it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
 was removed after the wait. The lake is the pass's, fixed in code (`LAKE_DRAIN_OWNER` in
 `apps/control-plane/src/scope-wake.ts`): a scope's own kick for it is answered `pass`, and nothing
-changes for it but that kick (but under `LAKE_PASS_NET=on`, for a scope the pass leaves outside its own hour, the answer is `scope` while its drain can ship, and `pass` again for a retired drain or one holding only rows the lake refuses). `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
+changes for it but that kick (but under `LAKE_PASS_NET=on`, for a scope the pass leaves outside its own hour, the answer is `scope` while its drain can ship, and `pass` again for one holding only rows the lake refuses). `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
 (`events`), and it is no longer read, whatever value an environment still holds. Handing the
 lake to the scopes would first need the `unwoken` split below for events, which the lake's check
 never had; the lake leaves the pass per install through its broker instead (K-74, A6,

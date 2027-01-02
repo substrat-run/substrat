@@ -9,6 +9,9 @@ import { testOperations } from '@substrat-run/contract-tests';
 export const NOTE_READ = permissionKey.parse('mwnote:read');
 export const NOTE_WRITE = permissionKey.parse('mwnote:write');
 
+/** The app whose queued call saves a note too. */
+export const NOTE_PEER = 'mwcaller';
+
 export const moveWindowMod: ModuleRegistration = {
   manifest: moduleManifest.parse({
     id: '@test/move-window',
@@ -21,6 +24,7 @@ export const moveWindowMod: ModuleRegistration = {
     events: { emits: [{ type: 'mwnote.saved', schemaVersion: 1 }], consumes: [] },
     migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
     attachmentTargets: [{ entityType: 'mwnote', readPermission: 'mwnote:read', writePermission: 'mwnote:write' }],
+    peers: [{ vertical: NOTE_PEER, operations: ['mwnote/save'], permissions: ['mwnote:write'] }],
     entitlementKey: 'mwnote',
   }),
   migrations: [{ version: '0001-init', sql: 'CREATE TABLE mw_notes (body TEXT PRIMARY KEY)' }],
@@ -32,6 +36,11 @@ export const moveWindowMod: ModuleRegistration = {
       ctx.emit({
         type: 'mwnote.saved', schemaVersion: 1, entity: { entityType: 'mwnote', entityId: body }, piiClass: 'none', payload: { body },
       });
+    }) as OperationHandler<never, unknown>,
+    // Asks the platform for a scope under this one.
+    'mwnote/ask': (async (ctx, input) => {
+      assertAllowed(await ctx.check(NOTE_WRITE));
+      return ctx.requestPlatform({ kind: 'provision-child', payload: { scopeType: 'folder', slug: 'folder', name: 'Folder', ...(input as { owner: string }) } });
     }) as OperationHandler<never, unknown>,
     'mwnote/list': (async (ctx) => {
       assertAllowed(await ctx.check(NOTE_READ));

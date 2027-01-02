@@ -17,8 +17,11 @@ export const CROSS_VERTICAL_KICK_WINDOW_MS = 5_000;
  */
 export const KICK_FAILED_PASS_MAX_MS = 15 * 60_000;
 
-/** What one kick did: started a pass, joined the one running, or left it for the window's end. */
-export type KickOutcome = 'ran' | 'coalesced' | 'deferred';
+/**
+ * What one kick did: started a pass, joined the one running, or left it for the window's end. `rested` is
+ * `deferred` by a kick that ended a rest: the last pass found the producer held (`KickPassOutcome.rest`).
+ */
+export type KickOutcome = 'ran' | 'coalesced' | 'deferred' | 'rested';
 
 /** The producer a kick names: the scope the router resolved, and its tenant. Nothing else. */
 export interface KickProducer {
@@ -177,7 +180,7 @@ export function defineKickCoalescerDO<Env>(
     async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
       const prior = await this.ctx.storage.get<KickState>('state');
       // A kick ends a rest: what was kept is asked for with it.
-      const { restsUntil: _rested, ...base }: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
+      const { restsUntil: rested, ...base }: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
       const state: KickState = { ...base, wants: wantsUnion(base, wants ?? null) };
       if (this.#running) {
         await this.#keepDirty(prior, state);
@@ -189,7 +192,7 @@ export function defineKickCoalescerDO<Env>(
         // A kick's due window end is set for now (after a due time this object set already), so its pass runs at once; one made while this object's
         // alarm runs is set after the time that run is for.
         await this.#armFor(state.lastStartedAt, state.failures);
-        return 'deferred';
+        return rested === undefined ? 'deferred' : 'rested';
       }
       await this.#pass(state);
       return 'ran';

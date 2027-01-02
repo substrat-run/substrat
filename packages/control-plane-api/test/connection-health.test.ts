@@ -24,6 +24,7 @@ import {
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
 import { CONNECTOR_DEAD_LETTER_CAP } from '../src/api.js';
+import { CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 
 /**
  * `GET /connections/health` (#1690) — the staff console's fleet-wide connection health.
@@ -471,5 +472,19 @@ describe('GET /connections/health (#1690)', () => {
       expect(cut.body.summary.total).toBe(CONNECTOR_SWEEP_STREAK_MAX + 1);
       expect((await of()).syncFailingTruncated).toBeUndefined();
     });
+  });
+
+  // Its own tenant, so no count above moves.
+  it("the tenant's list carries an app connector's state notice, and no other connection grows a field", async () => {
+    const own = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: 'notice', name: 'Notice' });
+    const app1 = await connect('app-files', own, 'acme.files', 'n1');
+    const plain = await connect('plain', own, 'scrive', 'n2');
+    await host.admin.putConnectorState(app1, CONNECTOR_STATE_USAGE_KEY, { '-': { limit: 'bytes', percent: 84 }, s1: { limit: 'keys', percent: 91 } });
+    const res = await app.request(`/tenants/${own}/connections`, { headers: asStaff });
+    expect(res.status).toBe(200);
+    const byId = new Map(((await res.json()) as { id: string; stateUsage?: unknown }[]).map((r) => [r.id, r]));
+    expect(byId.get(app1)?.stateUsage).toEqual({ limit: 'keys', percent: 91, owner: 'app' });
+    expect(byId.get(plain)).not.toHaveProperty('stateUsage');
   });
 });

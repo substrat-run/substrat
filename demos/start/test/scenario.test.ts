@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -10,6 +10,7 @@ import { buildStartHost, seedStart, type Install, type StartWorld } from '../src
 import { createStartModule } from '../src/module.js';
 import { DEFAULT_LIMITS, type StartLimits } from '../src/limits.js';
 import { fragaFor } from '../src/guide.js';
+import { INGEN_DIALOG } from '../src/operations.js';
 import { UTKAST_SHAPE } from '../src/provision.js';
 
 // ============================================================================
@@ -221,6 +222,12 @@ describe('start: a visitor talks their way to a draft, and the doors around it h
     });
     expect(egen.dialog.id).toBe(a.id);
     expect(egen.turer).toHaveLength(5);
+  });
+
+  it('the homepage reads the same refusal: any other 404 would hide a dialog that is still there', () => {
+    expect(INGEN_DIALOG).toBe('dialog not found');
+    const page = readFileSync(new URL('../site/assets/start.js', import.meta.url), 'utf8');
+    expect(page).toContain(`e.message === '${INGEN_DIALOG}'`);
   });
 
   it('a share key reads the draft, and nothing else', async () => {

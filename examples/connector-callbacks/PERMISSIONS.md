@@ -53,10 +53,11 @@ shapes.
 
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
-| `callbacks/authorize-relay` | `callbacks:connect` | the scope | `@fixture/connector-callbacks` |
 | `callbacks/land` | `callbacks:land` | the scope | `@fixture/connector-callbacks` |
 | `callbacks/read` | `callbacks:read` | the scope | `@fixture/connector-callbacks` |
 | `callbacks/remember-connection` | `callbacks:connect` | the scope | `@fixture/connector-callbacks` |
+| `callbacks/request-hook` | `callbacks:connect` | the scope | `@fixture/connector-callbacks` |
+| `callbacks/request-round` | `callbacks:connect` | the scope | `@fixture/connector-callbacks` |
 
 ## 6. Not covered by this artifact
 

@@ -32,12 +32,19 @@
  * from its dispatch (`/internal/vertical-invoke`, K-66's `peer` row). The same lines are held the same
  * way, and the call the script then hands the supervisor must be the signed one: its tenant, scope,
  * caller and idempotency key. The operation and input that reach the facet are the signed body's.
- * Off unless `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is `on`. A call made for a person (`onBehalf`), and a
- * peer call the control plane makes itself (signed by the platform, never the router), are not
+ * Off unless `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is `on`. A call made for a person (`onBehalf`) is not
  * admitted on this path.
+ *
+ * **The control plane's own peer call** comes the same way: the one it delivers from a calling app's
+ * queue (`verticalInvoke`), signed on the platform's key. Its envelope names no app and no caller. The
+ * audience, this deployment's own name, binds it to the app, and the caller is the signed body's, which
+ * the control plane took from the scope it drained the call from. It is admitted at one target alone,
+ * `QUEUED_PEER_CALL_TARGET`, and only as a queued call, which the router's never is: a queued call may
+ * start a process here, so neither signer's call passes for the other's.
  */
 import {
   BROKER_RELAY_PATH,
+  QUEUED_PEER_CALL_TARGET,
   relayEnvelope,
   scopeId as scopeIdOf,
   type RelayEnvelope,
@@ -69,6 +76,7 @@ import {
   WIRE_ENVELOPE_HEADER,
   WIRE_SIGNATURE_HEADER,
   type WireClaims,
+  type WireIssuer,
   type WireNonceCache,
   type WireRefusalReason,
   type WireVerificationKeys,
@@ -97,7 +105,7 @@ export type SupervisorRelayRefusal =
   | 'body'
   /** The body's caller is not the signed caller, or the signed actor is not the app itself. */
   | 'caller'
-  /** A peer call only: signed by an issuer other than the router (the control plane's own peer call). */
+  /** A control plane's call only: signed by an issuer other than the platform. */
   | 'issuer'
   /** A peer call only: the call the script made is not the one the router signed. */
   | 'call';
@@ -140,21 +148,21 @@ interface SignedInput {
 
 type Judged<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: SupervisorRelayRefusal; readonly wire?: WireRefusalReason };
 
+/** One signed path: who signs it, for which request target, and the name a deployment fault gives it. */
+interface SignedPath {
+  readonly what: string;
+  readonly iss: WireIssuer;
+  readonly target: string;
+}
+
 /**
  * The checks every signed path makes, in one order: the proof's presence, the decoded lines, then
- * the path's own (`early`, before the caller lines, and `judgeBody`, on the parsed body), and the
- * verifier last, which spends the nonce. `what` names the path in a deployment fault.
+ * the path's own (`judgeBody`, on the parsed body), and the verifier last, which spends the nonce.
  */
-async function admitSigned<T>(
-  input: SignedInput,
-  what: string,
-  target: string,
-  early: ((lines: WireClaims) => SupervisorRelayRefusal | null) | null,
-  judgeBody: (lines: WireClaims, body: unknown) => Judged<T>,
-): Promise<Judged<T>> {
+async function admitSigned<T>(input: SignedInput, path: SignedPath, judgeBody: (lines: WireClaims, body: unknown) => Judged<T>): Promise<Judged<T>> {
   const { serves } = input;
   if (typeof input.audience !== 'string' || input.audience === '') {
-    throw new SupervisorIdentityFault(`scope supervisor: no wire audience is configured, so no ${what} can be verified`);
+    throw new SupervisorIdentityFault(`scope supervisor: no wire audience is configured, so no ${path.what} can be verified`);
   }
   const refuse = (reason: SupervisorRelayRefusal, wire?: WireRefusalReason): Judged<T> =>
     wire === undefined ? { ok: false, reason } : { ok: false, reason, wire };
@@ -169,13 +177,14 @@ async function admitSigned<T>(
   const decoded = decodeWireEnvelope(proof.envelope);
   if (!decoded) return refuse('unverified', 'malformed');
   const lines = decoded.claims;
-  const before = early?.(lines) ?? null;
-  if (before !== null) return refuse(before);
   if (serves.environment !== null) return refuse('environment');
   if (lines.tenantId !== serves.tenantId) return refuse('tenant');
-  if (lines.vertical !== serves.app) return refuse('app');
+  // The platform's call names no app: the audience, this deployment's own name, binds it to one.
+  if (path.iss === 'router' && lines.vertical !== serves.app) return refuse('app');
   if (lines.scopeId !== serves.scopeId) return refuse('scope');
-  if (lines.actor !== 'app' || lines.callerApp === null || lines.callerScope === null) return refuse('caller');
+  if (path.iss === 'router' ? lines.actor !== 'app' || lines.callerApp === null || lines.callerScope === null : lines.actor !== 'platform') {
+    return refuse('caller');
+  }
   let body: unknown;
   try {
     body = JSON.parse(proof.body);
@@ -189,11 +198,11 @@ async function admitSigned<T>(
     headers: { get: (name) => (name === WIRE_ENVELOPE_HEADER ? proof.envelope! : name === WIRE_SIGNATURE_HEADER ? proof.signature! : null) },
     keys: input.keys,
     expected: {
-      iss: 'router',
+      iss: path.iss,
       kind: 'call',
       aud: input.audience,
       method: 'POST',
-      target,
+      target: path.target,
       body: proof.body,
       tenantId: serves.tenantId,
       scopeId: serves.scopeId,
@@ -218,7 +227,7 @@ const verdictOf = <T, K extends string>(judged: Judged<T>, key: K) =>
  * `clockSeconds` reads the same clock again at the claim.
  */
 export async function admitSignedRelay(input: SignedInput): Promise<SupervisorRelayVerdict> {
-  const judged = await admitSigned(input, 'relay', BROKER_RELAY_PATH, null, (lines, body): Judged<RelayEnvelope> => {
+  const judged = await admitSigned(input, { what: 'relay', iss: 'router', target: BROKER_RELAY_PATH }, (lines, body): Judged<RelayEnvelope> => {
     const parsed = relayEnvelope.safeParse(body);
     if (!parsed.success) return { ok: false, reason: 'body' };
     const envelope = parsed.data;
@@ -249,6 +258,8 @@ export interface PeerCallAsked {
   readonly caller: unknown;
   readonly operation: unknown;
   readonly idempotencyKey: unknown;
+  /** Whether the script made it as a call from a queue (`InvokeOptions.queued`), on which the caller may start a process. */
+  readonly queued: unknown;
 }
 
 /** The signed call, as the facet then runs it: the operation and the input are the body's. */
@@ -265,17 +276,26 @@ export type SupervisorPeerVerdict =
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * Admit one peer call at the supervisor, or refuse it. See the module header. The router's signed
- * body is `/internal/vertical-invoke`'s: `{ caller: { vertical, scope, tenantSlug? }, tenantId,
- * scopeId, operation, input?, idempotencyKey?, onBehalf? }`.
+ * Admit one peer call at the supervisor, or refuse it. See the module header. The signed body is
+ * `/internal/vertical-invoke`'s, whoever signed it: `{ caller: { vertical, scope, tenantSlug? },
+ * tenantId, scopeId, operation, input?, idempotencyKey?, onBehalf?, asks? }`.
+ *
+ * Which signer the envelope names is read before it is verified, only to choose what to hold it to: the
+ * verifier then asks for that signer's key, so an envelope that names the wrong one is refused.
  */
-export async function admitSignedPeer(input: SignedInput & { readonly asked: PeerCallAsked }): Promise<SupervisorPeerVerdict> {
+export async function admitSignedPeer(
+  input: SignedInput & {
+    readonly asked: PeerCallAsked;
+    /** The control plane's keys, loaded only for a call that names it: `keys` are the router's. */
+    readonly platformKeys: () => Promise<WireVerificationKeys>;
+  },
+): Promise<SupervisorPeerVerdict> {
   const { asked } = input;
+  const envelope = (input.proof as Partial<SignedRelayProof> | null | undefined)?.envelope;
+  const queued = typeof envelope === 'string' && decodeWireEnvelope(envelope)?.claims.iss === 'platform';
   const judged = await admitSigned(
-    input,
-    'peer call',
-    SIGNED_PEER_PATH,
-    (lines) => (lines.iss !== 'router' ? 'issuer' : null),
+    queued ? { ...input, keys: await input.platformKeys() } : input,
+    queued ? { what: 'queued peer call', iss: 'platform', target: QUEUED_PEER_CALL_TARGET } : { what: 'peer call', iss: 'router', target: SIGNED_PEER_PATH },
     (lines, body): Judged<SignedPeerCall> => {
       const caller = isRecord(body) ? body.caller : undefined;
       if (
@@ -293,7 +313,11 @@ export async function admitSignedPeer(input: SignedInput & { readonly asked: Pee
       if (body.tenantId !== lines.tenantId || body.scopeId !== lines.scopeId) return { ok: false, reason: 'body' };
       // A call for a person carries a person's actor, never `app`; refused above, and here by its body.
       if (body.onBehalf !== undefined) return { ok: false, reason: 'caller' };
-      if (caller.vertical !== lines.callerApp || caller.scope !== lines.callerScope) return { ok: false, reason: 'caller' };
+      // The platform's lines name no caller, so its body's stands, held by the digest the verifier checks.
+      // It never asks a person question (D-96), which only the router may say.
+      if (queued ? body.asks !== undefined : caller.vertical !== lines.callerApp || caller.scope !== lines.callerScope) {
+        return { ok: false, reason: 'caller' };
+      }
       // The call the script made must be the signed one. The host may pass the caller on as this
       // app's `peers` declare it (`peerCallerAt`), which is one of the signed caller's spellings.
       const tenantSlug = typeof caller.tenantSlug === 'string' ? caller.tenantSlug : null;
@@ -301,13 +325,15 @@ export async function admitSignedPeer(input: SignedInput & { readonly asked: Pee
       const sameCaller =
         typeof forwarded.vertical === 'string' &&
         (forwarded.vertical === caller.vertical || samePeerVertical(caller.vertical, forwarded.vertical, tenantSlug)) &&
-        forwarded.scope === caller.scope;
+        forwarded.scope === caller.scope &&
+        forwarded.asks === body.asks;
       if (
         !sameCaller ||
         asked.tenantId !== body.tenantId ||
         asked.scopeId !== body.scopeId ||
         asked.operation !== body.operation ||
-        asked.idempotencyKey !== body.idempotencyKey
+        asked.idempotencyKey !== body.idempotencyKey ||
+        (asked.queued === true) !== queued
       ) {
         return { ok: false, reason: 'call' };
       }
@@ -345,6 +371,8 @@ function withoutRowCursors(input: unknown): unknown {
  * `DOOR_HANDS_SIGNED_KEY` needs a new value of both keys.** An app updates this package and vertical-host
  * apart: with the old values the upload would read a new supervisor behind an older door as able, and
  * that supervisor would refuse the added call, which the door hands on without its proof.
+ * **A new field on a route already here does the same harm:** an older door leaves it out, and the call is refused as
+ * not the signed one. So send it only where the call means nothing without it, as a load's `awaits`.
  */
 export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   '/internal/export': ['exportDump', 'exportDumpStamped'],
@@ -568,7 +596,7 @@ function fragmentsAsSigned(tables: unknown): unknown {
 }
 
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
-const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'owedErasures', 'owedStage', 'acceptSchemaLoss']);
+const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'awaits', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'owedErasures', 'owedStage', 'acceptSchemaLoss']);
 
 /**
  * The owed erasures a restore's body asks for, as the host hands them on (`owedLoadOptions`): the stage
@@ -614,6 +642,8 @@ function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>
       sourceScopeId: body.sourceScopeId,
       exact: body.exact,
       loadStamp: body.loadStamp,
+      // The move the store is shut for, until it is opened by that name.
+      ...(body.awaits !== undefined ? { awaits: body.awaits } : {}),
       markCopy: body.markCopy !== undefined,
       provisionedFor: body.tenantId,
       expect: body.expect,
@@ -745,7 +775,7 @@ export function signedArguments(
     case 'wipeCarriedPlatform': {
       const opts = args[3] as Record<string, unknown> | undefined;
       const asked = Object.fromEntries(
-        Object.entries({ expectRevision: body.expectRevision, protectIfChanged: body.protectIfChanged }).filter(([, v]) => v !== undefined),
+        Object.entries({ expectRevision: body.expectRevision, expectAwaits: body.expectAwaits, notAfter: body.notAfter, protectIfChanged: body.protectIfChanged }).filter(([, v]) => v !== undefined),
       );
       if (opts === undefined || opts === null || typeof opts !== 'object') return null;
       const { markCopy, ...rest } = opts;

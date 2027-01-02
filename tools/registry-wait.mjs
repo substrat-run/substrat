@@ -18,11 +18,12 @@
  * Two users: `tools/publish-packages.mjs` waits, before each topological wave, for every
  * workspace dependency of that wave; `tools/scaffold-check.mjs` waits for every version the
  * scaffold will install. The scaffold job has no `pnpm install`, so this module imports node
- * builtins only.
+ * builtins only, and `create-substrat/project-files.js`, which is dependency-free.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleepFor } from 'node:timers/promises';
+import { TEMPLATES, packageJson } from '../packages/create-substrat/project-files.js';
 
 /** The manifest fields whose packages a consumer's install fetches. */
 export const RUNTIME_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
@@ -31,7 +32,7 @@ export const RUNTIME_FIELDS = ['dependencies', 'peerDependencies', 'optionalDepe
 export const INSTALL_ACCEPT = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*';
 
 /** How long a wait lasts before it gives up, and how often it asks. */
-export const WAIT_MS = 10 * 60_000;
+export const WAIT_MS = 20 * 60_000;
 export const POLL_MS = 10_000;
 
 /** `npm_config_registry` without its trailing slash, or npm's own registry. */
@@ -58,26 +59,48 @@ export function workspaceDeps(manifest, members) {
 
 /**
  * The scaffold writes this release's versions into a new project as plain ranges
- * (`create-substrat/project-files.js`), an edge no manifest declares. Published before the rest, it
+ * (`create-substrat/project-files.js`), an edge no manifest declares. Published before them, it
  * hands out a project whose install finds no matching version for as long as they are missing.
  */
 const SCAFFOLD = 'create-substrat';
 
-/** What must be on npm before `name`: the workspace packages it installs, and for the scaffold every other one. */
-function publishDeps(name, members) {
+/** The `@substrat-run` packages a new project installs, read off the package.json each template is written with. */
+export function scaffoldPins() {
+  const names = new Set();
+  for (const template of Object.keys(TEMPLATES)) {
+    const { dependencies, devDependencies } = JSON.parse(packageJson('pins', template));
+    for (const name of Object.keys({ ...dependencies, ...devDependencies })) {
+      if (name.startsWith('@substrat-run/')) names.add(name);
+    }
+  }
+  return [...names].sort();
+}
+
+/**
+ * What must be on npm before `name`: the workspace packages it installs. For the scaffold, what
+ * a new project installs: its pins and everything they reach at runtime. A pin naming no public
+ * member is thrown rather than skipped, since nothing would then wait for it.
+ */
+function publishDeps(name, members, pins) {
   if (name !== SCAFFOLD) return workspaceDeps(members.get(name)?.manifest, members);
-  return [...members].filter(([other, member]) => other !== SCAFFOLD && isPublic(member)).map(([other]) => other);
+  const roots = pins ?? scaffoldPins();
+  const unknown = roots.filter((pin) => !isPublic(members.get(pin)));
+  if (unknown.length > 0) {
+    throw new Error(`the scaffold pins packages this release does not publish: ${unknown.join(', ')}`);
+  }
+  return installClosure(roots, members).map((target) => target.name);
 }
 
 /**
  * The public members in topological waves: each wave depends only on the waves before it,
  * so publishing a wave once the ones before it are served never exposes a dependent first.
  * A cycle among runtime edges has no such order, and is thrown with its members named.
+ * `pins` is what the scaffold installs; a test hands in its own.
  */
-export function publishWaves(members) {
+export function publishWaves(members, pins) {
   const pending = new Map();
   for (const [name, member] of members) {
-    if (isPublic(member)) pending.set(name, new Set(publishDeps(name, members)));
+    if (isPublic(member)) pending.set(name, new Set(publishDeps(name, members, pins)));
   }
   const waves = [];
   const placed = new Set();
@@ -96,8 +119,8 @@ export function publishWaves(members) {
 }
 
 /** Everything `wave` needs on npm first, at this checkout's version: what must be served before it publishes. */
-export function needsBefore(wave, members) {
-  const names = new Set(wave.flatMap((name) => publishDeps(name, members)));
+export function needsBefore(wave, members, pins) {
+  const names = new Set(wave.flatMap((name) => publishDeps(name, members, pins)));
   return [...names].sort().map((name) => ({ name, version: members.get(name).version }));
 }
 

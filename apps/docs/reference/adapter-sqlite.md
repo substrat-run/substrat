@@ -68,7 +68,8 @@ unless given:
   ends (before a revoke, before a team is deleted, before a scope is archived), run outside any
   transaction and bounded by `beforeConnectionsEndMs` (`BEFORE_CONNECTIONS_END_MS` by default); it never holds up or undoes the change.
   `afterScopeReturns` is work done once a suspended or archived scope is active again, as the last step
-  of `unsuspendScope` and `unarchiveScope`, bounded by `AFTER_SCOPE_RETURNS_MS`; it never fails or undoes the return.
+  of `unsuspendScope` and `unarchiveScope`, and for each active scope of a tenant that `setTenantStatus` makes
+  active again, bounded by `AFTER_SCOPE_RETURNS_MS`; it never fails or undoes the return.
 - `declaredRoles` hands the host the role definitions its code declares. While its `when()` answers
   true, a check inside a scope resolves a role against them and not against the stored definition; a
   check at the tenant node, and every directory unit, still read the stored one.

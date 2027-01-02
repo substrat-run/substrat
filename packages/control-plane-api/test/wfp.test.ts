@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { scopeWorkBindings } from '../src/deploy.js';
 import { CONTENT_READ_WAIT_MS, ScriptMissingError, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
-import { SUPERVISOR_SIGNED_PEER_HELD, type SupervisorSignedApps, type SupervisorSignedEnvironment } from '../src/supervisor-signed-setting.js';
+import { type SupervisorSignedApps, type SupervisorSignedEnvironment } from '../src/supervisor-signed-setting.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
 /**
@@ -509,6 +509,24 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('all', { both: true })).toEqual([]);
   });
 
+  it('uploads nothing that binds SCOPE to the supervisor class, first upload or in place (Track B)', async () => {
+    const scope = (class_name: string, name = 'SCOPE') => ({ type: 'durable_object_namespace', name, class_name }) as (typeof bundle.bindings)[number];
+    const sent = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('not reached', { status: 500 }));
+    try {
+      const upload = createWfpUploader({ accountId: 'acct', namespace: 'substrat', apiToken: 'token' });
+      for (const inPlace of [undefined, { retainedClasses: ['ScopeDO', 'SupervisedScopeDO'], priorMigrationTag: 'v1' }]) {
+        await expect(upload('todo-live', { ...bundle, bindings: [scope('SupervisedScopeDO')] }, inPlace as never)).rejects.toThrow(/SCOPE.*SupervisedScopeDO.*nothing was uploaded/);
+      }
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      sent.mockRestore();
+    }
+    // Both forms, and one form under the object's name, upload as they did.
+    const bound = async (bindings: (typeof bundle.bindings)[number][]) =>
+      ((await metadataOf({}, { bundle: { ...bundle, bindings } }))['bindings'] as { name: string; class_name?: string }[]).filter((b) => b.name.startsWith('SCOPE')).map((b) => b.class_name);
+    expect(await bound([scope('ScopeDO'), scope('SupervisedScopeDO', 'SCOPE_SUPERVISED')])).toEqual(['ScopeDO', 'SupervisedScopeDO']);
+  });
+
   it('D-91: points a named app\'s scope facets at the gate, and refuses an upload that would leave them cut off or undeclared', async () => {
     const gate = { service: 'substrat-egress-gate-test' };
     const facetEgress = async (
@@ -556,17 +574,19 @@ describe('createWfpUploader — version identity (#1242)', () => {
   describe('#3466: the signed calls a scope supervisor verifies itself', () => {
     const VERIFIES = "Symbol.for('substrat.supervisor-verifies-signed')";
     const HANDS = "Symbol.for('substrat.door-hands-signed')";
+    const QUEUED_PEER = "Symbol.for('substrat.supervisor-admits-queued-peer')";
     // What `wireNonceStoreOf` reads: a registered host, its claim, and the table a claim spends in.
     const NONCES = "Symbol.for('substrat.scope-sweep-host'); class H { claimWireNonceLocal(a, b) { return 1; } } 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonce_ledger (n)'";
     const WIRE = ['SUBSTRAT_WIRE_ROUTER_KEYS', 'SUBSTRAT_WIRE_PLATFORM_KEYS', 'SUBSTRAT_WIRE_AUDIENCE'].map((name) => ({ type: 'plain_text', name, text: 'given' }));
     const BOTH_CLASSES = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: 'SupervisedScopeDO' } as (typeof bundle.bindings)[number];
     const ALL: SupervisorSignedApps = { relay: 'all', peer: 'all', platform: 'all' };
     const RELAY = 'SUBSTRAT_SUPERVISOR_SIGNED_RELAY';
+    const PEER = 'SUBSTRAT_SUPERVISOR_SIGNED_PEER';
     const PLATFORM = 'SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM';
 
     const uploaded = async (
       supervisorSigned: SupervisorSignedApps | undefined,
-      { text = [VERIFIES, HANDS, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true, environment = { environmentRelays: false, platformSigns: true } } = {},
+      { text = [VERIFIES, HANDS, QUEUED_PEER, NONCES].join(';'), wire = WIRE, both = false, facet = true, broker = true, environment = { environmentRelays: false, platformSigns: true } } = {},
     ) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -591,16 +611,25 @@ describe('createWfpUploader — version identity (#1242)', () => {
       }
     };
 
-    it('switches the relay and the control plane\'s calls for a named app, each by its own setting, and none by default', async () => {
+    it('switches each path for a named app by its own setting, and none by default', async () => {
       const named = new Set(['acme/todo']);
       expect(await uploaded(undefined)).toEqual({ on: [], refused: {} });
       expect(await uploaded({ relay: named })).toEqual({ on: [RELAY], refused: {} });
       expect(await uploaded({ platform: named })).toEqual({ on: [PLATFORM], refused: {} });
-      expect(await uploaded({ relay: new Set(['other/todo']), platform: new Set(['other/todo']) })).toEqual({ on: [], refused: {} });
+      expect(await uploaded({ peer: named })).toEqual({ on: [PEER], refused: {} });
+      const others = new Set(['other/todo']);
+      expect(await uploaded({ relay: others, peer: others, platform: others })).toEqual({ on: [], refused: {} });
+      expect(await uploaded(ALL)).toEqual({ on: [RELAY, PEER, PLATFORM], refused: {} });
     });
 
-    it('never switches the peer call while the supervisor refuses the control plane\'s queued one', async () => {
-      expect(await uploaded(ALL)).toEqual({ on: [RELAY, PLATFORM], refused: { SUPERVISOR_SIGNED_PEER_APPS: SUPERVISOR_SIGNED_PEER_HELD } });
+    it.each([
+      // A published adapter that carries the older key: its supervisor refuses the control plane's queued call.
+      ['a supervisor that refuses the queued call', { text: [VERIFIES, HANDS, NONCES].join(';') }, /predates the supervisor admitting/],
+      ['a door from before the switch', { text: [VERIFIES, QUEUED_PEER, NONCES].join(';') }, /vertical-host predates/],
+      ['no key list', { wire: WIRE.slice(0, 1) }, /no keys to verify/],
+      ['a control plane that does not sign', { environment: { environmentRelays: false, platformSigns: false } }, /WIRE_SIGN is not on/],
+    ] as const)('leaves the peer path off with %s, and logs why', async (_what, shape, why) => {
+      expect(await uploaded({ peer: 'all' }, shape)).toEqual({ on: [], refused: { SUPERVISOR_SIGNED_PEER_APPS: expect.stringMatching(why) } });
     });
 
     it.each([

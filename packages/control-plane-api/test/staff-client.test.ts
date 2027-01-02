@@ -118,6 +118,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   unsuspendScope: [(c) => c.unsuspendScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/unsuspend`],
   reprovisionScope: [(c) => c.reprovisionScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/provision`],
   retirePlan: [(c) => c.retirePlan(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/retire-plan`],
+  keptAddresses: [(c) => c.keptAddresses(T as never, [S as never]), 'GET', `/tenants/${T}/kept-addresses?archiving=${S}`],
   archiveScope: [(c) => c.archiveScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/archive`],
   unarchiveScope: [(c) => c.unarchiveScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/unarchive`],
   // `backup: true` rides ALWAYS on a default reap (#493) — the safety the console relies on.

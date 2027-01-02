@@ -8,6 +8,7 @@ import type {
   ConnectLink,
   ConnectLinkConsume,
   Connection,
+  ConnectorStateNotice,
   ConnectionActivity,
   ConnectionActivitySource,
   ConnectionCertificate,
@@ -109,7 +110,7 @@ import { readPromotionReview, type ExportBreaks, type PromotionReview } from './
 import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt, SourceBindingFolders, SourceBindingMode, SourceBindingModeView } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, jsonDump, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
-import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
+import type { DeploymentSnapshot, InstallReleaseNotice, KeptAddresses } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   type RebindReview as ClientRebindReview,
@@ -511,13 +512,14 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * the `Connection` row cannot carry a secret. Distinct from the dashboard's own
    * directory, where its GitHub App connections live.
    */
-  listConnections(filter: { vertical?: string; provider?: string; includeRevoked?: boolean } = {}): Promise<Connection[]> {
+  listConnections(filter: { vertical?: string; provider?: string; includeRevoked?: boolean } = {}): Promise<(Connection & { stateUsage?: ConnectorStateNotice })[]> {
     const q = new URLSearchParams();
     if (filter.vertical) q.set('vertical', filter.vertical);
     if (filter.provider) q.set('provider', filter.provider);
     if (filter.includeRevoked) q.set('includeRevoked', '1');
     const qs = q.toString();
-    return this.call<Connection[]>(`/tenants/${this.tenantId}/connections${qs ? `?${qs}` : ''}`);
+    // An app connector's state close to a limit rides on its row (`stateUsage`), absent otherwise.
+    return this.call<(Connection & { stateUsage?: ConnectorStateNotice })[]>(`/tenants/${this.tenantId}/connections${qs ? `?${qs}` : ''}`);
   }
 
   /**
@@ -861,10 +863,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   /**
    * Archive a scope — the terminal state for a DELETED app: offline (getScope fails
    * closed) and, unlike suspend, it releases the scope's slug so the name can be reused.
-   * The record is retained (audit history), archived not erased.
+   * The record is retained (audit history), archived not erased. `released`: the kept addresses the
+   * team's limit made this archive release (#5796); a plane from before the limit names none.
    */
-  archiveScope(scopeId: ScopeId, opts?: { backup?: boolean }): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/archive`, opts);
+  async archiveScope(scopeId: ScopeId, opts?: { backup?: boolean }): Promise<{ released: string[] }> {
+    const answer = await this.post<{ releasedAddresses?: string[] } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/archive`, opts);
+    return { released: answer?.releasedAddresses ?? [] };
+  }
+
+  /** How many platform addresses the team's archived apps keep, its limit, and which archiving `archiving` would release (#5796). */
+  keptAddresses(archiving: readonly ScopeId[]): Promise<KeptAddresses> {
+    return this.call(`/tenants/${this.tenantId}/kept-addresses${archiving.length > 0 ? `?archiving=${archiving.join(',')}` : ''}`);
   }
 
   /**

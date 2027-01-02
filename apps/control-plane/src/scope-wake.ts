@@ -11,8 +11,8 @@
  *   answered `pass` and ships nothing, and the pass ships every scope's events, as it always has;
  *   but under `LAKE_PASS_NET=on` (#3540 c), for a scope the pass leaves outside its own hour, the answer
  *   is `scope` while its drain can ship (`lakeBackstopAsk` in the control plane), so the scope asks again
- *   on its back-off until nothing is left, and `pass` again when its drain is retired or only rows the
- *   lake refuses remain (`LAKE_REFUSED_ONLY_KEY`).
+ *   on its back-off until nothing is left, and `pass` again when only rows the lake
+ *   refuses remain (`LAKE_REFUSED_ONLY_KEY`).
  *   `SCOPE_WAKE_PHASES` named whether the scopes owned it (`events`); it is no longer read, so nothing
  *   depends on a value no one can read back. The lake leaves the pass per install through its broker
  *   instead (K-74, A6: `DELIVERY_BROKER_LAKE`), which never read this switch.
@@ -64,6 +64,13 @@ export const SCOPE_WAKE_CHECK_GRACE_MS = 60 * 60_000;
  * {@link SCOPE_WOKE_AT_KEY}, and runs the kick as it runs any other.
  */
 export const SCOPE_WAKE_KICK = 'scope-wake';
+
+/**
+ * In a kick's `wants`, beside `intents`: the scope was told to stop asking (it is held, or its tenant is), so its
+ * drain object owns what waits in it. Kept with the ask while the scope is held; the drain that runs it once the
+ * scope is back comes back by itself for what it left pending, as the scope's own wake would have.
+ */
+export const RETURNED_KICK = 'returned';
 
 /** #3461: the storage key of the scope's drain object that holds its wake's last ask (ISO 8601). */
 export const SCOPE_WOKE_AT_KEY = 'scope-woke-at';

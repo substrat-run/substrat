@@ -28,6 +28,9 @@ import {
   type PrincipalId,
   KERNEL_AUTHORED_EVENT_TYPES,
   substratError,
+  EMAIL_SENT,
+  SEND_EMAIL_KIND,
+  type SendEmailRequest,
 } from '@substrat-run/contracts';
 import { membershipFixtureMod } from './membership-module.js';
 import { reservedRoleMod } from './reserved-role-module.js';
@@ -3232,8 +3235,32 @@ export const asyncLogMod: ModuleRegistration = {
   },
 };
 
+/** A module that waits for its mail's outcome. Inert for every other suite: only `restoredIntentsContractSuite` invokes it. */
+export const mailWaitMod: ModuleRegistration = {
+  manifest: moduleManifest.parse({
+    id: '@test/mail-wait', version: '1.0.0', kernelContract: '^0.0.1', permissions: [],
+    events: { emits: [], consumes: [{ type: EMAIL_SENT, schemaVersion: 1 }] },
+    migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' }, attachmentTargets: [], entitlementKey: 'mail-wait',
+  }),
+  migrations: [{ version: '0001-init', sql: 'CREATE TABLE mail_wait (request TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0)' }],
+  ...testOperations({
+    'mail-wait/send': ((ctx, mail: SendEmailRequest) => {
+      const request = ctx.requestPlatform({ kind: SEND_EMAIL_KIND, payload: mail });
+      ctx.sql.exec('INSERT INTO mail_wait (request) VALUES (?)', [request]);
+      return request;
+    }) as OperationHandler<never, unknown>,
+    'mail-wait/sent': ((ctx) => ctx.sql.query('SELECT request, sent FROM mail_wait')) as OperationHandler<never, unknown>,
+  }),
+  consumers: {
+    [EMAIL_SENT]: ((ctx, event) => {
+      ctx.sql.exec('UPDATE mail_wait SET sent = sent + 1 WHERE request = ?', [(event.payload as { request: string }).request]);
+    }) as ConsumerHandler,
+  },
+};
+
 export const contractTestModules: ModuleRegistration[] = [
   ...contractTestInitialModules,
+  mailWaitMod,
   lateMod,
   billedMod,
   permMod,

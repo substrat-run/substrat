@@ -84,6 +84,7 @@
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import {
+  BACKCHANNEL_LOGOUT_PATH,
   PEER_CLIENT_OPERATION,
   SIGN_IN_UNAVAILABLE_DETAIL,
   channelsOf,
@@ -189,7 +190,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore' | 'getChildScope' | 'getChildScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & ServedScopeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore' | 'getChildScope' | 'getChildScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -670,6 +671,12 @@ export type DoorInvitation = MemberInvitation;
 /** The host call that gives a person the shapes declared for their own record. */
 export interface SelfShapeHost {
   grantSelfShapesLocal(scopeId: ScopeId, principal: PrincipalId): Promise<EntityRef[]>;
+}
+
+/** What an issuer's sign-out asks first. `CloudflareScopeHost` has it; a host without it records the sign-out wherever it arrived. */
+export interface ServedScopeHost {
+  /** Refuses as moved where the scope is served by another deployment. */
+  refuseUnlessServed?(scopeId: ScopeId): Promise<void>;
 }
 
 /**
@@ -1850,6 +1857,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   return {
     mount(app) {
       app.on(['GET', 'POST'], '/api/auth/*', async (c) => {
+        // A session the issuer ended is recorded where the scope is served: the issuer says it once, and a copy a move
+        // left keeps it to itself. The record is not in the scope's store, so that store is asked first.
+        if (c.req.method === 'POST' && c.req.path === BACKCHANNEL_LOGOUT_PATH) {
+          const { scopeId: routed } = deps.nodeFor(c.req.raw, c.env);
+          try {
+            await deps.hostFor(c.env).refuseUnlessServed?.(routed);
+          } catch (err) {
+            return scopeMovedProblem(c, err, routed) ?? problemResponse(c, err);
+          }
+        }
         const res = await (await authProvider(c.env, c.req.raw)).handle(c.req.raw);
         if (deps.noAccessPage === false || c.req.path !== '/api/auth/callback' || res.status !== 302) return res;
         return landing(c.env, c.req.raw, res);

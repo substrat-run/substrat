@@ -31,6 +31,9 @@ import {
 import { provisionSiblingScope } from '../src/platform-drain.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 type Binding = { type: string; name: string; [k: string]: unknown };
 
@@ -116,7 +119,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
         ];
       },
       resolveVertical: async () => fakeVertical,
-      resolveVerticalRef: async () => fakeVertical,
+      resolveVerticalRef: async (ref) => marked(ref, fakeVertical),
       patchScriptBindings: patcher,
       ...over,
     });

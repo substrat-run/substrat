@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.10.0",
-  "description": "A test fixture, pushed to TEST by hand: a named environment given connections of its own stores a loopback mail connection and sends queued and relayed mail through it (D-83, #3530). Not a workspace member, and not an example to copy",
+  "description": "A test fixture, pushed to TEST by hand: a named environment given connections of its own stores a loopback mail connection and sends queued mail through it (D-83, #3530). Not a workspace member, and not an example to copy",
   "substrat": {
     "slug": "environment-effects",
     "permissions": "src/provision.ts",

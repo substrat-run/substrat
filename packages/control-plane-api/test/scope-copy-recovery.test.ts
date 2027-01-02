@@ -79,7 +79,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       loadMarker: async (sid: string): Promise<LoadMarker> => {
         await hooks.marker?.(ref, sid);
         const { loadStamp, revision } = storeOf(ref, sid);
-        return { loadStamp, revision };
+        return { loadStamp, revision, awaits: null };
       },
       ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[],
@@ -516,13 +516,70 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       } finally {
         failRestoreInto = null;
       }
-      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [to]: 'retained' });
+      // The load got no answer, so its target is waited for until it can land no more.
+      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [to]: 'pending' });
       expect((await host.admin.getScopeRecord(staff, t, sid))!.servingRef ?? null).toBeNull();
-      await sweepScopeScriptCopies(cleanup());
+      await sweepScopeScriptCopies(cleanup(), { now: afterLease() });
       expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [to]: 'retained' });
       expect(storeOf(from, sid).tables).toEqual(notes('kept'));
     });
   }
+
+  describe('a move of an install whose load got no answer', () => {
+    const PATHS = [
+      ['an adopt', 'adopt-serving', () => ({}), () => SERVING],
+      ["a bind onto a version's own script", 'version', () => ({ versionId: versions.v2 }), () => refOf.get(versions.v2)!],
+    ] as const;
+    /** An install whose move to `to` failed in its load, as `status` says. */
+    const failed = async ([, verb, body, target]: (typeof PATHS)[number], status: number) => {
+      await servingOnce();
+      const sid = await install();
+      const to = target();
+      const go = () => app.request(`/tenants/${t}/scopes/${sid}/${verb}`, { method: 'POST', headers: asStaff, body: JSON.stringify(body()) });
+      hooks.restore = async (ref) => { if (ref === to) throw new ControlPlaneError(status, 'from the app'); };
+      expect((await go()).status).toBeGreaterThanOrEqual(400);
+      delete hooks.restore;
+      redacted.length = 0;
+      return { sid, to, from: refOf.get(versions.v1)!, go };
+    };
+
+    it.each(PATHS)('%s stays open until its lease is over, and a load that lands before then is gone after it', async (...path) => {
+      const { sid, to } = await failed(path, 503);
+      const subject = ulid();
+      await expectOwed(await shred(sid, subject), 412);
+      expect(redacted).toEqual([]);
+      const { loadStamp } = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((c) => c.scriptRef === to)!;
+      storesOf(to).set(sid, { tables: notes('kept'), loadStamp, revision: null }); // it lands now
+      await sweepScopeScriptCopies(cleanup(), { now: afterLease() });
+      expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
+      await app.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject) });
+      expect((await host.admin.owedErasures!(staff, t)).erasures.filter((o) => o.subjectId === subject)).toEqual([]);
+      expect(redacted).toContain(`${refOf.get(versions.v1)} ${sid}`);
+    });
+
+    it.each(PATHS)('%s is made again at once', async (...path) => {
+      const { sid, to, go } = await failed(path, 503);
+      const again = await go();
+      expect(again.status, await again.clone().text()).toBe(200);
+      expect(storeOf(to, sid).tables).toEqual(notes('kept'));
+    });
+
+    it.each(PATHS)('%s stays open where the next try was refused', async (...path) => {
+      const { sid, to, go } = await failed(path, 503);
+      hooks.restore = async (ref) => { if (ref === to) throw new ControlPlaneError(422, 'from the app'); };
+      expect((await go()).status).toBeGreaterThanOrEqual(400);
+      delete hooks.restore;
+      const copies = (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.scriptRef === to);
+      expect(copies.map((c) => c.state).sort()).toEqual(['pending', 'retained']);
+      await expectOwed(await shred(sid, ulid()), 412);
+    });
+
+    it.each(PATHS)('%s: one the app refused is over at once', async (...path) => {
+      const { sid, from, to } = await failed(path, 422);
+      expect(await ledgerByRef(sid)).toEqual({ [from]: 'retained', [to]: 'retained' });
+      expect((await shred(sid, ulid())).status).toBe(200);
+    });
+  });
 
   it('two moves of one scope that each keep their old copy file a row each, in one sweep', async () => {
     await servingOnce();

@@ -1,5 +1,65 @@
 # @substrat-run/control-plane-api
 
+## 0.312.0
+
+### Minor Changes
+
+- 6c4c9eb: A connector's sweep can answer `notes`, shown on the sweep's `ok` row. A Fortnox summary landing may declare `years`.
+- 181b19d: Staff can ask for a rollback of a scope out of its facet that the scope's own wakes run, for a scope too large for one call, see how far it has come, and withdraw it, each in the admin log. An app version built before this is refused and not asked.
+- 61000f8: Staff read, per app, whether the versions in use run their scopes and their broker in facets, and how many scopes are on each (`GET /facet-usage`).
+- 340787a: A control plane opens supervised scopes, and apart from them supervised brokers, for the apps it names (`scopeFacetApps` and `brokerFacetApps` replace `scopeFacets`), and never refuses an app the facet it already runs.
+- e775f4e: An app whose worker entry is written by hand can ship both scope forms with `substrat.handWrittenEntry: { "scopes": "new-supervised" }`. `substrat push` and `substrat serve` refuse it unless the entry and the built worker carry both, and `supervisedScopesFrom(env)` gives a host the second class. An app that does not declare it pushes what it did.
+- d86eadd: adapter-cloudflare: the tenant due index counts, per UTC day, the calls the intent drain's net makes and the notes that change its rows, each under a daily limit of its own (`defineTenantDueIndexDO({ scopeDueCallsPerDay, scopeDueWritesPerDay })`, default 10 000 each). `noteScope` answers `refused` past the writes limit, and the index then counts as incomplete until a whole walk has noted every scope again (`beginScopeDuePass`, `reserveScopeDueCalls`, `endScopeDuePass`, `completeScopeDue`). control-plane-api: `noteScopeDue` answers `refused` for such a note and does not remember it. `unreachedRowFate` no longer takes the row: an active scope of a selected app that gave no answer keeps its row when its version changed.
+- c7faa4d: `GET /tenants/:tenantId/kept-addresses` answers how many addresses a team keeps, its limit and what an archive would release; an archive's answer carries `releasedAddresses`.
+- 2763eda: kernel: `platformRequestsCanaryWhen` says when the intent drain net's daily canary may take each left scope: `window`, due an hour early in its one window of the day (`NET_CANARY_EARLY_MS`); `any`, any pass at the full day, as without it; or `false`, not this pass. The gauge reads each scope the canary took, and `platformRequestNetCanaryWindowLeft` counts window scopes due and left for tomorrow by a full batch. control-plane-api: the `lake-pass-net` line counts `hourTaken`, a marked scope in its own hour that an earlier pass of the hour already handed its prune. `GET /scope-visits` lists for staff the active scopes not visited for more than 30 hours, and why (`readScopeVisits`).
+- 07dfc2b: The wire readiness report reads a page's script settings several at once, lists one that does not answer in time as unknown with why, ends a slow page early with a next page, and takes `counts: false` to leave the cutover counts unread, which blocks every gate.
+- de69224: The script retention keeps a version's script that declares a Durable Object class of the app's own which the serving script does not bind, or whose classes cannot be read, and its report names each with the reason. `pruneArchiveScripts` and `pruneStoreScripts` take a `readBindings` (`createWfpScriptBindingsReader`).
+- 88ac57c: An app that ships both scope forms also starts where `SCOPE` binds the supervisor class alone, says there which scopes its facets hold, leaves a moved scope's old object asleep, refuses to provision a scope afresh that the caller says exists, and lets the platform read its rewind holds. Until the platform makes that change itself, a push or upload that binds `SCOPE` to `SupervisedScopeDO` is refused, and so is a push that carries `SupervisedScopeDO` without binding it as `SCOPE_SUPERVISED`.
+
+### Patch Changes
+
+- e8c3de6: An erasure goes on past an uninstalled app whose versions are gone, and names each app behind it in `notReached`.
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [2763eda]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/kernel@0.312.0
+  - @substrat-run/contracts@0.300.0
+
+## 0.311.0
+
+### Minor Changes
+
+- 3913966: A scope's move names the Durable Object classes that stay on the script it leaves, a push onto an existing preview names what its copy did not take, and a rebind of a scope with its data onto another app is refused while it would leave a class its request does not name (`leaveClasses`) or a database the app binds by id and the other app does not.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+- 4506f1f: Platform staff can look at what a move of a scope is refused for in its target script, data or sign-in records, and let it go. The discard takes the marker they were shown, is refused if anything changed since, and is recorded in the admin log with what was there, counted. Sign-in records that could not be removed are shown again.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- e8fe25b: A kept copy's script is reported gone only when the list of scripts no longer has it. One just uploaded, which may briefly not be found, is reported as not answering.
+- d9d02ec: A preview or a fork that moved leaves nobody's sign-in records behind even where the script it left was briefly away: the clean-up tries again.
+- e8fe25b: A team's last apps on one script, removed at the same time, take the team's sessions there with them. `HostAdmin.scopeReapClaimedAt` says when a removal claimed a scope.
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/kernel@0.311.0
+  - @substrat-run/control-plane-client@0.34.0
+
 ## 0.310.0
 
 ### Minor Changes

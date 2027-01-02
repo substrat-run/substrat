@@ -92,6 +92,21 @@ it('says what a connection waits for a person to do, in place of the error', asy
   expect(container.textContent).not.toContain('Last error');
 });
 
+it("says an app connector's state is nearly full, how full and of which limit, before the limit stops it", async () => {
+  const near = { ...lapsed, status: 'active', lastError: null, lastErrorAt: null, lapsed: false, stateUsage: { limit: 'keys', percent: 91, owner: 'app' } };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === '/api/teams/team-a/integrations'
+      ? Response.json({ providers: [{
+          provider: 'acme.crm', name: 'Acme CRM', description: 'CRM', monogram: 'AC', fields: [],
+          connectFlow: null, multiAccount: false, sendsMail: false, connectTargets: [],
+          connections: [{ ...near, vertical: 'acme/sales', apps: [{ scopeId: 'app-a', name: 'Sales desk', hostname: null }], sweepRuns: [] }],
+        }] })
+      : Response.json({ error: 'unexpected' }, { status: 500 })));
+  await act(async () => root.render(<Integrations teamId="team-a" />));
+
+  expect(container.textContent).toContain('Connector state nearly full: 91% of its 2,000 state entries, for one app');
+});
+
 it("starts the team's own sign-in again, says why when it could not, and says how it ended on the way back", async () => {
   let answer = () => Response.json({ url: 'https://cp.example/connect-oauth/start?token=t' });
   const asked: unknown[] = [];
