@@ -55,6 +55,8 @@ export class SubstratDeliveryBrokerDO extends DurableObject {
   reply(...args: unknown[]) { return this.#call('reply', args); }
   waitOf(...args: unknown[]) { return this.#call('waitOf', args); }
   relayHops(...args: unknown[]) { return this.#call('relayHops', args); }
+  /** Every staff call on where the broker lives. A broker of one form alone has none, and says so. */
+  moveCall(...args: unknown[]) { return this.#call('moveCall', args); }
 
   /** The wake's info goes with it, so the broker's next alarm is set after the time this one runs for. */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {

@@ -80,6 +80,7 @@ import type {
   BuilderSenderErasureAudit,
   FacetMoveAudit,
   BrokerDeadLetterAudit,
+  BrokerMoveAudit,
   BrokerQueueMoveAudit,
   BindHostnameInput,
   AdminLogEntry,
@@ -1399,8 +1400,9 @@ export interface ScopeStub {
    * A process run's status, for the person following it (D-90): the kernel's `processRunStatusFor`
    * over this scope. `null` when the run is not theirs to read, as when it does not exist.
    *
-   * Present only on a stub minted for a person acting as themselves: not an impersonation session's,
-   * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
+   * Present on a stub minted for a person acting as themselves, not on an impersonation session's or a
+   * delegated one's, since a process is started by neither; and on another app's peer stub, for a run that
+   * app's own call started. Absent on every other door's stub.
    */
   runStatus?(runId: string): Promise<ProcessRunStatus | null>;
   /**
@@ -6605,6 +6607,12 @@ export interface HostAdmin {
    * `recordBrokerDeadLetter`. Throws when the row cannot be written.
    */
   recordBrokerQueueMove(actor: PlatformActorId, entry: BrokerQueueMoveAudit): Promise<void>;
+  /**
+   * Track B, step B: one row of a staff call on where an app's delivery broker lives, written before the broker is
+   * asked and again with how it ended. The platform reads them back: a broker is not put back on a call whose
+   * row is not whole. Throws when the row cannot be written. Optional: a host without it moves no broker.
+   */
+  recordBrokerMove?(actor: PlatformActorId, entry: BrokerMoveAudit): Promise<void>;
 
   /**
    * Record one phase of a dashboard member change (#1150) — an invite, a role move or a removal
@@ -8214,8 +8222,7 @@ export interface ScopeHost {
    * no standing access to its child, so a person who holds a role at the parent and none at the
    * child is refused there like anyone else.
    *
-   * OPTIONAL: a host that does not keep parent links (the Durable Object host, until #2995's hosted
-   * half lands) does not have it, and a caller feature-detects it.
+   * OPTIONAL: both hosts here have it, and a caller feature-detects it.
    */
   getChildScope?(
     caller: ChildScopeCaller,

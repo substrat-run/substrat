@@ -372,6 +372,9 @@ export const adminAction = z.enum([
   // delivery broker queue. Names the app instance, the receiver or message, and how much moved. No content.
   'resumeBrokerReceiver',
   'sendBrokerMessageNow',
+  // Track B, step B: one staff call on where an app's delivery broker lives (`brokerMoveAudit`): written before the
+  // broker is asked and again with how it ended. Names the broker, its script and counts; no content and no list of people.
+  'moveDeliveryBroker',
   // RFC wire-signing §7 (Q8) — the capability record of one upload: what the uploader gave the
   // script it went to (the state, the audience, the key ids of each list, or why it gave none).
   // Names the vertical, the script and the version; never a key.

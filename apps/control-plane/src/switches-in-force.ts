@@ -195,6 +195,7 @@ export interface SwitchesEnv {
   DELIVERY_BROKER_RELAY?: string;
   ENVIRONMENT_BROKER_RELAY?: string;
   DELIVERY_BROKER_PEER?: string;
+  BROKER_MOVES?: string;
   DIRECTORY_LAKE_READS?: string;
   DIRECTORY_LAKE_PRUNE?: string;
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
@@ -302,6 +303,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofBrokerList('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY),
     ofOnOff('ENVIRONMENT_BROKER_RELAY', env.ENVIRONMENT_BROKER_RELAY, false),
     ofBrokerList('DELIVERY_BROKER_PEER', env.DELIVERY_BROKER_PEER),
+    ofOnOff('BROKER_MOVES', env.BROKER_MOVES, false),
     ofDirectoryReads(env.DIRECTORY_LAKE_READS),
     ofDirectoryPrune(env.DIRECTORY_LAKE_PRUNE),
     ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),

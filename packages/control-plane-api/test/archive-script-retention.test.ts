@@ -20,6 +20,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type ArchiveScriptHolds,
 } from '../src/index.js';
+import { brokerSafeDeleter, brokerScriptHoldKey } from '../src/broker-script-hold.js';
 
 const DAY = 86_400_000;
 
@@ -97,6 +98,85 @@ it('keeps the last N promotions, a version counted once, and every version an un
   ];
   const admin = { listStoredChannelHistory: async () => history } as unknown as HostAdmin;
   expect([...(await recentlyPromotedVersions(admin, platformActorId.parse(ulid()), 'ledger', 2))].sort()).toEqual(['a', 'c', 'd', 'e', 'f', 'g', 'h']);
+});
+
+/** #3466: the deleter every pass is given takes a hold on the script, two calls more a version. */
+it('takes the versions its budget pays for, and leaves the script whose broker is held', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-archive-budget-'));
+  const host = new SqliteScopeHost({ dir });
+  try {
+    const staff = platformActorId.parse(ulid());
+    const owner = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug: 'ledger', name: 'Ledger', source: 'cli', ownerTenant: owner });
+    const refs: string[] = [];
+    const publish = async (i: number) => {
+      const id = ulid();
+      refs.push(deploymentRefFor('ledger', id));
+      await host.admin.publishVersion(staff, { id, verticalSlug: 'ledger', version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: refs[i]!, manifestJson: PLAIN });
+      await host.admin.admitVersion(staff, id);
+    };
+    for (const i of [0, 1, 2]) await publish(i);
+    let calls = 0;
+    const owner2 = tenantId.parse(ulid());
+    /** How many pages the copy ledger answers with, all of another script. */
+    let pages = 0;
+    let at = 0;
+    const ledger = async () => {
+      at = (at + 1) % pages;
+      return Array.from({ length: at === 0 ? 1 : 100 }, () => ({ scriptRef: 'another', moveId: ulid(), state: 'live' }));
+    };
+    const counted = new Proxy(host.admin, {
+      get: (admin, key) => {
+        const value = (key === 'listScopeScriptCopies' && pages > 0 ? ledger : Reflect.get(admin, key)) as unknown;
+        return typeof value === 'function' ? (...args: unknown[]) => (calls++, (value as (...a: unknown[]) => unknown).apply(admin, args)) : value;
+      },
+    });
+    const deleteScript = brokerSafeDeleter(counted, staff, async () => (calls++, { deleted: true }));
+    const run = (subrequests: number, { now = Date.now() + 30 * DAY, ...opts }: { now?: number; graceDays?: number } = {}) => {
+      [calls, at] = [0, 0];
+      return pruneArchiveScripts({ admin: counted, actor: staff, deleteScript, readBindings: async () => (calls++, plainBindings()), now }, { mode: 'delete', rotation: 0, subrequests, ...opts });
+    };
+    // The first reads, the holds twice, the names and the serving script twice, and three calls for each of the
+    // three scripts read are 24; each version deleted is five more.
+    expect(await run(28)).toMatchObject({ skipped: ['ledger'], deleted: [] });
+    const first = await run(34);
+    expect([first.skipped, first.failed, first.deleted.length]).toEqual([[], [], 2]);
+    expect(first.subrequests).toBe(calls);
+    expect(calls).toBeLessThanOrEqual(34);
+
+    const [left] = refs.filter((ref) => !first.deleted.includes(ref));
+    await host.admin.holdStoreDriver(staff, { driver: brokerScriptHoldKey(left!), holder: 'move', mode: 'exclusive', ttlMs: 60_000 });
+    const kept = await run(150);
+    // Nothing was sent, so its version is no pruned one: it is served and judged again.
+    expect([kept.failed, kept.held]).toEqual([[], [{ ref: left, reason: expect.stringMatching(/is being moved, or is shut/) }]]);
+    expect(kept.deleted).not.toContain(left);
+    const leftVersion = async () => (await host.admin.listVersions(staff, 'ledger')).find((v) => v.deploymentRef === left)!;
+    expect((await leftVersion()).bundlePrunedAt ?? null).toBeNull();
+    // An earlier pass's mark is taken back too: the script is there.
+    await host.admin.markVersionBundlePruned(staff, 'ledger', (await leftVersion()).id);
+    const again = await run(150, { now: Date.now() + 1000, graceDays: 0 });
+    expect([again.failed, again.held.map((h) => h.ref)]).toEqual([[], [left]]);
+    expect((await leftVersion()).bundlePrunedAt ?? null).toBeNull();
+
+    // A ledger longer than the page the estimate counts: read whole where that fits, and else not used.
+    await host.admin.releaseStoreDriverHold(staff, { driver: brokerScriptHoldKey(left!), holder: 'move' });
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner2, slug: 'other', name: 'Other' });
+    await host.provisionScope(staff, { tenantId: owner2, scopeId: s, vertical: 'ledger' });
+    for (const i of [3, 4]) await publish(i);
+    pages = 6;
+    const short = await run(40);
+    expect([short.skipped, short.deleted]).toEqual([['ledger'], []]);
+    expect(calls).toBeLessThanOrEqual(40);
+    // By the estimate all three fit; by what the read cost, one.
+    const whole = await run(41);
+    expect([whole.skipped, whole.deleted.length]).toEqual([[], 1]);
+    expect(calls).toBeLessThanOrEqual(41);
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('the retention and the refusals it leads to, over the pure host', () => {

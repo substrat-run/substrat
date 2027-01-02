@@ -105,6 +105,8 @@ export const COMPUTED_TARGETS = {
     { sites: 2, reason: "a busy copy's cut: the changed rows set aside into the copy's own numbered _substrat_capture_cut_* tables, which only the copy reads and which end with it" },
   'packages/adapter-cloudflare/src/broker-move.ts':
     { sites: 1, reason: "a delivery broker's rows copied between its object and its facet: only a broker_* table the target itself lists is written (BrokerEnd.take), in a broker's database, which holds no scope's attachments" },
+  'packages/adapter-cloudflare/broker-facets/fixture/recovery.ts':
+    { sites: 1, reason: "a test fixture standing in for point-in-time recovery, which local workerd has not: it puts a delivery broker's own database back as it was copied, and that database holds no scope's attachments" },
   'packages/adapter-cloudflare/src/app-install-index.ts':
     { sites: 8, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants, its copy of the directory's scope rows, option A's install intents and a delete's close) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':

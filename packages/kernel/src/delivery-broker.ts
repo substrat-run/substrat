@@ -26,13 +26,14 @@
  * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
  * the mode its handoff named (A5, `broker-modes.ts`). Its tables are `broker-schema.ts`.
  */
-import { PRODUCTION_ENVIRONMENT, type SenderDelivery } from '@substrat-run/contracts';
+import { PRODUCTION_ENVIRONMENT, substratError, type SenderDelivery } from '@substrat-run/contracts';
 import { clearedIntentPayload } from './email-intent.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
   addBrokerCounts,
   nextBrokerCountShipAt,
   pruneBrokerCounts,
+  carryBrokerCounts,
   readBrokerCounts,
   shipBrokerCounts,
   type BrokerCountDay,
@@ -144,6 +145,28 @@ export interface DeliveryBroker {
 export interface DeliveryReceiver {
   deliver(message: BrokerMessage): Promise<void>;
 }
+
+/** What a broker answers every call with while it moves between its two forms (#3466). Nothing was taken. */
+export const BROKER_MOVING = 'this delivery broker is being moved; ask again';
+
+/** What it answers with while it is shut: asking again changes nothing before staff have opened it. Nothing was taken. */
+export const BROKER_SHUT = 'this delivery broker is shut until staff open it';
+
+/** How it begins what it answers a staff call it does not take, about where it lives; its reasons follow. */
+export const BROKER_MOVE_REFUSED = 'broker move refused: ';
+
+/**
+ * What a call to a broker threw, as its caller passes it on: `conflict` for a staff call it refused, with its
+ * reasons, and `unavailable` where the broker is being moved, or is shut. Read from the text, since a throw
+ * keeps nothing else from one object to another.
+ */
+export const brokerErrorOf = (err: unknown): unknown => {
+  if (!(err instanceof Error)) return err;
+  const refused = err.message.indexOf(BROKER_MOVE_REFUSED);
+  if (refused >= 0) return substratError('conflict', err.message.slice(refused));
+  const text = [BROKER_MOVING, BROKER_SHUT].find((t) => err.message.includes(t));
+  return text === undefined ? err : substratError('unavailable', text);
+};
 
 /** How many rows of each kind one handoff carries. A larger backlog follows in the next one. */
 export const HANDOFF_BATCH = 50;
@@ -1382,6 +1405,11 @@ export class BrokerStore {
   /** #3474: the exact counts on or after `since` (a UTC day). */
   counts(since?: string): BrokerCountDay[] {
     return readBrokerCounts(this.sql, since);
+  }
+
+  /** #3466: the counts of the facet this broker was put back from. */
+  carryCounts(rows: readonly BrokerCountDay[], now: number): void {
+    carryBrokerCounts(this.sql, rows, now);
   }
 
   /** #3474: ship one batch of the counts the lake does not have yet; a throwing sink marks nothing. */

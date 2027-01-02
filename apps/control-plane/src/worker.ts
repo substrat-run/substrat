@@ -287,6 +287,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  brokerSafeDeleter,
   createWfpScriptBindingsReader,
   createWfpScriptDeleter,
   restorePassBoxApplication,
@@ -1751,6 +1752,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * `SCOPE_FACETS` and never opened by it: a script that has run one takes no version without it again.
    */
   BROKER_FACETS?: string;
+  /**
+   * #3466 (broker RFC §6.2): `on` lets staff have one delivery broker moved between its two forms, or stopped to
+   * be put back. Unset, or anything else, begins neither; a broker that is shut already can still be opened.
+   * Set in no environment.
+   */
+  BROKER_MOVES?: string;
   /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
@@ -3654,7 +3661,7 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
 /** One scheduled pass of the archive-script retention, in the mode ARCHIVE_SCRIPT_RETENTION names. */
 async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
-  const deleteScript = deleteVerticalScriptFor(env);
+  const deleteScript = deleteVerticalScriptFor(env, admin);
   const readBindings = readScriptBindingsFor(env);
   if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
@@ -3668,7 +3675,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
 /** One scheduled pass of the store-script retention (D-70, option 1), in the mode STORE_SCRIPT_RETENTION names. */
 async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
-  const deleteScript = deleteVerticalScriptFor(env);
+  const deleteScript = deleteVerticalScriptFor(env, admin);
   const readBindings = readScriptBindingsFor(env);
   if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
@@ -3794,14 +3801,15 @@ function restorePassApplicationFor(env: Env): ((script: string) => Promise<'crea
 /**
  * Deletes one script from the namespace, past a guard: a named environment's own (D-83, #3530), an
  * archive script the retention let go (`archiveScriptDeleteRefusal`), or a push's upload no version names.
+ * Refused while the script's delivery broker is being moved or is shut (`broker-script-hold.ts`).
  */
-function deleteVerticalScriptFor(env: Env) {
+function deleteVerticalScriptFor(env: Env, admin: HostAdmin) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
-  return createWfpScriptDeleter({
+  return brokerSafeDeleter(admin, SWEEP_ACTOR, createWfpScriptDeleter({
     accountId: env.CF_ACCOUNT_ID,
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
-  });
+  }));
 }
 
 /** Reads what one script of the namespace binds now, for the retentions above to judge the classes it declares. */
@@ -8758,6 +8766,8 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     askStudioBuilder: askStudioBuilder(env),
     ...facetUploadOptions(env),
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
+    ...(env.BROKER_MOVES === 'on' ? { brokerMoves: true } : {}),
+    brokerPeerCalls: (tenantId, app) => deliveryBrokerSwitchesOf(env).peerFor(tenantId, app, PRODUCTION_ENVIRONMENT),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),
     ...scopeEndFormOptions(env),
@@ -8806,7 +8816,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     outsideConnectorReleases: outsideConnectorReleasesFor(env),
     humanStaffActor: humanStaffActorFor(env),
     fetchVerticalModules: fetchVerticalModulesFor(env),
-    deleteVerticalScript: deleteVerticalScriptFor(env),
+    deleteVerticalScript: deleteVerticalScriptFor(env, apiHost.admin),
     ...(namespaceScriptsFor(env) ? { listNamespaceScripts: namespaceScriptsFor(env)! } : {}),
     ...(env.OUTSIDE_CONNECTOR_NAMESPACE ? { furtherNamespaces: [outsideConnectorScriptsOf(env, env.OUTSIDE_CONNECTOR_NAMESPACE)] } : {}),
     // #4107: only with the platform's CF credential.
