@@ -8,6 +8,7 @@
   "substrat": {
     "slug": "platform-host",
     "permissions": "src/provision.ts",
+    "connectors": "src/connectors.ts",
     "entry": {
       "out": "src/worker.generated.ts",
       "model": "spec/model.ts",
@@ -19,7 +20,8 @@
       "platformHost": true
     },
     "outbound": [
-      "raw.githubusercontent.com"
+      "raw.githubusercontent.com",
+      "api.github.com"
     ],
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",

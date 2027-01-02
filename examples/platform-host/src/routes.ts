@@ -15,22 +15,31 @@
  * routes' own `fetch`: to a host package.json's `substrat.outbound` names, and to one it does not. Each answers what
  * its call got. The facet's only way out is the platform's egress gate, so without one both answer `no network`.
  *
+ * `GET /api/fixture/outbound-credential` calls GitHub's API and names the workspace's connection
+ * (`src/connectors.ts`), whose key the fence puts in. The same address answers 200 with no key at all, so a 401
+ * from GitHub (`code: null`) shows a key was sent, and the app never saw it.
+ *
  * Written against the `RoutesEnv` and `EntryRoutes` the generated entry exports, so this file is compiled
  * with the entry (`tsconfig.worker.json`).
  */
+import { credentialRefHeader } from '@substrat-run/contracts';
 import type { Hono } from 'hono';
 import type { EntryRoutes, RoutesEnv } from './worker.generated.js';
 
 /** This repository's own licence, a fixed public text whose first line is `GNU AFFERO GENERAL PUBLIC LICENSE`. */
 const DECLARED_URL = 'https://raw.githubusercontent.com/substrat-run/substrat/main/LICENSE';
 const UNDECLARED_URL = 'https://example.com/';
+const CREDENTIAL_URL = 'https://api.github.com/zen';
+const WITH_CREDENTIAL = {
+  headers: { 'user-agent': 'substrat-fixture', 'x-substrat-credential': credentialRefHeader({ provider: 'fixture.github', field: 'token' }) },
+};
 
 /** One outside call, as what it got: its status and first line, or the code of the refusal that stopped it. */
-async function reached(url: string): Promise<{ host: string; status: number | 'no network'; firstLine?: string; code?: string | null }> {
+async function reached(url: string, init?: RequestInit): Promise<{ host: string; status: number | 'no network'; firstLine?: string; code?: string | null }> {
   const { host } = new URL(url);
   let res: Response;
   try {
-    res = await fetch(url);
+    res = await fetch(url, init);
   } catch {
     return { host, status: 'no network' };
   }
@@ -52,10 +61,15 @@ export function mountRoutes(app: Hono<{ Bindings: RoutesEnv }>, { door, stub, no
     return c.json({ address: await door.platform.mailInAddress(c) });
   });
 
-  for (const [path, url] of [['/api/fixture/outbound', DECLARED_URL], ['/api/fixture/outbound-undeclared', UNDECLARED_URL]] as const) {
+  const outside: [path: string, url: string, init?: RequestInit][] = [
+    ['/api/fixture/outbound', DECLARED_URL],
+    ['/api/fixture/outbound-undeclared', UNDECLARED_URL],
+    ['/api/fixture/outbound-credential', CREDENTIAL_URL, WITH_CREDENTIAL],
+  ];
+  for (const [path, url, init] of outside) {
     app.get(path, async (c) => {
       await (await stub(c)).invoke('fixture/whoami', {});
-      return c.json(await reached(url));
+      return c.json(await reached(url, init));
     });
   }
 }

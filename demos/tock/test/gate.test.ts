@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
-import { connectionId, credentialBodyMarker, credentialRefHeader, principalId, scopeId, tenantId, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
+import { credentialBodyMarker, credentialRefHeader, principalId, scopeId, tenantId, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createDevIssuer } from '@substrat-run/dev-issuer';
 import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
@@ -207,9 +207,10 @@ async function installed(): Promise<Install> {
     ['admin', 'createTenant', STAFF, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' }],
     ['host', 'provisionScope', STAFF, { tenantId: t, scopeId: s, vertical: SLUG, kind: 'served' }],
     ['admin', 'activateScope', STAFF, t, s],
-    ['admin', 'createConnection', STAFF, { id: connectionId.parse(ulid()), tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'CRM', secret }],
   ], {});
   expect(seated.status, await seated.text()).toBe(200);
+  // Stored unchecked, as the API answers: nothing of an app on the host can probe yet.
+  await plane(`/tenants/${t}/connections`, { scopeId: s, createdBy: owner, vertical: SLUG, provider: PROVIDER, label: 'CRM', secret });
   const platform = async (path: string, body: unknown) => {
     const res = await onApp(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM_SECRET }, body: JSON.stringify(body) });
     expect(res.status, `${path}: ${await res.text()}`).toBeLessThan(300);

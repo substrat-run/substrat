@@ -7,7 +7,7 @@ their facet (`substrat.entry.routesFacet`), and the script's main module is the 
 so a person can push it to TEST under an owned slug and see the app's own route answer from its facet on a
 deployed script, with no external account and no customer.
 
-One entity (a note), three operations (two over HTTP) and four routes of its own. It installs from npm and is **not**
+One entity (a note), three operations (two over HTTP) and five routes of its own. It installs from npm and is **not**
 a workspace member, so no workspace gate reads it. The worker entry `src/worker.generated.ts` is rendered
 by `substrat entry` (`pnpm run entry`), which a push checks too; the workspace's `pnpm lint:entry`, named in its
 header, does not read `examples/`. On a push the host takes its place, and the entry's declarations travel as data.
@@ -48,7 +48,10 @@ them. Never push to production.
    | it is, and was pushed again since; the fence is off | 403 `forbidden` | 403 `undeclared` |
    | and `GATED_FENCE=on` | 200, first line `GNU AFFERO GENERAL PUBLIC LICENSE` | 403 `undeclared` |
 
-5. Provision a second install and list its notes: it has none of the first one's.
+5. `GET /api/fixture/outbound-credential`: first connect `GitHub (fixture)` in the workspace with a **made-up** key;
+   it is stored unchecked. The route calls `https://api.github.com/zen`, which answers 200 to a request with no key.
+   With the fence on, `{"status":401,"code":null}` shows the platform put the key in; with it off, 403.
+6. Provision a second install and list its notes: it has none of the first one's.
 
 Its startup is measured when the push builds it (the host beside the app's data), and the push prints the
 host build's digest and what this CLI's table says of it.

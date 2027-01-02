@@ -1,6 +1,6 @@
 /**
  * The control plane's own worker for gate.test.ts, with one door beside it: what a person does in the
- * dashboard, whose sign-in is not here (an install, a connection, a tenant's own list), written through the
+ * dashboard, whose sign-in is not here (an install, a tenant's own list), written through the
  * same `HostAdmin` those screens write through. JavaScript, since the worker's types are workerd's and this
  * package's tests compile against node's.
  */
