@@ -83,6 +83,24 @@ export const copyMoveRenewParams = (
   tenantId: string, scopeId: string, moveId: string, leaseUntil: string, now: string,
 ): string[] => [leaseUntil, tenantId, scopeId, moveId, now];
 
+/**
+ * The moves of a scope that may still land: pending, in their lease, and not claimed by a sweep. Params: tenantId,
+ * scopeId, now. Read in the unit that records a move's first entry, for `otherMoveUntil`. One whose source is settled has
+ * ended: no bind confirms it, and its target stays pending only until a load nobody answered can no longer land.
+ */
+export const COPY_OPEN_MOVES_SQL = `
+  SELECT move_id, lease_until FROM scope_script_copies AS open
+  WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' AND lease_owner IS NULL AND lease_until > ?
+    AND NOT EXISTS (SELECT 1 FROM scope_script_copies AS source
+      WHERE source.tenant_id = open.tenant_id AND source.scope_id = open.scope_id AND source.move_id = open.move_id
+        AND source.role = 'source' AND source.state <> 'pending')`;
+
+/** When the last of `open` that is not one of the caller's `own` moves has ended at the latest, or null for none. */
+export const otherMoveUntil = (
+  open: readonly { move_id: string; lease_until: string }[], own: readonly string[],
+): string | null => open.filter((m) => !own.includes(m.move_id)).reduce<string | null>(
+  (last, m) => (last === null || m.lease_until > last ? m.lease_until : last), null);
+
 /** A preview poll's deadline compare-and-set. The whole move must still be live at write time. */
 export const PENDING_COPY_KEEP_ALIVE_SQL = `
   UPDATE scopes SET expires_at = ?

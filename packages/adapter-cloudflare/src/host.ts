@@ -1477,7 +1477,7 @@ export interface ControlPlaneStub {
   claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
   owedErasures(tenantId: string): Promise<{ erasures: unknown[]; dependents: unknown[] }>;
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
-  recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
+  recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number, own?: readonly string[] | null): Promise<'recorded' | 'reaping' | 'missing' | 'invalid' | `moving:${string}`>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
   claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string; scopeId?: string }): Promise<ScopeScriptCopyRow[]>;
   beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string, unlessEnvironment?: boolean): Promise<'claimed' | 'pending' | 'missing' | 'not-due' | `environment:${string}`>;
@@ -12644,10 +12644,12 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         const result = await this.cp.recordScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
-          ...(opts?.leaseMs !== undefined ? [opts.leaseMs] : []));
+          ...(opts?.leaseMs !== undefined || opts?.unlessMoving ? [opts.leaseMs] : []), ...(opts?.unlessMoving ? [opts.unlessMoving] : []));
+        if (result.startsWith('moving:')) return { movingUntil: result.slice('moving:'.length) };
         if (result === 'invalid') throw substratError('conflict', 'copy script and move must name a real script');
         if (result === 'missing') throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         if (result === 'reaping') throw substratError('precondition_failed', `scope ${scopeId} is being reaped`);
+        return undefined;
       },
       markScopeStoresFenced: async (actor, tenantId, scopeId, opts) => {
         await this.directory('markScopeStoresFenced', tenantId, scopeId, opts?.whileTenantDeleting === true,

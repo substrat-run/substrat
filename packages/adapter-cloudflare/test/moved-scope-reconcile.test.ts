@@ -224,6 +224,7 @@ describe('a moved scope is reconciled at its new script', () => {
       resolveVerticalVersion: async (_slug: string, id: string) => clientFor(scriptOf(id)),
       resolveVerticalRef: async (ref: string) => clientFor(ref),
     };
+    options.movesOneWay = false; // one test moves a scope back
     api = createControlPlaneApi(options);
     hurried = createControlPlaneApi({ ...options, moveMarkWaitMs: 20 });
   });

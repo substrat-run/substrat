@@ -147,6 +147,8 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_MOVE_LIVE_PREDICATE',
   // #2450: a copy longer than one lease renews it, in the SQL both adapters' directories run.
   'COPY_MOVE_RENEW_SQL',
+  // The ledger refuses a second move of an install while one is open: both adapters judge it in the write that records one.
+  'COPY_OPEN_MOVES_SQL',
   'COPY_ORIGIN_DDL',
   'COPY_RESTORE_FENCE_LAPSED',
   // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
@@ -1553,6 +1555,8 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
+  // Until when the other open move stands, for the refusal (`COPY_OPEN_MOVES_SQL`).
+  'otherMoveUntil',
   // #3540: the scope alarm's prune beside the pass's: what it deleted (answered once), its answer, hour, lap and summaries.
   'outboxAlarmPruned',
   'outboxPruneAlarmAnswer',

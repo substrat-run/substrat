@@ -7,6 +7,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { FACET_SCOPES_NEED_CLASS_REASON, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import {
   ControlPlaneError,
   createWfpUploader,
@@ -36,6 +37,8 @@ describe('a version without the supervisor class is refused while scopes live in
   let app: ReturnType<typeof createControlPlaneApi>;
   /** Script PUTs, by script name. */
   const puts: string[] = [];
+  /** And what each sent: its main module's text, and its metadata. */
+  const uploads: { ref: string; entry: string; meta: { main_module: string; migrations?: object; bindings: { class_name?: string }[] } }[] = [];
   /** What each scope's deployment answers. */
   const supervised = new Set<string>();
   const registered = new Set<string>();
@@ -50,6 +53,7 @@ describe('a version without the supervisor class is refused while scopes live in
     databaseSize: async () => 1024,
     loadMarker: async () => 'unfenced' as const,
     listScopeTables: async () => [],
+    ...NO_SERVICE_ACCOUNTS,
     requestFacetMove: async (s: string) => {
       moveCalls.push(`request ${s}`);
       registered.add(s);
@@ -107,7 +111,13 @@ describe('a version without the supervisor class is refused while scopes live in
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
-        if (init?.method === 'PUT' && init.body instanceof FormData) puts.push(decodeURIComponent(String(url).split('/scripts/')[1] ?? ''));
+        if (init?.method === 'PUT' && init.body instanceof FormData) {
+          const ref = decodeURIComponent(String(url).split('/scripts/')[1] ?? '');
+          const textOf = async (part: unknown) => (typeof part === 'string' ? part : (part as Blob).text());
+          const meta = JSON.parse(await textOf(init.body.get('metadata'))) as (typeof uploads)[number]['meta'];
+          uploads.push({ ref, meta, entry: await textOf(init.body.get(meta.main_module)) });
+          puts.push(ref);
+        }
         return new Response('{}', { status: 200 });
       }),
     );
@@ -274,6 +284,30 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(asked).toEqual([]);
   });
 
+  /** The last upload to `ref`: whether the platform exports the class for it, and that it binds none and asks for no class change. */
+  const keptOn = (ref: string) => {
+    const { entry, meta } = uploads.filter((u) => u.ref === ref).at(-1)!;
+    return { kept: /export class SupervisedScopeDO /.test(entry), migrations: meta.migrations, bound: meta.bindings.some((b) => b.class_name === 'SupervisedScopeDO') };
+  };
+  const KEPT = { kept: true, migrations: undefined, bound: false };
+  const OWN = { kept: false, migrations: undefined, bound: true };
+
+  it('keeps the class exported when a version without it serves a script that has run it, and hands it back to the next one that has it', async () => {
+    const w = await world('kept-class');
+    expect(keptOn(w.ref)).toMatchObject({ kept: false, bound: true });
+    expect((await promote(w.slug, w.without.id)).status).toBe(200);
+    expect(keptOn(w.ref)).toEqual(KEPT);
+    // The record still says the script has the class, so the version that brings it back declares nothing new.
+    expect((await promote(w.slug, w.withClass.id)).status).toBe(200);
+    expect(keptOn(w.ref)).toEqual(OWN);
+    // And it opens no way round the refusal: the guard reads what the version declares.
+    expect((await promote(w.slug, w.without.id)).status).toBe(200);
+    supervised.add(w.scopes[0]!);
+    const before = uploads.length;
+    await refusedWith(await promote(w.slug, w.without.id), '1 install of this app lives in a facet');
+    expect(uploads).toHaveLength(before);
+  });
+
   it('asks no deployment for an app whose serving script never had the class', async () => {
     const a = await push('never-class', '0.1.0', false);
     const b = await push('never-class', '0.2.0', false);
@@ -286,6 +320,7 @@ describe('a version without the supervisor class is refused while scopes live in
     supervised.add(s);
     const res = await promote(a.verticalSlug, b.id);
     expect(res.status, await res.clone().text()).toBe(200);
+    expect(keptOn(serving!.ref)).toEqual({ kept: false, migrations: undefined, bound: false });
     expect(asked).toEqual([]);
   });
 
@@ -362,6 +397,27 @@ describe('a version without the supervisor class is refused while scopes live in
     });
     await refusedWith(res, 'could not be read');
     expect(puts.length).toBe(putsBefore);
+  });
+
+  it('keeps the class exported on an environment\'s script too', async () => {
+    const w = await world('env-kept', 0);
+    const ref = `${w.ref}-staging`;
+    const s = await scopeOn(w.slug, w.withClass.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'staging') });
+    await host.admin.setScopeServingRef(staff, t, s, ref);
+    const base = `/verticals/${encodeURIComponent(w.slug)}`;
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    // As its first serve at the version with the class left it.
+    const at = { tenantId: t, vertical: w.slug, name: 'staging' };
+    const claim = ulid();
+    expect(await host.admin.claimEnvironmentServe(staff, at, claim, 60_000)).toBe(true);
+    await host.admin.setEnvironmentServing(staff, at, { ref, versionId: w.withClass.id, doClasses: ['ScopeDO', 'SupervisedScopeDO'], migrationTag: 'v1' }, null, claim);
+    await host.admin.releaseEnvironmentServe(staff, at, claim);
+    const { review } = (await (await app.request(`${base}/versions/${w.without.id}/migrations?base=${w.withClass.id}`, { headers: auth })).json()) as { review: unknown };
+    const res = await app.request(`${base}/environments/staging/serve`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id, acknowledge: { migrationChange: true, review } }),
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(keptOn(ref)).toEqual(KEPT);
   });
 
   it('asks the deployment of a preview whose script classes cannot be read, and refuses the environment serve when it stands in a facet', async () => {
@@ -457,6 +513,7 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(answers).toEqual([{ status: 409, error: expect.stringMatching(/once it finishes; a hold left by a release that stopped lapses within 15 minutes\. Nothing was registered/) }]);
     expect(moveCalls).toEqual([]);
     expect(await w.servedByMajor()).toBe(w.back.id);
+    expect(keptOn(w.stem)).toEqual(KEPT);
   });
 
   it('refuses a second release into an earlier major while the first one uploads, before its own upload', async () => {

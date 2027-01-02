@@ -9569,18 +9569,20 @@ export class ControlPlaneDO extends DurableObject {
 
   async recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string,
     role: ScopeCopyRole | null = null, loadStamp: string | null = null, leaseMs: number = SCOPE_COPY_LEASE_MS,
-  ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'> {
+    /** The caller's own moves: recorded only while no other move of the scope is open. */
+    own?: readonly string[] | null,
+  ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid' | `moving:${string}`> {
     if (!scriptRef || !moveId) return 'invalid';
     const dueAt = Date.now() + leaseMs;
     const key = { scopeId, scriptRef, moveId };
     let recorded: CopyRecorded;
     if (this.copiesCutOver(tenantId)) {
-      recorded = await this.copyFirst<CopyRecorded>(tenantId, { kind: 'record', key, role, loadStamp, dueAt });
+      recorded = await this.copyFirst<CopyRecorded>(tenantId, { kind: 'record', key, role, loadStamp, dueAt, ...(own ? { own } : {}) });
     } else {
       // K-68 step 3e: the entry is fenced on the scope's reap claim, read from this copy; a cut-over tenant's
       // is first brought level with its object.
       if (this.directoryCutover && this.scopesCutOver(tenantId)) await this.directoryCutover.catchUpScopes(tenantId);
-      recorded = recordScopeCopyIn(this.copyStore(), tenantId, key, role, loadStamp, dueAt);
+      recorded = recordScopeCopyIn(this.copyStore(), tenantId, key, role, loadStamp, dueAt, own);
     }
     if (recorded !== 'written') return recorded;
     await this.handOverScopeCopy(tenantId, dueAt);
