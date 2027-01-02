@@ -10479,13 +10479,13 @@ export default {
 
     // The binding relays (#2732): a scope reads the bindings of its own connections back with their sweep
     // status, polls one now, or opens a checkout page through one. Each is a synchronous read made on the
-    // worker's own request path, for the scope the egress proved (#3374 (d)(2)).
+    // worker's own request path, for the scope the egress proved (#3374 (d)(2)). No credential stands in for the proof.
     const bindingRelay =
-      (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
+      (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
-        if (unauthorized) return unauthorized;
+        const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+        if (unproven) return unproven;
         const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
@@ -10517,7 +10517,6 @@ export default {
               ? verticalConnectorScopeSync(verticalConnectorDepsFor(env, host, CONNECTION_RELAY_ACTOR))
               : undefined),
         }),
-        { read: true },
       ),
     );
     // #3189: open a hosted checkout through the payment connection bound to the scope, inside the
@@ -10536,7 +10535,6 @@ export default {
           },
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
-        { read: true },
       ),
     );
     // #4315: a read link for one item at the customer's own storage, for the person whose operation
@@ -10671,7 +10669,6 @@ export default {
             // binding the vertical made through them reads back.
             (outsideRunDepsFor(env, host, CONNECTION_RELAY_ACTOR, conn) ? outsideConnectorBindings(h, conn) : undefined),
         }),
-        { read: true },
       ),
     );
 
@@ -10816,18 +10813,18 @@ export default {
     // directory row the signed state names: the dashboard's callback consumes it before
     // storing (single-use), and revoking it kills the URL. Same gate and same derivation as
     // connect-url; list and revoke are confined to the named scope by the store's own key.
-    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the mint
-    // and the revoke are retired (K-58 step 7).
+    // The list is a read a proven caller makes, with no credential in the proof's place; the mint and the
+    // revoke are retired (K-58 step 7).
     const connectLinkRelay =
-      (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
+      (run: (host: ReturnType<typeof hostFor>, body: unknown) => Promise<unknown>) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
-        if (unauthorized) return unauthorized;
+        const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+        if (unproven) return unproven;
         const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
-          return c.json(await run(hostFor(c.env), body, c.env));
+          return c.json(await run(hostFor(c.env), body));
         } catch (e) {
           if (e instanceof ConnectUrlRelayError) return refuseRelayed(e);
           throw e;
@@ -10839,7 +10836,7 @@ export default {
     );
     relayRoute(
       '/internal/connections/connect-links/list',
-      connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body), { read: true }),
+      connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body)),
     );
     retiredRelay(
       '/internal/connections/connect-links/revoke',

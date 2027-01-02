@@ -1240,7 +1240,6 @@ describe('router kick — /internal/drain-scope', () => {
 it.each([
   ['/internal/drain-scope', 'intents', () => ({ tenantId: ulid(), scopeId: ulid() })],
   ['/internal/drain-scope', 'exports', () => ({ tenantId: ulid(), scopeId: ulid(), platformRequests: false, exports: true })],
-  ['/internal/connections/connect-links/list', 'link list', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'fortnox', createdBy: ulid(), linkId: ulid() })],
 ] as const)('%s (%s) fails closed when the platform secret is not configured', async (route, _case, body) => {
   const res = await SELF.fetch(`https://cp.test${route}`, {
     method: 'POST',

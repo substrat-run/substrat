@@ -216,10 +216,10 @@ describe('the relay holds a proven caller to its own scope', () => {
       }
     });
 
-    it.each(['/internal/connections/connect-links/%6Cist', '/internal/connections/upload/%73tart', '/internal/drain-%73cope'])(
+    it.each(['/internal/connections/upload/%73tart', '/internal/drain-%73cope'])(
       'the setting is judged on the matched route: %s is refused like its plain spelling',
       async (path) => {
-        const res = await direct(path, ids(tA, sA), {}, { RELAY_REQUIRE_CALLER: `${LIST},/internal/connections/upload/start,${DRAIN}`, SOURCE_ITEM_UPLOAD: 'on' });
+        const res = await direct(path, ids(tA, sA), {}, { RELAY_REQUIRE_CALLER: `/internal/connections/upload/start,${DRAIN}`, SOURCE_ITEM_UPLOAD: 'on' });
         expect(res.status).toBe(403);
         expect(await res.json()).toMatchObject({ detail: UNPROVEN });
       },
@@ -352,13 +352,10 @@ describe('the relay holds a proven caller to its own scope', () => {
       }
     });
 
-    it('a call with neither the proof nor the credential is refused while the switch is unset, a caller header off the public origin included', async () => {
-      const unset = { RELAY_REQUIRE_CALLER: undefined };
-      const neither = reads(tA, sA).map(([path, body]) => worker.fetch(bare(path, body), testEnv(unset)));
-      const forged = reads(tA, sA).map(([path, body]) => worker.fetch(bare(path, body, callerHeader(tA, sA)), testEnv(unset)));
-      expect(await statuses([...neither, ...forged])).toEqual(Array(10).fill(403));
+    it('nothing stands in for the proof: not the credential, nor a caller header off the public origin', async () => {
+      const onCredential = reads(tA, sA).map(([path, body]) => direct(path, body, callerHeader(tA, sA)));
+      expect(await statuses(onCredential)).toEqual(reads(tA, sA).map(() => 403));
     });
-
   });
 
   describe('the source read relays (#4315)', () => {
