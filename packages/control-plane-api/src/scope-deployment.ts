@@ -94,6 +94,18 @@ export async function registeredSlugOf(
 }
 
 /**
+ * What {@link registeredSlugOf} reads, straight from the directory: for a caller with no ladder. The registry is read
+ * once, however many names are asked about. A failed read of a team is thrown, since it is no answer.
+ */
+export function appNamesIn(admin: Pick<HostAdmin, 'listVerticals' | 'getTenant'>): Pick<ScopeDeploymentLadder, 'ownerOf' | 'tenantSlugOf'> {
+  let apps: ReturnType<HostAdmin['listVerticals']> | undefined;
+  return {
+    ownerOf: async (actor, slug) => (await (apps ??= admin.listVerticals(actor))).find((v) => v.slug === slug)?.ownerTenant,
+    tenantSlugOf: async (actor, tenantId) => (await admin.getTenant(actor, tenantId))?.slug ?? null,
+  };
+}
+
+/**
  * The deployment serving `scope`, and the rung that chose it — the ONE ladder the API's
  * delegated reads and writes climb.
  *

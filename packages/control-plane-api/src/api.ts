@@ -7,7 +7,7 @@ import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuil
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
-import { SubstratError, SUPERVISED_SCOPE_CLASS, FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, type FacetScopesStanding, failingSync, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, SUPERVISED_SCOPE_CLASS, FACET_SCOPES_NEED_CLASS_REASON, OBJECT_BROKERS_LEFT_REASON, OBJECT_SCOPES_LEFT_REASON, facetScopesWithoutClassRefusal, type FacetScopesStanding, failingSync, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
@@ -470,7 +470,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, routeOfScope, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal, type ReadScriptBindingsFn } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -499,7 +499,7 @@ import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
-import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { appNamesIn, registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { storeHoldsOwnRows, LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { readUnboundInstalls } from './unbound-installs.js';
 import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
@@ -510,6 +510,8 @@ import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { MOVED_RECONCILE_MS, reconcileMovedScope } from './moved-scope-reconcile.js';
 import { SCOPE_END_FORM_REASON, withScriptForm } from './script-form-hold.js';
+import { objectBrokersLeftOn } from './object-brokers-left.js';
+import { objectScopesLeftOn } from './object-scopes-left.js';
 import { SCOPE_END_FORM_SETTING, bornSince, unreachedRefusal, bundleForScript, endFormBundle, formNowOf, judgeEndForm, END_FORM_ROWS_MAX, returnScript, turnScript, type ChangeFormDeps, type EndFormDeps, type FormNow, type ScopeFormChange } from './scope-end-form.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
@@ -21703,13 +21705,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return text ? substratError('conflict', text, { reason: FACET_SCOPES_NEED_CLASS_REASON }) : null;
   };
 
-  /** Whether a throw is this guard's refusal, wherever it was thrown from. */
-  const isFacetClassRefusal = (e: unknown): e is SubstratError =>
-    e instanceof SubstratError && e.extensions['reason'] === FACET_SCOPES_NEED_CLASS_REASON;
+  const FACET_FORM_REASONS: readonly unknown[] = [FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, OBJECT_BROKERS_LEFT_REASON];
+  /** Whether a throw is this guard's refusal, or one of its counterparts' (`objectFormRefusal`), wherever it was thrown from. */
+  const isFacetClassRefusal = (e: unknown): e is SubstratError => e instanceof SubstratError && FACET_FORM_REASONS.includes(e.extensions['reason']);
+
+  /**
+   * Track B, the other way round, asked once the guard below has passed: a version that runs every scope in a facet,
+   * onto a script that still holds some in the object form, or one that serves delivery brokers in their facet alone
+   * (the platform's host does) while a broker there is an object. `environment`: whose script it is, when not the app's own.
+   */
+  const objectFormRefusal = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    script: { ref: string; versionId: string; doClasses: readonly string[] },
+    versionId: string,
+    environment?: string,
+  ): Promise<SubstratError | null> => {
+    const deps = { ...endFormDeps(admin, actor), fetchModules: options.fetchVerticalModules };
+    return (await objectScopesLeftOn(deps, slug, script, versionId)) ?? objectBrokersLeftOn(deps, slug, script, versionId, environment);
+  };
 
   /**
    * An in-place serve onto `ref`, which has run `scriptClasses`, of a version declaring `targetClasses`:
-   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside.
+   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside. One of the team's
+   * may name the app without the team's prefix (#417). One with no script on record runs on its version's own, and
+   * where neither says, it may be on this one and is asked.
    */
   const inPlaceFacetRefusal = async (
     admin: HostAdmin,
@@ -21720,9 +21741,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     targetClasses: readonly string[] | null | undefined,
   ): Promise<SubstratError | null> => {
     if (declaresSupervisedClass(targetClasses) || !declaresSupervisedClass(scriptClasses)) return null;
-    const scopes = (
-      await admin.listScopes(actor, { vertical: slug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
-    ).filter((s) => s.servingRef === ref);
+    const names = slug.includes('/') ? [slug, slug.slice(slug.indexOf('/') + 1)] : [slug];
+    const listed = (
+      await Promise.all(names.map((vertical) => admin.listScopes(actor, { vertical, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })))
+    ).flat();
+    const apps = appNamesIn(admin);
+    const scopes = listed.filter((s) => s.servingRef === ref);
+    await mapConcurrent(listed.filter((s) => !s.servingRef), FACET_MOVE_WAVE_CONCURRENCY, async (s) => {
+      if (s.vertical !== slug && (await registeredSlugOf(apps, actor, s.tenantId, s.vertical!)) !== slug) return;
+      const on = await routeOfScope({ admin, actor }, { ...s, vertical: slug });
+      if (on === null || on === ref) scopes.push(s);
+    });
     return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
   };
 
@@ -21759,7 +21788,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const target = await versionClassesOf(admin, actor, slug, versionId);
     if (declaresSupervisedClass(target)) return null;
     const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
-    return script ? inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target) : null;
+    if (!script) return null;
+    return (await inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target)) ?? objectFormRefusal(admin, actor, slug, script, versionId);
   };
 
   /** Whether a throw is a refusal for what a script binds as `SCOPE` (`scope-end-form.ts`). */
@@ -22093,7 +22123,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // seen. A re-serve of the version that already runs changes no code, and a new major's fresh
     // script holds no install yet.
     if (!opts.whileServed && !newMajor) {
-      const held = await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses);
+      const held = (await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses)) ?? (prior ? await objectFormRefusal(admin, actor, slug, { ...prior, ref }, versionId) : null);
       if (held) throw held;
     }
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
@@ -22483,7 +22513,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // their move onto a fresh script): refused before anything is deleted, uploaded or moved while one
     // stands in a facet and this version has no supervisor class. Under the environment's serve lease,
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
-    const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
+    // And nothing in the object form on the environment's own script, when this version runs every scope in a facet (`objectFormRefusal`).
+    const held = (await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses)) ?? (base ? await objectFormRefusal(admin, actor, slug, { ...base, ref }, versionId, name) : null);
     if (held) throw held;
     // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved. What it leaves
     // is read here too, since the serve below records the script it leaves as an earlier major's, without its classes.
@@ -23343,7 +23374,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // passes it. A version of another app is the host's to refuse, below. Judged again right before the upload (`serveVersionInPlace`).
     if (channel === 'prod' && incoming) {
       const held = await promoteFacetRefusal(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
-      if (held) return refuse(c, 'conflict', held.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+      if (held) return refuse(c, 'conflict', held.message, { reason: held.extensions['reason'] });
       const form = await promoteScopeFormRefusal(c.var.admin, c.get('actor'), slug, incoming, earlierMajor);
       if (form) return refuse(c, 'conflict', form.message, { reason: SCOPE_END_FORM_REASON });
     }
@@ -23785,7 +23816,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               ? 'Nothing was uploaded: the version that ran before still serves.'
               : 'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
           );
-          return refuse(c, 'conflict', said, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+          return refuse(c, 'conflict', said, { reason: e.extensions['reason'] });
         }
         // Track B, the end form: its script was being changed by the time of the upload. Nothing was uploaded.
         if (!served && isScopeFormRefusal(e)) {
