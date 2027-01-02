@@ -144,7 +144,7 @@ function personContracts(dir: string): string[] {
 export interface EntryEmitter {
   renderEntry?: (config: unknown) => string;
   renderScopeFacet?: (config: { name: string; provision: string }) => string;
-  renderRoutesFacet?: (config: { name: string; routes: string; door?: string; world?: string }) => string;
+  renderRoutesFacet?: (config: { name: string; routes: string; door?: string; world?: string; connectors?: string }) => string;
   platformHostDataOf?: (config: unknown) => unknown;
   EntryEmitError?: new (...args: never[]) => Error;
 }
@@ -377,6 +377,7 @@ export async function emitEntry(
 
   // The app's own connectors (#3525): the module a push already reads their declarations from.
   let connectors: string | undefined;
+  let connectorRouting: { provider: string; events: string[] }[] | undefined;
   if (decl.connectors !== undefined) {
     if (decl.connectors !== true) throw new CannotRun('substrat.entry.connectors is true or absent; the module is the one substrat.connectors names');
     if (typeof s.connectors !== 'string' || !s.connectors) {
@@ -388,6 +389,8 @@ export async function emitEntry(
       throw new CannotRun(`substrat.connectors names ${s.connectors}, which exports no connectors (defineConnectors(...))`);
     }
     connectors = specifierFor(out, s.connectors);
+    const declaredConnectors = (mod.connectors as { declarations(): { provider: string; events: string[] }[] }).declarations();
+    connectorRouting = declaredConnectors.map(({ provider, events }) => ({ provider, events: [...events] }));
   }
 
   // The vertical's service accounts (#3524): one per role the provision module exports as
@@ -594,6 +597,8 @@ export async function emitEntry(
     ...(host !== undefined ? { host } : {}),
     ...(mcpApps !== undefined ? { mcpApps } : {}),
     ...(connectors !== undefined ? { connectors } : {}),
+    // D-91: an entry that holds its modules as data imports no connector code; the routes facet's text carries it.
+    ...(connectorRouting !== undefined && declarations !== undefined ? { connectorRouting } : {}),
     ...(decl.services !== undefined ? { services: decl.services } : {}),
     ...(people !== undefined ? { people } : {}),
     ...(delegated ? { delegations: true } : {}),
@@ -632,7 +637,8 @@ export async function emitEntry(
     ['door', doorDeclaration !== undefined ? undefined : door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
     ['mcpApps', mcpApps, "lists the person's other apps at an app's MCP endpoint"],
-    ['connectors', connectors, "mounts an app's own connectors"],
+    // One that holds its modules as data imports no connectors module: the check below holds it.
+    ['connectors', declarations !== undefined ? undefined : connectors, "mounts an app's own connectors"],
     ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
     ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
@@ -642,6 +648,12 @@ export async function emitEntry(
         `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.${field}.\n  Remedy: upgrade it to a release that ${does}.`,
       );
     }
+  }
+
+  if (declarations !== undefined && connectors !== undefined && !content.includes('facetConnectorCalls')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not run substrat.entry.connectors beside routesFacet.\n  Remedy: upgrade it to a release that runs an app's own connectors in an isolate of their own.`,
+    );
   }
 
   // An older emitter ignores the field: every call the declaration admits would be refused.

@@ -134,6 +134,31 @@ export interface RoutesHooksLike {
   worldBuild(world: unknown, seated: unknown): Promise<unknown>;
 }
 
+/** The name of a routes facet's entrypoint that serves the app's own connectors, in an isolate of their own (D-91). */
+export const ROUTES_FACET_CONNECTORS_ENTRYPOINT = 'ConnectorCalls';
+
+/** The app's connector code as its isolate serves it: vertical-host's `connectorFacetCalls`, known here by name only. */
+export interface ConnectorCallsLike {
+  call(target: unknown, request: unknown): Promise<unknown>;
+}
+
+/** The `ConnectorCalls` entrypoint; `defineConnectorCalls` binds it to the app's connectors. */
+export abstract class ConnectorCallsEntrypoint extends WorkerEntrypoint implements ConnectorCallsLike {
+  protected abstract calls(): ConnectorCallsLike;
+  call(target: unknown, request: unknown): Promise<unknown> {
+    return this.calls().call(target, request);
+  }
+}
+
+/** The facet's `ConnectorCalls` entrypoint over the app's connectors: export it from the routes module under that name. */
+export function defineConnectorCalls(calls: ConnectorCallsLike): typeof ConnectorCallsEntrypoint {
+  return class ConnectorCalls extends ConnectorCallsEntrypoint {
+    protected calls(): ConnectorCallsLike {
+      return calls;
+    }
+  };
+}
+
 /** The `RoutesHooks` entrypoint's methods; `defineRoutesHooks` binds them to the app's hooks. */
 export abstract class RoutesHooksEntrypoint extends WorkerEntrypoint implements RoutesHooksLike {
   protected abstract hooks(): RoutesHooksLike;

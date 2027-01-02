@@ -137,7 +137,10 @@ platform's version. The generated entry is the app's, at the version it pinned.
   `substrat.connectors` names for the push (`defineConnectors`, [vertical-connectors.md](vertical-connectors.md) §5.1).
   It hands the value to `mountPlatformSurface`, which serves the platform's calls into it, and routes the
   events the connectors declare on every host the entry builds (`declareConnectorEvents`), so `host` need
-  not. It needs `@substrat-run/vertical-host` 0.164.0 or later, and an older one is refused by that number. Refused, as `host` is, in an entry whose scopes and routes all run as facets.
+  not. It needs `@substrat-run/vertical-host` 0.164.0 or later, and an older one is refused by that number. In an entry whose scopes and routes all run as facets the script
+  imports none of it: it holds each connector's provider and events as data (`declareConnectorRouting`), the code
+  is packed into the routes facet's text, and each call runs in an isolate of its own
+  ([vertical-connectors.md](vertical-connectors.md) §6.3). The app's source is the same either way.
 - `mcpApps` (optional): the module exporting `mcpAppRoutes(c)`, this app's register of the apps a
   person reaches through its MCP endpoint, each `{ app, resource }` (#4532, D-96 step 6). It makes the
   app a master of the MCP chain: the entry hands `mountOperations` `mcp: { apps: door.mcpApps(mcpAppRoutes) }`,

@@ -131,9 +131,16 @@ export interface EntryConfig {
    * app defines itself (#3525, vertical-connectors.md §5.1). The entry routes each event a connector
    * declares on every host it builds (`declareConnectorEvents`) and hands the value to
    * `mountPlatformSurface`, which serves the platform's calls into it. Absent, the entry is byte for byte
-   * as before. Not with an entry that holds its modules as data: a connector is code.
+   * as before. An entry that holds its modules as data imports none of it: the routes facet's text carries the
+   * module (`renderRoutesFacet`), each call runs in an isolate of its own (`facetConnectorCalls`, D-91), and
+   * the events are routed from `connectorRouting`.
    */
   readonly connectors?: string;
+  /**
+   * What the script of an entry that holds its modules as data needs of `connectors`: each provider and the
+   * events routed to it, read off the module's own `declarations()`. Given exactly when such an entry names one.
+   */
+  readonly connectorRouting?: readonly { readonly provider: string; readonly events: readonly string[] }[];
   /**
    * The key the vertical's service accounts are recorded under in the tenant's identity directory
    * (#3524), with the roles the provision module exports as `SERVICE_ROLES`: the door mints one per
@@ -317,7 +324,8 @@ const RESERVED = new Set([
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
   'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
-  'connectors', 'declareConnectorEvents',
+  'connectors', 'declareConnectorEvents', 'CONNECTORS', 'connectorCallsFrom', 'connectorFacetTarget',
+  'declareConnectorRouting', 'facetConnectorCalls', 'ConnectorFacetHandle',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom', 'supervisedScopesFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
@@ -451,8 +459,13 @@ export function renderEntry(config: EntryConfig): string {
   if (declared && config.mcpApps !== undefined) {
     fail('mcpApps: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and mcpAppRoutes is code; declare no mcpApps with routesFacet');
   }
-  if (declared && config.connectors !== undefined) {
-    fail('connectors: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and a connector is code; declare no connectors with routesFacet');
+  // D-91: the connectors' code is in the routes facet's text; the script holds their routing as data.
+  const declaredConnectors = declared && config.connectors !== undefined;
+  if (declaredConnectors && config.connectorRouting === undefined) {
+    fail("connectorRouting: every scope and the routes run in their facets, so the entry holds its connectors' providers and events as data; pass them");
+  }
+  if (config.connectorRouting !== undefined && !declaredConnectors) {
+    fail('connectorRouting: only an entry that holds its modules as data (declarations) and names a connectors module holds its routing so');
   }
   if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
@@ -519,6 +532,8 @@ export function renderEntry(config: EntryConfig): string {
     line('  routesFacetHooksFrom,');
     line('  routesScopeTarget,');
     if (declaredWorld) line('  routesWorldTarget,');
+    if (declaredConnectors) line('  connectorCallsFrom,');
+    if (declaredConnectors) line('  connectorFacetTarget,');
   }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
@@ -551,7 +566,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.world !== undefined && !declaredWorld) line(`import { WORLD } from ${lit(config.world)};`);
   if (routesFacet) {
     line(
-      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch${declaredWorld ? ', routesWorldBuild' : ''}${config.door !== undefined || declaredWorld ? ', type RoutesHooksHandle' : ''} } from '@substrat-run/vertical-host/routes-door';`,
+      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}${declaredConnectors ? 'declareConnectorRouting, facetConnectorCalls, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch${declaredWorld ? ', routesWorldBuild' : ''}${config.door !== undefined || declaredWorld ? ', type RoutesHooksHandle' : ''}${declaredConnectors ? ', type ConnectorFacetHandle' : ''} } from '@substrat-run/vertical-host/routes-door';`,
     );
     line("import type { RoutesFacetEnv, RoutesFacetRoutes } from '@substrat-run/vertical-host/routes-facet';");
   } else if (config.routes !== undefined) {
@@ -560,7 +575,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined && !declared) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   if (config.mcpApps !== undefined) line(`import { mcpAppRoutes } from ${lit(config.mcpApps)};`);
-  if (config.connectors !== undefined) {
+  if (config.connectors !== undefined && !declaredConnectors) {
     line("import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';");
     line(`import { connectors } from ${lit(config.connectors)};`);
   }
@@ -586,6 +601,14 @@ export function renderEntry(config: EntryConfig): string {
     line(' */');
     line(`const OPERATIONS = readOperationSurface(${JSON.stringify(config.operationSurface, null, 2)});`);
     line();
+    if (declaredConnectors) {
+      line('/**');
+      line(` * The providers the app defines itself, and the events routed to each, read from ${config.connectors!.replace(/\.js$/, '')}. Its`);
+      line(' * code is in the routes facet\'s text and runs in an isolate of its own, never in this script.');
+      line(' */');
+      line(`const CONNECTORS = ${JSON.stringify(config.connectorRouting!.map(({ provider, events }) => ({ provider, events })), null, 2)};`);
+      line();
+    }
   }
   const objectScopeClass = () => {
     line('/** The scope class: the kernel, the published modules and this app, on one database per scope. */');
@@ -798,7 +821,7 @@ export function renderEntry(config: EntryConfig): string {
   line('  for (const m of MODULES) host.registerModule(m);');
   if (config.connectors !== undefined) {
     line('  // The events this app\'s own connectors take, for routing only: the platform dispatches each delivery.');
-    line('  declareConnectorEvents(host, connectors);');
+    line(declaredConnectors ? '  declareConnectorRouting(host, CONNECTORS);' : '  declareConnectorEvents(host, connectors);');
   }
   if (config.host !== undefined) line('  configureHost(host);');
   line('  return host;');
@@ -996,7 +1019,13 @@ export function renderEntry(config: EntryConfig): string {
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');
   line('  hostFor,');
-  if (config.connectors !== undefined) line('  connectors,');
+  if (declaredConnectors) {
+    line('  // Each call into one of them, run in the isolate that holds its code, with what this script made for that call.');
+    line('  connectorCalls: facetConnectorCalls({');
+    line('    isolateFor: (tenant) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(tenant) as ConnectorFacetHandle,');
+    line('    target: connectorFacetTarget,');
+    line('  }),');
+  } else if (config.connectors !== undefined) line('  connectors,');
   line('  roles: ROLES,');
   line('  ownerRoleKey: OWNER_ROLE_KEY,');
   line('  ...door.platform,');
@@ -1063,6 +1092,11 @@ export interface RoutesFacetConfig {
    * that holds the world as data (`worldDeclaration`).
    */
   readonly world?: string;
+  /**
+   * The connectors module (`substrat.connectors`), exporting `connectors`, for an entry that holds its modules
+   * as data: this text serves their calls too (`ConnectorCalls`), in an isolate the routes never run in (D-91).
+   */
+  readonly connectors?: string;
 }
 
 /**
@@ -1078,6 +1112,8 @@ export function renderRoutesFacet(config: RoutesFacetConfig): string {
   specifier('routes', config.routes);
   if (config.door !== undefined) specifier('door', config.door);
   if (config.world !== undefined) specifier('world', config.world);
+  if (config.connectors !== undefined) specifier('connectors', config.connectors);
+  const connectors = config.connectors !== undefined;
   const door = config.door !== undefined;
   const world = config.world !== undefined;
   const hooks = [
@@ -1086,11 +1122,12 @@ export function renderRoutesFacet(config: RoutesFacetConfig): string {
   ];
   return [
     `// ${config.name}'s routes facet (25d A): derived at bundle time by renderRoutesFacet, never checked in.`,
-    "import { defineRoutesHooks, liveReadsThrough, type RoutesLiveHandle } from '@substrat-run/adapter-cloudflare/routes-facet';",
+    `import { ${connectors ? 'defineConnectorCalls, ' : ''}defineRoutesHooks, liveReadsThrough, type RoutesLiveHandle } from '@substrat-run/adapter-cloudflare/routes-facet';`,
     "import { routesFacetApp, routesFacetHooks, type RoutesFacetEnv } from '@substrat-run/vertical-host/routes-facet';",
     `import { mountRoutes } from ${lit(config.routes)};`,
     ...(door ? [`import { DOOR } from ${lit(config.door!)};`] : []),
     ...(world ? [`import { WORLD } from ${lit(config.world!)};`] : []),
+    ...(connectors ? ["import { connectorFacetCalls } from '@substrat-run/vertical-host/connectors';", `import { connectors } from ${lit(config.connectors!)};`] : []),
     '',
     '/** The facet\'s env: the platform\'s two handles, and nothing else. */',
     'interface RoutesEnv extends RoutesFacetEnv {',
@@ -1111,6 +1148,13 @@ export function renderRoutesFacet(config: RoutesFacetConfig): string {
       ? `export const RoutesHooks = defineRoutesHooks(routesFacetHooks({ ${hooks.join(', ')} } as never));`
       : 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({}));',
     '',
+    ...(connectors
+      ? [
+          "/** The app's own connectors, each call over what the platform made for it. Served from an isolate of their own. */",
+          'export const ConnectorCalls = defineConnectorCalls(connectorFacetCalls(connectors) as never);',
+          '',
+        ]
+      : []),
   ].join('\n');
 }
 
@@ -1148,6 +1192,7 @@ export function platformHostDataOf(config: EntryConfig): PlatformHostData {
     ...(config.offers ? { offers: true as const } : {}),
     ...(config.refreshTokens ? { refreshTokens: true as const } : {}),
     ...(config.storeCalls ? { storeCalls: true as const } : {}),
+    ...(config.connectorRouting?.length ? { connectors: config.connectorRouting.map(({ provider, events }) => ({ provider, events })) } : {}),
     ...(supervisor.broker ? { broker: true as const } : {}),
   };
   // Through JSON, as the host reads it: a value JSON does not carry fails here, not in the script.

@@ -27,12 +27,13 @@ const pin = (root: string, name: string, version: string, body: string, subpath 
 };
 
 /** renderRoutesFacet's shape (model-emit's own is pinned by its suite), marked with its version. */
-const EMITTER = `export function renderRoutesFacet({ name, routes, door, world }) {
+const EMITTER = `export function renderRoutesFacet({ name, routes, door, world, connectors }) {
   return "export const rendered = " + JSON.stringify(name + "'s routes facet, by model-emit 9.9.9-pinned") + ";\\n" +
     "import { routesFacetApp } from '@substrat-run/vertical-host/routes-facet';\\n" +
     "import { mountRoutes } from " + JSON.stringify(routes) + ";\\n" +
     (door ? "import { DOOR } from " + JSON.stringify(door) + ";\\nexport const hooks = DOOR;\\n" : "") +
     (world ? "import { WORLD } from " + JSON.stringify(world) + ";\\nexport const build = WORLD;\\n" : "") +
+    (connectors ? "import { connectors } from " + JSON.stringify(connectors) + ";\\nexport const calls = connectors;\\n" : "") +
     "export default routesFacetApp(mountRoutes);\\n";
 }\n`;
 
@@ -73,6 +74,19 @@ describe('bundleRoutesFacet', () => {
     expect(await bundleRoutesFacet(root)).not.toContain('world-from-the-vertical');
     // A suite rendering the opt-in the app does not declare says so.
     expect(await bundleRoutesFacet(root, { scopes: 'supervised' })).toContain('world-from-the-vertical');
+  });
+
+  it("packs the app's own connectors for the same entry alone, whose script runs none of their code (D-91)", async () => {
+    write(root, 'src/connectors.ts', `export const connectors = { mark: 'connector-from-the-vertical' };\n`);
+    const declaring = (entry: object) =>
+      write(root, 'package.json', JSON.stringify({ name: 'acme-desk', type: 'module', substrat: { name: 'Acme Desk', slug: 'acme-desk', connectors: 'src/connectors.ts', entry: { ...ENTRY, ...entry } } }));
+    declaring({ connectors: true });
+    expect(await bundleRoutesFacet(root)).toContain('connector-from-the-vertical');
+    // Declared for the push alone, or beside scopes the script still runs: the script has them, or serves none.
+    for (const entry of [{}, { connectors: true, scopes: 'new-supervised' }]) {
+      declaring(entry);
+      expect(await bundleRoutesFacet(root)).not.toContain('connector-from-the-vertical');
+    }
   });
 
   it.each([
