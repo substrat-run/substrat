@@ -28,7 +28,7 @@ it('packages for inside its host, and says a member of Todo is a writer here', (
       // What Todo may call, and the keys it may use doing it: no writing of an item note among them.
       offers: [{
         contract: '@notes/notepad@1',
-        operations: { add: 'notes/add-note', itemNotes: 'notes/list-item-notes', list: 'notes/list-notes' },
+        operations: { add: { operation: 'notes/add-note' }, itemNotes: { operation: 'notes/list-item-notes' }, list: { operation: 'notes/list-notes' } },
         permissions: ['item-note:read', 'note:read', 'note:write'],
       }],
       roles: [{ key: 'writer' }], hostRoles: { member: ['writer'] },

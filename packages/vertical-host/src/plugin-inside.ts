@@ -9,6 +9,7 @@ import {
   pluginInstalled,
   pluginsInstalledIn,
   substratError,
+  z,
   type CarriedPlugin,
   type contractBindingTo,
   type PersonResolveInput,
@@ -17,7 +18,6 @@ import {
   type ScopeId,
   type TenantId,
   type VerticalCaller,
-  type z,
 } from '@substrat-run/contracts';
 import type { InvokeOptions, ScopeHost } from '@substrat-run/kernel';
 
@@ -25,6 +25,7 @@ import type { InvokeOptions, ScopeHost } from '@substrat-run/kernel';
 export interface PluginScopeStateHere {
   readonly plugin: string | null;
   readonly tenantId: string | null;
+  readonly home: string | null;
   readonly carried: 'yes' | 'missing' | 'protocol' | null;
   readonly deleted: boolean;
 }
@@ -65,13 +66,26 @@ export function pluginRecord(carried: CarriedPlugin, settings: Readonly<Record<s
   return JSON.stringify(pluginInstalled.parse(wanted));
 }
 
+const answers = new WeakMap<object, z.ZodType>();
+/** A member's answer as its contract says it: the value declared, or a page of them, since an offer names a page's row. */
+function answerOf(output: Readonly<Record<string, unknown>>): z.ZodType {
+  let schema = answers.get(output);
+  if (!schema) {
+    const one = z.fromJSONSchema(output as Parameters<typeof z.fromJSONSchema>[0]);
+    schema = z.union([one, z.strictObject({ entries: z.array(one), nextCursor: z.string().nullable() })]);
+    answers.set(output, schema);
+  }
+  return schema;
+}
+
 /**
  * One member of a contract a plugin inside this app answers, called as the person signed in here.
  *
  * Who they are and what they may do is this app's answer, asked on every call, so access taken away holds from
  * the next one. The call carries the plugin's roles that answer maps to and the contract's keys as its ceiling,
  * which the plugin's scope counts only while it is bound to this home scope. Both apps have one owner in the
- * first version, so the call may write (D-96).
+ * first version, so the call may write (D-96). What comes back is another app's data: it is handed on only as the
+ * contract declares it.
  */
 export async function callPluginAsPerson<O>(
   host: PluginDoorHost,
@@ -83,8 +97,8 @@ export async function callPluginAsPerson<O>(
   if (!host.forPlugin || !host.verticalInvokeLocal) throw substratError('unavailable', `this app's host runs no plugin inside it, so '${installed.plugin}' is shut`);
   const carried = pluginHere(installed.plugin);
   const offer = carried.offers.find((o) => o.contract === call.contract);
-  const operation = offer && Object.hasOwn(offer.operations, call.member) ? offer.operations[call.member] : undefined;
-  if (!offer || operation === undefined) throw substratError('not_found', `'${installed.plugin}' answers no '${call.member}' of ${call.contract}`);
+  const serves = offer && Object.hasOwn(offer.operations, call.member) ? offer.operations[call.member] : undefined;
+  if (!offer || serves === undefined) throw substratError('not_found', `'${installed.plugin}' answers no '${call.member}' of ${call.contract}`);
 
   const { principal, issuer, sub, verifiedEmail } = person;
   const asked = await host.verticalInvokeLocal({ vertical: carried.plugin, scope: installed.scopeId, asks: 'person' }, at.tenantId, at.scopeId, installed.resolve, { issuer, sub, verifiedEmail });
@@ -96,5 +110,11 @@ export async function callPluginAsPerson<O>(
   const scope = await host.forPlugin(installed.plugin).getScope(principal, at.tenantId, installed.scopeId, {
     delegation: { actor: installed.app, scope: [], bound: [{ contract: call.contract, keys }], via: { vertical: installed.app, scope: at.scopeId }, roles },
   });
-  return scope.invoke<O>(operation, call.input, call.options);
+  const answer = answerOf(serves.output).safeParse(await scope.invoke(serves.operation, call.input, call.options));
+  // Not `unavailable`: a call that wrote has written, and asking again would write twice.
+  if (!answer.success) {
+    const at = answer.error.issues[0]?.path.join('.') ?? '';
+    throw substratError('internal', `'${installed.plugin}' answered '${call.member}' of ${call.contract} with something the contract does not declare${at ? ` (at '${at}')` : ''}`);
+  }
+  return answer.data as O;
 }

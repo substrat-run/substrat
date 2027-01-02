@@ -8,7 +8,7 @@
  * and nothing there imports them; a script that serves the plugin as an app of its own is uploaded without them.
  */
 import { z } from 'zod';
-import { canonicalContractName } from './app-contracts.js';
+import { canonicalContractName, contractSchema } from './app-contracts.js';
 import { permissionKey, scopeId, verticalSlug } from './ids.js';
 import { semverVersion } from './manifest.js';
 import { roleDefinition, roleKey } from './permission.js';
@@ -61,14 +61,14 @@ export const pluginFacts = z.strictObject({
   version: semverVersion,
   roles: z.array(roleDefinition),
   /**
-   * The contracts it offers, sorted: each member with the operation that serves it, and the keys those check,
-   * which is all a call through the contract may use. The host's door reads both here, where the plugin's own
-   * door would read its model.
+   * The contracts it offers, sorted: each member with the operation that serves it and what that answers (one row,
+   * where it answers a page of them), and the keys those check, which is all a call through the contract may use. The
+   * host's door reads them here, where the plugin's own door would read its model.
    */
   offers: z.array(
     z.strictObject({
       contract: canonicalContractName,
-      operations: z.record(z.string().min(1), z.string().min(1)),
+      operations: z.record(z.string().min(1), z.strictObject({ operation: z.string().min(1), output: contractSchema })),
       permissions: z.array(permissionKey),
     }),
   ),
@@ -84,7 +84,7 @@ export interface PluginRelease {
   readonly model?:
     | {
         readonly plugin?: true | undefined;
-        readonly offers?: Readonly<Record<string, { readonly operations?: Readonly<Record<string, { readonly operation: string }>> | undefined }>> | undefined;
+        readonly offers?: Readonly<Record<string, { readonly operations?: Readonly<Record<string, { readonly operation: string; readonly output: Readonly<Record<string, unknown>> }>> | undefined }>> | undefined;
       }
     | undefined;
   readonly registry?:
@@ -109,7 +109,7 @@ export const pluginFactsOf = (release: PluginRelease, roles: PluginInsideDeclara
     .map(([contract, o]) => ({
       contract,
       operations: Object.fromEntries(
-        Object.entries(release.model?.offers?.[contract]?.operations ?? {}).map(([member, serves]) => [member, serves.operation] as const).sort(byName),
+        Object.entries(release.model?.offers?.[contract]?.operations ?? {}).map(([member, serves]) => [member, { operation: serves.operation, output: serves.output }] as const).sort(byName),
       ),
       permissions: [...o.permissions].sort() as PluginFacts['offers'][number]['permissions'],
     })),

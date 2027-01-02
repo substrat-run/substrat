@@ -161,15 +161,16 @@ describe('a plugin inside its host app (#3535)', () => {
     expect(await alarmOf(s)).toBeNull();
   });
 
-  it('is for one plugin and one tenant for ever', async () => {
+  it('is for one plugin, one tenant and one home for ever', async () => {
     const { app, t, s, invoke, provision } = await pluginScope();
     for (const other of ['notes@1', 'bins@2']) {
       await expect(provision(app.forPlugin(other))).rejects.toThrow(`this scope is for 'bins@1', not '${other}'`);
       await expect(invoke('bins/exists', { binId: 'b1' }, app.forPlugin(other))).rejects.toThrow(`this scope is for 'bins@1', not '${other}'`);
     }
     await expect(() => at(s).openPlugin(PLUGIN, tenantId.parse(ulid()))).rejects.toThrow(/for another tenant/);
+    await expect(() => at(s).openPlugin(PLUGIN, t, ulid())).rejects.toThrow(/inside another home scope/);
     expect(() => app.forPlugin('bins')).toThrow(/not a plugin and its major/);
-    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: PLUGIN, tenantId: t, carried: 'yes', deleted: false });
+    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: PLUGIN, tenantId: t, home: null, carried: 'yes', deleted: false });
     expect(await app.forPlugin(PLUGIN).facetMoveStateLocal(s)).toEqual({ class: 'plugin', registration: null });
     expect(app.forPlugin(PLUGIN).scopeObjectIdLocal(s)).toBe(e.PLUGIN_SCOPE.idFromName(s).toString());
     expect(await app.forPlugin('bins@2').facetMoveStateLocal(s)).toEqual({ class: 'none', registration: null });
@@ -200,7 +201,7 @@ describe('a plugin inside its host app (#3535)', () => {
     const app = appHost(e.PLUGIN_SCOPE);
     const s = scopeId.parse(ulid());
     await expect(app.forPlugin(PLUGIN).exportScopeLocal(s)).rejects.toThrow(/no plugin is recorded/);
-    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: null, tenantId: null, carried: null, deleted: false });
+    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: null, tenantId: null, home: null, carried: null, deleted: false });
     expect(() => appHost().forPlugin(PLUGIN)).toThrow(/needs the plugin scope class/);
   });
 

@@ -17503,7 +17503,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }> {
     const carry = recordedOffFromWire(input);
     await this.refuseIfNotHeld(input.scopeId, input.existing);
-    if (this.plugin !== undefined) await this.pluginObject(input.scopeId).openPlugin(this.plugin, input.tenantId);
+    if (this.plugin !== undefined) await this.pluginObject(input.scopeId).openPlugin(this.plugin, input.tenantId, input.parentScopeId ?? null);
     await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
