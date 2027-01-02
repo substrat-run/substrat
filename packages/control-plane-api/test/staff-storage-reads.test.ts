@@ -1,0 +1,109 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { declaredStorageOf } from '../src/uncarried-state.js';
+import { heldVersion } from './held-manifest.js';
+
+/** What staff read before a change to what an erasure answers: a version's declared storage, and the erasures counted. */
+describe('staff reads of storage and of erasures', () => {
+  const staff = platformActorId.parse(ulid());
+  const BUILDER = 'x-test-builder';
+  const asStaff = { [DEV_ACTOR_HEADER]: staff };
+  const [T, U] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
+  let dir: string;
+  let host: SqliteScopeHost;
+
+  const apiOf = (erasureStatusLog?: { page: number; pages: number }) => createControlPlaneApi({
+    host,
+    authenticate: UNSAFE_devPlatformActorAuth(),
+    authenticateBuilder: (req: Request) =>
+      req.headers.get(BUILDER) === T ? { actor: platformActorId.parse(ulid()), tenantId: T, tenantSlug: 'acme' } : null,
+    ...(erasureStatusLog ? { erasureStatusLog } : {}),
+  });
+  const publish = async (manifestJson: string) => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, await heldVersion({
+      id, verticalSlug: 'docs', version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p',
+      migrationDigest: 'g', deploymentRef: `docs-${id.toLowerCase()}`, manifestJson,
+    }));
+    return id;
+  };
+  const provision = async (tenant: TenantId, vertical: string): Promise<ScopeId> => {
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical });
+    return id;
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-staff-storage-'));
+    host = new SqliteScopeHost({ dir });
+    await host.admin.createTenant(staff, { id: T, slug: 'acme', name: 'Acme' });
+    await host.admin.createTenant(staff, { id: U, slug: 'tenant-a', name: 'Tenant A' });
+    for (const slug of ['docs', 'crm']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: T });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("answers a version's classes and bindings by name and type, and nothing else they carry", async () => {
+    const app = apiOf();
+    const read = async (id: string) => (await app.request(`/verticals/docs/versions/${id}/storage`, { headers: asStaff })).json();
+    const full = await publish(JSON.stringify({
+      doClasses: ['ScopeDO', 'GoneDO'],
+      bindings: [
+        { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
+        { type: 'durable_object_namespace', name: 'PEER', class_name: 'OtherDO', script_name: 'another' },
+        { type: 'd1', name: 'DB', id: 'the-database-id' },
+        { type: 'plain_text', name: 'GREETING', text: 'a-value' },
+      ],
+    }));
+    expect(await read(full)).toEqual({ storage: {
+      kind: 'storage',
+      classes: ['GoneDO', 'ScopeDO'],
+      bindings: [
+        { name: 'SCOPE', type: 'durable_object_namespace', className: 'ScopeDO' },
+        { name: 'PEER', type: 'durable_object_namespace', className: 'OtherDO', script: 'another' },
+        { name: 'DB', type: 'd1' },
+        { name: 'GREETING', type: 'plain_text' },
+      ],
+    } });
+    // A manifest from before the field, and none kept. The fixture gives every version it publishes a binding.
+    for (const old of ['{}', null]) expect(declaredStorageOf(old)).toEqual({ kind: 'not-on-record' });
+    expect(await read(await publish(JSON.stringify({ bindings: [{ type: 'd1' }] })))).toEqual({ storage: { kind: 'unreadable' } });
+    expect((await app.request(`/verticals/docs/versions/${full}/storage`, { headers: { [BUILDER]: T } })).status).toBe(403);
+  });
+
+  it('counts the erasures per team and app, each person once a scope, and names nobody', async () => {
+    const [docs, docs2, crm] = [await provision(T, 'docs'), await provision(U, 'docs'), await provision(T, 'crm')];
+    const [one, two] = [dataSubjectId.parse(ulid()), dataSubjectId.parse(ulid())];
+    await host.admin.shredSubject(staff, T, docs, one);
+    await host.admin.shredSubject(staff, T, docs, one);
+    await host.admin.shredSubject(staff, T, docs, two);
+    // Landed once and owed again is owed: it is not finished there.
+    await host.admin.holdOwedErasure!(staff, T, docs, two, null);
+    await host.admin.holdOwedErasure!(staff, T, crm, one, null);
+    await host.admin.shredSubject(staff, U, docs2, one);
+
+    const res = await apiOf().request('/subject-erasures/counts', { headers: asStaff });
+    const text = await res.text();
+    const { counts, complete } = JSON.parse(text) as { counts: { tenantId: string; vertical: string }[]; complete: boolean };
+    expect(complete).toBe(true);
+    expect(counts).toHaveLength(3);
+    expect(counts).toEqual(expect.arrayContaining([
+      { tenantId: T, vertical: 'docs', landed: 1, owed: 1 },
+      { tenantId: T, vertical: 'crm', landed: 0, owed: 1 },
+      { tenantId: U, vertical: 'docs', landed: 1, owed: 0 },
+    ]));
+    for (const id of [one, two, docs, docs2, crm]) expect(text).not.toContain(id);
+
+    // A read that stopped at its cap says so.
+    expect(await (await apiOf({ page: 2, pages: 1 }).request('/subject-erasures/counts', { headers: asStaff })).json()).toMatchObject({ complete: false });
+    expect((await apiOf().request('/subject-erasures/counts', { headers: { [BUILDER]: T } })).status).toBe(403);
+  });
+});
