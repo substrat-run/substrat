@@ -144,6 +144,7 @@ describe('the delivery broker, the lake seal and the directory lake, as their ow
     expect(row({ DELIVERY_BROKER_LAKE: 'off' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'off' });
     expect(row({ DELIVERY_BROKER_LAKE: 'all' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'selected', entries: 'all' });
     expect(row({ DELIVERY_BROKER_PEER: `${T1}, ${T2}:todo` }, 'DELIVERY_BROKER_PEER')).toEqual({ setting: 'DELIVERY_BROKER_PEER', state: 'selected', entries: 2 });
+    expect(row({ DELIVERY_DRAIN_PEER_RETIRED: `${T2}:todo` }, 'DELIVERY_DRAIN_PEER_RETIRED')).toEqual({ setting: 'DELIVERY_DRAIN_PEER_RETIRED', state: 'selected', entries: 1 });
     expect(row({ DELIVERY_DRAIN_RETIRED: 'Not A Tenant' }, 'DELIVERY_DRAIN_RETIRED')).toEqual({ setting: 'DELIVERY_DRAIN_RETIRED', state: 'unrecognised' });
     expect(JSON.stringify(switchesInForce({ DELIVERY_BROKER_RELAY: `${T1}:todo` }))).not.toMatch(new RegExp(`${T1}|todo`));
     expect(error).not.toHaveBeenCalled();

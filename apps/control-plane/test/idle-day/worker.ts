@@ -24,6 +24,8 @@ import { built } from './meter.js';
 import { idleModule, report, roles } from './module.js';
 
 export * from '../../src/worker.js';
+// The two apps of `queued-calls.test.ts`, which no other suite here installs.
+export { QueueBrokerDO, QueueCallerDO, QueueTargetDO } from './queued-calls-world.js';
 export { default } from '../../src/worker.js';
 
 export const IDLE_APP = 'acme/idle';

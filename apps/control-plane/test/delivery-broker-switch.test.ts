@@ -15,6 +15,7 @@ import {
   deliveryBrokerSwitchesOf,
   drainRetiredConfigured,
   drainRetiredTally,
+  peerRetiredTally,
   lakeHoldOf,
   parseAppSwitch,
   parseTenantSwitch,
@@ -140,6 +141,27 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom('live', false, now)).toBe(new Date(now - BROKER_LIVE_HOLD_MS).toISOString());
     expect(brokerHoldFrom('live', true, now)).toBeUndefined();
     expect(brokerHoldFrom('off', false, now)).toBeUndefined();
+  });
+
+  it('D-90 (§5): retires the drain for the peer calls it is named for, off by default, and only where they are the broker\'s', () => {
+    const app = 'acme/shop';
+    const on = deliveryBrokerSwitchesOf({ DELIVERY_DRAIN_PEER_RETIRED: `${a}:${app}` });
+    expect([on.peerRetiredFor(a, app), on.peerRetiredFor(a, 'acme/crm'), on.peerRetiredFor(b, app), on.peerFor(a, app)]).toEqual([true, false, false, false]);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: 'all' }).peerRetiredFor(a, app)).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_DRAIN_PEER_RETIRED: 'all' }, false).peerRetiredFor(a, app)).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_DRAIN_PEER_RETIRED: `${a},acme` }).peerRetiredFor(a, app)).toBe(false);
+
+    const now = Date.parse('2026-12-24T12:00:00.000Z');
+    const young = new Date(now - BROKER_LIVE_HOLD_MS).toISOString();
+    const held = { from: DRAIN_RETIRED_HOLD_FROM, returned: new Set(), retired: { overdueBefore: young } };
+    const retired = { mode: 'live' as const, peer: true as const, peerRetired: true as const };
+    // Every drain holds them, one that already holds young intents for the broker included.
+    expect([brokerPeerHoldOf(retired, undefined, now), brokerPeerHoldOf(retired, young, now)]).toEqual([held, held]);
+    expect(brokerPeerHoldOf({ mode: 'live', peerRetired: true }, undefined, now)).toBeUndefined();
+
+    const tally = peerRetiredTally();
+    for (const r of [{ peerRetired: true as const, peerLeftToBroker: 3, peerOverdue: 2 }, { peerRetired: true as const, peerCrowded: 16 }, { peerLeftToBroker: 9 }, { peerRetirementHeld: true as const }]) tally.add(r);
+    expect(tally.log()).toEqual({ scopes: 2, heldCalls: 3, overdueScopes: 1, overdueCalls: 2, crowdedCalls: 16, heldScopes: 1 });
   });
 
   it('G: retires the drain only where the scope is live, holds a retired scope from the epoch, and tallies what it would have run', () => {

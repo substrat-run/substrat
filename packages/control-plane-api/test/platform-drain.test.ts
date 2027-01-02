@@ -278,6 +278,37 @@ describe('drainScopePlatformRequests — the pending read in pages (#4183)', () 
     expect(report).toMatchObject({ drained: 2, crowded: 2, leftToScope: PLATFORM_REQUEST_HOLD_CEILING - 2 });
   });
 
+  // D-90 (§5): `brokerPeerHold.retired`, as `brokerPeerHoldOf` gives it where the drain runs no peer call any more.
+  describe('a scope whose queued peer calls the drain runs no more', () => {
+    const old = '2026-12-01T10:00:00.000Z' as PlatformRequest['requestedAt'];
+    const overdueBefore = '2026-12-01T11:00:00.000Z';
+    const hold = (returned: readonly string[] = []) =>
+      ({ from: '1970-01-01T00:00:00.000Z', returned: new Set(returned), retired: { overdueBefore } });
+
+    it('leaves each to the broker whatever its age, counts the old ones, and runs one handed back and every other kind', async () => {
+      const [late, young, back, other] = [
+        intent(PEER_INVOKE_KIND, { requestedAt: old }), intent(PEER_INVOKE_KIND), intent(PEER_INVOKE_KIND), intent('k', { requestedAt: old }),
+      ];
+      const ran: string[] = [];
+      const run: PlatformRequestHandler = async (_c, r) => (ran.push(r.id), { status: 'done' });
+      const v = pagedVertical([late!, young!, back!, other!], 10);
+      // A kick's own hold beside it neither judges a peer call nor keeps the one handed back.
+      const report = await drainScopePlatformRequests(v.client, ctx, { k: run, [PEER_INVOKE_KIND]: run }, {
+        brokerHoldFrom: overdueBefore, brokerPeerHold: hold([back!.id]),
+      });
+      expect(ran).toEqual([back!.id, other!.id]);
+      expect(report).toMatchObject({ done: 2, pending: 2, peerLeftToBroker: 2, leftToBroker: 2, peerOverdue: 1 });
+      expect(report.peerCrowded).toBeUndefined();
+    });
+
+    it('still runs them in a scope near the pending cap, and says how many', async () => {
+      const v = pagedVertical(Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, () => intent(PEER_INVOKE_KIND, { requestedAt: old })), 2);
+      const report = await drainScopePlatformRequests(v.client, ctx, { [PEER_INVOKE_KIND]: done }, { brokerPeerHold: hold() });
+      // The first page is judged by the whole count and run; the later ones are below the ceiling again.
+      expect(report).toMatchObject({ done: 2, peerCrowded: 2, peerLeftToBroker: PLATFORM_REQUEST_HOLD_CEILING - 2 });
+    });
+  });
+
   it('reads a deployment from before pages, which answers its whole list, as one last page', async () => {
     const rows = [intent('k'), intent('k')];
     const asked: string[] = [];
