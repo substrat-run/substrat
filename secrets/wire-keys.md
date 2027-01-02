@@ -435,8 +435,11 @@ credential.
   and hold the key lists: a serving script, each version an install, a preview or an environment runs, each
   environment's script. The readiness report says it per script (`status: verifies`, right after a
   confirming walk). One without is not handed a proven request, and its own checks **refuse it: that app
-  is down.** A missing list is the fleet walk's to give; a missing entry takes a push, the re-wrap, or its
-  installs moved first. Values of its own do not decide: a script still on the shared pair is served, since
+  is down.** A missing entry takes a push, the re-wrap, or its installs moved first. A missing or outdated list
+  takes a push too, wherever the script holds a service binding whose props its upload gave it, as the drain
+  door (`SUBSTRAT_SCOPE_PROMPTS`) is: Cloudflare's settings read does not show props, so the walk writes
+  nothing there, reports the script as `props-unread` and leaves it unconfirmed. The walk gives a list only
+  to a script without such a binding. One whose settings already match is confirmed either way. Values of its own do not decide: a script still on the shared pair is served, since
   its entry hands the app whatever values the script holds. One exception: an entry uploaded by a control
   plane older than 0.262.0, in an app that keeps no nonces, refuses such a call; push it again.
 - **`verifies` alone is not enough.** It says an entry and lists are there, not that the entry is new enough.
