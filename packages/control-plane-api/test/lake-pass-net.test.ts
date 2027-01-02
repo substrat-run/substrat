@@ -17,10 +17,10 @@ describe('LAKE_PASS_NET', () => {
     }
   });
 
-  it("honours `on` only a week or more after the owner's day, and reads it as compare otherwise", () => {
+  it("honours `on` only once a whole UTC day has passed after the owner's day, and reads it as compare otherwise", () => {
     const now = Date.UTC(2027, 0, 20, 12);
-    expect(lakePassNetOf('on:all', '2027-01-13', now)).toEqual({ state: 'selected', mode: 'on', apps: 'all' });
-    for (const since of [undefined, '2027-01-14', '2027-02-30', '13/01/2027', 20270113]) {
+    expect(lakePassNetOf('on:all', '2027-01-18', now)).toEqual({ state: 'selected', mode: 'on', apps: 'all' });
+    for (const since of [undefined, '2027-01-19', '2027-02-30', '13/01/2027', 20270113]) {
       expect(lakePassNetOf('on:all', since, now), String(since)).toEqual({
         state: 'selected',
         mode: 'compare',
@@ -82,17 +82,19 @@ describe('the lake-pass-net line', () => {
     tally.add({ scopeId: 'promoted', owned: true, alarm: { state: 'ran', digestChanged: true, compare: compare(0, 0) } });
     tally.add({ scopeId: 'late', owned: true, alarm: { state: 'overdue' } });
     tally.add({ scopeId: 'same', owned: true, alarm: { state: 'ran', compare: compare(0, 0) } });
+    // Both took the same three rows: the only agreement here that says anything.
+    tally.add({ scopeId: 'same-rows', owned: true, alarm: { state: 'ran', compare: { ...compare(0, 0), pass: summary(3), alarm: summary(3) } } });
     for (let i = 0; i < LAKE_PASS_NET_NAMED + 2; i++) tally.add({ scopeId: `differs-${i}`, owned: true, alarm: { state: 'armed', compare: compare(1, 0) } });
     const line = tally.line();
     expect(line).toMatchObject({
       substrat: 'lake-pass-net',
       mode: 'compare',
-      scopes: 20,
-      owned: 19,
-      wouldSkip: 1,
+      scopes: 21,
+      owned: 20,
+      wouldSkip: 2,
       versionsRead: 1,
-      alarm: { never: 2, armed: 12, ran: 2, overdue: 1, unavailable: 1, digestChanged: 1, noAnswer: 1, unreadable: 1 },
-      compare: { judged: 14, same: 2, differ: 12 },
+      alarm: { never: 2, armed: 12, ran: 3, overdue: 1, unavailable: 1, digestChanged: 1, noAnswer: 1, unreadable: 1 },
+      compare: { judged: 15, withRows: 13, passRows: 15, alarmRows: 3, same: 3, differ: 12 },
     });
     expect(line.differences).toHaveLength(LAKE_PASS_NET_NAMED);
     expect(line.differences[0]).toEqual({ scopeId: 'differs-0', reason: 'unexplained', onlyPass: 1, onlyAlarm: 0 });

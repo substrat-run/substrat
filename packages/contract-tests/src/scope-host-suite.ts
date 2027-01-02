@@ -13001,8 +13001,8 @@ export function scopeHostContractSuite(
 
         expect(
           await host.admin.recordScopeStorage!(staff, [
-            { tenantId: tf, scopeId: s, bytes: null, error: 'vertical answered 501', readAt: day(0, '05:00:00') },
-            { tenantId: tf, scopeId: declined, bytes: null, readAt: day(0, '05:00:00') },
+            { tenantId: tf, scopeId: s, bytes: null, error: 'vertical answered 501', code: 'unsupported', readAt: day(0, '05:00:00') },
+            { tenantId: tf, scopeId: declined, bytes: null, code: 'no-deployment', readAt: day(0, '05:00:00') },
             // Under the wrong tenant: no attempt row either.
             { tenantId: tenantId.parse(ulid()), scopeId: s, bytes: null, error: 'x', readAt: day(0, '06:00:00') },
           ]),
@@ -13010,10 +13010,10 @@ export function scopeHostContractSuite(
         // The last good sample stands.
         expect((await host.admin.listScopeStorage!(staff, { scopeId: s, latest: true })).map((r) => r.bytes)).toEqual([700]);
         const attempts = (await host.admin.listScopeStorageAttempts!(staff)).filter((a) => a.tenantId === tf);
-        expect(attempts.map((a) => [a.scopeId, a.attemptedAt, a.error]).sort()).toEqual(
+        expect(attempts.map((a) => [a.scopeId, a.attemptedAt, a.error, a.code]).sort()).toEqual(
           [
-            [s, day(0, '05:00:00'), 'vertical answered 501'],
-            [declined, day(0, '05:00:00'), null],
+            [s, day(0, '05:00:00'), 'vertical answered 501', 'unsupported'],
+            [declined, day(0, '05:00:00'), null, 'no-deployment'],
           ].sort(),
         );
 
@@ -13037,6 +13037,7 @@ export function scopeHostContractSuite(
         expect((await host.admin.listScopeStorageAttempts!(staff)).find((a) => a.scopeId === s)).toMatchObject({
           attemptedAt: day(0, '07:00:00'),
           error: null,
+          code: null,
         });
       });
 

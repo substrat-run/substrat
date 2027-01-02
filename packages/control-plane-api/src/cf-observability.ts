@@ -1487,12 +1487,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         const leaves = values.map((value): TelemetryFilter => ({ key, operation: 'eq', type: 'string', value }));
         return leaves.length === 1 ? leaves[0]! : { kind: 'group', filterCombination: 'or', filters: leaves };
       };
-      const onCredential: TelemetryFilter[] = [
+      const fromAnApp: TelemetryFilter[] = [
         { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
-        { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' },
         { key: 'origin', operation: 'eq', type: 'string', value: 'public' },
         anyOf('$metadata.service', controlPlanes),
       ];
+      const onCredential: TelemetryFilter[] = [...fromAnApp, { key: 'admitted', operation: 'eq', type: 'string', value: 'credential' }];
+      // A page's scripts are counted on a value of their own as well: such a call names its holder, so none is unattributed.
+      const onEither: TelemetryFilter[] = [...fromAnApp, anyOf('admitted', ['credential', 'per-deployment'])];
       let estimated = false;
       const grouped = async (filters: TelemetryFilter[], by: readonly string[]) => {
         const calc = await queryCalculation(filters, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
@@ -1512,14 +1514,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
       const attributed = await grouped(onCredential, ['deploymentRef']);
       const [page, total] = await Promise.all([
-        deploymentRefs.length > 0 ? grouped([...onCredential, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path']) : Promise.resolve({ rows: [], complete: true }),
+        deploymentRefs.length > 0 ? grouped([...onEither, anyOf('deploymentRef', deploymentRefs)], ['deploymentRef', 'path', 'admitted']) : Promise.resolve({ rows: [], complete: true }),
         grouped(onCredential, ['admitted']),
       ]);
       const rows: WireUpCallCountRow[] = [];
       for (const r of page.rows) {
         const deploymentRef = text(r.groups.get('deploymentRef'));
         const path = text(r.groups.get('path'));
-        if (deploymentRef && path) rows.push({ deploymentRef, path, count: r.count });
+        if (deploymentRef && path) rows.push({ deploymentRef, path, count: r.count, ...(text(r.groups.get('admitted')) === 'per-deployment' ? { ownValue: true as const } : {}) });
       }
       const sum = (g: { rows: { groups: Map<string, unknown>; count: number }[] }, keep: (groups: Map<string, unknown>) => boolean) =>
         g.rows.reduce((n, r) => (keep(r.groups) ? n + r.count : n), 0);

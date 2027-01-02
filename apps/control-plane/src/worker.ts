@@ -149,6 +149,7 @@ import {
   runCrossVerticalFrom,
   HOME_SCOPE_TYPE,
   isPrimaryScope,
+  ScopeVisitFailed,
   StorageReadUnsupported,
   takeScopeStorageReading,
   emptyOrphanAttachmentReport,
@@ -160,6 +161,7 @@ import {
   globalFetch,
   type CrossVerticalOptions,
   type PlatformSweepReport,
+  type SweepNetMode,
   type ReconcileOutcome,
   type ConnectionBinder,
   type ScopeHost,
@@ -386,6 +388,7 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  scopeMoveRefusalOf,
   fileStaleIntents,
   staleIntentAfterMs,
   intentDrainNetCompare,
@@ -537,6 +540,7 @@ import {
   advanceCopyJob,
   advanceStoreMoveJob,
   copyJobThrewRetryMs,
+  openRoutedStore,
   isStoreMoveJob,
   type CopyJobRecord,
   type StoreMoveJobRecord,
@@ -718,6 +722,8 @@ import {
   DRAIN_KICK_LATER_TRY_MS,
   HELD_SCOPE_REST_MS,
   KICK_LATER_TRY,
+  MOVING_SCOPE_REST_MS,
+  SHUT_SCOPE_REST_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -791,6 +797,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const keep: string[] = [];
     let intentsLeft = true;
     let held = false;
+    let move: 'moving' | 'moved' | undefined;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
     const carried = takeCarried(t, s, returns, Date.now());
     // Only from a kick that asked for the intents: a lake kick's record says nothing of the ask before it.
@@ -814,6 +821,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope is reaped: nothing is left to drain, now or later, so its drain object ends.
       if (report.gone) return { gone: true };
       held = report.held === true;
+      move = report.move;
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
@@ -859,12 +867,14 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // G (#3473): and what a retired scope's broker left behind is asked for once as the broker's (`as-broker`).
       if (left !== 'done') more.push('events', ...(byBroker || left === 'as-broker' ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    if (held) {
+    if (held || move) {
       // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
       // Its own wake is told to stop asking (`drainScopeAnswer`), so what waits is this object's once it is back.
+      // A scope a move holds waits the same way, for a short time: the ask its store makes once it is opened ends the rest.
       const names = wants === null ? ['intents'] : [...wants].filter((w) => w !== 'events' && w !== BROKER_LAKE_KICK && w !== LAKE_BACKLOG_KICK);
       const waiting = [...new Set([...names, RETURNED_KICK])];
-      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms: HELD_SCOPE_REST_MS, wants: waiting } };
+      const ms = held ? HELD_SCOPE_REST_MS : move === 'moving' ? MOVING_SCOPE_REST_MS : SHUT_SCOPE_REST_MS;
+      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms, wants: waiting } };
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
@@ -2113,8 +2123,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PASS_NET?: string;
   /**
    * #3540 (c): the day (`YYYY-MM-DD`) the `LAKE_PASS_NET` compare figures were first read in this
-   * environment, written by the owner when they decide `on`; `on:` is honoured a week after it and not
-   * before. Unset (the default): `on:` reads as `compare:`.
+   * environment, written by the owner when they decide `on`; `on:` is honoured once a whole
+   * UTC day has passed after it, with one promote of a selected app in that day, and not before. Unset (the default): `on:` reads as `compare:`.
    */
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   /**
@@ -2824,10 +2834,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_EXECUTOR_FIRST_DUE?: string;
   /**
-   * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
+   * K-69: `compare:`, `on:` or `retired:` followed by `all` or exact registry app IDs, whose pushed scripts get
    * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
    * scope where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too, or where its script registers no executor. Unset ⇒ none: every pass visits
-   * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
+   * every scope. `retired`: no sweeper, each scope visits itself where its build can (`alarm-net-settings.ts`).
+   * Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_SWEEP_NET?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
@@ -3298,7 +3309,7 @@ let sweepNetRefusalLogged = false;
  */
 function alarmNetUploadOptions(env: Env): {
   executorFirstDueApps?: ReadonlySet<string> | 'all';
-  sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
+  sweepNet?: { mode: SweepNetMode; apps: ReadonlySet<string> | 'all' };
 } {
   const first = executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE);
   if (first.state === 'refused' && !executorFirstDueRefusalLogged) {
@@ -4970,6 +4981,7 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
 }
 
 /** The control-plane API's ladder from a scope to its running deployment, outside a request. */
+// A tenant that cannot be read leaves the slug as the scope names it: no app is registered under that one, so it picks no script.
 function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
   return {
     resolveVertical: resolveVerticalFor(env),
@@ -5828,7 +5840,7 @@ function deploymentSizeReaderFor<C>(
   return async (scope) => {
     if (!scope.vertical) return null;
     const client = await resolve(scope);
-    if (!client) throw new Error(`no deployment resolves for app '${scope.vertical}'`);
+    if (!client) throw new ScopeVisitFailed('no-deployment', `no deployment resolves for app '${scope.vertical}'`);
     try {
       return await read(client, scope.id);
     } catch (err) {
@@ -7113,6 +7125,7 @@ async function reconcileOneScope(
   // #1653: the sweep records `expected` when this resolves, so it must be the version of
   // the deployment actually reached — refused BEFORE the call, so the wrong code's hook
   // does not run either. Read the pointer only when the serving script was the rung.
+  // A failed read names the bound version, which picks no script: the line below refuses a mismatch and the sweep retries.
   const serving =
     reached.via === 'serving-script'
       ? await host.admin.verticalServing(SWEEP_ACTOR, rec.vertical).catch(() => null)
@@ -7391,11 +7404,18 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     peerIntent?: unknown;
     peerCall?: unknown;
     source?: unknown;
+    awaits?: unknown;
   };
   const ids = tenantId.safeParse(body.tenantId);
   const sids = scopeId.safeParse(body.scopeId);
   if (!ids.success || !sids.success) {
     return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+  }
+  // A store a move loaded and did not open, asking for that: it has no work to drain while it is shut, so it asks nothing else.
+  if (body.awaits === true) {
+    const resolveRef = resolveVerticalRefFor(env);
+    if (!resolveRef) return refuse('unavailable', 'this control plane reaches no script; ask again');
+    return Response.json({ opened: await openRoutedStore({ admin: hostFor(env).admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: ids.data, scopeId: sids.data }) });
   }
   const kick = drainKickOf(body);
   // Runs inline: the router backgrounds this call with `ctx.waitUntil`, so completing the
@@ -7531,7 +7551,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
       };
       // Told to stop only once its drain object has the ask: a lost kick left nothing behind to run it from.
       if (heldNow && answer.drain !== 'lost') wake.platformRequests = 'pass';
-      // The last drain found the scope held where its own record says active: its tenant is. The same answer, heard
+      // The last drain found the scope held where its own record says active: its tenant is, or a move held its store. The same answer, heard
       // on the scope's second ask, since no ask reads the tenant. This kick ends the rest, so it is looked at again now.
       // A scope still being provisioned rests too, and is told nothing: its activation kicks nothing, so its own asks
       // are what runs its requests.
@@ -7617,7 +7637,7 @@ function pruneAnswerFor(env: Env, rec: Scope, prune: unknown) {
     {
       selected: (r) => isPrimaryScope(r) && lakeBackstopSelects(env, r.vertical!),
       lakeOwned: async (r) => deliveryOfScope(env, r).lake === true && (await host.brokerRetirementVerdict(r).catch(() => 'unreadable')) === 'leaves',
-      askMark: (r) => host.lakePruneAsk(r).catch(() => false as const),
+      askMark: (r) => host.lakePruneAsk(r),
       recordReport: (r, report) => host.recordScopeReport(SWEEP_ACTOR, r.tenantId, r.id, report, Date.now()),
       behind: async (r) => {
         await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [r.id], remove: [], hour: -1 });
@@ -8118,7 +8138,11 @@ export function timedDrain<A extends unknown[], R>(
 }
 
 /** What a scope's drain reports when it never reached a queue at all (#1840). */
-export type ScopeDrainReport = PlatformDrainReport & { unreachable?: boolean };
+export type ScopeDrainReport = PlatformDrainReport & {
+  unreachable?: boolean;
+  /** Beside `unreachable`: a move holds the store, which named none of its requests, so none ran (`scopeMoveRefusalOf`). */
+  move?: 'moving' | 'moved';
+};
 
 /**
  * Whether a scope has a queue to drain and a deployment to drain it through (#1840). A scope
@@ -8385,7 +8409,7 @@ async function drainOneScope(
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
   const backgroundPause = drainBackgroundPauseFor(env, host, t, vertical);
-  const report = await drainScopePlatformRequests(
+  const report: ScopeDrainReport = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
     // to be told on (the auth-server's journal); a kernel scope ignores it.
@@ -8521,7 +8545,12 @@ async function drainOneScope(
       ...(intentDrainNetSelects(intentDrainNetFor(env), vertical) ? { reportOldest: true } : {}),
       attempted,
     },
-  );
+  ).catch((err: unknown): ScopeDrainReport => {
+    const move = attempted.length === 0 ? scopeMoveRefusalOf(err) : null;
+    if (!move) throw err;
+    return { drained: 0, done: 0, failed: 0, pending: 0, unreachable: true, move };
+  });
+  if (report.move) return { ...report, attempted };
   await fileStaleIntents({
     list: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
     record: (entry) => host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }),
@@ -8659,6 +8688,10 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     // #1054: the ledger against Cloudflare's AI analytics, for staff. Absent the account token, 501.
     ...(modelCostReaderFor(env) ? { modelReconciliation: { reader: modelCostReaderFor(env)!, gatewayProviders: GATEWAY_PROVIDERS } } : {}),
+    sweeperRetired: (app) => {
+      const net = sweepNetApps(env.VERTICAL_SWEEP_NET);
+      return net.state === 'selected' && net.mode === 'retired' && (net.apps === 'all' || net.apps.has(app));
+    },
     // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
     // on or off, so what a watch period recorded can still be read after the switch is turned off.
     ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),

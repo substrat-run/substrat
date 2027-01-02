@@ -124,6 +124,13 @@ export interface VerticalBundle {
    */
   supplyPasses?: boolean;
   /**
+   * Track B: the script has run `SupervisedScopeDO` and this version does not declare it. The platform entry
+   * exports a class of that name that refuses every call (`KEPT_SUPERVISOR_SOURCE`), so the update never
+   * leaves a live class unexported, which Cloudflare refuses (10064). Apart from `doClasses`, which stay what
+   * the version declares: the facet guards and the migration read those.
+   */
+  keepSupervisorClass?: true;
+  /**
    * Carry a supervised scope's facet (#3466): `platformScopeFacetDecision` read from the bundle. The
    * platform entry hands the facet's Text module to the supervisor, and the upload binds the Worker
    * Loader it is loaded through.

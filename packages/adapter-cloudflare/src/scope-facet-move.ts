@@ -203,9 +203,13 @@ export function facetRollbackDueAt(request: FacetRollbackRequest): number {
  * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one step there, where
  * the rollback's seal is written: `sealed` (its tombstone toward the object form is written, so only the
  * route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
- * `superseded` (a later token was admitted here already).
+ * `superseded` (a later token was admitted here already). `left`: the scope was moved to another script since
+ * (`MoveSealCall`), so a rollback has nothing to bring back; an erasure and a deletion go on. Absent from an older facet.
  */
-export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
+export type FacetRollbackFence = { sealed: true } | { fenced: true; left?: true } | { refused: 'superseded' };
+
+/** Why a rollback of a facet whose scope went to another script stops before it copies anything. */
+export const FACET_LEFT_REFUSAL = 'the scope was moved to another script, and this facet is the copy it left; nothing was copied';
 
 /** What withdrawing a rollback by wakes answers (`withdrawFacetRollback`). */
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
@@ -919,6 +923,8 @@ export interface ScopeWorkState {
   handoff: HandoffState | null;
   wake: ScopeWakeState | null;
   dueAlarm: PurgeAlarmState | null;
+  /** When the scope owes itself a visit (`SELF_VISIT_KEY`). Absent from a side built before it was carried. */
+  selfVisit?: number | null;
 }
 
 /**

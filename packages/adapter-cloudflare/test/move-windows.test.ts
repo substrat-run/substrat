@@ -3,9 +3,9 @@
  * of the move's steps. While the route changes the source answers reads and refuses writes, in words that say to send
  * them again; after it, the old copy takes none. A move that ends early or dies leaves the app as it was, writable.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { isScopeMovedRefusal, isScopeMovingRefusal } from '@substrat-run/contracts';
-import { MOVE_SEAL_TIMES } from '@substrat-run/control-plane-api';
+import { ControlPlaneError, MOVE_SEAL_TIMES } from '@substrat-run/control-plane-api';
 import { moveWorld, type MoveWorld, type Node } from './move-window-fixture.js';
 
 let w: MoveWorld;
@@ -93,13 +93,11 @@ describe('an app moved to another script serves every note it confirmed', () => 
     await dead;
     delete w.steps.before;
     expect(await saveIn(n, old, 'stray')).toMatchObject({ message: expect.stringContaining('send it again') });
+    // Nothing of the request told the copy it is served now, so it asks by itself.
+    await w.wake(n, 'B');
     await w.save(n, 'late');
     expect(await w.sweep()).toMatchObject({ failed: 0 });
     expect([await w.heldIn(n, 'A'), await w.told(n)]).toEqual([[], []]);
-    // The copy it is served from is held by the dead move for the rest of its minute: until then, another move says to try again.
-    expect(await w.bind(n, a.versions[0]!)).toMatchObject({ status: 409, text: expect.stringContaining('Try again in a minute') });
-    const { moveId } = (await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s }))[0]!;
-    await w.clientFor(await w.refOf(n)).moveSeal(n.s, { act: 'release', moveId }); // as the store does by itself then
     const back = await w.bind(n, a.versions[0]!);
     expect(back.status, back.text).toBe(200);
     expect([await w.refOf(n), await w.seen(n)]).toEqual([old, ['first', 'late']]);
@@ -134,6 +132,55 @@ describe('an app moved to another script serves every note it confirmed', () => 
     expect(confirmed).toEqual(['late']);
     expect(await w.heldIn(n, 'A')).toEqual(['first', 'late']);
     expect(await w.told(n)).toEqual([expect.stringContaining('source-copy-kept')]);
+  });
+});
+
+describe('a request that comes by a route the app does not have yet', () => {
+  it.each(['the first move there', 'a move back'])('is refused by the copy, and nothing of it is kept: %s', async (what) => {
+    const a = await w.publish(['A', 'B'], 'B');
+    const n = await w.install(a, 'own script');
+    let to: { id: string; script: 'A' | 'B' } = { id: a.versions[1]!, script: 'B' };
+    if (what === 'a move back') {
+      expect((await w.bind(n, to.id)).status).toBe(200);
+      await w.save(n, 'late');
+      await w.sweep();
+      to = { id: a.versions[0]!, script: 'A' };
+    }
+    const notes = await w.seen(n);
+    const said: unknown[] = [];
+    w.steps.after = async ({ path, script, s, act }) => {
+      // Its load is in, and then it is held: both before the route changes.
+      if (s === n.s && script === to.script && (path.startsWith('/internal/restore') || act === 'hold')) said.push(await saveIn(n, `${a.app}-${to.id.toLowerCase()}`, 'stray'));
+    };
+    const moved = await w.bind(n, to.id);
+    expect(moved.status, moved.text).toBe(200);
+    expect([said.length > 1, said.every(isScopeMovedRefusal)], String(said)).toEqual([true, true]);
+    expect(await w.seen(n), await w.account(n)).toEqual(notes);
+    await w.save(n, 'after');
+  });
+
+  it('is refused until the copy is told that it is served, which it asks for itself when nothing of the move told it', async () => {
+    const n = await w.install(await w.publish(['A'], 'B'), 'own script');
+    w.steps.before = async ({ s, act, script }) => { if (s === n.s && script === 'B' && act === 'open') throw new Error('the script did not answer'); };
+    await w.adopt(n);
+    delete w.steps.before;
+    expect(await w.seen(n)).toMatch(/send it again/);
+    expect(await w.wake(n, 'B')).toEqual([expect.objectContaining({ tenantId: n.t, scopeId: n.s, platformRequests: false, events: false, awaits: true })]);
+    await w.save(n, 'after');
+    expect(await w.seen(n), await w.account(n)).toEqual(['first', 'after']);
+  });
+
+  it('goes on asking while its move has not ended, and says so once in the log', async () => {
+    const n = await w.install(await w.publish(['A'], 'B'), 'own script');
+    w.steps.after = async ({ s, script, path }) => { if (s === n.s && script === 'B' && path.startsWith('/internal/restore')) throw new Error('no answer'); };
+    expect((await w.adopt(n)).status).toBeGreaterThanOrEqual(500);
+    delete w.steps.after;
+    const logged = vi.spyOn(console, 'error');
+    const asks: number[] = [];
+    for (let i = 0; i < 10; i++) asks.push((await w.wake(n, 'B')).length);
+    const said = logged.mock.calls.filter(([line]) => String(line).includes('was not opened however often it asked'));
+    logged.mockRestore();
+    expect([asks, said.map(([, of]) => of)]).toEqual([Array(10).fill(1), [expect.objectContaining({ scopeId: n.s, asked: 8 })]]);
   });
 });
 
@@ -275,6 +322,7 @@ describe('an app bound to one version by two requests at once answers with its n
     expect(second()?.status).toBeGreaterThanOrEqual(400);
     await w.sweep();
     await w.sweepExpired();
+    await w.wake(n, 'B');
     expect(await w.seen(n), await w.account(n)).toEqual(['first']);
   });
 

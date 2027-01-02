@@ -666,6 +666,8 @@ export const INDEX_VALUE_EXPORTS = [
   // The in-memory claim that keeps overlapping callers from running one due schedule twice; both adapters hold one.
   'ScheduleClaims',
   'ScopeNotHeld',
+  // #3540: what a host's reader throws when it knows why a visit failed.
+  'ScopeVisitFailed',
   'SealedKeyUnavailableError',
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',
@@ -739,6 +741,9 @@ export const INDEX_VALUE_EXPORTS = [
   'ackDirectoryOutbox',
   // A kernel-written file event's subject (file-event-subject.ts); both adapters classify through it.
   'actingPersonOf',
+  // A new install's version and its activation are one write (promote-review.ts): both adapters refuse in these words.
+  'activationAppRefusal',
+  'activationRaceRefusal',
   'actorOf',
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
@@ -1323,6 +1328,8 @@ export const INDEX_VALUE_EXPORTS = [
   'intentStateQuery',
   'invocationLine',
   'isAcceptedReadSignals',
+  // The control plane tells a lost race, which it tries again, from a refusal.
+  'isActivationRace',
   'isActiveContentType',
   'isAdminArchiveOwner',
   // K-81: a process another app started by a queued call, its starter read back each step.

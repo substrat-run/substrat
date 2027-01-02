@@ -27,7 +27,7 @@ const deps = (starter: typeof STARTER | null = STARTER, rowAt = '2026-03-01T10:0
   actor,
   admin: {
     listVerticals: async () => [{ slug: 'auth-server' }, { slug: 'acme/shop' }],
-    auditLog: async () => [{ at: rowAt, onBehalfOf: starter ? { principal: starter, tenantId: at.tenantId } : null }],
+    auditLog: async () => [{ at: rowAt, actor, onBehalfOf: starter ? { principal: starter, tenantId: at.tenantId } : null }],
     resolveIdentity: async (_t: unknown, _p: string, person: string) => (person === 'starter' ? { principal: STARTER } : null),
   } as unknown as Parameters<typeof establishedInstall>[3]['admin'],
 });
@@ -66,11 +66,31 @@ const ANSWERS = [
 describe('establishedInstall: a scope status against the app’s answer about its owner seat', () => {
   it.each(scopeStatus.options)('%s', async (status) => {
     for (const [answer, inUse] of ANSWERS) {
-      // Never activated: a first install, or its retry, which asks nothing.
+      // Never activated: a first install, or its retry, of which the app is asked nothing.
       expect({ answer, ...(await run(answer, status, staff)) }).toEqual(
         status === 'provisioning' ? { answer, got: 'runs', asked: 0 } : { answer, got: inUse, asked: 1 },
       );
     }
+  });
+});
+
+describe('establishedInstall: an unfinished install', () => {
+  const RESTORED = '2026-03-09T10:00:00.000Z';
+  const elsewhere: ProvisionAsker = { kind: 'request', principal: { kind: 'tenant', actor: platformActorId.parse(ulid()), tenantId: at.tenantId } };
+  it.each([
+    ['a person’s: the starter, by a team credential', team(STARTER), STARTER, CREATED, 'runs'],
+    ['a person’s: the starter, signed in', signedIn('starter'), STARTER, CREATED, 'runs'],
+    ['a person’s: a teammate', team(TEAMMATE), STARTER, CREATED, 'refused'],
+    ['a person’s: a team credential for nobody', team(), STARTER, CREATED, 'refused'],
+    ['a person’s: a platform pass', { kind: 'pass' }, STARTER, CREATED, 'refused'],
+    ['nobody’s: a platform pass', { kind: 'pass' }, null, CREATED, 'runs'],
+    ['nobody’s: the team credential for nobody that started it', team(), null, CREATED, 'runs'],
+    ['nobody’s: the same credential of another actor', elsewhere, null, CREATED, 'refused'],
+    ['nobody’s: a person', team(STARTER), null, CREATED, 'refused'],
+    ['no row from its creation: a platform pass', { kind: 'pass' }, STARTER, RESTORED, 'runs'],
+    ['no row from its creation: a person', team(STARTER), STARTER, RESTORED, 'refused'],
+  ] as const)('%s', async (_who, asker, starter, rowAt, expected) => {
+    expect(await run('claimed', 'provisioning', asker, 'acme/shop', 'acme/shop', starter, rowAt)).toEqual({ got: expected, asked: 0 });
   });
 });
 

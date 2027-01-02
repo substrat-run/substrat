@@ -133,7 +133,7 @@ function script(aud: string, { old = false } = {}) {
       platformSecret: PLATFORM_VALUE,
       fetch: platformSignedFetch({ sign: 'on', key: platformKey, log: () => {} }, aud, (async (input: Request | string, init?: RequestInit) => {
         const req = new Request(input, init);
-        const res = await mf.dispatchFetch(req.url, { method: req.method, headers: Object.fromEntries(req.headers), body: await req.text() });
+        const res = await mf.dispatchFetch(req.url, { method: req.method, headers: Object.fromEntries(req.headers), ...(req.body ? { body: await req.text() } : {}) });
         return new Response(await res.text(), { status: res.status, headers: Object.fromEntries(res.headers) });
       }) as typeof fetch),
     }),
@@ -566,7 +566,7 @@ describe('a person erased, in the script an app runs on and one a move left', ()
   };
   const swept = async (served: Script, left: Script, t: TenantId, sc: ScopeId) => (await leftRecordsOf({
     admin: host.admin, actor: staff, copy: { tenantId: t, scopeId: sc, scriptRef: left.ref, moveId: 'M1' }, holder: left.client,
-    primary: true, resolveRef: async () => served.client, route: served.ref,
+    primary: true, resolveRef: async () => served.client, route: served.ref, routeNow: async () => served.ref,
   })).state;
 
   it.each([

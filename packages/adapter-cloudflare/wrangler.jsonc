@@ -151,6 +151,9 @@
       { "name": "CADENCE_DUE_SWEEPER", "class_name": "CadenceDueSweeperDO" },
       // K-69, K-74: the same, with executor first attempts on the alarm too — cadence-due.test.ts.
       { "name": "FIRST_DUE_SCOPE", "class_name": "FirstDueScopeDO" },
+      // K-69: scopes of scripts that bind no sweeper, so each visits itself — self-visit.test.ts.
+      { "name": "SELF_DUE_SCOPE", "class_name": "SelfDueScopeDO" },
+      { "name": "SELF_DUE_PLAIN_SCOPE", "class_name": "SelfDuePlainScopeDO" },
       // Two scripts of one app, for moving a scope between them — moved-scope-reconcile.test.ts.
       { "name": "MOVED_FROM_SCOPE", "class_name": "MovedFromScopeDO" },
       { "name": "MOVED_TO_SCOPE", "class_name": "MovedToScopeDO" },
@@ -468,6 +471,10 @@
     {
       "tag": "v63",
       "new_sqlite_classes": ["MoveWindowAScopeDO", "MoveWindowBScopeDO"]
+    },
+    {
+      "tag": "v64",
+      "new_sqlite_classes": ["SelfDueScopeDO", "SelfDuePlainScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

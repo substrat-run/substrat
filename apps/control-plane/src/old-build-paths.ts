@@ -17,6 +17,8 @@
  *   from the scope's own alarm in a build on 0.222.0, purges among it, a fixed cadence in a build on
  *   0.261.0. Read from the declared `schedules` and the build's packages; a version with no schedules
  *   needs none.
+ * - `self-visit`: a scope that needs its app's sweeper at all (K-69). Ended by a build whose scopes hand their
+ *   own alarm its work; the push records it from the bundle (`platformSelfVisit`).
  * - `peer-write`: a synchronous call into this app that may write (D-90). A call may be held to the
  *   target's queries only when the target was built on 0.261.0, which marks them; read for each app a
  *   running version calls. Whether a caller's calls write is traffic, never a version's record: that
@@ -52,9 +54,9 @@ import {
   type VerticalVersion,
 } from '@substrat-run/contracts';
 
-export type OldPath = 'drain' | 'unwoken' | 'reconcile' | 'sweeper' | 'peer-write' | 'shared-credential' | 'envelope-v1' | 'old-spelling';
+export type OldPath = 'drain' | 'unwoken' | 'reconcile' | 'sweeper' | 'self-visit' | 'peer-write' | 'shared-credential' | 'envelope-v1' | 'old-spelling';
 
-export const OLD_PATHS: readonly OldPath[] = ['drain', 'unwoken', 'reconcile', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling'];
+export const OLD_PATHS: readonly OldPath[] = ['drain', 'unwoken', 'reconcile', 'sweeper', 'self-visit', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling'];
 
 /** Where the platform read a path's state. */
 export type OldPathSource = 'manifest' | 'packages' | 'capability-record';
@@ -191,6 +193,7 @@ function versionMarks(verdict: BrokerRetirementVerdict, build: string | null, ma
 
   if (!manifestRead) {
     unknown.push({ path: 'sweeper', why: 'the running version’s manifest cannot be read', from: 'manifest' });
+    unknown.push({ path: 'self-visit', why: 'the running version’s manifest cannot be read', from: 'manifest' });
     unknown.push({ path: 'old-spelling', why: 'the running version’s manifest cannot be read', from: 'manifest' });
     return { holds, unknown };
   }
@@ -207,6 +210,10 @@ function versionMarks(verdict: BrokerRetirementVerdict, build: string | null, ma
         from: 'packages',
       });
     }
+  }
+  // An app with no kernel scope has nothing to run.
+  if (manifest?.platformSelfVisit !== true && manifest?.platformKernelScope !== false) {
+    holds.push({ path: 'self-visit', why: 'the version was not recorded as running its scopes’ recurring work without a sweeper', from: 'manifest' });
   }
   const spellings = manifest ? oldSpellingsOf(manifest) : [];
   if (spellings.length > 0) holds.push({ path: 'old-spelling', why: `it writes ${spellings.map((s) => s.spelling).join(', ')} (D-89)`, from: 'manifest' });

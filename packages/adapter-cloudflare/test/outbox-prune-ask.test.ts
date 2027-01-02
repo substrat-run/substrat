@@ -45,11 +45,13 @@ afterAll(() => {
   delete slot[PRUNE_ASK_DOOR];
 });
 
-/** A scope outside its own prune hour, so only its alarm can prune it; `B1` is drained long ago and prunable. */
-const freshScope = async (): Promise<ScopeId> => {
+/** A scope outside its own prune hour, so only its alarm can prune it; `B1` is drained long ago and prunable. Its alarm has judged once, unless `judged` is false. */
+const freshScope = async (judged = true): Promise<ScopeId> => {
   let scope = scopeId.parse(ulid());
   while (outboxPruneHour(scope) === new Date().getUTCHours()) scope = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: tenant, scopeId: scope, owner, roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }], ownerRoleKey: 'boxer' });
+  if (judged) await runAlarm(scope);
+  asked.length = 0;
   await runInDurableObject(scopeDo(scope), (_i, state) => {
     for (const [id, type, entity] of [['A2', 'a.sent', 'e1'], ['B1', 'b.sent', 'e2'], ['B2', 'b.sent', 'e2']]) {
       state.storage.sql.exec(
@@ -90,6 +92,25 @@ describe("a scope asks for its outbox prune (K-74)", () => {
     expect(await outbox(s)).toEqual(['A2', 'B2']);
     expect(await kv(s, OUTBOX_PRUNE_HANDOFF_KEY)).toBeUndefined();
     expect(await kv(s, OUTBOX_PRUNE_REPORT_KEY)).toMatchObject({ count: 1 });
+  });
+
+  it('asks only once its own alarm has judged with the subscribers it has now: until then it says it cannot', async () => {
+    answer = () => grant();
+    const s = await freshScope(false);
+    await noteServed(s);
+    await runAlarm(s);
+    expect(asked.map((a) => a.prune)).toEqual([{ cannot: 'its own alarm has not judged its prune yet' }]);
+    expect(await outbox(s)).toEqual(['A2', 'B1', 'B2']);
+    // That run judged, so the next one asks; but not where it was judged with other subscribers.
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      const held = (await state.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY))!;
+      await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { ...held, last: { ...held.last!, digest: 'another' } });
+    });
+    await runAlarm(s);
+    expect(asked[1]!.prune).toEqual({ cannot: expect.stringMatching(/other subscribers than it has now/) });
+    await runAlarm(s);
+    expect(asked[2]!.prune).toEqual({ versionId: RUNNING });
+    expect(await outbox(s)).toEqual(['A2', 'B2']);
   });
 
   it('reports what it deleted on its next ask, and drops the report in the transaction of the delete that follows the acknowledgement', async () => {

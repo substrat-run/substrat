@@ -434,7 +434,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
       let shut = true;
       Object.assign(app, {
         signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
-        redactSubject: async (scope: string, _who: string, inside?: unknown) => {
+        redactSubject: async (scope: string, _who: string, { inside }: { inside?: unknown } = {}) => {
           of.push(inside ?? scope);
           if (inside && shut) throw new ControlPlaneError(503, 'the script carries no pad@1');
           return counts;

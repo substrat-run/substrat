@@ -102,6 +102,13 @@ export const CARRIED_AWAY_KEY = 'carried_away';
 export interface LoadMarker {
   loadStamp: string | null;
   revision: string | null;
+  /** The move whose load this store holds and is not served from yet (`MoveAwaits`), or null. Absent: a deployment that cannot keep a store shut. */
+  awaits?: string | null;
+  /**
+   * Since when this store answers every call of the app as moved, in epoch ms of its own clock: it was left, is not opened yet, or
+   * was wiped, and has been one of these without a break. Null: it is none of them. Absent: a deployment that does not keep this.
+   */
+  shutSince?: number | null;
 }
 
 
