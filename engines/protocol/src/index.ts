@@ -30,6 +30,7 @@ import {
   permissionKey,
   sealedCell,
   principalId,
+  subjectErasureOf,
   transitionFor,
   type EntityRef,
   type EntityRow,
@@ -229,6 +230,7 @@ import {
   ulid,
   type GuardPredicate,
   type ModuleRegistration,
+  type OnSubjectErased,
   type OperationContext,
   type OperationHandler,
   operationsFor,
@@ -336,7 +338,7 @@ export const protocolManifest = moduleManifest.parse({
   id: '@substrat-run/engine-protocol',
   // Versions the manifest SHAPE, not the package (#976): bumped only when this
   // declaration changes, and read by `src/model.ts`, which carries it into `model.json`.
-  version: '0.0.2',
+  version: '0.0.3',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'protocol:create', description: 'Define protocol templates and start protocol instances on entities' },
@@ -360,6 +362,8 @@ export const protocolManifest = moduleManifest.parse({
   ],
   // #811: derived from the operations' own `paged.over`, never written twice.
   lists: listsDeclaredBy(protocolOperations, protocolEntities),
+  // What a subject erasure reaches here (K-46), derived from the entities.
+  erasure: subjectErasureOf(protocolEntities),
   entitlementKey: 'protocol',
   ui: {
     entityViews: [{ entityType: 'protocol', view: './ui/ProtocolPanel' }],
@@ -585,8 +589,7 @@ export const protocolMigrations = [
     // lands here is what lands on the event: an envelope only the connector can
     // open. That is not caution, it is the only shape available — §2 of that
     // design derives it — and it is why this engine needs no
-    // clear-at-resolution sweep and no erasure story of its own for the address.
-    // There is nothing here to redact that is not already unreadable.
+    // clear-at-resolution sweep. An erasure of the party clears it all the same.
     //
     // `contact_key_id` is not decoration: a cell that cannot name its key can
     // only ever have ONE key, and every ciphertext already written becomes
@@ -695,8 +698,7 @@ export interface ProtocolSignatureRequestRow {
    * issuer) and for every row written before `0005-party-contact`.
    *
    * **Ciphertext, never plaintext** — the engine holds no readable address at
-   * any point after the operation returns, which is what keeps a signatory's
-   * contact out of this engine's erasure story entirely.
+   * any point after the operation returns. Null again once the party is erased.
    */
   contact_key_id: string | null;
   contact_ciphertext: string | null;
@@ -2044,7 +2046,7 @@ export function voidProtocol(
     `UPDATE protocol_signature_requests
      SET status = 'cancelled', resolved_at = ?, resolved_note = ?
      WHERE instance_id = ? AND status = 'pending'`,
-    [now, `protocol voided: ${reason}`, instance.id],
+    [now, `${VOIDED_NOTE}${reason}`, instance.id],
   );
   ctx.sql.exec(
     `UPDATE protocol_instances
@@ -2306,9 +2308,39 @@ const listForEntityOp: OperationHandler<
   return listProtocolsForEntity(ctx, entity, input);
 };
 
+/** How a request cancelled by voiding its protocol opens its `resolved_note`; the void's reason follows. */
+const VOIDED_NOTE = 'protocol voided: ';
+
+/** The text an erasure reaches through another row; the rest is declared (`entities.ts`). */
+const eraseLinkedText: OnSubjectErased = (ctx, { subjectId }) => {
+  // A party is often named only by signing: the signature is what ties the request to them.
+  ctx.sql.exec(
+    `UPDATE protocol_signature_requests
+        SET contact_key_id = NULL, contact_ciphertext = NULL, resolved_note = NULL
+      WHERE id IN (SELECT request_id FROM protocol_signatures WHERE signed_by = ?)
+        AND (contact_key_id IS NOT NULL OR contact_ciphertext IS NOT NULL OR resolved_note IS NOT NULL)`,
+    [subjectId],
+  );
+  // A void copies its reason onto every request it cancels.
+  ctx.sql.exec(
+    `UPDATE protocol_signature_requests SET resolved_note = NULL
+      WHERE resolved_note IS NOT NULL AND (
+        instance_id IN (SELECT id FROM protocol_instances WHERE entity_id = ?)
+        OR (resolved_note LIKE ? AND instance_id IN (SELECT id FROM protocol_instances WHERE voided_by = ?))
+      )`,
+    [subjectId, `${VOIDED_NOTE}%`, subjectId],
+  );
+  ctx.sql.exec(
+    `UPDATE protocol_responses SET note = NULL
+      WHERE note IS NOT NULL AND instance_id IN (SELECT id FROM protocol_instances WHERE entity_id = ?)`,
+    [subjectId],
+  );
+};
+
 export const protocolModule: ModuleRegistration = {
   manifest: protocolManifest,
   migrations: protocolMigrations,
+  onSubjectErased: eraseLinkedText,
   // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
   // Not exported: a consumer parses with its own schema, never the producer's.
   emittedPayloads: protocolEmittedPayloads,

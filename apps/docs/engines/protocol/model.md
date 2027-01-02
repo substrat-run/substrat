@@ -124,6 +124,25 @@ GDPR liability that immutability makes permanent. The provider's own party ident
 in `evidence_ref`. This follows `engines/booking`'s `partyRef` for the same reason.
 :::
 
+## What an erasure removes
+
+A subject erasure removes the text beside the proof, and never the proof:
+
+| Goes | When the person erased |
+|---|---|
+| a party's sealed address, and the reason they gave | is the party: named by `ref` on the request, or by signing it |
+| the note on an answer | wrote it |
+| the reason a protocol was voided, and its copies on the requests the void cancelled | voided it |
+| all of these notes and reasons | is what the protocol is about (its entity) |
+
+The answers, the signatures and the labels on them stay, as does a party's label. The answers
+are in the content hash, so a counter-signature made later still verifies. A document still out
+for signature can still be signed: the connector reads the address from the event, not from the
+row.
+
+Pass a `ref` for every party you have one for. A party named only by a label is tied to nobody
+until they sign, so an erasure before that does not find their address.
+
 eIDAS advanced/qualified levels *are* an evidence-quality upgrade — but only once the flow
 that produces them exists. The module never imports a vendor SDK. (See
 [Composing](./composing#reaching-the-outside-world) for what is and is not built.)

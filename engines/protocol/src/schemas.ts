@@ -13,7 +13,7 @@
  * gains, loses or retypes a field.
  */
 import { z } from '@substrat-run/contracts';
-import { protocolInstanceRow } from './entities.js';
+import { protocolEntities, protocolInstanceRow } from './entities.js';
 import { contentUnion } from './inputs.js';
 import type {
   ProtocolDetail,
@@ -27,59 +27,13 @@ import type {
   SignResult,
 } from './index.js';
 
-export const protocolTemplateRow = z.object({
-  id: z.string(),
-  key: z.string(),
-  version: z.number(),
-  title: z.string(),
-  content_json: z.string(),
-  created_at: z.string(),
-});
+export const protocolTemplateRow = protocolEntities['protocol-template'].fields;
 
-export const protocolResponseRow = z.object({
-  id: z.string(),
-  instance_id: z.string(),
-  item_key: z.string(),
-  value_json: z.string(),
-  note: z.string().nullable(),
-  responded_by: z.string(),
-  responded_at: z.string(),
-});
+export const protocolResponseRow = protocolEntities['protocol-response'].fields;
 
-export const protocolSignatureRow = z.object({
-  id: z.string(),
-  instance_id: z.string(),
-  signed_by: z.string(),
-  kind: z.enum(['primary', 'counter']),
-  method: z.string(),
-  content_hash: z.string(),
-  evidence_ref: z.string().nullable(),
-  signed_at: z.string(),
-  request_id: z.string().nullable(),
-  signatory_kind: z.enum(['principal', 'external']),
-  signatory_label: z.string().nullable(),
-});
+export const protocolSignatureRow = protocolEntities['protocol-signature'].fields;
 
-export const protocolSignatureRequestRow = z.object({
-  id: z.string(),
-  instance_id: z.string(),
-  party_label: z.string(),
-  party_kind: z.enum(['principal', 'external']),
-  party_ref: z.string().nullable(),
-  signature_kind: z.enum(['primary', 'counter']),
-  method: z.string(),
-  auth_level: z.enum(['basic', 'strong']).nullable(),
-  sign_order: z.number().int().min(1).nullable(),
-  contact_key_id: z.string().nullable(),
-  contact_ciphertext: z.string().nullable(),
-  status: z.enum(['pending', 'signed', 'declined', 'expired', 'cancelled']),
-  content_hash: z.string(),
-  external_ref: z.string().nullable(),
-  resolved_note: z.string().nullable(),
-  requested_by: z.string(),
-  requested_at: z.string(),
-  resolved_at: z.string().nullable(),
-});
+export const protocolSignatureRequestRow = protocolEntities['protocol-signature-request'].fields;
 
 /**
  * The COMPOSITE returns — what the operations answer with, as opposed to the
