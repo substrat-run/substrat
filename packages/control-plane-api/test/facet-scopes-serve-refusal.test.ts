@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { FACET_SCOPES_NEED_CLASS_REASON, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, PLATFORM_SWEEP_HOST_KEY, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import {
@@ -144,7 +144,7 @@ describe('a version without the supervisor class is refused while scopes live in
     { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
   ];
   const SUPERVISED = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: 'SupervisedScopeDO' };
-  const push = async (name: string, version: string, withClass: boolean, entry = ENTRY): Promise<{ id: string; verticalSlug: string }> => {
+  const push = async (name: string, version: string, withClass: boolean, entry = ENTRY, over: object = {}): Promise<{ id: string; verticalSlug: string }> => {
     const bindings = withClass ? [...BASE, SUPERVISED] : BASE;
     const manifest = await heldManifest({
       version,
@@ -154,6 +154,7 @@ describe('a version without the supervisor class is refused while scopes live in
       bindings,
       digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
+      ...over,
     });
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(manifest));
@@ -341,6 +342,32 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(uploads).toHaveLength(before);
   });
 
+  /** The same of the sweeper's class: where the entry takes it from, and what the upload binds and declares. */
+  const sweeperOn = (ref: string) => {
+    const { entry, meta } = uploads.filter((u) => u.ref === ref).at(-1)!;
+    return {
+      from: /export class SweeperDO /.test(entry) ? 'kept' : /export \{ SweeperDO \} from/.test(entry) ? 'platform' : 'nowhere',
+      migrations: meta.migrations,
+      bound: meta.bindings.some((b) => b.class_name === 'SweeperDO'),
+    };
+  };
+
+  it('keeps the supplied sweeper\'s class when a version without schedules serves a script that has run it, and supplies it again after', async () => {
+    const without = await push('kept-sweeper', '0.1.0', false);
+    const swept = await push('kept-sweeper', '0.2.0', false, `globalThis[Symbol.for("${PLATFORM_SWEEP_HOST_KEY}")] = () => null; export default {}`, {
+      schedules: [{ moduleId: 'kept', operation: 'kept/tick', cadence: { everyMinutes: 5 } }],
+      sweeperClasses: [],
+    });
+    const slug = swept.verticalSlug;
+    expect((await promote(slug, swept.id)).status).toBe(200);
+    const { ref } = (await host.admin.verticalServing(staff, slug))!;
+    expect(sweeperOn(ref)).toMatchObject({ from: 'platform', bound: true });
+    expect((await promote(slug, without.id)).status).toBe(200);
+    expect(sweeperOn(ref)).toEqual({ from: 'kept', migrations: undefined, bound: false });
+    expect((await promote(slug, swept.id)).status).toBe(200);
+    expect(sweeperOn(ref)).toEqual({ from: 'platform', migrations: undefined, bound: true });
+  });
+
   it('refuses a version the platform cannot add the kept class to, before its channel moves', async () => {
     const w = await world('kept-unwrapped', 0);
     const old = await push('kept-unwrapped', '0.3.0', false, UNWRAPPED);
@@ -455,7 +482,7 @@ describe('a version without the supervisor class is refused while scopes live in
     const at = { tenantId: t, vertical: w.slug, name: 'staging' };
     const claim = ulid();
     expect(await host.admin.claimEnvironmentServe(staff, at, claim, 60_000)).toBe(true);
-    await host.admin.setEnvironmentServing(staff, at, { ref, versionId: w.withClass.id, doClasses: ['ScopeDO', 'SupervisedScopeDO'], migrationTag: 'v1' }, null, claim);
+    await host.admin.setEnvironmentServing(staff, at, { ref, versionId: w.withClass.id, doClasses: ['ScopeDO', 'SupervisedScopeDO', 'SweeperDO'], migrationTag: 'v1' }, null, claim);
     await host.admin.releaseEnvironmentServe(staff, at, claim);
     const { review } = (await (await app.request(`${base}/versions/${w.without.id}/migrations?base=${w.withClass.id}`, { headers: auth })).json()) as { review: unknown };
     const res = await app.request(`${base}/environments/staging/serve`, {
@@ -463,6 +490,7 @@ describe('a version without the supervisor class is refused while scopes live in
     });
     expect(res.status, await res.clone().text()).toBe(200);
     expect(keptOn(ref)).toEqual(KEPT);
+    expect(sweeperOn(ref).from).toBe('kept');
     // Nor is one served there that the platform cannot add it to.
     const old = await push('env-kept', '0.3.0', false, UNWRAPPED);
     const before = uploads.length;
@@ -470,7 +498,7 @@ describe('a version without the supervisor class is refused while scopes live in
     const refused = await app.request(`${base}/environments/staging/serve`, {
       method: 'POST', headers: json, body: JSON.stringify({ versionId: old.id, acknowledge: { migrationChange: true, review: shown.review } }),
     });
-    expect([refused.status, await refused.text(), uploads.length]).toEqual([422, expect.stringContaining('keeps SupervisedScopeDO'), before]);
+    expect([refused.status, await refused.text(), uploads.length]).toEqual([422, expect.stringContaining('keeps SweeperDO, SupervisedScopeDO'), before]);
   });
 
   it('asks the deployment of a preview whose script classes cannot be read, and refuses the environment serve when it stands in a facet', async () => {
