@@ -198,10 +198,9 @@ of date. A script whose settings cannot be read as an upload gives them is not r
 
 **So a walk brings no new key list and no new state to such a script: only an upload does.** A key rotation,
 dropping a leaked key and the flip to or from `signed-only` each take a push or promote of every app that
-holds a door. A version's own script, which no push reaches again, takes a person's
-`POST /verticals/:slug/version-scripts/reupload` (a dry run without `"apply": true`), values of its own or
-not. Run the walk first: an upload follows what the newest applied walk gave. Read which scripts are left from
-a dry confirming pass.
+holds a door. A version's own script, which no push reaches again, takes a re-upload: the re-upload is done
+per app, by a person on staff. Run the walk first: an upload follows what the newest applied walk gave. Read
+which scripts are left from a dry confirming pass.
 
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
