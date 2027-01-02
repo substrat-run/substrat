@@ -112,8 +112,7 @@ export async function callPluginAsPerson<O>(
   const answer = answerOf(serves.output).safeParse(await scope.invoke(serves.operation, call.input, call.options));
   // Not `unavailable`: a call that wrote has written, and asking again would write twice.
   if (!answer.success) {
-    const at = answer.error.issues[0]?.path.join('.') ?? '';
-    throw substratError('internal', `'${installed.plugin}' answered '${call.member}' of ${call.contract} with something the contract does not declare${at ? ` (at '${at}')` : ''}`);
+    throw substratError('internal', `'${installed.plugin}' answered '${call.member}' of ${call.contract} with something the contract does not declare`);
   }
   return answer.data as O;
 }
