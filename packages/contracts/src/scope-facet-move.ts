@@ -115,7 +115,8 @@ export type FacetRouteByWake = z.infer<typeof facetRouteByWake>;
 /**
  * A rollback registered on a moved scope and run by the scope's own wakes, for one that does not fit one
  * platform call: a move's registration, read the same way. Its `stopped` is always `tries`, and the facet
- * goes on serving the scope, whole, with no copy left in its own object.
+ * goes on serving the scope, whole, with no copy left in its own object. One whose scope was moved to another
+ * script, or is on its way back from one, or came back since it was asked for, stops at its first try, `tries` too, since an older reader knows no other reason: its `detail` says so.
  */
 export const facetRollbackRegistration = facetMoveRegistration;
 export type FacetRollbackRegistrationWire = z.infer<typeof facetRollbackRegistration>;

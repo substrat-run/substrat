@@ -77,6 +77,7 @@ import type { PurgeAlarmState } from './scope-do.js';
 import { SCOPE_RPC } from './scope-facets.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
+import { scopeMovedOf } from './scope-moved.js';
 import type { ScopeWakeState } from './scope-wake.js';
 
 /** Which class serves a scope in an app that runs both. */
@@ -180,13 +181,15 @@ export interface FacetRollbackRequest {
    * adapter that does not know this record) is void, and the wake drops it.
    */
   move: { since: string; under?: number };
+  /** The facet's count of opens when this was asked (`fenceRollback`): another count since, and the scope went away and came back. Absent, from an older release: none. */
+  opens?: number;
   /** Wakes that tried and did not finish. */
   attempts: number;
   lastError?: string;
   lastTriedAt?: string;
   /** Failed tries that copied at least one page; the rollback stops by itself after `FACET_MOVE_MAX_COPIED_TRIES`. */
   copiedTries?: number;
-  /** The rollback stopped by itself: no wake tries it again until a person asks again or withdraws it. */
+  /** The rollback stopped by itself, after its tries or because the scope is not served here, or went away and came back since: no wake tries it again until a person asks again or withdraws it. */
   stopped?: FacetMoveStopped;
 }
 
@@ -204,12 +207,37 @@ export function facetRollbackDueAt(request: FacetRollbackRequest): number {
  * the rollback's seal is written: `sealed` (its tombstone toward the object form is written, so only the
  * route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
  * `superseded` (a later token was admitted here already). `left`: the scope was moved to another script since
- * (`MoveSealCall`), so a rollback has nothing to bring back; an erasure and a deletion go on. Absent from an older facet.
+ * (`MoveSealCall`), so a rollback has nothing to bring back. `awaits`: a move between scripts loaded this store and the
+ * scope is not served here yet (`MoveAwaits`), so it is that move's alone. `returned`: the scope
+ * was away and is served here again since the rollback by wakes was asked for, so that was asked of another time here.
+ * An erasure and a deletion go on past all three. Absent from an older facet.
  */
-export type FacetRollbackFence = { sealed: true } | { fenced: true; left?: true } | { refused: 'superseded' };
+export type FacetRollbackFence = { sealed: true } | { fenced: true; left?: true; awaits?: true; returned?: true } | { refused: 'superseded' };
 
 /** Why a rollback of a facet whose scope went to another script stops before it copies anything. */
 export const FACET_LEFT_REFUSAL = 'the scope was moved to another script, and this facet is the copy it left; nothing was copied';
+/** The same where a move between scripts loaded the facet and has not finished: the scope is not served here yet. */
+export const FACET_AWAITS_REFUSAL = 'a move between scripts brought the scope to this facet and has not finished, so it is not served here yet; nothing was copied';
+/** The same where the scope went to another script and came back after the rollback was asked for. */
+export const FACET_RETURNED_REFUSAL = 'the scope was moved to another script and back after this rollback was asked for; the facet still serves it, whole';
+
+/**
+ * A tombstone's refusal at a store that is a script move's (`loadOpen`), as the definite failure it is: the run ends and its
+ * copy goes. By its words, since a code does not survive the throw between two objects, and without one the copy would be
+ * kept and continued. Null for any other refusal.
+ */
+function notThisMovesOf(err: unknown): FacetMoveError | null {
+  if (scopeMovedOf(err)) return new FacetMoveError('a move between scripts took the scope while it was copied, and the store it was copied from is that move\'s; nothing was sealed');
+  return err instanceof Error && err.message.endsWith(FACET_RETURNED_REFUSAL) ? new FacetMoveError(FACET_RETURNED_REFUSAL) : null;
+}
+
+/** Why the facet is not a rollback's to take, and what the rollback by wakes that stops there says of it; null where it is. */
+export function facetNotServedHere(fenced: FacetRollbackFence): { refusal: string; stopped: string } | null {
+  if ('left' in fenced) return { refusal: FACET_LEFT_REFUSAL, stopped: FACET_ROLLBACK_LEFT_DETAIL };
+  if ('awaits' in fenced) return { refusal: FACET_AWAITS_REFUSAL, stopped: FACET_ROLLBACK_AWAITS_DETAIL };
+  if ('returned' in fenced) return { refusal: FACET_RETURNED_REFUSAL, stopped: FACET_ROLLBACK_RETURNED_DETAIL };
+  return null;
+}
 
 /** What withdrawing a rollback by wakes answers (`withdrawFacetRollback`). */
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
@@ -429,6 +457,14 @@ export const facetRollbackTriesDetail = (tries: number, lastError: string): stri
   `the rollback failed ${tries} tries that copied and stopped by itself (last: ${lastError}). The facet serves the scope, whole, and the ` +
   'copy in its own object is not kept. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
   'starts the count afresh, or withdraw the rollback';
+
+/** The same where the scope went to another script: no later try can answer otherwise, so it stops at the first. */
+export const FACET_ROLLBACK_LEFT_DETAIL =
+  `the rollback stopped by itself: ${FACET_LEFT_REFUSAL}. The other script serves the scope. Withdraw the rollback; asked again, it stops the same way`;
+export const FACET_ROLLBACK_AWAITS_DETAIL =
+  `the rollback stopped by itself: ${FACET_AWAITS_REFUSAL}. Withdraw the rollback, or ask again once the scope is served here`;
+export const FACET_ROLLBACK_RETURNED_DETAIL =
+  `the rollback stopped by itself: ${FACET_RETURNED_REFUSAL}. Withdraw the rollback, or ask again for the scope as it is now`;
 
 /**
  * How far a paused copy got (row 27 step 4: a scope too large for one wake). The source keeps the
@@ -977,7 +1013,7 @@ export interface FacetMoveSide {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; expectLifecycle?: string | null; transitionFence?: number; dropStage?: boolean },
+    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; expectLifecycle?: string | null; expectOpens?: number; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
@@ -1146,6 +1182,8 @@ export interface CopyAndSealInput {
   to: FacetMoveSide;
   /** The class the scope moves to: written into the source's tombstone. */
   toClass: ScopeClass;
+  /** A rollback by wakes: the source's count of opens when it was asked for (`FacetRollbackRequest.opens`), which the tombstone is held to. */
+  sourceOpens?: number;
   /** Run once before each load: the host's orphan-attachment fence (#2314). */
   beforeLoad?: () => Promise<void>;
   /** Each attempt: copy, check, fenced wipe. Default 3. */
@@ -1860,9 +1898,12 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             ...(a.markedCopy !== undefined ? { expectMarkedCopy: a.markedCopy } : {}),
             // D-88: and on the lifecycle it read, which a delivery changes without a revision.
             ...(a.lifecycle !== undefined ? { expectLifecycle: a.lifecycle } : {}),
+            ...(input.sourceOpens !== undefined ? { expectOpens: input.sourceOpens } : {}),
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
           },
-        );
+        ).catch((err: unknown) => {
+          throw notThisMovesOf(err) ?? err;
+        });
         if (sealed) {
           if (input.afterSeal) await input.afterSeal();
           sealedAs = { attempt, pages, batches, check: b, ...(frozenWhy !== null ? { frozen: frozenWhy } : {}) };

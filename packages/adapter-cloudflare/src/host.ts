@@ -963,7 +963,7 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
-  FACET_LEFT_REFUSAL,
+  facetNotServedHere,
   type FacetRollbackFence,
   type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
@@ -5129,7 +5129,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // verdict is never cached across this pass: each pending event meets the current
     // directory or, on a CP-less host, the scope's delivered lifecycle.
     const isHeld = async (): Promise<boolean> => this.cpLess
-      ? this.lifecycleHeld(scopeId)
+      ? (await this.lifecycleHeld(scopeId)) !== false
       : (await this.cp.scopeAccessRefusal(tenantId, scopeId)) !== null;
     // #3365: set at the first delivery that finds the scope's routed-delivery room full. Every
     // later connector delivery in this pass would meet the same answer, each a round trip that
@@ -16066,11 +16066,13 @@ export class CloudflareScopeHost implements ScopeHost {
    * Whether a CP-less host holds this scope's background work (#1713, #1722): `assertLive`'s predicate, answered
    * rather than thrown, for the entry points that defer instead of refusing — a sweep pass, a
    * schedule run, an executor drain. Always false on a host with a directory, whose entry
-   * points ask the directory themselves.
+   * points ask the directory themselves. `deleted`: the scope's storage was destroyed, so nothing of it is left
+   * to hold and a roster may drop it. A caller that does not know the word reads it as held.
    */
-  async lifecycleHeld(scopeId: ScopeId): Promise<boolean> {
+  async lifecycleHeld(scopeId: ScopeId): Promise<boolean | 'deleted'> {
     if (!this.cpLess) return false;
     const held = await this.scopeStub(scopeId).lifecycle(true);
+    if (held !== null && 'deleted' in held) return 'deleted';
     return heldForBackground(held !== null && 'keptCopy' in held ? held : { lifecycle: held });
   }
 
@@ -16610,7 +16612,8 @@ export class CloudflareScopeHost implements ScopeHost {
         // cannot seal it. A facet sealed toward the object form already has only its route left.
         const fenced = await from.fenceRollback(fence);
         if ('refused' in fenced) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
-        if ('left' in fenced) throw new FacetMoveError(FACET_LEFT_REFUSAL);
+        const notHere = facetNotServedHere(fenced);
+        if (notHere) throw new FacetMoveError(notHere.refusal);
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
         // Taken up under this claim, counted as one more run from where it stopped.
