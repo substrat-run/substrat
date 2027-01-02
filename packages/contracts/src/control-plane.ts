@@ -376,6 +376,9 @@ export const adminAction = z.enum([
   // script it went to (the state, the audience, the key ids of each list, or why it gave none).
   // Names the vertical, the script and the version; never a key.
   'recordWireAuth',
+  // Track B — what a script binds as `SCOPE` was changed to the supervisor class, or back: begun before the
+  // upload, ended after it. Names the vertical, the script and the state it was in and is in now.
+  'setScriptScopeForm',
   // #2351 — the control plane read a version's migrations from its bundle and recorded their
   // digest. Names the vertical, the version and the digest.
   'recordMigrationsExtracted',
@@ -4022,6 +4025,27 @@ export const deploymentWireAuth = z.object({
 export type DeploymentWireAuth = z.infer<typeof deploymentWireAuth>;
 // `z.input`, not `z.infer`: the uploader hands in a plain ISO string; the adapters parse (and brand).
 export type DeploymentWireAuthInput = z.input<typeof deploymentWireAuth>;
+
+/**
+ * Track B (scope-facets.md §7): a script whose `SCOPE` binds the supervisor class instead of the app's own
+ * scope class, or is on its way there or back. `turning` and `returning` are written before the upload that
+ * changes the binding, so one cut short is on record as unfinished. A script with none binds what its
+ * version's manifest says.
+ */
+export const scriptScopeForm = z.object({
+  state: z.enum(['turning', 'supervised', 'returning']),
+  /** When the turn began, kept until the script is back: a scope that began later has no record in the object form. */
+  at: instant,
+});
+export type ScriptScopeForm = z.infer<typeof scriptScopeForm>;
+/** One step of it: written only where the script's record still holds `expected`. `next` null forgets it. */
+export const scriptScopeFormStep = z.object({
+  deploymentRef: z.string().min(1),
+  verticalSlug: z.string().min(1),
+  expected: scriptScopeForm.shape.state.nullable(),
+  next: scriptScopeForm.nullable(),
+});
+export type ScriptScopeFormStep = z.input<typeof scriptScopeFormStep>;
 
 /** Meter 1, per tenant: the scopes under it, and how many SKUs it holds. */
 export const tenantMeterRow = z.object({

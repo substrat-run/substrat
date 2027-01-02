@@ -564,6 +564,7 @@ export {
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
 export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
+export { SCOPE_END_FORM_SETTING, scopeEndFormApps } from './scope-end-form.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { BROKER_FACETS_SETTING, facetApps, SCOPE_FACETS_SETTING, selectsApp } from './scope-facets-setting.js';
 export { readFacetUsage, type FacetUsageAdmin } from './facet-usage.js';

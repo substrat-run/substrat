@@ -10,7 +10,7 @@
  * A vertical's rows go with the vertical (`forgetVerticalWireAuth`), so none outlives what it
  * describes.
  */
-import { deploymentWireAuth, LIST_PAGE_MAX, substratError, tenantId, wireAuthRecord, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
+import { scriptScopeForm, type ScriptScopeForm, deploymentWireAuth, LIST_PAGE_MAX, substratError, tenantId, wireAuthRecord, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import type { SwitchSql } from './system-switch.js';
 
 export type { DeploymentWireAuthInput } from '@substrat-run/contracts';
@@ -337,4 +337,30 @@ export function deploymentPlatformHostOf(db: SwitchSql, deploymentRef: string): 
   if (!r) return undefined;
   const record = wireAuthRecord.parse(JSON.parse(String(r['record'])));
   return { verticalSlug: String(r['vertical_slug']), digest: record.platformHost?.digest ?? null };
+}
+
+/**
+ * Track B: what the script's record says of its `SCOPE`, or null: that it binds the supervisor class, or is on its
+ * way there or back (`scriptScopeForm`, as JSON in `scope_form`). The column sits beside the record and not in it:
+ * an upload replaces the record by naming its columns, so none forgets this one, and a control plane from before
+ * the column neither reads nor clears it. A value that does not read throws: no upload may guess.
+ */
+export function scriptScopeFormOf(db: SwitchSql, deploymentRef: string): ScriptScopeForm | null {
+  const [r] = db.all('SELECT scope_form FROM vertical_wire_auth WHERE deployment_ref = ?', deploymentRef);
+  const stored = r?.['scope_form'];
+  return stored == null ? null : scriptScopeForm.parse(JSON.parse(String(stored)));
+}
+
+/**
+ * Write one step, where the record still holds `expected`. `no-record`: nothing was ever uploaded to that
+ * script for the app, so there is nothing to change. `moved`: another step was written first.
+ */
+export function setScriptScopeFormIn(
+  db: SwitchSql,
+  step: { deploymentRef: string; verticalSlug: string; expected: ScriptScopeForm['state'] | null; next: ScriptScopeForm | null },
+): 'set' | 'no-record' | 'moved' {
+  if (db.all('SELECT 1 FROM vertical_wire_auth WHERE deployment_ref = ? AND vertical_slug = ?', step.deploymentRef, step.verticalSlug).length === 0) return 'no-record';
+  if ((scriptScopeFormOf(db, step.deploymentRef)?.state ?? null) !== step.expected) return 'moved';
+  db.run('UPDATE vertical_wire_auth SET scope_form = ? WHERE deployment_ref = ?', step.next === null ? null : JSON.stringify(step.next), step.deploymentRef);
+  return 'set';
 }

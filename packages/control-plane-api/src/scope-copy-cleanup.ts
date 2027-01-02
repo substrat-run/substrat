@@ -1,6 +1,7 @@
 import { errorCodeOf, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { endFormBindings } from './deploy.js';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
 import { SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, dropPeopleLeft, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
@@ -801,6 +802,11 @@ export async function strandedClassOf(
     const scope = bindings.find((b): b is { class_name: string } =>
       typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'durable_object_namespace'
       && (b as { name?: unknown }).name === SCOPE_STORAGE_BINDING && typeof (b as { class_name?: unknown }).class_name === 'string');
+    // Track B: what the script binds now, which its version's manifest does not say once it was turned to the
+    // end form. Half-way there or back it may be either class, so neither is named.
+    const form = (await admin.scriptScopeForm?.(actor, ref)) ?? null;
+    if (form && form.state !== 'supervised') return null;
+    if (form) return endFormBindings(bindings as { name: string; class_name?: unknown }[])?.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name as string | undefined ?? null;
     return scope?.class_name ?? null;
   } catch {
     return null;

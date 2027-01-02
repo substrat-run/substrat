@@ -273,6 +273,7 @@ import {
   verticalTraceSampling,
   type VerticalTraceSampling,
   deploymentWireAuth,
+  scriptScopeFormStep,
   callsOfManifestJson,
   outboundOfManifestJson,
   kernelScopeOfManifestJson,
@@ -962,6 +963,8 @@ import {
   VERTICAL_SCOPE_STORES_DDL,
   forgetVerticalScopeStores,
   DEPLOYMENT_WIRE_AUTH_DDL,
+  scriptScopeFormOf,
+  setScriptScopeFormIn,
   WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
   readWireDownChannel,
   assertWireAuthFilter,
@@ -4537,6 +4540,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.applyDirectorySchema();
     // #2322: a migration's declared moves and discards, on a table created before they were carried.
     this.ensureColumn(this.directory, 'vertical_version_migrations', 'declarations', 'declarations TEXT');
+    // Track B: a script whose SCOPE binds the supervisor class; NULL = as its version's manifest says.
+    this.ensureColumn(this.directory, 'vertical_wire_auth', 'scope_form', 'scope_form TEXT');
   }
 
   /**
@@ -15492,6 +15497,18 @@ export class SqliteScopeHost implements ScopeHost {
           { vertical: row.verticalSlug, deploymentRef: row.deploymentRef, versionId: row.versionId, record: row.record },
         ));
         if (!written) throw substratError('not_found', `no capability record for '${row.deploymentRef}': app '${row.verticalSlug}' is not registered`);
+      },
+      scriptScopeForm: async (_actor, deploymentRef) => scriptScopeFormOf(switchSqlOf(this.directory), deploymentRef),
+      setScriptScopeForm: async (actor, input) => {
+        const step = scriptScopeFormStep.parse(input);
+        const outcome = ((): ReturnType<typeof setScriptScopeFormIn> => {
+          let wrote: ReturnType<typeof setScriptScopeFormIn> = 'moved';
+          this.directoryWriteAndAudit(() => (wrote = setScriptScopeFormIn(switchSqlOf(this.directory), step)) === 'set', () => this.recordAdmin(
+            actor, 'setScriptScopeForm', { tenantId: null, vertical: step.verticalSlug }, { state: step.expected }, { vertical: step.verticalSlug, deploymentRef: step.deploymentRef, state: step.next?.state ?? null }));
+          return wrote;
+        })();
+        if (outcome === 'no-record') throw substratError('not_found', `no capability record for '${step.deploymentRef}' of '${step.verticalSlug}': upload the app to it first`);
+        if (outcome === 'moved') throw substratError('precondition_failed', `the record of what '${step.deploymentRef}' binds as SCOPE is not '${step.expected ?? 'none'}' any more; read it again`);
       },
       listWireAuth: async (actor, input) => {
         // The judged copy, not the caller's object: only its own fields, the reach first, reach the log.

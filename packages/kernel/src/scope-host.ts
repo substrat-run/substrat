@@ -173,6 +173,8 @@ import type {
   RegisterVerticalInput,
   VerticalServingState,
   DeploymentWireAuth,
+  ScriptScopeForm,
+  ScriptScopeFormStep,
   RouteTarget,
   DirectoryDump,
   DirectoryCopyByReference,
@@ -3510,6 +3512,17 @@ export interface HostAdmin {
    * report reads a deployment with no record as unknown, never as ready.
    */
   recordWireAuth?(actor: PlatformActorId, input: DeploymentWireAuthInput): Promise<void>;
+  /**
+   * Track B: whether the script's `SCOPE` binds the supervisor class (`scriptScopeForm`), or null where it
+   * binds what its version says. Read by every upload, so it leaves no access row. A host without the two
+   * turns no script.
+   */
+  scriptScopeForm?(actor: PlatformActorId, deploymentRef: string): Promise<ScriptScopeForm | null>;
+  /**
+   * Write one step of it, compare-and-set on `expected`: `precondition_failed` where the record holds another
+   * state, `not_found` for a script with no capability record of that app. Audited.
+   */
+  setScriptScopeForm?(actor: PlatformActorId, step: ScriptScopeFormStep): Promise<void>;
   /**
    * One page of the stored capability records, by script name: `limit` (required, at most
    * `LIST_PAGE_MAX`), `cursor` the last script name of the page before, `order`. Confined by `reach`,

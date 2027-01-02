@@ -6,6 +6,7 @@ import type { HostAdmin, MoveUnheld } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { followingChildrenOf } from './child-scopes.js';
 import { PLATFORM_IDENTITY_CLASS } from './platform-entry.generated.js';
+import { endFormBindings } from './deploy.js';
 import { runningVersionsOf } from './platform-entry.js';
 import { SCOPE_STORAGE_BINDING } from './scope-copy-cleanup.js';
 
@@ -74,7 +75,9 @@ export function scriptClassesHeld(
   const classes = read.filter((b) => b.type === 'durable_object_namespace');
   if (classes.some((b) => !b.class_name) || (mustBind && !classes.some((b) => b.class_name === mustBind))) return null;
   const uploadedWith = storedStateOf(manifestJson)?.bindings.filter((b) => b.type === 'durable_object_namespace') ?? [];
-  if (!uploadedWith.every((b) => classes.some((c) => c.name === b.name && c.class_name === b.class_name))) return null;
+  // Track B: a script turned to the end form binds its version's classes as `endFormBindings` has them.
+  const turned = classes.some((b) => b.name === SCOPE_STORAGE_BINDING && b.class_name === SUPERVISED_SCOPE_CLASS) ? endFormBindings(uploadedWith) : null;
+  if (!(turned ?? uploadedWith).every((b) => classes.some((c) => c.name === b.name && c.class_name === b.class_name))) return null;
   // The namespace may name the script itself as the one that defines the class.
   const live = uncarriedClassesOf(JSON.stringify({ bindings: read.map(({ script_name: at, ...b }) => (at && at !== script ? { ...b, script_name: at } : b)) }));
   const declared = manifestJson === undefined ? [] : uncarriedClassesOf(manifestJson);

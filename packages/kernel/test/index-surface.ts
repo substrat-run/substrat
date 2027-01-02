@@ -2011,6 +2011,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scriptHoldsIn',
   'scriptMajorOf',
   // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
+  'scriptScopeFormOf',
   'scrubbedPeerRecordingOf',
   'sealAdminArchive',
   'sealTo',
@@ -2059,6 +2060,7 @@ export const INDEX_VALUE_EXPORTS = [
   'setEnvironmentSettingIn',
   'setFindingStatus',
   // The connector sweep's failure back-off, ended where a person stores a credential again.
+  'setScriptScopeFormIn',
   'setSweepFailing',
   'settleConnectionUse',
   'settleCopiedWork',

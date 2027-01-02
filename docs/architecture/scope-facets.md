@@ -947,11 +947,29 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   No other key is taken. A broker's facet, a routes facet and the platform's host read the generated
   entry's declaration, so this is a bridge: an app generates its entry before its routes move.
 - **Once every scope of an app is in a facet.** The object form can then go, by binding the supervisor
-  class as `SCOPE` in the same script. That change is not built, and until it is, no push, no promote and no
-  upload, a re-serve of what runs included, may bind `SCOPE` to `SupervisedScopeDO` (`supervisorBoundAsScope`): a scope the object form still serves would
-  be looked for in the other class, found nowhere and provisioned again, empty. What is built is what a
-  release carries for it, so that the change itself asks for no push of the app. None of it has run outside
-  local workerd:
+  class as `SCOPE` in the same script. No push, no promote and no stored version may bind it so
+  (`supervisorBoundAsScope`): a scope the object form still serves would be looked for in the other class,
+  found nowhere and provisioned again, empty. The platform makes the change itself, with no push of the app
+  (`scope-end-form.ts`), by uploading the version a script already runs again. It is built, selected for no
+  app in any environment (`SCOPE_END_FORM_APPS`), and has not run outside local workerd:
+  - it is per script: the app's own, each earlier major's and each named environment's. The state sits on the
+    script's capability record (`scope_form`: `turning`, `supervised`, `returning`), written before the upload,
+    and the one function every upload goes through (`deployVerticalScript`) follows it, so a later promote,
+    release, re-wrap or store attach keeps the form. A version that could not run there is refused before its
+    channel moves;
+  - staff ask for it (`POST /verticals/:slug/scope-form`, and `GET` to read where a script stands). Every scope
+    the directory places on the script, archived ones, previews and children included, and every copy still
+    kept there must answer `supervised` with no move and no rollback under way, and no rewind hold may stand.
+    One that cannot be read refuses it, there is no override, and all of it is judged again right before the
+    upload. Meanwhile no other upload, move, rollback, restore or rewind runs on the script;
+  - the object form's class stays exported and unbound. No class migration is sent and nothing is deleted;
+  - the way back is open whatever the setting says. It binds both classes again and reconciles every scope,
+    since the object form has never heard of one that began meanwhile. The script counts as back once every
+    scope answers from its facet. A plain preview, a fork or a kept copy that began meanwhile has no reconcile
+    and has to go first; a scope that is seated and not provisioned (a named environment's, or any of an app
+    with no owner of record) needs a release whose seat puts it on record (`placeHeldByFacet`).
+
+  What a release carries for it:
   - its host starts with `SCOPE` alone. `supervisedScopesFrom(env)` adds nothing where the second class is
     not bound, in a generated entry as in one written by hand;
   - the supervisor, asked where a scope's move stands, says `supervised` for a scope its facet holds and
