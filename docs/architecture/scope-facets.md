@@ -430,6 +430,15 @@ an empty object (`no-rows`), a copy still loading (`loading`) or another load (`
 in words what state the scope is left in (`ROUTE_BACK_STATE`). The platform's call answers such a refusal `conflict` with the reason `facet_route_refused` (a superseded one stays a plain refusal), and the scope's move state shows it to staff, read live while the facet is sealed toward the object form and the route has not moved back (`routeBack`). A route the scope's own wake moves (a move on its wake, a seal finished before its record, a rollback's route moved back after its seal) is seen in that state read, not in the admin log: the object form keeps the last one (`lastWakeRoute`: to which class, when, by the wake), and a move or rollback by the platform's call, which the admin log records, clears it. The read leaves it out where it is not known, as from an older adapter, so its absence never says that no wake moved the route. A stage left beside the load is dropped. A tombstone
 written before it names no load, so there the whole store is the only check, as it was.
 
+**A scope's data at every other door.** A move between two scripts, a restore, an export, a snapshot, a safety
+copy and a preview reach a scope through the same host calls, so each reads and writes the class the record
+names, and the object beside a facet stays sealed (`scope-facets/data-doors.test.ts`). A move between scripts
+lands where the target serves the scope: its facet where the record there says so, and otherwise the object, or a
+new facet under `new-supervised`. The record outlives every load, so a target that keeps the scope in a facet while
+it runs a version without the supervisor class is refused (409) before anything is loaded: serve a version with the
+class there, then move. The two kinds of move never finish over each other: a store held for a move between scripts
+finishes no class move and takes no class move's tombstone, and one the scope has left is not rolled back.
+
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
 platform registers a move on one scope (`requestFacetMoveLocal`), which arms its alarm. The object
 form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe

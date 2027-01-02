@@ -1,6 +1,6 @@
 import { errorCodeOf, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, moveMarkOf, MOVE_SEAL_MS, ulid, type HostAdmin, type LoadMarker, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, metaValueIn, moveMarkOf, MOVE_SEAL_MS, ulid, type HostAdmin, type LoadMarker, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
 import { ENDINGS_NOT_TAKEN, SIGN_IN_RECORDS_CHANGED, dropArrivedRecords, dropLeftRecords, dropPeopleLeft, keepsSignInRecords, lastOfTeamIn, leftRecordsOf, scriptKeepsNoSignInStore, signInMissing, signInRecordsIn, type LeftRecords } from './sign-in-move.js';
@@ -157,6 +157,26 @@ export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: S
   const meta = await holder.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 });
   const key = meta.columns.indexOf('key');
   return key >= 0 && meta.rows.some((r) => r[key] === CARRIED_AWAY_KEY);
+}
+
+/**
+ * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
+ * names a script (a script name holds no colon), so a carry's mark (#1722) is never read as one.
+ */
+export const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
+
+/** Where the tombstone of the scope's store in this script says its data went: a script or a class. Null where there is none, or it does not say. */
+export async function carriedAwayTo(holder: VerticalClient, scopeId: ScopeId): Promise<string | null> {
+  // A client assembled from part of one has no such read, as `sealedMarkOf` allows for.
+  if (typeof holder.readTombstoneTable !== 'function') return null;
+  const meta = await holder.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 });
+  const mark = metaValueIn(meta.rows, meta.columns, CARRIED_AWAY_KEY);
+  try {
+    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
+    return typeof to === 'string' ? to : null;
+  } catch {
+    return null;
+  }
 }
 
 /** How often a release is tried: a wipe refused in between writes on the mark, which refuses the release that read before it. */

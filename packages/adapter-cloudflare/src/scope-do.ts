@@ -535,6 +535,7 @@ import {
   FACET_ROLLBACK_KEY,
   FACET_ROLLBACK_REQUEST_KEY,
   FACET_ROUTE_BY_WAKE_KEY,
+  FACET_LEFT_REFUSAL,
   type FacetRollbackFence,
   type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
@@ -1996,7 +1997,8 @@ type ImportDumpOptions = {
    *  inside the load's transaction: past `notAfter`, the load is refused and nothing is
    *  written, since a sweep, reap or erasure may already have settled the move. */
   fence?: Pick<CopyRestoreFence, 'notAfter'>;
-  /** The tombstone of a scope moved to another script (`wipeCarried`), which a source's seal lets in. */
+  /** The tombstone of a scope moved to another script (`wipeCarried`), which a source's seal lets in. False: a class
+   *  move's tombstone, refused also by a source left for good, which no longer is this script's to move. */
   wipesMovedSource?: boolean;
   /** Track B (scope-facets.md §6): a scope class move's fencing token (`ScopeTransitionClaim.fence`).
    *  Inside the load's transaction, a token lower than the highest this object has admitted, or than
@@ -16563,7 +16565,7 @@ function scopeClass(
       // route is about to change to. The tombstone a source gets once the route has changed is the one exception, and
       // staff's resolution of a kept copy the other.
       const sealed = moveSealInForce(this.moveSeal, Date.now());
-      if (sealed && !sealed.left && !resolveKept && !(wipesMovedSource && sealed.side === 'source')) throw scopeMovingRefusal();
+      if (sealed && (!sealed.left || wipesMovedSource === false) && !resolveKept && !(wipesMovedSource && sealed.side === 'source')) throw scopeMovingRefusal();
       // #2450: the staged load is still the one this commit names: a later carry's first page
       // replaces a stage, and a load that already committed dropped its own.
       if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
@@ -18169,7 +18171,8 @@ function scopeClass(
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
           ...(notAfter !== undefined ? { fence: { notAfter } } : {}),
-          ...(transitionFence !== undefined ? { transitionFence } : { wipesMovedSource: true }),
+          ...(transitionFence !== undefined ? { transitionFence } : {}),
+          wipesMovedSource: transitionFence === undefined,
         });
         const stage = dropStage ? this.stageHead() : null;
         if (stage) this.discardStagedDump(stage.stageId);
@@ -18260,7 +18263,7 @@ function scopeClass(
       } catch {
         return { refused: 'superseded' };
       }
-      return { fenced: true };
+      return { fenced: true, ...(this.moveSeal?.left ? { left: true as const } : {}) };
     }
 
     /**
@@ -19053,6 +19056,7 @@ function scopeClass(
         // fenced, so no holder whose lease lapsed can seal it after this one.
         const fenced = await facet.fenceRollback(fence);
         if ('refused' in fenced) throw new FacetMoveClaimLost();
+        if ('left' in fenced) throw new FacetMoveError(FACET_LEFT_REFUSAL);
         let routedBack = false;
         const routeBack = async (): Promise<void> => {
           // Only to the load the facet's seal names; moved by this scope's own wake, so the move state shows it.

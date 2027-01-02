@@ -470,7 +470,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -3070,12 +3070,6 @@ class AdoptionOvertaken extends ControlPlaneError {
 const OVERTAKEN_REASON =
   'the app was promoted again, or the install itself was changed, while this promote was moving it, so it was left to that change. ' +
   'If the app was promoted again, do not promote this version to retry: that would take the app back to it';
-
-/**
- * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
- * names a script (a script name holds no colon), so a carry's mark (#1722) is never read as one.
- */
-const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
 
 /** The `to` a `carried_away` mark's stored value names; null for one that names none. */
 function carriedAwayTo(mark: string | null): string | null {
@@ -12506,7 +12500,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * the reason a move into a facet is refused; null when every one of them declares it. Read from the
    * records a serving door moves first: the app's serving record and its prod channel (a promote moves
    * the channel before it uploads), an earlier major's or an environment's record, or the version the
-   * scope is bound to.
+   * scope is bound to. Where none of them names a version, that is the reason.
    */
   const facetMoveIntentRefusal = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<string | null> => {
     if (!scope.vertical) return null;
@@ -12528,6 +12522,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     } else if (scope.verticalVersionId) {
       versions.add(scope.verticalVersionId);
+    }
+    if (versions.size === 0) {
+      return 'no version is on record as serving this scope, so nothing says whether one with the supervisor class (SupervisedScopeDO) would: ' +
+        'serve the scope first (promote a version of its app, or adopt the scope onto the serving script), then ask again';
     }
     for (const versionId of versions) {
       if (!declaresSupervisedClass(await versionClassesOf(admin, actor, slug, versionId))) {

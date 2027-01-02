@@ -961,6 +961,7 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
+  FACET_LEFT_REFUSAL,
   type FacetRollbackFence,
   type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
@@ -16584,7 +16585,9 @@ export class CloudflareScopeHost implements ScopeHost {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
         // Shown to the facet before anything else touches it: from here on a holder whose lease lapsed
         // cannot seal it. A facet sealed toward the object form already has only its route left.
-        if ('refused' in (await from.fenceRollback(fence))) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
+        const fenced = await from.fenceRollback(fence);
+        if ('refused' in fenced) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
+        if ('left' in fenced) throw new FacetMoveError(FACET_LEFT_REFUSAL);
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
         // Taken up under this claim, counted as one more run from where it stopped.
