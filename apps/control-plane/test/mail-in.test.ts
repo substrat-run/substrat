@@ -16,7 +16,6 @@ import { warmControlPlane } from './do-warmup.js';
  * delivery — are held in `connectors/mail-in`; this holds the wiring.
  */
 describe('inbound mail on the control plane', () => {
-  const SECRET = 'mail-in-test-secret';
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
   const vertical = `mail-in-${t.slice(-8).toLowerCase()}`;
@@ -30,7 +29,7 @@ describe('inbound mail on the control plane', () => {
       controlPlane: env.CONTROL_PLANE,
       secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
     });
-  const testEnv = (over: Record<string, unknown> = {}) => ({ ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over }) as never;
+  const testEnv = (over: Record<string, unknown> = {}) => ({ ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over }) as never;
 
   /** A routed message, as Email Routing hands it over, recording what the handler refused with. */
   const routed = (to: string, raw: string) => {
@@ -198,7 +197,7 @@ describe('inbound mail on the control plane', () => {
     const request = (body: object, headers: Record<string, string> = {}) =>
       new Request('https://cp.test/internal/mail-in/address', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET, ...headers },
+        headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(body),
       });
     const caller = () => ({ 'x-substrat-relay-caller': JSON.stringify({ vertical, tenantId: t, scopeId: s }) });

@@ -795,8 +795,8 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   unshipped. Either arms the scope's one alarm, shared with the live reaper, earliest wins: two seconds
   for an intent, five minutes for the lake, which coalesces a busy scope's shipping.
 - The alarm checks again and, if the work is still there, posts the router's kick body to
-  `/internal/drain-scope` with `events` and `source: 'scope'`, over the `CONTROL_PLANE_URL` and
-  `PLATFORM_SECRET` every pushed app is given. Without them nothing is armed.
+  `/internal/drain-scope` with `events` and `source: 'scope'`, over the door its upload bound, or over the
+  `CONTROL_PLANE_URL` and the `PLATFORM_SECRET` minted for its script alone. Without them nothing is armed.
 - The answer's `wake` says who owns each phase. `scope`: the scope's drain object (`PlatformDrainKickDO`)
   drains it, and the scope looks again after one, two, four, eight and then every 15 minutes while
   the work stays. `pass`: the pass drains it as always, and the scope makes no retries, since an
@@ -872,8 +872,8 @@ every scope, so the idle cost falls only when that lands.
   privileged platform infrastructure, not a sandbox-clean app, so a service binding is
   legitimate — the same pattern the dashboard already uses). On seeing the
   `x-substrat-platform-request` response header from a dispatched app, it fires
-  `ctx.waitUntil(cp.drainScope(tenant, scope))` against a new **platform-secret-gated
-  `POST /internal/drain-scope`** on the control plane, which runs the drain-executor scoped to that
+  `ctx.waitUntil(cp.drainScope(tenant, scope))` against the drain on the control plane
+  (the router's own door, `RouterKicks`), which runs the drain-executor scoped to that
   one scope. Best-effort: a failed kick is caught by the 15-minute sweep.
 - **Result delivery.** v1 relied on the **domain-observable effect** — `provision-sibling` completes
   when the site shows up in the M2 registry, so the app polls `GET /api/sites`. The generic form

@@ -2048,7 +2048,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-58 step 6 (#3374): this Worker's own service name, stated in each environment's wrangler.jsonc
    * (a name, not a switch). Every upload and in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a
    * binding to `ScopePrompts` with the app in its props, and a script whose kernel reads it asks for its
-   * drains over it instead of with the shared credential, which still answers a script that does not.
+   * drains over it instead of with its own value, which still answers for a script that does not.
    * Missing or malformed binds nothing and warns once (`scopePromptsUploadOptions`).
    */
   SCOPE_PROMPTS_WORKER?: string;
@@ -2938,12 +2938,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The platform's social sign-in relay (#1544, `apps/social-relay`), as a service binding, and
    * the public origin it answers on (`https://id.substrat.net`). The origin is what every issuer
    * and redirect URI is built from, so it is configuration rather than read off the binding.
-   * Both, plus PLATFORM_SECRET, or an Auth Server install is never registered there.
+   * Both, plus `SOCIAL_RELAY_CALLS`, or an Auth Server install is never registered there.
    */
   SOCIAL_RELAY?: Fetcher;
   /**
    * K-58 step 7: the relay's `PlatformCalls` entrypoint, the door its `/internal/*` is called through
-   * with no credential. Unbound, or bound to a relay deployed before it, the calls go as they did.
+   * with no credential. Unbound, no Auth Server install is registered at the relay.
    */
   SOCIAL_RELAY_CALLS?: Fetcher & { ready(): Promise<true> };
   SOCIAL_RELAY_ORIGIN?: string;
@@ -4925,15 +4925,12 @@ function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
 function socialRelayFor(env: Env): SocialRelayOptions | undefined {
   const binding = env.SOCIAL_RELAY;
   const calls = env.SOCIAL_RELAY_CALLS;
-  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !(calls || env.PLATFORM_SECRET)) return undefined;
+  if (!binding || !env.SOCIAL_RELAY_ORIGIN || !calls) return undefined;
   return {
     origin: env.SOCIAL_RELAY_ORIGIN,
     fetch: (input, init) => binding.fetch(input, init),
     // Asked, not tried: a registration is answered its secret once, so a write is never sent twice.
-    ...(calls
-      ? { door: async () => ((await calls.ready().catch(() => false)) === true ? (input: string | URL | Request, init?: RequestInit) => calls.fetch(input, init) : null) }
-      : {}),
-    ...(env.PLATFORM_SECRET ? { platformSecret: env.PLATFORM_SECRET } : {}),
+    door: async () => ((await calls.ready().catch(() => false)) === true ? (input: string | URL | Request, init?: RequestInit) => calls.fetch(input, init) : null),
   };
 }
 
@@ -5286,7 +5283,7 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
 
 /**
  * Q10 (#3374 decision (c)): the directory reads behind a per-deployment platform value
- * (`platformCallRefusalFor`). `held` pages the capability records holding values, which the caller
+ * (`platformCallAdmissionFor`). `held` pages the capability records holding values, which the caller
  * reads at most once a minute per isolate; `servingScript` reads the named scope, and its bound
  * version when no `servingRef` names its script. An unknown, inactive or vertical-less scope has none.
  */
@@ -5373,7 +5370,7 @@ function deploymentValuesFor(env: Env, routed?: RoutedScopeRead): DeploymentValu
 }
 
 /**
- * The platform check of the one up-call route that still takes a credential, the drain prompt
+ * The platform check of the one up-call route that takes a script's own value, the drain prompt
  * (`platformCallAdmissionFor`), and the up-call line for a call it lets in, written after the answer
  * (W3, `up-call-line.ts`). Answers the refusal, or `undefined` to go on.
  */
@@ -5385,7 +5382,7 @@ async function upCallRefusal(
   routed?: RoutedScopeRead,
 ): Promise<Response | undefined> {
   const values = deploymentValuesFor(c.env, routed);
-  const admission = await platformCallAdmissionFor(c.req.raw, c.env, { proofSuffices: false }, named, values);
+  const admission = await platformCallAdmissionFor(c.req.raw, { proofSuffices: false }, named, values);
   if ('refusal' in admission) return admission.refusal;
   afterAnswer(c, writeUpCallLine(c.req.raw, route, admission, named, values));
   return undefined;
@@ -5412,7 +5409,7 @@ function provenCallRefusal(c: Context<{ Bindings: Env }>, named: { tenantId: str
     afterAnswer(c, writeUpCallLine(c.req.raw, route, { admitted: 'proof', caller }, named, values));
     return undefined;
   }
-  afterAnswer(c, writeAppRefusedLine(c.req.raw, c.env, route, named, values, 'unproven'));
+  afterAnswer(c, writeAppRefusedLine(c.req.raw, route, named, values, 'unproven'));
   return refuse('forbidden', "this call is made only on the proven caller the platform's egress attaches, and none was proved: make it from the app's worker while it serves a request, not from inside a Durable Object");
 }
 
@@ -5421,7 +5418,7 @@ function provenCallRefusal(c: Context<{ Bindings: Env }>, named: { tenantId: str
  * whatever it presents. Nothing in the body is acted on. A version still calling it is named in the log.
  */
 function retiredRelayAnswer(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute, instead: string, what: string = route): Response {
-  afterAnswer(c, writeAppRefusedLine(c.req.raw, c.env, route, named, deploymentValuesFor(c.env), 'retired'));
+  afterAnswer(c, writeAppRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env), 'retired'));
   return refuseStatus(410, `${what} is retired: ${instead}`);
 }
 
@@ -7493,9 +7490,8 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   // as it likes. The coalescer runs at most one pass per window for the producer, and a
   // lost kick costs latency, never an event (the sweep is the backstop).
   if (!kick.exports) return Response.json({ ...report, wake });
-  // The directory first, before any coalescer is touched (#1737 review). PLATFORM_SECRET
-  // proves only "a platform script", and every pushed vertical holds it. Without this, a
-  // secret-holder naming a fresh scope id per request would mint a new coalescer, and a
+  // The directory first, before any coalescer is touched (#1737 review). Without this, a
+  // caller naming a fresh scope id per request would mint a new coalescer, and a
   // pass, each time. Now a scope that is not an active, primary install of a vertical costs
   // this one read and nothing else.
   const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
@@ -10365,10 +10361,11 @@ export default {
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
     // carried `x-substrat-platform-request`, the router — the one hop that already knows the
     // resolved (tenant, scope) — calls this to drain that scope's intents NOW, turning the
-    // 15-minute cron sweep latency into seconds. Platform-secret gated (an unset secret refuses, never
-    // bypasses). The body only NAMES which scope to drain: the tenant/vertical are re-derived
-    // from this directory's own record and the intents run are the scope's own, so a caller with
-    // the global secret can at most accelerate a scope's own pending work — never act across it.
+    // 15-minute cron sweep latency into seconds. The router asks through `ScopePrompts`; this route is for
+    // a script's own Durable Objects, on the value minted for that script (`platformCallAdmissionFor`).
+    // The body only NAMES which scope to drain: the tenant/vertical are re-derived
+    // from this directory's own record and the intents run are the scope's own, so a caller can at
+    // most accelerate the pending work of a scope its script serves — never act across it.
     //
     // The caller check runs here only when `RELAY_REQUIRE_CALLER` names this route: its usual callers
     // (a script's Durable Objects, the router's kick) can carry no proven caller, so `'true'` leaves it

@@ -1,31 +1,29 @@
 /**
  * The up-call line (K-58 step 7, W3): one `{ substrat: 'up-call' }` line in the control plane's Workers
- * Logs for every call a credential-gated route let in, saying which family it was (`WIRE_UP_CALLS`),
+ * Logs for every call an up-call route let in, saying which family it was (`WIRE_UP_CALLS`),
  * how it was let in, and which script serves the scope it names.
  *
  * The capability record's `upCalls` is a reading of route text, so a bundle that still carries a
  * deprecated export counts as calling it whether it does or not, and a Durable Object that calls up
- * counts the same as one that never runs. The withdrawal of the shared credential needs what
- * arrives: per family and per serving script, how many calls came in on the credential. These lines
- * are that, and the wire readiness report reads them (`readWireUpCallCounts` in control-plane-api's
+ * counts the same as one that never runs. These lines say what arrives, per family and per serving
+ * script, and the wire readiness report reads them (`readWireUpCallCounts` in control-plane-api's
  * `wire-readiness.ts`, through `wireUpCallCounts` in `cf-observability.ts`).
  *
- * - `admitted`: `credential` (the shared value), `per-deployment` (Q10's own value, with the script
- *   holding it), or `proof` (the egress gateway's caller, no credential: #3374 (d)(2)).
+ * - `admitted`: `per-deployment` (Q10's own value, with the script
+ *   holding it), or `proof` (the egress gateway's caller, no credential: #3374 (d)(2)). A line written
+ *   before the shared credential was withdrawn may say `credential`.
  * - `proven`: whether the egress gateway proved who called (`relayCallerOf`), whatever let it in. On a
- *   route the proof alone cannot open, a worker's call arrives `credential` or `per-deployment` and
+ *   route the proof alone cannot open, a worker's call arrives `per-deployment` and
  *   `proven`; one made from inside a Durable Object, or off the dispatch, arrives unproven. This is
  *   what tells, before `RELAY_REQUIRE_CALLER` goes on for a route (it names routes by this line's `path`),
  *   which calls it would refuse.
  * - `path`: the route the call matched, by the name its handler passes (`RelayRoute`), never the
  *   request's text, so a spelling the router decodes to the same route is counted under it.
  * - `origin`: `binding` for a request whose URL names no public host (a service binding's
- *   placeholder, as the router's drain kick sends), else `public`. The router's kick is the
- *   platform's own call, not an app's, so a reader leaves `binding` out of an app's count.
+ *   placeholder), else `public`. A reader leaves `binding` out of an app's count unless it is a `proof`.
  * - `vertical` and `deploymentRef`: the script that serves the named scope, read from the directory
  *   after the answer (`waitUntil`), at most once a minute per scope per isolate, and `null` when the
- *   scope names none. A `per-deployment` call names its holder, which needs no read; a credential
- *   call over a `binding` is the platform's, and is not attributed. A `proof` call is an app's
+ *   scope names none. A `per-deployment` call names its holder, which needs no read. A `proof` call is an app's
  *   whatever its origin (the egress gateway is an entrypoint too).
  *
  * Counting only: it never decides a call, and a lookup that fails writes the line unattributed.
@@ -57,7 +55,7 @@ export interface UpCallLine {
   readonly substrat: 'up-call';
   readonly family: WireUpCall | null;
   readonly path: string;
-  readonly admitted: 'credential' | 'per-deployment' | 'proof';
+  readonly admitted: 'per-deployment' | 'proof';
   readonly proven: boolean;
   readonly origin: 'public' | 'binding';
   readonly vertical: string | null;
@@ -114,9 +112,7 @@ export async function upCallLineOf(
   const script =
     admission.admitted === 'per-deployment'
       ? admission.holder
-      : admission.admitted === 'credential' && origin === 'binding'
-        ? undefined
-        : await servingScriptOf(values, named, nowMs);
+      : await servingScriptOf(values, named, nowMs);
   return {
     substrat: 'up-call',
     family: upCallFamilyOf(route),
@@ -190,12 +186,11 @@ export async function writeRelayRefusedLine(
 /**
  * The line for a call refused before anything was checked: one to a retired route, or one with no proof
  * to a route only a proof opens. Written only for an app's call, which is one the gateway proved or that
- * still presents a credential the platform gave it. The credential names the caller here and opens
+ * presents the value its script was given. The value names the caller here and opens
  * nothing. Anyone else writes no line and costs the directory no read, as at every other route.
  */
 export async function writeAppRefusedLine(
   request: Request,
-  env: { PLATFORM_SECRET?: string },
   route: string,
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
@@ -203,7 +198,7 @@ export async function writeAppRefusedLine(
   log?: (line: string) => void,
 ): Promise<void> {
   try {
-    if ('refusal' in (await platformCallAdmissionFor(request, env, { proofSuffices: true }, named, values))) return;
+    if ('refusal' in (await platformCallAdmissionFor(request, { proofSuffices: true }, named, values))) return;
   } catch {
     return; // Counting must not fail what it counts.
   }

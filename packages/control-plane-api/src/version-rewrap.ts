@@ -3,12 +3,11 @@
  * vertical's serving scripts, judged from the script's capability record and what this control plane
  * gives an upload now.
  *
- * A version never rebuilt makes its up-calls with the shared credential, and so holds the credential's
- * retirement back. The re-wrap re-serves the version onto its own serving script, in place, with the
+ * A version never rebuilt knows one credential, the one it was given, and the shared one opens nothing now. The re-wrap re-serves the version onto its own serving script, in place, with the
  * current platform entry and two values minted for that script alone where the shared ones were. The
  * entry hands the version's own legacy checks those values on every request an envelope proves, and the
  * control plane accepts the platform one only for the scopes that script serves
- * (`platformCallRefusalFor` in the control plane). A script holding values of its own refuses every
+ * (`platformCallAdmissionFor` in the control plane). A script holding values of its own refuses every
  * request no envelope proves, so nothing is re-wrapped that would not verify one.
  *
  * The vertical's serving scripts are re-wrapped (the current one and each earlier major's), and since row

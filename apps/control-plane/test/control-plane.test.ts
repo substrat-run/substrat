@@ -1,4 +1,4 @@
-import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { SELF, createExecutionContext, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
@@ -8,7 +8,7 @@ import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { oidcBuilderReader, resolveWhoami } from '../src/builder-auth.js';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
-import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { RouterKicks, delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WAKE_KICK, SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { brokerHoldFrom, deliveryBrokerSwitchesOf, lakeHoldOf } from '../src/delivery-broker-switch.js';
 
@@ -610,22 +610,17 @@ describe('builder auth — live self-serve path', () => {
 });
 
 /**
- * The router kick's landing endpoint (platform-intents.md §"router kick"). The router
- * pings `/internal/drain-scope` so a scope's just-enqueued platform intent runs in
- * seconds. It is platform-secret gated, and this deployment binds no PLATFORM_SECRET —
- * so, per contracts' `assertPlatformCall`, an unconfigured secret is a REFUSAL, never a
- * bypass. The security-relevant property: a deployment that never set the secret must not
- * drain scopes for an anonymous caller. The drain's own logic is unit-tested in
- * control-plane-api's platform-drain suite; here we prove the surface fails closed.
+ * The router kick (platform-intents.md §"router kick"): the router asks through its own door
+ * (`RouterKicks`), so a scope's just-enqueued platform intent runs in seconds. What the public route
+ * admits is `relay-caller.test.ts`'s, and that it refuses a stranger is below. The drain's own logic is
+ * unit-tested in control-plane-api's platform-drain suite.
  */
 describe('router kick — /internal/drain-scope', () => {
   /**
-   * #1705 PR 2, end to end through the route. The suite's own environment binds no platform
-   * secret, and must not (the route-gate table below depends on it), so these call the worker with that
-   * one variable added and every other binding real, the coalescer's namespace included.
+   * #1705 PR 2, end to end through the router's door, with every binding real, the coalescer's
+   * namespace included.
    */
   describe('the exports branch (#1705 PR 2)', () => {
-    const SECRET = 'drain-kick-test-secret';
     const staff = platformActorId.parse(ulid());
     const t = tenantId.parse(ulid());
     const producers = [ulid(), ulid()];
@@ -634,13 +629,8 @@ describe('router kick — /internal/drain-scope', () => {
     const leavingApp = 'acme/broker-crm';
     let fork = '';
     const kickRoute = (over: Record<string, unknown>, body: object) =>
-      worker.fetch(
-        new Request('https://cp.test/internal/drain-scope', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET },
-          body: JSON.stringify(body),
-        }),
-        { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over } as never,
+      new RouterKicks(createExecutionContext(), { ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over } as never).fetch(
+        new Request('https://control-plane/internal/drain-scope', { method: 'POST', body: JSON.stringify(body) }),
       );
     const exportsKick = (scopeId: string, tenant: string = t) => ({ tenantId: tenant, scopeId, platformRequests: false, exports: true });
     /** A coalescer namespace that records whether it was ever asked for an object. */
@@ -689,7 +679,7 @@ describe('router kick — /internal/drain-scope', () => {
 
     it('a scope that is not an active primary install never reaches a coalescer (#1737 review)', async () => {
       for (const [scopeId, tenant] of [
-        [ulid(), t], // unknown to the directory: a secret-holder minting ids
+        [ulid(), t], // unknown to the directory: a caller minting ids
         [fork, t], // a fork is not the install
         [producers[1]!, ulid()], // a real producer named under the wrong tenant
       ] as const) {
@@ -831,7 +821,7 @@ describe('router kick — /internal/drain-scope', () => {
       answer = async () => 'ran';
       asks.length = 0;
       const rec = (await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(staff, t, leaving as never))!;
-      const passEnv = { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY } as never as Parameters<typeof delegateLakeToDrainObject>[0];
+      const passEnv = { ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY } as never as Parameters<typeof delegateLakeToDrainObject>[0];
       expect(await delegateLakeToDrainObject({ ...passEnv, ...on } as never, rec)).toBe(true);
       expect(asks).toEqual([{ name: kickCoalescerName(t, leaving as never), wants: ['events'] }]);
       expect(await delegateLakeToDrainObject({ ...passEnv, ...wired } as never, rec)).toBe(false);
@@ -925,7 +915,7 @@ describe('router kick — /internal/drain-scope', () => {
         return (await res.json()) as { brokerLake?: string; broker?: string; wake: Record<string, unknown> };
       };
       const rec = (await host.admin.getScopeRecord(staff, t, staging))!;
-      const passEnv = { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY } as never as Parameters<typeof delegateLakeToDrainObject>[0];
+      const passEnv = { ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY } as never as Parameters<typeof delegateLakeToDrainObject>[0];
 
       // The pass reads a preview's reach only for a tenant and app inside the rollout: a canary for
       // another app, or the lake switch alone, costs no directory call at all, and the drain keeps the lake.
@@ -1236,11 +1226,11 @@ describe('router kick — /internal/drain-scope', () => {
   });
 });
 
-/** An unconfigured platform secret refuses every internal relay, even with a supplied header. */
+/** The public drain route refuses a caller whose value no script was given. */
 it.each([
   ['/internal/drain-scope', 'intents', () => ({ tenantId: ulid(), scopeId: ulid() })],
   ['/internal/drain-scope', 'exports', () => ({ tenantId: ulid(), scopeId: ulid(), platformRequests: false, exports: true })],
-] as const)('%s (%s) fails closed when the platform secret is not configured', async (route, _case, body) => {
+] as const)('%s (%s) refuses a value no script holds', async (route, _case, body) => {
   const res = await SELF.fetch(`https://cp.test${route}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-substrat-platform': 'anything' },

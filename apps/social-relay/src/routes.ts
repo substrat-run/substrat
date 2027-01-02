@@ -26,7 +26,6 @@
  */
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { PROBLEM_CONTENT_TYPE, problemForStatus, substratError, toProblem, type ErrorCode } from '@substrat-run/contracts';
 import { MtlsFailure, type MtlsRequest, type MtlsResponse, type MtlsStage } from './mtls-client.js';
 import type { ClientRecord, RelayStore } from './do-contract.js';
@@ -49,8 +48,6 @@ export interface Env {
    * only behind a proxy that rewrites Host.
    */
   PUBLIC_ORIGIN?: string;
-  /** Gates `/internal/*` for a call that did not come through {@link PLATFORM_DOOR}. */
-  PLATFORM_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
@@ -717,20 +714,13 @@ export function createApp(options: AppOptions = {}) {
 
   /**
    * The platform surface (K-31). A call through the platform's own door is admitted: the binding is
-   * the proof. Any other is gated by the platform credential, as every other `/internal/*` is, until
-   * K-58 step 7 retires it. Registration is NOT open: RFC 7591 in the open would let anyone mint
+   * the proof. Any other is refused, whatever it presents (K-58 step 7). Registration is NOT open: RFC 7591 in the open would let anyone mint
    * a client on the platform's Google quota, and the platform is the party that knows
    * which hostname belongs to which install — so it registers, and it validates.
    */
   const platform = new Hono<{ Bindings: Env }>();
   platform.use('*', async (c, next) => {
-    if (c.env[PLATFORM_DOOR]) return next();
-    try {
-      assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
-    } catch (e) {
-      if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-      throw e;
-    }
+    if (!c.env[PLATFORM_DOOR]) return refuse('forbidden', "this path answers the platform alone, through its own door (`PlatformCalls`): no credential opens it");
     await next();
   });
 

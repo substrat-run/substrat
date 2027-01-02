@@ -1,7 +1,7 @@
 /**
  * The directory rows one drain prompt through its route (`/internal/drain-scope`) writes, per table,
  * counted as a Durable Object counts them, index entries included (`tools/vitest/rows-written.mjs`). The
- * up-call line written after the answer names the script serving the scope, from the scope's record; the
+ * check of the presented value asks which script serves the scope, from the scope's record; the
  * drain reads the same record to decide the run. The two take one read between them (`RoutedScopeRead`),
  * so the access log holds one `getScopeRecord` row for the call.
  */
@@ -12,9 +12,9 @@ import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
+import { givenOwnValue } from './own-value.js';
 import { countRowsWritten } from '../../../tools/vitest/rows-written.mjs';
 
-const SECRET = 'drain-route-test-secret';
 const staff = platformActorId.parse(ulid());
 const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
 
@@ -22,7 +22,7 @@ beforeAll(async () => {
   await warmControlPlane(env.CONTROL_PLANE);
 });
 
-it('a drain prompt on the shared credential reads the routed scope record once, for the drain and its up-call line', async () => {
+it('a drain prompt on its script’s own value reads the routed scope record once, for the check of the value and for the drain', async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
   const slug = `route-${ulid().toLowerCase()}`;
@@ -33,6 +33,7 @@ it('a drain prompt on the shared credential reads the routed scope record once, 
   await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
   await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, kind: 'served' } as never);
   await host.admin.activateScope(staff, t, s);
+  const value = await givenOwnValue(host, staff, { vertical: slug, versionId: v, deploymentRef: `${slug}-serving` });
 
   let storage!: { sql: SqlStorage; put: unknown };
   await runInDurableObject(directory(), (_i, state) => {
@@ -48,8 +49,8 @@ it('a drain prompt on the shared credential reads the routed scope record once, 
     const ctx = createExecutionContext();
     // A public origin, on which the line names the serving script; the drain object is asked to run and runs nothing here.
     const res = await worker.fetch(
-      new Request('https://cp.test/internal/drain-scope', { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET }, body: JSON.stringify({ tenantId: t, scopeId: s }) }),
-      { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, PLATFORM_DRAIN_KICK: { idFromName: () => ({}), get: () => ({ kick: async () => 'ran' }) } } as never,
+      new Request('https://cp.test/internal/drain-scope', { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': value }, body: JSON.stringify({ tenantId: t, scopeId: s }) }),
+      { ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, PLATFORM_DRAIN_KICK: { idFromName: () => ({}), get: () => ({ kick: async () => 'ran' }) } } as never,
       ctx,
     );
     await waitOnExecutionContext(ctx);
@@ -62,9 +63,10 @@ it('a drain prompt on the shared credential reads the routed scope record once, 
     state.storage.sql.exec('SELECT method FROM _substrat_access_log WHERE id > ? ORDER BY id', from).toArray().map((r) => r.method));
   const line = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.substrat === 'up-call');
   expect({ logged, rows: rows.total(), line: { vertical: line?.vertical, deploymentRef: line?.deploymentRef } }).toEqual({
-    logged: ['getScopeRecord'],
-    // The access-log row, its key and its index by tenant.
-    rows: { 'control-plane:_substrat_access_log': 3 },
+    // The held digests, which an isolate reads once a minute, then the one read of the scope.
+    logged: ['listWireAuth', 'getScopeRecord'],
+    // Each access-log row, its key and its index by tenant.
+    rows: { 'control-plane:_substrat_access_log': 6 },
     line: { vertical: slug, deploymentRef: `${slug}-serving` },
   });
 });

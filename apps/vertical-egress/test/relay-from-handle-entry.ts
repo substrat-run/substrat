@@ -1,9 +1,9 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { checkRelayCaller, platformCallRefusal, type RelayRoute, relayGatewayRequest, scopeNamedBy } from '../../control-plane/src/relay-caller.js';
+import { checkRelayCaller, relayCallerOf, type RelayRoute, relayGatewayRequest, scopeNamedBy } from '../../control-plane/src/relay-caller.js';
 
 /**
  * The control plane's relay, as relay-from-handle.workerd.test.ts needs it: the real `relayGatewayRequest`,
- * `platformCallRefusal` (the route's check with `proofSuffices`) and `checkRelayCaller`, over a stand-in
+ * `relayCallerOf` (what a route only a proof opens asks) and `checkRelayCaller`, over a stand-in
  * route that answers what it admitted. The routes themselves are not under test here, so what it answers
  * is the verdict: whether a caller was proven, which, and whether the shared credential was needed.
  */
@@ -20,14 +20,13 @@ const directory = async (_tenant: string, scope: string) =>
         ? { vertical: 'tock', status: 'paused' }
         : undefined;
 
-export class Gateway extends WorkerEntrypoint<{ PLATFORM_SECRET: string }> {
+export class Gateway extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
     const served = relayGatewayRequest(request);
     if (served instanceof Response) return served;
     const body: unknown = await served.clone().json().catch(() => ({}));
     const named = scopeNamedBy(body);
-    const refusal = platformCallRefusal(served, this.env, { proofSuffices: true });
-    if (refusal) return refusal;
+    if (!relayCallerOf(served)) return new Response('no proven caller', { status: 403 });
     const verdict = await checkRelayCaller(served, {}, named, directory, new URL(served.url).pathname as RelayRoute);
     return Response.json({ path: new URL(served.url).pathname, named, verdict, credentialSent: served.headers.has('x-substrat-platform') });
   }

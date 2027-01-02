@@ -51,13 +51,15 @@ let store: TestStore;
 
 const envWith = (over: Partial<Env> = {}): Env => ({
   RELAY: namespaceOf(store) as unknown as Env['RELAY'],
-  PLATFORM_SECRET: 'platform-secret',
   GOOGLE_CLIENT_ID: 'platform-google-id',
   GOOGLE_CLIENT_SECRET: 'platform-google-secret',
   GITHUB_CLIENT_ID: 'platform-github-id',
   GITHUB_CLIENT_SECRET: 'platform-github-secret',
   ...over,
 });
+
+/** The environment as the platform's own door hands it on (`PlatformCalls`). */
+const atTheDoor = () => envWith({ [PLATFORM_DOOR]: true });
 
 async function registerInstall(redirectUri = 'https://acme.global.substrat.run/api/auth/callback/platform-google') {
   return store.registerClient({ name: 'An install', redirectUris: [redirectUri] }, NOW);
@@ -568,7 +570,12 @@ describe('the platform surface', () => {
       { method: 'POST', headers: { 'content-type': 'application/json' }, body },
       envWith(),
     );
-    expect(anonymous.status).toBe(403);
+    const withCredential = await app.request(
+      'https://id.substrat.net/internal/clients',
+      { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': 'platform-secret' }, body },
+      envWith({ PLATFORM_SECRET: 'platform-secret' } as never),
+    );
+    expect([anonymous.status, withCredential.status]).toEqual([403, 403]);
     expect(anonymous.headers.get('content-type')).toBe('application/problem+json');
     expect(await anonymous.json()).toMatchObject({ code: 'forbidden', status: 403 });
 
@@ -576,10 +583,10 @@ describe('the platform surface', () => {
       'https://id.substrat.net/internal/clients',
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-substrat-platform': 'platform-secret' },
+        headers: { 'content-type': 'application/json' },
         body,
       },
-      envWith(),
+      atTheDoor(),
     );
     expect(authorized.status).toBe(201);
     const created = (await authorized.json()) as { clientId: string; clientSecret: string };
@@ -601,10 +608,10 @@ describe('the platform surface', () => {
         'https://id.substrat.net/internal/clients',
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-substrat-platform': 'platform-secret' },
+          headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ name: 'An install', redirectUris: [uri] }),
         },
-        envWith(),
+        atTheDoor(),
       );
       expect(res.status).toBe(400);
       expect(res.headers.get('content-type')).toBe('application/problem+json');
@@ -612,12 +619,12 @@ describe('the platform surface', () => {
     }
   });
 
-  const platformHeaders = { 'content-type': 'application/json', 'x-substrat-platform': 'platform-secret' };
-  const ensure = (app: ReturnType<typeof createApp>, ref: string, body: unknown, headers = platformHeaders) =>
+  const json = { 'content-type': 'application/json' };
+  const ensure = (app: ReturnType<typeof createApp>, ref: string, body: unknown, env = atTheDoor()) =>
     app.request(
       `https://id.substrat.net/internal/clients/by-ref/${ref}`,
-      { method: 'PUT', headers, body: JSON.stringify(body) },
-      envWith(),
+      { method: 'PUT', headers: json, body: JSON.stringify(body) },
+      env,
     );
 
   it('ensures one client per install ref: 201 with the secret, then 200 without it', async () => {
@@ -653,7 +660,7 @@ describe('the platform surface', () => {
   it('ensures only for the platform, and refuses a bad ref or redirect URI', async () => {
     const app = createApp({ now: () => NOW });
     const body = { name: 'An install', redirectUris: ['https://acme.example/cb'] };
-    expect((await ensure(app, 'scope:01', body, { 'content-type': 'application/json' } as never)).status).toBe(403);
+    expect((await ensure(app, 'scope:01', body, envWith())).status).toBe(403);
     expect((await ensure(app, encodeURIComponent('has space'), body)).status).toBe(400);
     expect((await ensure(app, 'scope:01', { name: 'x', redirectUris: ['http://acme.example/cb'] })).status).toBe(400);
     expect(await store.listClients()).toEqual([]);
@@ -670,13 +677,13 @@ describe('the platform surface', () => {
   it('rotates a client secret for the platform only, at the generation the caller saw, under a lease', async () => {
     const app = createApp({ now: () => NOW });
     const { clientId, clientSecret } = await registerInstall();
-    const rotate = (generation: unknown, headers: Record<string, string> = platformHeaders) =>
+    const rotate = (generation: unknown, env = atTheDoor()) =>
       app.request(
         `https://id.substrat.net/internal/clients/${clientId}/secret`,
-        { method: 'POST', headers, body: JSON.stringify({ generation }) },
-        envWith(),
+        { method: 'POST', headers: json, body: JSON.stringify({ generation }) },
+        env,
       );
-    expect((await rotate(1, { 'content-type': 'application/json' })).status).toBe(403);
+    expect((await rotate(1, envWith())).status).toBe(403);
     const res = await rotate(1);
     expect(res.status).toBe(200);
     const rotated = (await res.json()) as { clientSecret: string; generation: number; lease: string };
@@ -691,8 +698,8 @@ describe('the platform surface', () => {
     const release = (lease: string) =>
       app.request(
         `https://id.substrat.net/internal/clients/${clientId}/rotation-lease/${lease}`,
-        { method: 'DELETE', headers: platformHeaders },
-        envWith(),
+        { method: 'DELETE' },
+        atTheDoor(),
       );
     expect(await (await release('someone-else')).json()).toEqual({ released: false });
     expect(await (await release(rotated.lease)).json()).toEqual({ released: true });
@@ -707,8 +714,8 @@ describe('the platform surface', () => {
     const app = createApp({ now: () => NOW });
     const res = await app.request(
       'https://id.substrat.net/internal/nothing',
-      { headers: { 'x-substrat-platform': 'platform-secret' } },
-      envWith(),
+      {},
+      atTheDoor(),
     );
     expect(res.status).toBe(501);
     expect(res.headers.get('content-type')).toBe('application/problem+json');
@@ -760,10 +767,10 @@ describe('refusals outside the OAuth protocol', () => {
       `https://id.substrat.net${path}`,
       {
         method,
-        headers: { 'content-type': 'application/json', 'x-substrat-platform': 'platform-secret' },
+        headers: { 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
-      envWith(),
+      atTheDoor(),
     );
     expect(res.status).toBe(status);
     expect(res.headers.get('content-type')).toBe('application/problem+json');

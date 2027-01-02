@@ -83,9 +83,8 @@ export type WireGate = 'signed-only' | 'key-drop' | 'credential-withdrawal' | 'v
 /** One thing that blocks a gate. */
 export interface WireBlocker {
   /**
-   * `standing`: by design, until a later step answers it. `settings`: the control plane's own wire
-   * settings. `confirmation`: the last confirming walk. `counters`: the cutover counts (RFC §8).
-   * `script`: one script, named.
+   * `settings`: the control plane's own wire settings. `confirmation`: the last confirming walk.
+   * `counters`: the cutover counts (RFC §8). `script`: one script, named.
    */
   readonly kind: 'settings' | 'confirmation' | 'counters' | 'script';
   readonly deploymentRef?: string;

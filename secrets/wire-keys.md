@@ -443,6 +443,25 @@ credential.
   so keep them until this release is past its rollback window, and delete `WIRE_LEGACY_WITHHOLD` or set
   it to `fleet` before a rollback, as the release before reads it.
 
+## No door takes the shared credential
+
+K-58 step 7, the doors' half. Two doors of the platform still took the value every script once shared, and
+no longer do. The drain prompt (`/internal/drain-scope`) is opened by the value minted for the script that
+serves the named scope, and the social relay's `/internal/*` by the control plane's own binding
+(`PlatformCalls`). Anyone else is refused (403, `forbidden`) and told what to do; an app on a version that
+holds only the shared value is told to push again.
+
+- **Before deploying this release**, for a full week: no `up-call` line reads `admitted: credential` from a
+  public origin (`wireUpCallCounts` in the readiness report counts them), and the control plane and the
+  relay are both bound through the door (`SOCIAL_RELAY_CALLS`, committed in `wrangler.jsonc`, and a relay
+  deployed since it exists). A version that still asks on the shared value does not lose work if it is
+  missed: its intents wait for the scheduled pass instead of running within seconds.
+- **Order:** the control plane first, then the social relay. Each stops on its own.
+- **Check it:** intents are still drained within seconds, a `POST /social-relay/reconcile` delivers, and the
+  control plane's log holds no 403 on `/internal/drain-scope` from an app that is not being looked at.
+- **Undo:** roll that worker back, at once and with nothing pushed again, while `PLATFORM_SECRET` is still on
+  both workers.
+
 ## The drain prompts without the credential
 
 A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. Where the
@@ -468,7 +487,7 @@ A value that is empty or not a Worker service name binds nothing, and the contro
 - **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
   up-calls, and its `up-call` lines of that family stop while its intents are still drained.
 - **Revert.** State `SCOPE_PROMPTS_WORKER` as an empty string (`""`), deploy the control plane, then serve
-  the app again: the upload leaves the binding out, and the script asks on the credential. Taking the
+  the app again: the upload leaves the binding out, and the script asks on its own value. Taking the
   var's line out is not a revert while the secret is set, since the control plane falls back to the
   secret and keeps binding the door; only the line out and the secret deleted together do the same as the
   empty string. Either way the config test is edited with it. A script that still holds the door keeps

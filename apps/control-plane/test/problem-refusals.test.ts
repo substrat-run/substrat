@@ -16,7 +16,7 @@ import {
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { mintSession, SESSION_COOKIE, pkceS256, type OidcEnv } from '@substrat-run/oidc-rp';
-import worker, { RelayGateway } from '../src/worker.js';
+import worker, { RelayGateway, RouterKicks } from '../src/worker.js';
 import { problemForThrow, refuseRelayed } from '../src/problem.js';
 import { TenantMailRefusal } from '../src/tenant-mail.js';
 import workerSource from '../src/worker.ts?raw';
@@ -181,21 +181,20 @@ describe('POST /internal/builder/studio-install refusals (D-94)', () => {
  * yet. `error` stays the sentence the vertical-host and email readers parse today.
  */
 describe('the /internal relay routes answer problem documents', () => {
-  const SECRET = 'problem-refusals-relay-secret';
-  const relayEnv = (over: Record<string, unknown> = {}) => ({ ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over }) as never;
-  const relay = (path: string, body: unknown, over: Record<string, unknown> = {}, headers: Record<string, string> = { 'x-substrat-platform': SECRET }) =>
+  const relayEnv = (over: Record<string, unknown> = {}) => ({ ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over }) as never;
+  const relay = (path: string, body: unknown) =>
     worker.fetch(
-      new Request(`https://cp.test${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }),
-      relayEnv(over),
+      new Request(`https://cp.test${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      relayEnv(),
     );
   const ids = { tenantId: ulid(), scopeId: ulid() };
 
-  it('403 forbidden on every relay without the platform credential', async () => {
+  it('403 forbidden on every relay for a stranger', async () => {
     for (const path of [
       '/internal/drain-scope',
       '/internal/mail-in/address',
     ]) {
-      const res = await relay(path, ids, {}, {});
+      const res = await relay(path, ids);
       expect(res.status, path).toBe(403);
       expect(res.headers.get('content-type'), path).toBe(PROBLEM_CONTENT_TYPE);
       const body = (await res.json()) as Record<string, unknown>;
@@ -205,14 +204,17 @@ describe('the /internal relay routes answer problem documents', () => {
   });
 
   it('a refusal the route decided carries its code; the drain twin stays plain JSON', async () => {
-    await expectProblem(await relay('/internal/drain-scope', {}), 400, 'tenantId and scopeId (ULIDs) are required', 'validation_failed');
+    // The public route refuses these before it reads them, so the drain's own answer is asked at the router's door.
+    const kick = (body: unknown) =>
+      new RouterKicks(createExecutionContext(), relayEnv()).fetch(new Request('https://control-plane/internal/drain-scope', { method: 'POST', body: JSON.stringify(body) }));
+    await expectProblem(await kick({}), 400, 'tenantId and scopeId (ULIDs) are required', 'validation_failed');
     await expectProblem(
       await relay('/internal/mail-in/address', { ...ids, action: 'get' }),
       403,
       "this call is made only on the proven caller the platform's egress attaches, and none was proved: make it from the app's worker while it serves a request, not from inside a Durable Object",
       'forbidden',
     );
-    const ok = await relay('/internal/drain-scope', { ...ids, platformRequests: false });
+    const ok = await kick({ ...ids, platformRequests: false });
     expect(ok.status).toBe(200);
     expect(ok.headers.get('content-type')).not.toContain('problem');
   });
@@ -228,7 +230,7 @@ describe('the /internal relay routes answer problem documents', () => {
 
   it('the relay gateway refuses an unreadable caller as validation_failed', async () => {
     const res = await new RelayGateway(createExecutionContext(), relayEnv()).fetch(
-      new Request('https://cp.test/internal/drain-scope', { method: 'POST', headers: { 'x-substrat-platform': SECRET }, body: '{}' }),
+      new Request('https://cp.test/internal/drain-scope', { method: 'POST', body: '{}' }),
     );
     await expectProblem(res, 400, 'relay gateway: the caller is missing or unreadable', 'validation_failed');
   });
