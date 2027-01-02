@@ -589,6 +589,18 @@ describe('the census says whether this control plane holds a key to seal the lak
   });
 });
 
+describe('the read of the switch line, to staff alone', () => {
+  it('answers staff the line and is refused without a credential and on the service token', async () => {
+    const read = (headers: Record<string, string>) =>
+      worker.fetch(new Request('https://cp.test/api/switches', { headers }), { ...env, SWITCHES: 'BROKER_FACETS=acme/todo' } as never);
+    expect((await read({})).status).toBe(401);
+    expect((await read({ [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(403);
+    const res = await read({ [DEV_ACTOR_HEADER]: ulid() });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ line: 'BROKER_FACETS=acme/todo', switches: expect.arrayContaining([{ setting: 'BROKER_FACETS', value: 'acme/todo', from: 'line' }]) });
+  });
+});
+
 describe('the read of which apps hold back which old path, to staff alone', () => {
   const url = 'https://cp.test/api/old-build-paths';
 

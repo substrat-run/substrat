@@ -79,6 +79,10 @@
 	// is "silently pointed at the wrong provider", so neither env may rely on the default.
 	// Production is `https://scrive.com` (the API lives under /api/v2 on the main host);
 	// `api.scrive.com` does not resolve.
+	// A var that takes the name of a secret REPLACES it: the next deploy deletes the secret, and its value is gone.
+	// Before a name is added here, `wrangler secret list` (and `--env test`) says whether a secret has it.
+	// A new switch takes no place here: a worker may have 128 vars and secrets together, and `SWITCHES` holds
+	// them in one (src/switch-line.ts, changed with scripts/switch.mjs).
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
 		// K-68 step 3c: a refill removes from a tenant's directory object the copies the directory no longer holds.

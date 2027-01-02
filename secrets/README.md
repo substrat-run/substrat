@@ -100,9 +100,39 @@ throwaway — never reuse a prod secret locally.
 | `secrets.mjs generate` | Fill blank *generatable* random secrets in the file. |
 | `secrets.mjs github` | Publish the allow-listed account **ids** to the repo's Actions **variables**. Never secrets. |
 | `pnpm store-keys generate\|doctor\|rotate` | The scope-store envelope keys: make one, check the set, walk a rotation. Never edits the file. See [store-keys.md](./store-keys.md). |
+| `switch.mjs --env prod\|test [NAME=value]` | Show the switches kept in the control plane's one `SWITCHES` secret, or change one of them. See [below](#the-switch-line). |
 | flags | `--file <path>` · `--only control-plane\|builder\|dashboard\|router\|social-relay` · `--dry-run` · `--verticals` |
 
 Root aliases: `pnpm secrets:check`, `pnpm secrets:push`, `pnpm secrets:dev`.
+
+## The switch line
+
+A Worker may have 128 variables and secrets together, so the control plane's newer switches share one secret, `SWITCHES`, one `NAME=value` a row. Which names it may hold, and which stay settings of
+their own, is `apps/control-plane/src/switch-line.ts`. A setting of the same name always wins over the line.
+
+```sh
+node scripts/switch.mjs --env test                           # what is in force, and from where
+node scripts/switch.mjs --env test BROKER_FACETS=acme/todo   # change one; the others stay
+node scripts/switch.mjs --env test --unset BROKER_FACETS     # take one out of the line
+```
+
+`--clean` puts the line again with only the switches the running release reads. Any other change is refused while
+the line holds more than those: a name no release reads, a name given twice (read as unset) or a row that is not
+`NAME=value`. Their values are never shown, since one may be a credential pasted by mistake, so `--clean` has no undo. **Not after a step back to an older
+release**: a switch of the newer one is a name the older one does not know, and `--clean` would lose it. Left
+alone, it is read again when the newer release is back.
+
+It needs two sign-ins: `wrangler login`, and a staff `substrat login --cp` for that environment, because the
+line in force is read from the control plane. It shows the change, asks, and prints the command that undoes it.
+
+**Rolling the control plane back is not that undo.** A release from before the line reads every switch in it as
+unset, all at once. To keep one on across such a rollback, set it as a setting of its own first.
+
+- **One person at a time.** After a put, the version before can still answer for some seconds, so the check that
+  nobody changed the line meanwhile does not see a change made moments ago.
+- **Never `wrangler secret put SWITCHES` by hand.** That replaces the whole line: every switch left out of it
+  reads as unset at once.
+- `secrets.mjs` neither pushes nor lists it, so a file's old value never lands over the line in force.
 
 ## The name map (why a tool, not `wrangler secret put`)
 

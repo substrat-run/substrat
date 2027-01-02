@@ -134,6 +134,11 @@ lockfile), so **to deploy one, change something under `demos/<name>/`** — rais
 ignored package together with a non-ignored one (changesets refuses the mix), and one naming only an ignored
 package changes nothing: leave a demo's version to the hand bump. A new demo is added to `ignore`.
 
+**A PR that removes a setting's last reader names the setting to delete, per environment, in its text.** A
+Worker may have 128 variables and secrets together, and one nothing reads still takes a place. A new on/off
+switch or list of the control plane goes in its `SWITCHES` line, not in a place of its own; which may not is
+said in `apps/control-plane/src/switch-line.ts`.
+
 - `pnpm install` · `pnpm build` · `pnpm typecheck` · `pnpm test` (builds first) — the root
   scripts, not `pnpm -r …` directly, **in a local checkout**: they exclude
   `.builder/projects/**`, the gitignored builder-studio scratch projects that are also

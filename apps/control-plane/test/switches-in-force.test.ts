@@ -85,7 +85,7 @@ describe('the switches the target document waits on', () => {
       { setting: 'SCOPE_FACETS', state: 'selected', apps: 2, opens: ['acme/desk', 'acme/todo'] },
       { setting: 'BROKER_FACETS', state: 'off' },
     ]);
-    expect(facets({ SCOPE_FACETS: 'on', BROKER_FACETS: 'on ' })).toEqual([
+    expect(facets({ SCOPE_FACETS: 'on', ...{ BROKER_FACETS: 'on ' } })).toEqual([
       { setting: 'SCOPE_FACETS', state: 'selected', apps: 'all' },
       { setting: 'BROKER_FACETS', state: 'unrecognised' },
     ]);
@@ -94,7 +94,7 @@ describe('the switches the target document waits on', () => {
   it('opens each facet from its own setting alone, and logs one it cannot read once', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(facetUploadOptions({ SCOPE_FACETS: 'on' })).toEqual({ scopeFacetApps: 'all', brokerFacetApps: undefined });
-    expect(facetUploadOptions({ BROKER_FACETS: 'acme/todo' })).toEqual({ scopeFacetApps: undefined, brokerFacetApps: new Set(['acme/todo']) });
+    expect(facetUploadOptions({ SWITCHES: undefined, ...{ BROKER_FACETS: 'acme/todo' } })).toEqual({ scopeFacetApps: undefined, brokerFacetApps: new Set(['acme/todo']) });
     expect(warn).not.toHaveBeenCalled();
     for (let i = 0; i < 2; i++) expect(facetUploadOptions({ SCOPE_FACETS: 'Acme Todo' }).scopeFacetApps).toBeUndefined();
     expect(warn.mock.calls).toEqual([[expect.stringMatching(/^No app is opened by SCOPE_FACETS: expected/)]]);
