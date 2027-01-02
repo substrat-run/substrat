@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installFakeWrangler } from './fake-wrangler.js';
-import type { DeployManifest } from '@substrat-run/contracts';
+import { PLATFORM_FEATURES_HEADER, type DeployManifest } from '@substrat-run/contracts';
 
 /**
  * A vertical passed through the real platform `buildRelease()` — the only place the deploy manifest, and the
@@ -142,4 +142,34 @@ export function pushRun(
     env: { ...process.env, GITHUB_ACTIONS: '' },
   });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+/** `substrat push --check` by the built CLI, with no stored credential and no control plane named. */
+export function pushCheck(dir: string, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const home = mkdtempSync(join(tmpdir(), 'substrat-cli-home-'));
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const name of ['SUBSTRAT_CP_URL', 'SUBSTRAT_SERVICE_TOKEN', 'SUBSTRAT_TENANT']) delete env[name];
+  return spawnSync(process.execPath, [cli, 'push', dir, '--check', '--skip-lint', ...args], { env, encoding: 'utf8' });
+}
+
+const PUSH_RUNNER = `
+const [pushJs, dir, features, header] = process.argv.slice(2);
+const { push } = await import(pushJs);
+const asked = [];
+globalThis.fetch = async (url, init) => {
+  asked.push((init?.method ?? 'GET') + ' ' + new URL(String(url?.url ?? url)).pathname);
+  return new Response('[]', { headers: { [header]: features } });
+};
+const refusal = await push({ dir, slug: 'helpdesk', version: '1.0.0', controlPlaneUrl: 'http://cp.test', authHeader: {} }).then(() => null, (err) => err.message);
+process.stdout.write('\\nPUSH ' + JSON.stringify({ refusal, asked }) + '\\n');
+`;
+/** A real push of `dir` to a control plane that lists `features`: what refused it, and every request it made. */
+export function pushTo(dir: string, features: string): { refusal: string | null; asked: string[] } {
+  const runner = join(mkdtempSync(join(tmpdir(), 'substrat-cli-push-')), 'run.mjs');
+  writeFileSync(runner, PUSH_RUNNER);
+  const r = spawnSync(process.execPath, [runner, pushJsUrl, dir, features, PLATFORM_FEATURES_HEADER], { encoding: 'utf8' });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('PUSH '));
+  if (!line) throw new Error(r.stderr);
+  return JSON.parse(line.slice('PUSH '.length));
 }

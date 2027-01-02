@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
 import { FIXED_GROUP, formatPlatformHost, platformHostRelease, raiseFixedGroupCommand } from '../src/platform-host.js';
 import { committedRevision, workingTree } from '../src/surface.js';
+import { built, pushCheck, pushTo } from './push-harness.js';
 
 /**
  * `substrat entry` (#3525): the generated entry, emitted for a vertical outside this repository by
@@ -1073,14 +1074,36 @@ describe('a supervised entry ships only where the platform is known to ship its 
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
   };
 
-  it('substrat push --check, which asks no plane, refuses it, naming the loader and the remedy; an object-form entry passes', () => {
-    expect(() => assertScopesDeployable(root)).not.toThrow();
-    supervise();
-    expect(() => assertScopesDeployable(root)).toThrow(
-      /^substrat push --check refused: substrat\.entry\.scopes is "supervised"[^]*SCOPE_LOADER binding[^]*`substrat push` asks the control plane[^]*remove substrat\.entry\.scopes/,
-    );
+  it('substrat push --check, which asks no plane, notes that the push asks; an object-form entry gets no note', () => {
+    expect(assertScopesDeployable(root)).toBeUndefined();
+    for (const scopes of ['supervised', 'new-supervised']) {
+      supervise(scopes);
+      expect(assertScopesDeployable(root)).toMatch(new RegExp(`^note: substrat\\.entry\\.scopes is "${scopes}": whether this platform ships supervised scopes is asked at the push`));
+    }
+  });
+
+  it.runIf(built)('so --check goes on to its other faults, and a push of the tree is refused by a platform without it, uploading nothing', async () => {
     supervise('new-supervised');
-    expect(() => assertScopesDeployable(root)).toThrow(/^substrat push --check refused: substrat\.entry\.scopes is "new-supervised"/);
+    // An entry that bundles and a surface that derives: the whole of --check runs over this tree.
+    pinEmitter(root, '9.9.9', RENDER_CONFIG.replace('JSON.stringify(config)', "'export default ' + JSON.stringify(config)"));
+    write(root, 'src/provision.ts', `export const MODULES = [{ manifest: { id: 'desk', permissions: [{ key: 'desk:read', description: 'Read' }] } }];
+export const ROLES: { key: string; permissions: string[]; source: string }[] = [{ key: 'admin', permissions: ['desk:read'], source: 'vertical' }];
+export const permissions = { modules: MODULES, roles: ROLES };\n`);
+    await emitEntry(root);
+    write(root, 'pnpm-lock.yaml', '');
+    const ok = pushCheck(root, '--strict', '--json');
+    expect(ok.status, ok.stderr + ok.stdout).toBe(0);
+    expect(ok.stderr).toContain('note: substrat.entry.scopes is "new-supervised"');
+    expect(JSON.parse(ok.stdout)).toHaveProperty('registry');
+
+    const { refusal, asked } = pushTo(root, 'scope-sweeper');
+    expect(refusal).toMatch(/^substrat\.entry\.scopes asks for supervised scopes, and the control plane at http:\/\/cp\.test does not say it ships/);
+    expect(asked).toEqual(['GET /verticals/helpdesk/versions']);
+
+    rmSync(join(root, 'pnpm-lock.yaml'));
+    const fault = pushCheck(root);
+    expect(fault.status).not.toBe(0);
+    expect(fault.stderr).toMatch(/pnpm-lock\.yaml/);
   });
 
   it('substrat serve still runs a current supervised entry: a local run is where it is tried', async () => {

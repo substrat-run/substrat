@@ -926,8 +926,9 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     unless the builder's own `SCOPE_FACETS` switch is on;
   - the push route refuses a bundle carrying a facet by the same rule, naming the app and the setting.
 
-  `substrat push --check` asks no control plane, so it always refuses an entry that declares
-  `scopes: "supervised"`. `substrat serve` does not refuse one, and binds what one needs itself
+  `substrat push --check` asks no control plane, so it notes that the push asks, for a generated entry and
+  one written by hand alike, and goes on with its other checks. `--strict` does not turn that note into a
+  fault. `substrat serve` does not refuse one, and binds what one needs itself
   (below). The switches are turned on together, by a person: in TEST they are, and production's waits on the
   rest of this section.
 - **An entry written by hand.** An app that keeps its own `src/worker.ts` ships both scope forms with
@@ -1012,7 +1013,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   the facet. It is packaged once per run: wrangler's watch rebuilds the entry, which is platform
   code, and not the facet, so a change to the scope's modules needs a restart. The outside-app
   suite (`packages/template-check/outside`) serves a scaffold opted in that way, from the packages
-  it pins, and is refused `substrat push --check` of the same entry.
+  it pins, and `substrat push --check` of the same entry passes with that note.
 - **What comes with each call (#3466).** As an object, the scope class reads its platform switches
   from its env. A facet's env is empty, so the supervisor reads them from its own env and passes
   them with every call it forwards, the alarm included (`ScopePlatformCall`). Following the broker

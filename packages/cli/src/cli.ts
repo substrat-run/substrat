@@ -943,9 +943,10 @@ async function cmdPush(): Promise<void> {
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
   if (entryNote) pushLog(entryNote);
-  // A supervised entry (#3466): `--check` asks no control plane, so it refuses one. A push asks the
-  // plane whether it ships the facet, inside `push()`, before anything is uploaded.
-  if (argv.includes('--check')) assertScopesDeployable(dir);
+  // A supervised entry (#3466): `--check` asks no control plane, so it says the push will ask and goes on.
+  // A push asks the plane whether it ships the facet, inside `push()`, before anything is uploaded.
+  const scopesNote = argv.includes('--check') ? assertScopesDeployable(dir) : undefined;
+  if (scopesNote) pushLog(scopesNote);
   // Opt-in, off by default (#3525): with --require-generated-entry (or its env var) a deployable
   // vertical whose entry is hand-written is refused, on `--check` too. Without it, nothing changes.
   const generatedNote = assertEntryGeneratedIfRequired(dir, generatedEntryRequired(argv));
