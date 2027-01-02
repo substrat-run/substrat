@@ -38,7 +38,6 @@ import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
 import { checkRelayCaller, webhookSourceKey, legacyWithholdOf, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeAppRefusedLine, writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
-import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { appConnectorOAuthOn, connectorOAuthClientIn, connectorOAuthClientsOf, connectorOAuthResponse } from './connector-oauth.js';
 import {
@@ -49,7 +48,6 @@ import {
   connectCredentialUnpaired,
   newConnectCredentialToken,
 } from './connect-credential-page.js';
-import { sendAsTenant, TenantMailRefusal } from './tenant-mail.js';
 import {
   LIST_PAGE_MAX,
   PRODUCTION_ENVIRONMENT,
@@ -65,7 +63,6 @@ import {
   STUDIO_BUILDER_ANSWER_TTL_MS,
   studioBuilderInput,
   studioInstallRequest,
-  emailRelayRequest,
   SOCIAL_RELAY_SELF_PATH,
   SOCIAL_RELAY_SELF_PROVEN_HEADER,
   socialRelaySelfRequest,
@@ -557,7 +554,7 @@ import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } 
 import { assistantFor } from './assistant.js';
 import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
 import { noteLakeRefusedOnly } from './lake-refused-only.js';
-import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
+import { MailQuotaDO, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
 import type { EmailTransport, SendEmailBinding } from '@substrat-run/adapter-email';
@@ -720,7 +717,6 @@ import {
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   CARRIED_RECORD_MS,
   PLATFORM_DRAIN_PARTS,
-  PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
   LAKE_PRUNE_HANDOFF_LEASE_MS,
   INTENT_DRAIN_NET_CLEARS,
@@ -10489,115 +10485,9 @@ export default {
       }
     });
 
-    // The email relay (#303). A hosted vertical that holds the `emailSender` grant cannot send
-    // mail itself — a WfP dispatch script has no `send_email` binding and the §4 sandbox refuses
-    // one — so it POSTs the message here and the control plane, the one worker holding an outbound
-    // credential, sends it. Platform-secret gated: the vertical presents its injected
-    // PLATFORM_SECRET. That secret is shared across every dispatch script, so it only proves "a
-    // platform script is calling" — WHICH vertical is re-derived from THIS directory's record for
-    // the named scope, and the `emailSender` grant is checked against that vertical. So a script
-    // that holds the secret but lacks the grant is still refused. When the call came through the
-    // egress worker's `RelayGateway`, the caller is PROVEN as well, and a body naming any scope
-    // but the caller's own, or a sibling its own install serves (#2803), is refused
-    // (`checkRelayCaller`) — the same check every relay below runs.
-    //
-    // Who sends it (#2098): with no `from`, the platform's onboarded sender, never an address the
-    // caller picked. With a `from`, the tenant's own mail connection that covers that address
-    // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
-    relayRoute('/internal/email/send', async (c, route) => {
-      const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      const parsed = emailRelayRequest.safeParse(body);
-      if (!parsed.success) {
-        return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and {to, subject, html, text} are required');
-      }
-      const { tenantId: t, scopeId: s, to, subject, html, text, fromName, from, attachments } = parsed.data;
-      // #2098: the platform's own sender carries no files — attachments are read as the tenant
-      // connection that sends, and the platform's sender is not one.
-      if (attachments?.length && !from) {
-        return refuse('validation_failed', "attachments ride only with `from` — the platform's own sender carries none");
-      }
-      const host = hostFor(c.env);
-      const rec = await host.admin.getScopeRecord(SWEEP_ACTOR, t, s);
-      if (!rec?.vertical) return refuse('not_found', 'scope has no app bound');
-      // #2005: a preview or a fork causes no outbound effects, and mail is one. Nothing is sent. The one
-      // exception (#3530 step 6): a named environment given connections of its own sends, on a call
-      // proven to come from its own scope, through a mail connection it owns.
-      let ownerScopeId: ScopeId | undefined;
-      if (!isPrimaryScope(rec)) {
-        const own = await environmentRelayMail({
-          tenantId: t,
-          scopeId: s,
-          from,
-          caller: relayCallerOf(c.req.raw),
-          reach: () => host.admin.connectionReach(SWEEP_ACTOR, t, s),
-        });
-        if (!own.ok) return refuse('forbidden', own.error);
-        ownerScopeId = own.ownerScopeId;
-      }
-      const registered = (await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === rec.vertical);
-      if (!registered?.emailSender) {
-        return refuse(
-          'forbidden',
-          `app '${rec.vertical}' does not hold the email-sender capability — enable it in the owning team’s dashboard under Settings → Permissions`,
-        );
-      }
-      if (!from) {
-        try {
-          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered), { tenantId: t, app: rec.vertical }).send({
-            to,
-            from: senderFor(c.env, fromName),
-            subject,
-            html,
-            text,
-          });
-          return c.json({ sent: true, ...result });
-        } catch (e) {
-          if (e instanceof MailQuotaHeld) return refuse('rate_limited', `not sent: ${e.message}`);
-          throw e;
-        }
-      }
-      // #2098: sending as a tenant's own address. Never on the platform credential alone — the
-      // body's scope is the caller's claim until the platform has proven who is calling (#2103),
-      // and here that claim would decide whose mailbox the message leaves from.
-      if (!caller.proven) {
-        return refuse(
-          'forbidden',
-          'sending as a tenant address needs a proven caller — call the relay from the app\'s worker, not from inside a Durable Object',
-        );
-      }
-      try {
-        const result = await sendAsTenant(
-          {
-            host,
-            actor: SWEEP_ACTOR,
-            senders: mailSendersFor(c.env),
-            openAttachment: async (connectionId, attachmentId) =>
-              (await host.getConnectorAttachments(connectionId, s, undefined, { tenantId: t })).open(attachmentId),
-          },
-          {
-            tenantId: t,
-            vertical: rec.vertical,
-            // An environment's own connections alone, never the tenant's (above).
-            ...(ownerScopeId !== undefined ? { ownerScopeId } : {}),
-            from,
-            ...(fromName ? { fromName } : {}),
-            to,
-            subject,
-            html,
-            text,
-            attachmentIds: (attachments ?? []).map((a) => a.attachmentId),
-          },
-        );
-        return c.json({ sent: true, ...result });
-      } catch (e) {
-        if (e instanceof TenantMailRefusal) return refuseRelayed(e);
-        throw e;
-      }
-    });
+    // The email relay (#303), retired with K-58 step 7: an app's operation writes a `send-email` intent, and
+    // the drain sends it (`sendEmailHandler`), as the platform or through the tenant's own mail connection.
+    retiredRelay('/internal/email/send', 'an app sends mail by writing it from its operation (`requestEmail`)');
 
     // The connection relay (connections.md §3.5.2) — a tenant admin connects a provider
     // from the vertical's OWN admin screen: the vertical permission-checks the act

@@ -64,9 +64,6 @@ export const GATEWAY_PROVIDERS: readonly string[] = Object.entries(PROVIDERS)
   .filter(([, row]) => row.kind === 'compatible' && row.request === 'cloudflare-gateway')
   .map(([name]) => name);
 
-/** What a preview or a fork is told when it asks the email relay to send (#2005). */
-export const PREVIEW_EMAIL_REFUSAL = 'previews and forks cannot send email: this scope is a preview or a fork';
-
 /**
  * K-69 (#3540): how long after the pass handed a scope's gauge reading over the alarm still reads it.
  * The pass hands over an active scope its drain just woke, so the reading is one more request to an

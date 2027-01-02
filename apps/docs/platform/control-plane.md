@@ -47,26 +47,22 @@ Beyond the base registry, a few capabilities have landed that are worth naming:
   checked against a positive allowlist (`ADMISSIBLE_BINDING_TYPES`) — anything not named is refused. It
   is this sandbox contract, not a staff read of an opaque digest, that lets a **private** app's
   version land admitted automatically (its blast radius is its own tenant).
-- **Platform-mediated egress: the email relay.** The sandbox refuses *egress-shaped* bindings on
+- **Platform-mediated egress: mail.** The sandbox refuses *egress-shaped* bindings on
   purpose — `send_email`, `ai`, `browser`, and friends stay off the allowlist because reaching the
   outside world is a platform concern, not a per-app one (and a Workers-for-Platforms dispatch
-  script cannot bind `send_email` anyway). So an app never sends mail directly. Instead it POSTs to
-  the control plane's `POST /internal/email/send` **relay**, and the control plane — the one worker that
-  holds an outbound-mail credential — sends on its behalf, but **only** if that app holds the
-  owner-managed `emailSender` capability. This is the general shape for giving a hosted app a
-  privileged capability without handing it the credential: a manifest *request* (`substrat.sendsEmail`),
-  an explicit *grant* managed in the owning team’s dashboard under **Settings → Permissions**
-  (with a staff override via `setVerticalEmailSender`), and a
-  platform-held relay that checks the grant on every call. Authentication reuses the `PLATFORM_SECRET`
-  the uploader already injects into every dispatch script; the relay re-derives *which* app is
-  calling from the named `(tenant, scope)` and checks the grant against that, so holding the shared
-  secret is not enough. With no `from` in the request, the message goes out from the platform's
-  onboarded sender. With one, the relay sends it through the tenant's own mail connection that may
-  send as that address (a connector implementing the kernel's `MailSender`), and refuses an address
-  no connection covers rather than sending it as the platform. That path is open only to a caller
-  the platform has proven (the egress worker hands the relay the dispatched caller through its
-  `RelayGateway` entrypoint), and attachments, named by id, ride only on it: they are read as the
-  sending connection, so a file goes out only where the tenant granted that connection read.
+  script cannot bind `send_email` anyway). So an app never sends mail directly. Its
+  operation asks with `requestEmail`, which writes the send into the same transaction, and the control
+  plane — the one worker that holds an outbound-mail credential — reads the request out of the app's own
+  scope and sends it, but **only** if that app holds the owner-managed `emailSender` capability. This is
+  the general shape for giving a hosted app a privileged capability without handing it the credential: a
+  manifest *request* (`substrat.sendsEmail`), an explicit *grant* managed in the owning team’s dashboard
+  under **Settings → Permissions** (with a staff override via `setVerticalEmailSender`), and a platform
+  that checks the grant on every send. Which app asked is the scope the request was read from, never
+  something the request says. With no `from`, the message goes out from the platform's onboarded sender.
+  With one, it goes through the tenant's own mail connection that may send as that address (a connector
+  implementing the kernel's `MailSender`), and an address no connection covers is refused rather than
+  sent as the platform. Attachments, named by id, ride only with a `from`: they are read as the sending
+  connection, so a file goes out only where the tenant granted that connection read.
 - **Platform-mediated inference: the `AI` binding.** The one capability handed over as a real
   runtime binding rather than a relay. An app still cannot *declare* `ai` — the allowlist
   refuses it, exactly as above — but a version that declares `substrat.usesModels` (#1054) has
@@ -81,8 +77,8 @@ Beyond the base registry, a few capabilities have landed that are worth naming:
   never the app's: the binding draws on the platform's AI account, and nothing about it
   lives in the bundle. One bound is worth stating: an app holding the binding can call
   `env.AI.run()` outside the metered path.
-- **Platform-mediated credential handover: the connection relay.** The inbound twin of the email
-  relay. Connecting a provider (Scrive, Fortnox) is a *tenant admin's* act, so the natural place to
+- **Platform-mediated credential handover: the connection relay.** The inbound twin of
+  the above. Connecting a provider (Scrive, Fortnox) is a *tenant admin's* act, so the natural place to
   paste a provider credential is the app's own admin screen — but a hosted app must never
   store one (plaintext in a scope row would ride every export, backup, and PITR window). Instead the
   app permission-checks the act with its own `ctx.check`, hands the secret to its harness as an

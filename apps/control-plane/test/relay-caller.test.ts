@@ -3,10 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { migrationDigestOf, platformActorId, principalId, scopeId, SOCIAL_RELAY_SELF_PATH, SOCIAL_RELAY_SELF_PROVEN_HEADER, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
-import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-api';
-import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
-import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker, { RelayGateway } from '../src/worker.js';
 import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, relayCallerRequired, relayGatewayRequest, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
 import { upCallLineOf, writeAppRefusedLine } from '../src/up-call-line.js';
@@ -50,8 +47,6 @@ describe('the relay holds a proven caller to its own scope', () => {
   let sibling: ScopeId; // A's second scope of the same vertical, as `x-site` selects it
   let archived: ScopeId; // A's scope of the same vertical, archived
   let foreign: ScopeId; // A's scope of another vertical
-  let staging: ScopeId; // A's named environment `staging`, given connections of its own (#3530 step 6)
-  let unnamed: ScopeId; // A's preview that no environment names
   const sent: unknown[] = [];
 
   const testEnv = (over: Record<string, unknown> = {}) =>
@@ -122,21 +117,7 @@ describe('the relay holds a proven caller to its own scope', () => {
     archived = await scopeOf(tA);
     await host.admin.archiveScope(staff, tA, archived);
     foreign = await scopeOf(tA, otherVertical);
-    const previewOf = async (name: string): Promise<ScopeId> => {
-      const s = scopeId.parse(ulid());
-      await host.provisionScope(staff, {
-        tenantId: tA, scopeId: s, vertical, kind: 'preview', slug: previewScopeSlug(vertical, name), forkedFrom: sA, forkedAt: new Date().toISOString(),
-      });
-      await host.admin.activateScope(staff, tA, s);
-      return s;
-    };
-    staging = await previewOf('staging');
-    await host.admin.defineEnvironment(staff, { tenantId: tA, vertical, name: 'staging' });
-    await host.admin.setEnvironmentEffects(staff, { tenantId: tA, vertical, name: 'staging' }, 'own-connections');
-    unnamed = await previewOf('pr-17');
   });
-
-  const mail = (t: string, s: string) => ({ tenantId: t, scopeId: s, to: 'someone@example.com', subject: 'Hi', html: '<p>hi</p>', text: 'hi' });
 
   const ids = (t: string, s: string) => ({ tenantId: t, scopeId: s });
   const LIST = '/internal/connections/connect-links/list';
@@ -150,6 +131,7 @@ describe('the relay holds a proven caller to its own scope', () => {
 
   // K-58 step 7: each retired route, what its answer tells an app's author to use, and a body an older version sends.
   const RETIRED: readonly (readonly [route: RelayRoute, instead: string, body?: object])[] = [
+    ['/internal/email/send', '`requestEmail`', { to: 'someone@example.com', subject: 'Hi', html: '<p>hi</p>', text: 'hi' }],
   ];
 
   it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
@@ -163,7 +145,7 @@ describe('the relay holds a proven caller to its own scope', () => {
         lines.length = 0;
         const asked = { ...ids(tA, sA), ...body };
         for (const res of [
-          await direct(route, asked, { 'x-substrat-platform': 'wrong' }),
+          await direct(route, asked, { 'x-substrat-platform': '' }),
           await direct(route, asked),
           await viaGateway(route, asked, callerHeader(tA, sA)),
         ]) {
@@ -262,70 +244,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       } finally {
         warn.mockRestore();
       }
-    });
-  });
-
-  describe("sending as a tenant's own address (#2098)", () => {
-    const asTenant = (over: object = {}) => ({ ...mail(tA, sA), from: 'office@acme.example', ...over });
-
-    it('is never available on the platform credential alone: an unproven caller is refused', async () => {
-      const before = sent.length;
-      const res = await direct('/internal/email/send', asTenant());
-      expect(res.status).toBe(403);
-      expect(((await res.json()) as { error: string }).error).toContain('proven caller');
-      expect(sent).toHaveLength(before);
-    });
-
-    it('a proven caller naming an address no connection covers is refused, and the platform does not send it instead', async () => {
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', asTenant(), callerHeader(tA, sA));
-      expect(res.status).toBe(403);
-      expect(((await res.json()) as { error: string }).error).toContain("'office@acme.example'");
-      expect(sent).toHaveLength(before);
-    });
-
-    it("attachments without `from` are a 400 — the platform's own sender carries none", async () => {
-      const before = sent.length;
-      const res = await viaGateway(
-        '/internal/email/send',
-        { ...mail(tA, sA), attachments: [{ attachmentId: '01ATT' }] },
-        callerHeader(tA, sA),
-      );
-      expect(res.status).toBe(400);
-      expect(sent).toHaveLength(before);
-    });
-  });
-
-  // #4374, step B: a quota of 1 leaves an app's mail no place at all (80% of it, rounded down).
-  it('refuses an app the part of the daily quota kept for sign-in mail, as a rate limit', async () => {
-    const before = sent.length;
-    const res = await viaGateway('/internal/email/send', mail(tA, sA), callerHeader(tA, sA), { PLATFORM_MAIL_DAILY_QUOTA: '1' });
-    expect(res.status).toBe(429);
-    expect(await res.json()).toMatchObject({ code: 'rate_limited', detail: expect.stringContaining('kept for sign-in mail') });
-    expect(sent).toHaveLength(before);
-  });
-
-  describe("a named environment's own mail through the relay (#3530 step 6)", () => {
-    const from = 'office@acme.example';
-    const refusedWith = async (res: Response) => (expect(res.status).toBe(403), ((await res.json()) as { error: string }).error);
-
-    it.each([
-      ['for a preview no environment names', () => viaGateway('/internal/email/send', { ...mail(tA, unnamed), from }, callerHeader(tA, unnamed)), PREVIEW_EMAIL_REFUSAL],
-      ['with no `from`, which would go as the platform', () => viaGateway('/internal/email/send', mail(tA, staging), callerHeader(tA, staging)), ENVIRONMENT_PLATFORM_MAIL_REFUSAL],
-      ['on the platform credential alone', () => direct('/internal/email/send', { ...mail(tA, staging), from }, {}), ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL],
-      ["on a call proven from production's install, naming the environment as its sibling", () => viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, sA)), ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL],
-    ] as const)('is refused %s, and nothing is sent', async (_, call, error) => {
-      const before = sent.length;
-      expect(await refusedWith(await call())).toBe(error);
-      expect(sent).toHaveLength(before);
-    });
-
-    it('on a call proven from its own scope, is sent only through a connection that scope owns', async () => {
-      const before = sent.length;
-      const error = await refusedWith(await viaGateway('/internal/email/send', { ...mail(tA, staging), from }, callerHeader(tA, staging)));
-      // Admitted past every refusal above, it asked the environment's own connections, never the tenant's.
-      expect(error).toContain(`no mail connection of environment scope ${staging} may send as '${from}'`);
-      expect(sent).toHaveLength(before);
     });
   });
 

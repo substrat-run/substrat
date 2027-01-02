@@ -297,7 +297,7 @@ pre-recorded sibling id makes a retried provision a no-op (K-31).
 Email was the first intent whose outcome an app must *act on* without a domain effect to
 watch. Module code calls `requestEmail(ctx, mail)`, which writes a `send-email` row with
 the operation, so a rolled-back operation sends nothing. The control plane's handler
-(`packages/control-plane-api/src/email-intent.ts`) routes it as the synchronous relay does:
+(`packages/control-plane-api/src/email-intent.ts`) routes it to
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
@@ -335,7 +335,7 @@ Five additions to the general mechanism, each usable by later kinds:
 - **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
   control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
   and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the
-  service's own code for a spent quota, so it waits as above; the synchronous relay answers `429`. Mail of
+  service's own code for a spent quota, so it waits as above. Mail of
   an app that provides `oidc-issuer`, and the platform's own, goes on until the service refuses. Mail that
   other workers of the account send is not counted. Off by default, and a count that cannot be read never
   stops a mail.

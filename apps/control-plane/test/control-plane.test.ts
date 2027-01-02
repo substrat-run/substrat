@@ -1240,7 +1240,6 @@ describe('router kick — /internal/drain-scope', () => {
 it.each([
   ['/internal/drain-scope', 'intents', () => ({ tenantId: ulid(), scopeId: ulid() })],
   ['/internal/drain-scope', 'exports', () => ({ tenantId: ulid(), scopeId: ulid(), platformRequests: false, exports: true })],
-  ['/internal/email/send', 'email', () => ({ tenantId: ulid(), scopeId: ulid(), to: 'user@example.com', subject: 'Reset your password', html: '<p>reset</p>', text: 'reset' })],
   ['/internal/connections/upsert', 'upsert', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'scrive', secret: { apiToken: 'tok' }, createdBy: ulid() })],
   ['/internal/connections/connect-url', 'connect URL', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'fortnox', createdBy: ulid() })],
   ['/internal/connections/connect-links', 'link mint', () => ({ tenantId: ulid(), scopeId: ulid(), provider: 'fortnox', createdBy: ulid(), linkId: ulid() })],

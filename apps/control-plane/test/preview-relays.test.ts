@@ -5,16 +5,13 @@ import { DEV_ACTOR_HEADER, PREVIEW_CONNECTIONS_REFUSAL } from '@substrat-run/con
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { readSweepMarker, setSweepFailing, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
-import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
- * #2005: previews and forks cannot send email or change a tenant's connections. Driven
+ * #2005: previews and forks cannot change a tenant's connections. Driven
  * through the control-plane worker's real routes against the real directory Durable Object,
  * for every shape of copy, each beside its twin on the install:
  *
- * - the email relay sends nothing (a recording `send_email` binding stands in for the
- *   transport, so "nothing was sent" is observed, not assumed);
  * - the connection relay writes nothing, and the install's credential is the one stored;
  * - the connect-url relay mints no URL;
  * - the tenant connections route — where a consent round's callback stores its credential —
@@ -24,7 +21,7 @@ import { warmControlPlane } from './do-warmup.js';
  * relays fail closed without one), so each call adds that one variable and keeps every other
  * binding real.
  */
-describe('previews and forks cannot send email or change connections (#2005)', () => {
+describe('previews and forks cannot change connections (#2005)', () => {
   const SECRET = 'preview-relays-test-secret';
   const staff = platformActorId.parse(ulid());
   const admin = principalId.parse(ulid());
@@ -33,7 +30,6 @@ describe('previews and forks cannot send email or change connections (#2005)', (
   const PROVIDER = 'inert-test-provider'; // no probe registered, so nothing leaves for a provider
   const shapes = ['previewFork', 'cleanRoom', 'fork'] as const;
   const scopes = {} as Record<'install' | (typeof shapes)[number], ScopeId>;
-  const sent: unknown[] = [];
 
   /** One request, with what the worker left to `waitUntil` finished too: a stored credential's follow-ups run there. */
   const call = async (path: string, body: object, headers: Record<string, string> = { 'x-substrat-platform': SECRET }) => {
@@ -48,8 +44,6 @@ describe('previews and forks cannot send email or change connections (#2005)', (
         ...env,
         PLATFORM_SECRET: SECRET,
         PLATFORM_CONNECT_URL: 'https://app.substrat.test',
-        // The Workers binding answers the send's body directly.
-        EMAIL: { send: async (m: unknown) => (sent.push(m), { delivered: [], queued: [], permanent_bounces: [] }) },
       } as never,
       ctx,
     );
@@ -75,7 +69,6 @@ describe('previews and forks cannot send email or change connections (#2005)', (
     const host = hostFor();
     await host.admin.createTenant(staff, { id: t, slug: `relays-${t.toLowerCase()}`, name: 'Relays' });
     await host.admin.registerVertical(staff, { slug: vertical, name: 'Relays', source: 'cli' });
-    await host.admin.setVerticalEmailSender(staff, vertical, true);
     const provision = async (extra: Record<string, unknown> = {}): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical, ...extra });
@@ -88,7 +81,6 @@ describe('previews and forks cannot send email or change connections (#2005)', (
     scopes.fork = await provision({ forkedFrom: scopes.install, forkedAt: new Date().toISOString() });
   });
 
-  const mail = (s: ScopeId) => ({ tenantId: t, scopeId: s, to: 'someone@example.com', subject: 'Hi', html: '<p>hi</p>', text: 'hi' });
   const upsert = (s: ScopeId, secret: string) => ({
     tenantId: t,
     scopeId: s,
@@ -96,24 +88,6 @@ describe('previews and forks cannot send email or change connections (#2005)', (
     secret: { apiToken: secret },
     grants: [],
     createdBy: admin,
-  });
-
-  describe('the email relay', () => {
-    it('twin: the install sends', async () => {
-      const res = await call('/internal/email/send', mail(scopes.install));
-      expect(res.status).toBe(200);
-      expect(sent).toHaveLength(1);
-    });
-
-    for (const shape of shapes) {
-      it(`${shape}: refused 403, and nothing is sent`, async () => {
-        const before = sent.length;
-        const res = await call('/internal/email/send', mail(scopes[shape]));
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ error: PREVIEW_EMAIL_REFUSAL, detail: PREVIEW_EMAIL_REFUSAL });
-        expect(sent).toHaveLength(before);
-      });
-    }
   });
 
   describe('the connection relay', () => {

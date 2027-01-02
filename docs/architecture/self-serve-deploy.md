@@ -364,9 +364,8 @@ the host and says what to declare. The router never inspects the list; the contr
 never sees the traffic.
 
 **The relay is not part of the declared surface (#981).** The control plane injects its own
-origin into every pushed app as `CONTROL_PLANE_URL` — the address an app granted
-`emailSender` POSTs to for `/internal/email/send`, and the same address behind
-`/internal/connections/upsert`. That origin is on a **different zone** from the tenant apps
+origin into every pushed app as `CONTROL_PLANE_URL` — the address behind the
+synchronous reads its worker makes (`/internal/connections/bindings`, say). That origin is on a **different zone** from the tenant apps
 (`console.substrat.net`, not `*.substrat.run`), so `PLATFORM_BASE_DOMAINS` does not cover it
 and the loopback in (1) never applied. The egress worker therefore reads the same
 `PLATFORM_CP_URL` var the control plane carries and exempts that one hostname by name.
@@ -379,8 +378,7 @@ changes per environment has no place in a version's manifest.
 The relay is allowed **straight out**, not through the router: it is a Custom Domain on the
 control-plane worker, which a Worker subrequest reaches directly, and the router resolves
 tenant hostnames — it would answer 404 for the control plane's own. Being allowed here is
-reachability, not authorization: the relay authenticates its own callers and checks the
-`emailSender` grant exactly as before. With `PLATFORM_CP_URL` unset there is no exemption,
+reachability, not authorization: the relay authenticates its own callers. With `PLATFORM_CP_URL` unset there is no exemption,
 so a missing var can never silently widen a policy.
 
 **The address a connection's customer typed in (#4846).** A connector call's dispatch may carry one

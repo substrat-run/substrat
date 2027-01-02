@@ -194,7 +194,6 @@ describe('the /internal relay routes answer problem documents', () => {
   it('403 forbidden on every relay without the platform credential', async () => {
     for (const path of [
       '/internal/drain-scope',
-      '/internal/email/send',
       '/internal/connections/upsert',
       '/internal/connections/bind',
       '/internal/connections/connect-url',
@@ -212,12 +211,6 @@ describe('the /internal relay routes answer problem documents', () => {
 
   it('a refusal the route decided carries its code; the drain twin stays plain JSON', async () => {
     await expectProblem(await relay('/internal/drain-scope', {}), 400, 'tenantId and scopeId (ULIDs) are required', 'validation_failed');
-    await expectProblem(
-      await relay('/internal/email/send', ids),
-      400,
-      'tenantId, scopeId (ULIDs) and {to, subject, html, text} are required',
-      'validation_failed',
-    );
     await expectProblem(
       await relay('/internal/mail-in/address', { ...ids, action: 'get' }),
       403,
@@ -254,15 +247,22 @@ describe('the /internal relay routes answer problem documents', () => {
 
   it('the relay gateway refuses an unreadable caller as validation_failed', async () => {
     const res = await new RelayGateway(createExecutionContext(), relayEnv()).fetch(
-      new Request('https://cp.test/internal/email/send', { method: 'POST', headers: { 'x-substrat-platform': SECRET }, body: '{}' }),
+      new Request('https://cp.test/internal/drain-scope', { method: 'POST', headers: { 'x-substrat-platform': SECRET }, body: '{}' }),
     );
     await expectProblem(res, 400, 'relay gateway: the caller is missing or unreadable', 'validation_failed');
   });
 
   it('a throw no route caught is internal with no detail; a typed one keeps its code and status', async () => {
-    const mail = { ...ids, to: 'a@example.com', subject: 's', html: '<p>h</p>', text: 'h' };
-    // No directory binding: the email relay's scope read throws something nobody typed.
-    const untyped = await relay('/internal/email/send', mail, { CONTROL_PLANE: undefined });
+    const list = (over: Record<string, unknown>) =>
+      new RelayGateway(createExecutionContext(), relayEnv(over)).fetch(
+        new Request('https://cp.test/internal/connections/connect-links/list', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-substrat-relay-caller': JSON.stringify({ vertical: 'crm', ...ids }) },
+          body: JSON.stringify({ ...ids, linkIds: [ulid()] }),
+        }),
+      );
+    // No directory binding: the relay's scope read throws something nobody typed.
+    const untyped = await list({ CONTROL_PLANE: undefined });
     expect(untyped.status).toBe(500);
     expect(untyped.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
     const body = (await untyped.json()) as Record<string, unknown>;
@@ -274,7 +274,7 @@ describe('the /internal relay routes answer problem documents', () => {
       get: (_, key) => (key === 'then' ? undefined : () => { throw substratError('unavailable', 'directory unreachable'); }),
     });
     const refusing = { idFromName: () => ({}), idFromString: () => ({}), get: () => stub };
-    await expectProblem(await relay('/internal/email/send', mail, { CONTROL_PLANE: refusing }), 503, 'directory unreachable', 'unavailable');
+    await expectProblem(await list({ CONTROL_PLANE: refusing }), 503, 'directory unreachable', 'unavailable');
   });
 
   it("a ZodError or a plain error carrying a code is the server's own failure: internal, message withheld", async () => {
@@ -393,12 +393,6 @@ describe("the relay classes' codes reach the wire", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body).toMatchObject({ type: problemTypeFor('validation_failed'), code: 'validation_failed', detail: expect.stringMatching(new RegExp(`^${prefix}`)) });
-  });
-
-  it("/internal/email/send: a TenantMailRefusal answers coded", async () => {
-    const res = await proven('/internal/email/send', { tenantId: t, scopeId: s, to: 'c@example.com', subject: 's', html: '<p>h</p>', text: 'h', from: 'office@acme.example' });
-    expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/^no mail connection of this tenant may send as/) });
   });
 
   it('/internal/mail-in/address: a MailInError answers coded', async () => {
