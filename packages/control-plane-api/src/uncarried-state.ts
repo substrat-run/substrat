@@ -37,6 +37,40 @@ function storedStateOf(manifestJson: string | null | undefined): z.infer<typeof 
   }
 }
 
+/** What one version's stored manifest says of the storage it was pushed with, by name and type alone. */
+export type DeclaredStorage =
+  /** No manifest on record, or one from before the field. */
+  | { readonly kind: 'not-on-record' }
+  | { readonly kind: 'unreadable' }
+  | {
+      readonly kind: 'storage';
+      /** Every class its migrations name, one it no longer binds included. */
+      readonly classes: readonly string[];
+      /** `script` is the other script a class is bound from, when it is not this one's own. */
+      readonly bindings: readonly { readonly name: string; readonly type: string; readonly className?: string; readonly script?: string }[];
+    };
+
+/** {@link DeclaredStorage} of a stored manifest. A binding's id, its value and everything else it carries stay out. */
+export function declaredStorageOf(manifestJson: string | null | undefined): DeclaredStorage {
+  if (!manifestJson) return { kind: 'not-on-record' };
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestJson);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if ((manifest as { bindings?: unknown } | null)?.bindings === undefined) return { kind: 'not-on-record' };
+  const stored = storedState.safeParse(manifest).data;
+  if (!stored) return { kind: 'unreadable' };
+  return {
+    kind: 'storage',
+    classes: [...new Set(stored.doClasses ?? [])].sort(),
+    bindings: stored.bindings.map((b) => ({
+      name: b.name, type: b.type, ...(b.class_name ? { className: b.class_name } : {}), ...(b.script_name ? { script: b.script_name } : {}),
+    })),
+  };
+}
+
 /**
  * The Durable Object classes a stored manifest names that a move does not carry, or `null` when the
  * manifest is missing or unreadable. The scope's own store is the class bound as `SCOPE` and as
