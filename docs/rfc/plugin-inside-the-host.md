@@ -261,7 +261,7 @@ The order is what gives a plugin in TEST soonest. The biggest risk is tried firs
 | 4 | **The control plane adds an admitted plugin to a host's upload.** At all four calls, with the digest taken again, the size limit, the class kept in every later upload, the plugin's release kept, and the way to serve the host without it. Behind a setting that names the pairs, off everywhere. Same owner only. | medium | 2, 3 |
 | 5 | **[CHECKPOINT] Install.** The directory column, the plugin's scope made with its roles and the binding, a staff door. Every platform request from a plugin's scope is refused. So is every door without a route for one (restore, rewind, snapshot, copy, move), with a test that walks the doors. A migration for a person to read. | large | 4 |
 | 6 | **The door finds the child.** `peerAs` by contract goes to the child, with roles for this call, and parses the answer. | medium | 2, 5 |
-| 7 | **First light in TEST.** Todo and Notes pushed, the pair named in TEST's setting, a throwaway tenant, a page with the steps. The first step measures the limit on processor time, before the pair is named. | small | 6, and the facets trial in TEST |
+| 7 | **First light in TEST.** Todo and Notes pushed, the pair named in TEST's setting, a throwaway tenant, a page with the steps. The first step measures the limit on processor time, on a pair made for it (§9). | small | 6, and the facets trial in TEST |
 | 8 | **Remove and restore.** A staff door for remove, and a restore into a plugin's scope that writes the binding again and compares the plugin. | medium | 5 |
 | 9 | **Erasing a person reaches the plugin.** Notes declares what happens to its notes. Also what an export of the host says about its plugin. | medium | 5 |
 
@@ -319,7 +319,7 @@ list of pairs is a setting, as the other trials have, and it goes away with the 
 
 1. A plugin's facet on the edge. All of this is local workerd.
 2. A limit on processor time, and what a plugin that computes does to its host and to other scopes. Local
-   workerd does not hold the limit. **It must be measured on the edge before any plugin is switched on**, in TEST's trial first.
+   workerd does not hold the limit. **It must be measured on the edge before any plugin is switched on**, in TEST's trial first: on a pair of throwaway apps made for it, since no script has the plugin's class before a pair is named.
 3. A host script that holds a plugin's text: what it adds to the script's size and its start.
 4. A plugin that means harm (§1), and each of the limits in §4.
 5. An older host that meets a plugin's scope. The design says it is refused. PR 2 and PR 4 must show it.
