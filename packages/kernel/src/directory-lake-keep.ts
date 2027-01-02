@@ -499,6 +499,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   versionManifest: FILTER,
   versionMigrations: FILTER,
   versionMigrationsExtracted: FILTER,
+  versionsStorage: FILTER,
   verticalScopeStores: FILTER,
   verticalServing: FILTER,
   wireDownChannel: FILTER,

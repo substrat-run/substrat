@@ -151,6 +151,12 @@ describe('an install with no script on record, of an app with more scripts than 
         await asked('delete');
         stores.delete(`${ref} ${sid}`);
       },
+      ownerSeat: async () => ({ state: 'unclaimed', owner: null, firstSignIn: null, claimLink: null }),
+      provisionInstance: async (input: { scopeId: string }) => {
+        await asked('seat');
+        stores.set(`${ref} ${input.scopeId}`, rowsOf(ref, input.scopeId));
+        return input;
+      },
     } as unknown as VerticalClient;
   };
 
@@ -227,6 +233,20 @@ describe('an install with no script on record, of an app with more scripts than 
     signIn.fill(ref, t, sid);
     signIn.run(ref, t, 'INSERT INTO identity VALUES (?, ?, ?)', sid, `sub|${who}`, who);
     return who;
+  };
+  /** A directory that lacks the change until a claim, or a read that asks for it, brings it level. */
+  const logBehind = (sid: ScopeId) => {
+    const real = host.admin.auditLog.bind(host.admin);
+    const claim = host.admin.beginScopeScriptReap.bind(host.admin);
+    let level = false;
+    vi.spyOn(host.admin, 'beginScopeScriptReap').mockImplementation(async (...args) => {
+      level = true;
+      return claim(...args);
+    });
+    vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
+      level ||= filter?.scopeId === sid && filter.level === true;
+      return (await real(actor, filter)).filter((row) => level || row.scopeId !== sid || row.action !== 'setScopeServingRef');
+    });
   };
   const askedOf = () => new Set(calls.map((c) => c.split(' ')[0]));
   const sql = (statement: string, ...p: unknown[]) =>
@@ -402,7 +422,9 @@ describe('an install with no script on record, of an app with more scripts than 
       calls.length = 0;
       await ok(await shred(sid, who));
       expect(askedOf()).toEqual(new Set(scripts));
-      expect([log.mock.calls.length, history.mock.calls.length]).toEqual([1, 0]);
+      // When the app was first served, how the install came to its script, and, once for the receipt, which versions the
+      // install has run: its own log and the app's releases. The search for scripts reads no release.
+      expect([log.mock.calls.length, history.mock.calls.length]).toEqual([3, 1]);
     });
 
     it('asks the own script of every version since where the log no longer shows when the app was first served in place', async () => {
@@ -1082,9 +1104,9 @@ describe('an install with no script on record, of an app with more scripts than 
     describe('made before moves were recorded', () => {
       const MADE = '2026-09-01T00:00:00.000Z';
       /** An install of that age that was bound by hand to the script of `which` version, and then runs in the serving script again. */
-      const bound = async (which: 0 | 1, { fork = false } = {}) => {
+      const bound = async (which: 0 | 1, { fork = false, made = MADE as string | null } = {}) => {
         const w = await world(['1.0.0', '1.1.0']);
-        sql('UPDATE scopes SET created_at = ?, forked_from = ? WHERE scope_id = ?', MADE, fork ? scopeId.parse(ulid()) : null, w.sid);
+        sql('UPDATE scopes SET created_at = COALESCE(?, created_at), forked_from = ? WHERE scope_id = ?', made, fork ? scopeId.parse(ulid()) : null, w.sid);
         await host.admin.bindScopeVersion(staff, t, w.sid, w.pushed[which]!);
         await host.admin.setScopeServingRef(staff, t, w.sid, w.scripts[0]!);
         const who = personIn(w.owns[which]!, w.sid);
@@ -1100,6 +1122,13 @@ describe('an install with no script on record, of an app with more scripts than 
         await ok(await post(`/tenants/${t}/scopes/${sid}/reap`), 409);
         await ok(await reap(sid));
         expect(await leftIn(ref, sid)).toEqual([[], []]);
+      });
+
+      it.each([['an install', {}], ['a fork', { fork: true }], ['an install made since', { made: null }]] as const)('an erasure asks the own script of a version it was bound to while the log does not hold the change yet: %s', async (_, how) => {
+        const { sid, who, ref } = await bound(1, how);
+        logBehind(sid);
+        await ok(await shred(sid, who));
+        expect(await leftIn(ref, sid)).toEqual([['another'], ['member', 'owner']]);
       });
 
       it('asks no own script of a version it was only advanced to where it was served from, unless it was then taken off that script or the log does not add up', async () => {
@@ -1133,16 +1162,20 @@ describe('an install with no script on record, of an app with more scripts than 
         expect(rowsOf(ref, sid)).toEqual(['another']);
       });
 
-      it('leaves out a version whose script the retention removed, and reads nothing for an install made since', async () => {
-        const { sid, who, pushed } = await bound(1);
+      it('leaves out a version whose script the retention removed, and reads no bind of an install made on its script since', async () => {
+        const { sid, who, pushed, slug } = await bound(1);
+        const since = scopeId.parse(ulid());
+        await ok(await post('/scopes', { tenantId: t, scopeId: since, vertical: slug }), 201);
+        await ok(await post(`/tenants/${t}/scopes/${since}/activate`));
         sql('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ?', MADE, pushed[1]);
         calls.length = 0;
         await ok(await shred(sid, who));
         expect([...askedOf()].some((ref) => ref.endsWith(pushed[1]!.toLowerCase()))).toBe(false);
-        sql('UPDATE scopes SET created_at = ? WHERE scope_id = ?', new Date().toISOString(), sid);
         const log = vi.spyOn(host.admin, 'auditLog');
-        await ok(await shred(sid, dataSubjectId.parse(ulid())));
-        expect(log.mock.calls.filter(([, filter]) => filter?.scopeId === sid && [filter.action].flat().includes('bindScopeVersion'))).toEqual([]);
+        await ok(await shred(since, dataSubjectId.parse(ulid())));
+        // The one read of its binds is the receipt's, of the versions it has run. The search for scripts makes none.
+        expect(log.mock.calls.flatMap(([, filter]) => (filter?.scopeId === since && [filter.action].flat().includes('bindScopeVersion') ? [filter.action] : [])))
+          .toEqual([['provisionScope', 'importScope', 'bindScopeVersion', 'setEnvironmentServing']]);
       });
     });
 
@@ -1486,5 +1519,134 @@ describe('an install with no script on record, of an app with more scripts than 
     await ok(await reap(sid));
     expect(calls.filter((c) => c.startsWith(`${script} `))).toEqual(['tables', 'delete', 'sign-in read', 'sign-in clear'].map((op) => `${script} ${op}`));
     expect(calls).not.toContain(`${own} delete`);
+  });
+
+  describe('of an install that was put on its serving script after it was made', () => {
+    /** Seated in the prod version's own script, and seated again once the app was first served in place. `more` versions were prod before that. */
+    const seatedTwice = async (more = 0) => {
+      const { sid: first, slug, own, pushed } = await world(['1.0.0'], { unserved: 'always' });
+      await archive(first);
+      const sid = scopeId.parse(ulid());
+      await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
+      const seat = async () => ok(await post(`/verticals/${encodeURIComponent(slug)}/instances`, { tenantId: t, scopeId: sid, owner: ulid(), slug: 'main', name: 'Main' }), 201);
+      await seat();
+      const who = personIn(own, sid);
+      const refs = plant(slug, pushed[0]!, more);
+      await ok(await post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId: pushed[0] }));
+      const script = await servingRef(slug);
+      await seat();
+      await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
+      expect((await host.admin.getScopeRecord(staff, t, sid))!.servingRef).toBe(script);
+      expect(calls.filter((c) => c.endsWith(' seat'))).toEqual([`${own} seat`, `${script} seat`]);
+      calls.length = 0;
+      return { slug, sid, who, own, script, refs };
+    };
+    const logUnreadable = (sid: ScopeId) => {
+      const real = host.admin.auditLog.bind(host.admin);
+      return vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
+        if (filter?.scopeId === sid) throw new Error('the log cannot be read');
+        return real(actor, filter);
+      });
+    };
+
+    it.each([
+      ['as the log says', () => {}],
+      ['where the log does not hold the change yet', logBehind],
+      ['where the log no longer shows that it was made', (sid: ScopeId) => sql('DELETE FROM _substrat_admin_log WHERE scope_id = ?', sid)],
+    ])('an erasure and a reap ask the script it was first seated in: %s', async (_, log) => {
+      const { sid, who, own, script } = await seatedTwice();
+      log(sid);
+      await ok(await shred(sid, who));
+      expect(await leftIn(own, sid)).toEqual([['another'], ['member', 'owner']]);
+      await archive(sid);
+      await ok(await reap(sid));
+      expect([stores.has(`${own} ${sid}`), stores.has(`${script} ${sid}`), (await signIn.held(own, t, sid)).people]).toEqual([false, false, []]);
+    });
+
+    it('an erasure stays owed while the log cannot be read, and says so, and reaches that script once it can', async () => {
+      const { sid, who, own, script } = await seatedTwice();
+      const log = logUnreadable(sid);
+      await expectOwed(await shred(sid, who), 503);
+      const { reason } = (await host.admin.owedErasures!(staff, t)).erasures.find((o) => o.subjectId === who)!;
+      expect(reason).toContain(`the log that says which scripts scope ${sid} ran in could not be read`);
+      log.mockRestore();
+      expect(await pass(who)).toEqual({ erased: 1, settled: 0, owed: 0 });
+      expect([await leftIn(own, sid), calls.includes(`${script} redact`)]).toEqual([[['another'], ['member', 'owner']], true]);
+    });
+
+    it('a reap is refused while the log cannot be read, before anything is claimed or deleted', async () => {
+      const { sid, own, script } = await seatedTwice();
+      await archive(sid);
+      const log = logUnreadable(sid);
+      const refused = await reap(sid);
+      expect([refused.status, ((await refused.json()) as { detail: string }).detail]).toEqual([503, expect.stringContaining(`the log that says which scripts scope ${sid} ran in could not be read`)]);
+      expect([await statusOf(sid), stores.has(`${own} ${sid}`), stores.has(`${script} ${sid}`), calls.filter((c) => c.endsWith(' delete'))]).toEqual(['archived', true, true, []]);
+      log.mockRestore();
+      await ok(await reap(sid));
+      expect([stores.has(`${own} ${sid}`), stores.has(`${script} ${sid}`)]).toEqual([false, false]);
+    });
+
+    it('while the log does not hold the change yet, a reap counts that script before it claims', async () => {
+      const { sid } = await seatedTwice();
+      await archive(sid);
+      logBehind(sid);
+      await ok(await api({ reapScriptsPerRun: 0 }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup: false }) }), 409);
+      expect(await statusOf(sid)).toBe('archived');
+    });
+
+    it('while the log does not hold the change yet, the look before a copy finds what that script holds', async () => {
+      const { sid, own, script } = await seatedTwice();
+      await archive(sid);
+      logBehind(sid);
+      const copied = await post(`/tenants/${t}/scopes/${sid}/reap`);
+      expect([copied.status, ((await copied.json()) as { detail: string }).detail]).toEqual([409, expect.stringContaining(`has data in '${own}', another script of its app`)]);
+      expect([await statusOf(sid), stores.has(`${own} ${sid}`), stores.has(`${script} ${sid}`)]).toEqual(['archived', true, true]);
+    });
+
+    it('while the log does not hold the change yet, a pass for the mark alone asks that script, and redacts nothing until it took it', async () => {
+      const { sid, who, own } = await seatedTwice();
+      signIn.before = (ref) => { if (ref === own) throw new ControlPlaneError(503, 'app unreachable'); };
+      try {
+        await expectOwed(await shred(sid, who), 502);
+        logBehind(sid);
+        calls.length = 0;
+        expect(await pass(who)).toEqual({ erased: 0, settled: 0, owed: 1 });
+        expect([askedOf().has(own), calls.filter((c) => c.endsWith(' redact'))]).toEqual([true, []]);
+      } finally {
+        signIn.before = undefined;
+      }
+    });
+
+    it('a reap refuses where that script is not reached, and counts each version that was prod until the app was first served', async () => {
+      const { sid, own, refs } = await seatedTwice(2);
+      await archive(sid);
+      unresolved.add(own);
+      await ok(await reap(sid), 502);
+      unresolved.clear();
+      const within = (most: number) => api({ reapScriptsPerRun: most }).request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers, body: JSON.stringify({ backup: false }) });
+      await ok(await within(2), 409);
+      expect(stores.has(`${own} ${sid}`)).toBe(true);
+      calls.length = 0;
+      await ok(await within(3));
+      expect(new Set([...askedOf()].filter((ref) => ref === own || refs.includes(ref)))).toEqual(new Set([own, ...refs]));
+    });
+
+    it('asks no more for one that came from another script, but for one that came from none', async () => {
+      const { slug, own, scripts } = await world(['1.0.0']);
+      // When the app was first served is no longer on record, so nothing else bounds what is asked.
+      sql("DELETE FROM _substrat_admin_log WHERE action = 'setVerticalServing'");
+      const sid = scopeId.parse(ulid());
+      await ok(await post('/scopes', { tenantId: t, scopeId: sid, vertical: slug }), 201);
+      await ok(await post(`/tenants/${t}/scopes/${sid}/activate`));
+      const asked = async (...through: (string | null)[]) => {
+        for (const ref of through) await host.admin.setScopeServingRef(staff, t, sid, ref);
+        calls.length = 0;
+        await ok(await shred(sid, dataSubjectId.parse(ulid())));
+        return [...askedOf()].sort();
+      };
+      expect(await asked()).toEqual([scripts[0]]);
+      expect(await asked('another-script', scripts[0]!)).toEqual([scripts[0]]);
+      expect(await asked(null, scripts[0]!)).toEqual([scripts[0], own].sort());
+    });
   });
 });

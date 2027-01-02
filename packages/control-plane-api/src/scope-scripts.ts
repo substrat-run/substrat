@@ -109,10 +109,11 @@ export async function asking<T>(ref: string, ask: () => Promise<T>): Promise<T> 
  * script the ledger names is not answered: a live entry is asked as a copy is, and one whose copy was wiped
  * (`wipedByLedger`) holds nothing.
  * One from before moves were recorded is asked for in the own script of each version it may have run in by a bind, a fork too
- * (`scriptsBoundTo`).
+ * (`scriptsBoundTo`), and so is one put on its script after it was made.
  * `part` takes of the versions' own scripts what one try asks.
  * One read of the registry, and up to three more for the versions' own scripts. Those are not asked about for a scope
- * of an app with one major that was pinned to its serving script when it was made (`mayPredateServing`).
+ * of an app with one major that was pinned to its serving script when it was made (`mayPredateServing`), which one read
+ * of its admin log says (`putOnScriptLater`).
  * Ask it after the app's own deployment is resolved: a major served in between is then in the one or the other.
  * Refuses where it cannot answer for all of them. A record that holds none reads back absent, so an empty list is one
  * that could not be read (`earlierMajorsOf`), which is not "none".
@@ -131,9 +132,13 @@ export async function earlierMajorScriptsOf(
   if (app.earlierMajors?.length === 0) throw new ControlPlaneError(503, `the earlier majors '${app.slug}' serves could not be read`);
   const refs = new Set((app.earlierMajors ?? []).map((major) => major.ref));
   let resolved = own ?? app.servingRef;
-  const bound = unrecordedMovesRefusal(scope.createdAt) === null ? { scripts: [], whole: true } : await scriptsBoundTo(admin, actor, scope);
-  const versions = route === null || refs.size > 0 || !bound.whole || mayPredateServing(scope, copies, app.servingRef)
-    ? await ownScriptsSince(admin, actor, app, scope.createdAt, !bound.whole) : { scripts: [], prod: null };
+  const unrecorded = unrecordedMovesRefusal(scope.createdAt) !== null;
+  const later = route !== null && (await putOnScriptLater(admin, actor, scope));
+  // One put on its script later may have run in a version's own by a bind as well: a child follows its parent there.
+  const bound = await scriptsBoundTo(admin, actor, scope, unrecorded || later ? await rowsOfScope(admin, actor, scope, ROUTE_ACTIONS) : []);
+  const whole = !unrecorded || bound.whole;
+  const versions = route === null || refs.size > 0 || !whole || later || mayPredateServing(scope, copies, app.servingRef)
+    ? await ownScriptsSince(admin, actor, app, scope.createdAt, !whole) : { scripts: [], prod: null };
   resolved ??= versions.prod;
   const asked = new Set(versions.scripts.map((own) => own.ref));
   const owns = [...versions.scripts, ...bound.scripts.filter((own) => !asked.has(own.ref))];
@@ -180,28 +185,63 @@ export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, 
 
 /** Admin log rows read at a time. */
 const ROUTES_PAGE = 200;
-/** The rows that say a scope was made, and that the version or the script it ran on changed. */
-const ROUTE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope', 'bindScopeVersion', 'setScopeServingRef'];
+/** The rows that say a scope was made. */
+export const MADE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope'];
+/** Those, and the rows that say the version or the script it ran on changed. */
+const ROUTE_ACTIONS: AdminAction[] = [...MADE_ACTIONS, 'bindScopeVersion', 'setScopeServingRef'];
+
+/** What a row says of the script and the version a scope ran on. */
+type Said = { versionId?: string; vertical?: string; servingRef?: string | null };
+const onRecord = (said: unknown) => (said as Said | null)?.servingRef ?? null;
+export const isMadeRow = (row: AdminLogEntry) => MADE_ACTIONS.includes(row.action);
+const saysMade = (rows: readonly AdminLogEntry[]) => rows.some(isMadeRow);
+
+/** The admin log did not say how an install came to its script. Not known is not "nowhere else", and a later try may be told. */
+export class InstallLogUnread extends ControlPlaneError {
+  constructor(scopeId: ScopeId, cause: unknown) {
+    super(503, `the log that says which scripts scope ${scopeId} ran in could not be read: try again later`);
+    this.cause = cause;
+  }
+}
+
+/**
+ * Every row of a scope's admin log of these actions, oldest first, with each change already made (`AuditLogFilter.level`).
+ * Refuses where the log cannot be read (`InstallLogUnread`).
+ */
+export async function rowsOfScope(admin: HostAdmin, actor: PlatformActorId, scope: Scope, action: AdminAction[]): Promise<AdminLogEntry[]> {
+  const rows: AdminLogEntry[] = [];
+  for (let read = ROUTES_PAGE; read === ROUTES_PAGE;) {
+    const cursor = rows.at(-1)?.id;
+    const page = await admin.auditLog(actor, { tenantId: scope.tenantId, scopeId: scope.id, action, limit: ROUTES_PAGE, level: true, ...(cursor ? { cursor } : {}) })
+      .catch((e: unknown) => { throw new InstallLogUnread(scope.id, e); });
+    rows.push(...page);
+    read = page.length;
+  }
+  return rows;
+}
+
+/**
+ * Whether a scope with a script on record was put on it after it was made, and with none on record until then: it may
+ * have been seated where its app's name led before. A change from another script is the copy ledger's to say. So is a
+ * fork's, which is put on its script once it is made. A log that no longer shows that the scope was made does not say it
+ * was made there.
+ */
+async function putOnScriptLater(admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<boolean> {
+  if (scope.forkedFrom) return false;
+  const rows = await rowsOfScope(admin, actor, scope, [...MADE_ACTIONS, 'setScopeServingRef']);
+  return !saysMade(rows) || rows.some((row) => row.action === 'setScopeServingRef' && onRecord(row.before) === null && onRecord(row.after) !== null);
+}
 
 /**
  * The own script of each version `scope` may have run in by a bind, as the admin log says: of each it was bound to while
  * no other script was on record for it. A promote binds a scope to the next version too, and leaves it in the script it
  * serves it from. Each row that changes the script says what it was before, so the rows are followed from the first, and
  * where they do not fit together, or do not end at the script on record, every version in them is answered. One whose
- * script the retention removed is not. Not `whole` where the log no longer shows that the scope was made.
+ * script the retention removed is not. Not `whole` where the log no longer shows that the scope was made. `rows`: those of `ROUTE_ACTIONS`.
  */
-async function scriptsBoundTo(admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<{ scripts: OwnScript[]; whole: boolean }> {
-  const rows: AdminLogEntry[] = [];
-  for (let read = ROUTES_PAGE; read === ROUTES_PAGE;) {
-    const cursor = rows.at(-1)?.id;
-    const page = await admin.auditLog(actor, { tenantId: scope.tenantId, scopeId: scope.id, action: ROUTE_ACTIONS, limit: ROUTES_PAGE, ...(cursor ? { cursor } : {}) });
-    rows.push(...page);
-    read = page.length;
-  }
-  type Said = { versionId?: string; vertical?: string; servingRef?: string | null };
-  const whole = rows.some((row) => row.action === 'provisionScope' || row.action === 'importScope');
+async function scriptsBoundTo(admin: HostAdmin, actor: PlatformActorId, scope: Scope, rows: readonly AdminLogEntry[]): Promise<{ scripts: OwnScript[]; whole: boolean }> {
+  const whole = saysMade(rows);
   const changes = (row: AdminLogEntry) => 'servingRef' in ((row.after ?? {}) as Said);
-  const onRecord = (said: unknown) => (said as Said | null)?.servingRef ?? null;
   const firstChange = rows.find(changes);
   let on = firstChange ? onRecord(firstChange.before) : scope.servingRef ?? null;
   let fits = whole;

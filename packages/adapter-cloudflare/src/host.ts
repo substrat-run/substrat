@@ -310,6 +310,7 @@ import {
   subjectShredReceipt,
   erasureRemainderFields,
   subjectAccessReceipt,
+  type EarlierStorage,
   type SubjectShredReceipt,
   type DependentErasure,
   type OwedDependentErasure,
@@ -420,6 +421,8 @@ import {
   type SystemAttachments,
   environmentPinRefusal,
   environmentReapRefusal,
+  assertVersionsStorageAsk,
+  type VersionStorage,
 } from '@substrat-run/kernel';
 import { assertSweepStreakBound, connectorSweepStreakOf, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import type { AcceptSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from '@substrat-run/kernel';
@@ -1459,6 +1462,7 @@ export interface ControlPlaneStub {
     createdAt: string;
   }, audit: AdminEntry): Promise<void>;
   verticalScopeStores(slug: string): Promise<VerticalScopeStore[]>;
+  readVersionsStorage(versionIds: readonly string[]): Promise<VersionStorage[]>;
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
@@ -12838,6 +12842,12 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'versionManifest', {}, { verticalSlug, versionId }, v.manifest_json ? 1 : 0);
         return v.manifest_json;
       },
+      versionsStorage: async (actor, versionIds) => {
+        assertVersionsStorageAsk(versionIds);
+        const read = await this.cp.readVersionsStorage(versionIds);
+        await this.recordAccess(actor, 'versionsStorage', {}, { ids: versionIds }, read.length);
+        return read;
+      },
       versionMigrations: async (actor, verticalSlug: string, versionId: string) => {
         const v = await this.cp.readVersionMigrations(versionId);
         if (!v || v.verticalSlug !== verticalSlug) {
@@ -14201,7 +14211,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.assertScope(tenantId, scopeId);
         await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, opts?.copy ? { copy: opts.copy } : null, subjectAccessReceipt.parse(receipt));
       },
-      shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
+      shredSubject: async (actor, tenantId, scopeId, subjectId, fence, earlierStorage): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         // #1722: a direct shred records the epoch it ran under, as an orchestrated one records the
         // epoch its claim compared, so the backfill can order every erasure. With a fence (#2285) it
@@ -14304,6 +14314,7 @@ export class CloudflareScopeHost implements ScopeHost {
           hookRows: vertical.hookRows,
           unreachedEntities: vertical.unreachedEntities,
           ...erasureRemainderFields([vertical]),
+          ...(earlierStorage ? { earlierStorage } : {}),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -14358,7 +14369,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'owedErasures', { tenantId }, {}, owed.erasures.length + owed.dependents.length);
         return owed;
       },
-      finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = []): Promise<SubjectShredReceipt> => {
+      finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = [], earlierStorage): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');
         await this.claimSubjectErasure(tenantId, scopeId, expected);
@@ -14374,6 +14385,7 @@ export class CloudflareScopeHost implements ScopeHost {
           hookRows: redactions.flatMap((r) => r.vertical.hookRows),
           unreachedEntities: redactions.flatMap((r) => r.vertical.unreachedEntities),
           ...erasureRemainderFields(redactions.map((r) => r.vertical)),
+          ...(earlierStorage ? { earlierStorage } : {}),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -15247,6 +15259,7 @@ export class CloudflareScopeHost implements ScopeHost {
           limit: filter?.limit,
           cursor: filter?.cursor,
           order: filter?.order,
+          level: filter?.level,
         });
         // Reading the audit trail is itself audited.
         await this.recordAccess(

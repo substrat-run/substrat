@@ -8157,6 +8157,18 @@ export function scopeHostContractSuite(
       expect(await host.admin.openSubjectPayloads(staff, t1, s, [{ subjectId: subject, sealed: sealed! }])).toEqual([null]);
     });
 
+    it("an erasure's receipt keeps what the caller read of the versions the scope has run, on either path", async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const earlier = (binding: string) => ({ bindings: [{ vertical: 'todo', kind: 'd1' as const, binding }] });
+      const redacted = [{ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [],
+        vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }];
+      await host.admin.finalizeSubjectShred(staff, t1, s, ulid(), redacted, { versionId: null, servingRef: null, epoch: 0, copyCount: 0 }, undefined, earlier('FINAL'));
+      await host.admin.shredSubject(staff, t1, s, ulid(), undefined, earlier('DIRECT'));
+      const rows = await host.admin.auditLog(staff, { tenantId: t1, scopeId: s, action: 'shredSubject' });
+      expect(rows.map((row) => (row.after as { earlierStorage?: unknown }).earlierStorage)).toEqual([earlier('FINAL'), earlier('DIRECT')]);
+    });
+
     it('subject keys survive a pending copy move until every copy can be reached (#1722)', async () => {
       const s = scopeId.parse(ulid());
       const subject = ulid();
@@ -9029,6 +9041,36 @@ export function scopeHostContractSuite(
       // The migrations read refuses on the same pair: a version's SQL describes its schema.
       await host.admin.versionMigrations(staff, 'otherowner', elsewhere);
       await expectRefusal(host.admin.versionMigrations(staff, 'callout', elsewhere), 'not_found');
+    });
+
+    it('reads what storage many versions declare in one call, and says which are not known', async () => {
+      await host.admin.registerVertical(staff, { slug: 'storageread', name: 'Storage', source: 'cli', ownerTenant: t1 });
+      const publish = async (manifestJson?: string) => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: 'storageread', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+          ...(manifestJson === undefined ? {} : { manifestJson }),
+        });
+        return id;
+      };
+      const word = { bindings: { RATES: 'Exchange rates.' } };
+      const says = await publish(JSON.stringify({ bindings: [{ type: 'd1', name: 'RATES', id: 'private-id' }], vars: { A: 'b' }, holdsNoPeople: word }));
+      const none = await publish(JSON.stringify({ bindings: [] }));
+      const unknown = [await publish(), await publish('{}'), await publish(JSON.stringify({ bindings: [{ type: 'd1' }] })), await publish(JSON.stringify({ bindings: [], holdsNoPeople: 'all' }))];
+      const ghost = ulid();
+      const asked = [ghost, says, ...unknown, none];
+      expect(await host.admin.versionsStorage(staff, asked)).toEqual([
+        { versionId: ghost, verticalSlug: null, storage: null },
+        { versionId: says, verticalSlug: 'storageread', storage: { bindings: [{ type: 'd1', name: 'RATES' }], holdsNoPeople: word } },
+        ...unknown.map((versionId) => ({ versionId, verticalSlug: 'storageread', storage: null })),
+        { versionId: none, verticalSlug: 'storageread', storage: { bindings: [] } },
+      ]);
+      const reads = await host.admin.accessLog(staff, { method: 'versionsStorage' });
+      expect(reads.filter((row) => row.params?.includes(ghost))).toHaveLength(1);
+
+      const many = Array.from({ length: 100 }, () => ulid());
+      expect(await host.admin.versionsStorage(staff, many)).toHaveLength(100);
+      await expectRefusal(host.admin.versionsStorage(staff, [...many, ulid()]), 'validation_failed');
     });
 
     it('stores a version\'s SQL migrations apart from its manifest, and never reads absent as none (#1764)', async () => {

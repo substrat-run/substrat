@@ -704,6 +704,7 @@ export const INDEX_VALUE_EXPORTS = [
   'UPLOAD_LINK_WRONG_TARGET',
   'UncheckedOperation',
   'VERIFIED_STREAM_CHUNK_MAX_BYTES',
+  'VERSIONS_STORAGE_MAX',
   'VERSION_MIGRATIONS_DDL',
   'VERTICAL_EVENTS_DDL',
   // #2501: the history of who owned each vertical slug, shared by both directories.
@@ -849,6 +850,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSweepStreakBound',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
+  'assertVersionsStorageAsk',
   'assertWaitsNameProcesses',
   'assertWireAuthFilter',
   'asyncInvocationId',
@@ -2224,6 +2226,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionSummary',
   'versionsAwaitDigest',
   'versionsAwaitSplit',
+  'versionsStorageOf',
   'verticalOwnerNow',
   'verticalScopeStoresOf',
   'viewsMadeBy',

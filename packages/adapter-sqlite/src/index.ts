@@ -246,6 +246,7 @@ import {
   erasureRemainderFields,
   owedErasureList,
   subjectAccessReceipt,
+  type EarlierStorage,
   type SubjectShredReceipt,
   type ScopeQueryResult,
   type ScopeStatus,
@@ -1000,6 +1001,7 @@ import {
   splitVersionMigrationsBatch,
   versionMigrationsOf,
   versionMigrationsExtractedOf,
+  versionsStorageOf,
   recordVersionMigrationsExtracted,
   deriveVersionMigrationDigest,
   deploymentPage,
@@ -15413,6 +15415,11 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'versionManifest', {}, { verticalSlug, versionId }, v.manifest_json ? 1 : 0);
         return v.manifest_json;
       },
+      versionsStorage: async (actor, versionIds) => {
+        const read = versionsStorageOf(switchSqlOf(this.directory), versionIds);
+        this.recordAccess(actor, 'versionsStorage', {}, { ids: versionIds }, read.length);
+        return read;
+      },
       versionMigrations: async (actor, verticalSlug: string, versionId: string) => {
         const v = versionMigrationsOf(switchSqlOf(this.directory), versionId);
         if (!v || v.verticalSlug !== verticalSlug) {
@@ -17068,6 +17075,7 @@ export class SqliteScopeHost implements ScopeHost {
         scopeId,
         subjectId,
         fence?: SubjectErasureFence,
+        earlierStorage?: EarlierStorage,
         stamp?: ErasureEpochStamp,
         storeErasures?: readonly { binding: string; erased: number }[],
       ): Promise<SubjectShredReceipt> => {
@@ -17144,6 +17152,7 @@ export class SqliteScopeHost implements ScopeHost {
           hookRows: vertical.hookRows,
           unreachedEntities: vertical.unreachedEntities,
           ...erasureRemainderFields([vertical]),
+          ...(earlierStorage ? { earlierStorage } : {}),
           storeErasures: erasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -17243,7 +17252,7 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'owedErasures', { tenantId }, {}, erasures.length + dependents.length);
         return owedErasureList.parse({ erasures, dependents });
       },
-      finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures) => {
+      finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures, earlierStorage) => {
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');
         this.claimSubjectErasure(tenantId, scopeId, expected);
         // The pure adapter has one co-located scope store. Its existing atomic shred is
@@ -17252,6 +17261,7 @@ export class SqliteScopeHost implements ScopeHost {
           ...args: [
             actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, subjectId: string,
             fence: SubjectErasureFence | undefined,
+            earlierStorage: EarlierStorage | undefined,
             stamp: ErasureEpochStamp,
             storeErasures: readonly { binding: string; erased: number }[] | undefined,
           ]
@@ -17262,6 +17272,7 @@ export class SqliteScopeHost implements ScopeHost {
           scopeId,
           subjectId,
           undefined,
+          earlierStorage,
           { erasureEpoch: expected.epoch, path: 'orchestrated', ...(expected.copy ? { copy: expected.copy } : {}) },
           storeErasures,
         );

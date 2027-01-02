@@ -15,6 +15,7 @@ import {
   scopeId,
   SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
+  TABLES_NOT_RECORDED_NOTE,
   substratError,
   tenantId,
   type ErasureRemainder,
@@ -24,6 +25,7 @@ import {
   type SubjectShredStatus,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { ownDataRoundReason, ownDataSeenAt, ownDataWaitReason } from '../src/dependent-people.js';
 import { expectOwed } from './helpers/owed.js';
 
@@ -68,6 +70,19 @@ describe("a dependent's own data on the receipt (K-63)", () => {
  * has answered. A dependent declaring no erasure of its own is said to, never called erased. One that does not answer
  * stays owed for the scheduled pass and keeps no other app from being erased.
  */
+/** The erasure module with a word for every table, so an erasure of it has nothing undeclared to stay open for. */
+const declaredWhole: typeof erasureMod = {
+  ...erasureMod,
+  manifest: {
+    ...erasureMod.manifest,
+    erasure: {
+      ...erasureMod.manifest.erasure!,
+      entities: erasureMod.manifest.erasure!.entities.filter((e) => e.mode !== 'unreached'),
+      holdsNoPeople: ['er_loose', 'er_bombs'].map((table) => ({ entityType: table, table, reason: 'The suite\'s own switches.' })),
+    },
+  },
+};
+
 describe("an erasure at the master erases each dependent's own data, after its door (K-63)", () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -138,7 +153,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     await host.admin.publishVersion(staff, {
       id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `${vertical}-${id.toLowerCase()}`,
-      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
     });
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     await host.admin.bindScopeVersion(staff, t, s, id);
@@ -157,7 +172,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       await host.admin.publishVersion(staff, {
         id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
         deploymentRef: `${vertical}-${id.toLowerCase()}`,
-        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
       });
       await host.admin.admitVersion(staff, id).catch(() => undefined);
       await host.admin.bindScopeVersion(staff, tn, s, id);
@@ -195,7 +210,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-dependent-own-data-'));
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(6)), checker: UNSAFE_allowAllChecker });
-    host.registerModule(erasureMod);
+    host.registerModule(declaredWhole);
     await host.admin.createTenant(staff, { id: t, slug: `own-data-${t.toLowerCase()}`, name: 'Own data' });
     await host.admin.grantEntitlement(staff, t, 'erasure');
     for (const slug of ['todo', 'notes', 'tock', 'ticket0', 'manyfold', 'board']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
@@ -256,7 +271,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)).toMatchObject({ ownData: { outcome: 'erased' } });
     // The dependent's line says what its scope kept, as the master's status does beside `done`.
     const distantLine = done.state === 'done' ? done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData : undefined;
-    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
+    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope under this id\. Some records are kept/) });
     // The receipt held here is the master's: the line never points at its remainingNotes, which are about the master's scope.
     expect(distantLine?.outcome === 'erased' && distantLine.note).not.toContain("the receipt's remainingNotes");
     // The app's own status, the same read at its scope by the same caller, is where its own notes are.
@@ -319,7 +334,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     // again as the whole erasure runs once more.
     expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(6);
     expect(await x.owed(subject)).toEqual([]);
-    expect(await x.read(from, subject)).toMatchObject({ state: 'done' });
+    // Nothing is owed. No app on record owns the old script, so what storage it was given is not known.
+    expect(await x.read(from, subject)).toMatchObject({ state: 'done-here', stillOwed: { unreachedStoresUnread: expect.stringContaining('which app a script') } });
   });
 
   it("keeps a round's own reason where an old script cannot take the mark, so a missing door's two rounds are run once each", async () => {
@@ -459,7 +475,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       await host.admin.publishVersion(staff, {
         id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
         deploymentRef: `${vertical}-${id.toLowerCase()}`,
-        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
       });
       await host.admin.admitVersion(staff, id).catch(() => undefined);
       await host.admin.bindScopeVersion(staff, t2, s, id);
@@ -749,7 +765,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     let failed = 0;
     let lastFailedAt = 0;
     host.admin.listScopes = async (actor, filter) => {
-      if (filter?.tenantId === tn && filter.limit !== undefined && failed < 2) {
+      // The receipt lists the forks too, to name their storage (`storesSeen`), and lands whatever that read answers: not this one.
+      if (filter?.tenantId === tn && filter.limit !== undefined && failed < 2 && !new Error().stack?.includes('storesSeen')) {
         const n = await receipts();
         const held = await owed(subject);
         if (n > lastFailedAt && held.includes(m) && !held.includes(dep) && !held.includes(mid)) {
@@ -1056,6 +1073,64 @@ describe("an erasure at the master erases each dependent's own data, after its d
     } finally {
       onceOnly.delete(end);
     }
+  });
+
+  it("is never done while a receipt names what nothing declares or could not say: the scope's own, a dependent app's, or a copy's of either", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('not-declared');
+    const m = await at('todo');
+    const fork = await at('todo', undefined, m);
+    const dep = await at('notes', { master: 'todo' });
+    const depFork = await at('notes', { master: 'todo' }, dep);
+    const subject = dataSubjectId.parse(ulid());
+    const own = await post(m, subject);
+    const nothing = { modules: [], tables: [] };
+    expect(own.undeclared).toEqual(nothing);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+    const again = (scope: ScopeId, more: Partial<SubjectShredReceipt>) => plantRow({ action: 'shredSubject', tenant: tn, scope, after: { ...own, ...more } });
+
+    // What a module keeps is declared, and a receipt from before the tables were recorded says nothing either way.
+    again(m, { undeclared: nothing, kept: [{ module: '@test/a', entityType: 'bill', table: 'bills', reason: 'The law asks for it.' }] });
+    expect(await read(m, subject)).toMatchObject({ state: 'done', note: expect.stringContaining('bill holds of the person is kept: The law asks for it.') });
+    again(m, { undeclared: undefined });
+    expect(await read(m, subject)).toMatchObject({ state: 'done', note: expect.stringContaining(TABLES_NOT_RECORDED_NOTE) });
+
+    // Asked again, which also writes what was held at the copies anew.
+    await post(m, subject);
+    const tables = [{ module: '@test/b', tables: ['b_rows'], more: 0 }];
+    const line = (scope: ScopeId) => ({ ...tables[0], entityTypes: [], scopeId: scope });
+    for (const scope of [fork, dep, depFork]) {
+      again(scope, { undeclared: { ...nothing, tables } });
+      const open = await read(m, subject);
+      expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([line(scope)]);
+      if (scope === fork) expect(open.receipt?.forks).toContainEqual(expect.objectContaining({ scopeId: fork, notDeclared: [{ ...tables[0], entityTypes: [] }] }));
+      again(scope, { undeclared: { ...nothing, partly: true } });
+      const unsaid = await read(m, subject);
+      expect(unsaid.state === 'done-here' && [unsaid.stillOwed.notDeclared, unsaid.stillOwed.notDeclaredUnread]).toEqual([undefined, [scope]]);
+      // A shared store an earlier version of the app there used, as its receipt has it.
+      again(scope, { undeclared: nothing, earlierStorage: { bindings: [{ vertical: 'notes', kind: 'd1', binding: 'OLD' }] } });
+      const store = await read(m, subject);
+      expect(store.state === 'done-here' && store.stillOwed.unreachedStores).toEqual([expect.objectContaining({ vertical: 'notes', binding: 'OLD' })]);
+      again(scope, { undeclared: nothing });
+      expect((await read(m, subject)).state).toBe('done');
+    }
+
+    // An app deleted since is not judged by the receipt it left, and the copy of it that is still there is.
+    again(dep, { undeclared: { ...nothing, tables } });
+    again(depFork, { undeclared: { ...nothing, tables } });
+    await host.admin.archiveScope(staff, tn, dep);
+    await host.admin.reapScope(staff, tn, dep);
+    const left = await read(m, subject);
+    expect(left.state === 'done-here' && left.stillOwed.notDeclared).toEqual([line(depFork)]);
+    again(depFork, { undeclared: nothing });
+    expect((await read(m, subject)).state).toBe('done');
+
+    again(m, { undeclared: { modules: ['@test/a'], tables: [] }, unreachedEntities: [{ module: '@test/c', entityType: 'remark' }] });
+    const open = await read(m, subject);
+    expect(open.state === 'done-here' && open.stillOwed.notDeclared).toEqual([
+      { module: '@test/a', tables: [], more: 0, entityTypes: [], scopeId: m },
+      { module: '@test/c', tables: [], more: 0, entityTypes: ['remark'], scopeId: m },
+    ]);
+    expect(open.note).toMatch(/^This scope is done, but the erasure is not finished: '@test\/a', '@test\/c' have records nothing was asked about/);
   });
 
   it("keeps a dependent line unconfirmed while its own data is not known to be erased, and not where its scope is gone", async () => {

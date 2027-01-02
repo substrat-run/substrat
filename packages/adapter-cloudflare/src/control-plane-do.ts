@@ -309,6 +309,8 @@ import {
   splitVersionMigrationsBatch,
   versionMigrationsOf,
   versionMigrationsExtractedOf,
+  versionsStorageOf,
+  type VersionStorage,
   recordVersionMigrationsExtracted,
   versionsAwaitSplit,
   versionsAwaitDigest,
@@ -1488,6 +1490,7 @@ export interface AuditLogQuery {
   limit?: number;
   cursor?: string;
   order?: 'asc' | 'desc';
+  level?: boolean;
 }
 
 /**
@@ -8517,6 +8520,11 @@ export class ControlPlaneDO extends DurableObject {
     return this.ctx.storage.transactionSync(() => verticalScopeStoresOf(this.kernelSql, slug));
   }
 
+  /** What storage these versions declare (`versionsStorageOf`). */
+  readVersionsStorage(versionIds: readonly string[]): VersionStorage[] {
+    return versionsStorageOf(this.kernelSql, versionIds);
+  }
+
   /** One version's SQL migrations (#1764), or `undefined` for no such version. */
   readVersionMigrations(id: string): { verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined {
     return versionMigrationsOf(this.kernelSql, id);
@@ -12277,7 +12285,11 @@ export class ControlPlaneDO extends DurableObject {
     return readOutsideConnectorReleases(this.kernelSql, filter);
   }
 
-  auditLog(query: AuditLogQuery): AdminLogEntry[] {
+  auditLog(query: AuditLogQuery): AdminLogEntry[] | Promise<AdminLogEntry[]> {
+    return query.level && query.tenantId ? this.whenLevel(query.tenantId, () => this.auditLogHere(query)) : this.auditLogHere(query);
+  }
+
+  private auditLogHere(query: AuditLogQuery): AdminLogEntry[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (query.tenantId) {

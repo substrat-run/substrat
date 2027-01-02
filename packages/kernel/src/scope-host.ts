@@ -1,4 +1,5 @@
 import type { RestoreScopeOptions } from './load-schema-guard.js';
+import type { VersionStorage } from './versions-storage.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -188,6 +189,7 @@ import type {
   Scope,
   ScopeDump,
   ScopeDumpInput,
+  EarlierStorage,
   SubjectShredReceipt,
   DependentErasure,
   OwedDependentErasure,
@@ -3428,6 +3430,13 @@ export interface HostAdmin {
    */
   versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
   /**
+   * The storage each of these versions declares: the type and name of its bindings, and its `holdsNoPeople`. One answer
+   * per id, in the order asked. A version that is not on record, or whose manifest does not read, answers `storage:
+   * null`, which a caller takes as not known. At most `VERSIONS_STORAGE_MAX` ids (`validation_failed`). One access-log
+   * entry per call.
+   */
+  versionsStorage(actor: PlatformActorId, versionIds: readonly string[]): Promise<VersionStorage[]>;
+  /**
    * Every scope-store binding any version of the vertical has declared, with its driver (#2286,
    * RFC scope-stores L17): what export, wipe, erasure and the meter reach, so an object under a
    * binding a later version dropped is still reached. Read by its keys, with no per-version work
@@ -5450,6 +5459,8 @@ export interface HostAdmin {
     scopeId: ScopeId,
     subjectId: string,
     fence?: SubjectErasureFence,
+    /** What the caller read of the versions the scope has run, for the receipt (`earlierStorage`). */
+    earlierStorage?: EarlierStorage,
   ): Promise<SubjectShredReceipt>;
   /**
    * One page of what this host's copy of a scope holds about one data subject (GDPR Art. 15,
@@ -5628,6 +5639,8 @@ export interface HostAdmin {
      * is the pure adapter's co-located shred.
      */
     storeErasures?: readonly { binding: string; erased: number }[],
+    /** As `shredSubject`'s. */
+    earlierStorage?: EarlierStorage,
   ): Promise<SubjectShredReceipt>;
 
   // -- impersonation (K-42, #868) --------------------------------------------
@@ -7509,6 +7522,11 @@ export interface AuditLogFilter {
    * The console reads 'desc'.
    */
   order?: 'asc' | 'desc';
+  /**
+   * With `tenantId`: the answer also holds every change of the tenant's scopes already made when it is asked, or the
+   * read fails. Without it a hosted directory may answer moments before such a change reaches the log.
+   */
+  level?: boolean;
 }
 
 /**

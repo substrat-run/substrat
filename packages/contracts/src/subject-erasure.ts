@@ -25,6 +25,15 @@
  * An entity with `erasable` fields and no `erasure` is not refused — that would break every
  * model written before this — but it is UNREACHED, and says so: in the manifest below, on every
  * erasure receipt, and as a warning from `lint:model`.
+ *
+ * An entity an erasure is not to reach says so, with the reason, so that silence is never read as an answer:
+ *
+ *     holdsNoPeople: 'the settings of a leave type'            // nobody's name, contact details or free text
+ *     keepsPeople: 'who signed, kept as the proof of it'       // somebody's, and it stays
+ *
+ * What counts as holding people is a name, contact details and free text a person may have typed. An id alone does
+ * not: pseudonymous keys and transaction facts stay, here as on the spine. Both are the module's own word, and the
+ * platform checks neither.
  */
 import { z } from 'zod';
 import { SQL_IDENTIFIER } from './introspection.js';
@@ -72,6 +81,51 @@ export const entityErasure = z
   });
 export type EntityErasure = z.infer<typeof entityErasure>;
 
+/** The longest reason an entity may give for `holdsNoPeople` or `keepsPeople`: it is printed on every receipt. */
+export const ERASURE_REASON_MAX = 300;
+
+/** How many of a module's tables a receipt names as not declared. */
+export const UNDECLARED_TABLES_NAMED = 50;
+
+/** Each module's tables nothing declares. */
+export const undeclaredTables = z.array(z.object({
+  module: z.string().min(1),
+  tables: z.array(z.string().min(1)),
+  more: z.number().int().nonnegative(),
+}));
+export type UndeclaredTables = z.infer<typeof undeclaredTables>;
+
+/**
+ * Several places' answers as one: every table any of them names, and `undeclaredTablesPartly` when another did not say. Absent
+ * when none said, which is not "none".
+ */
+export function mergeUndeclaredTables(
+  answers: readonly { readonly undeclaredTables?: UndeclaredTables; readonly undeclaredTablesPartly?: true }[],
+): { undeclaredTables?: UndeclaredTables; undeclaredTablesPartly?: true } {
+  const said = answers.filter((a) => a.undeclaredTables !== undefined);
+  if (said.length === 0) return {};
+  const modules = new Map<string, { tables: Set<string>; more: number }>();
+  for (const line of said.flatMap((a) => a.undeclaredTables!)) {
+    const was = modules.get(line.module) ?? { tables: new Set<string>(), more: 0 };
+    modules.set(line.module, { tables: new Set([...was.tables, ...line.tables]), more: Math.max(was.more, line.more) });
+  }
+  return {
+    undeclaredTables: [...modules].map(([module, { tables, more }]) => ({ module, tables: [...tables].sort(), more })),
+    ...(said.length < answers.length || said.some((a) => a.undeclaredTablesPartly) ? { undeclaredTablesPartly: true as const } : {}),
+  };
+}
+
+/** An entity an erasure is not to reach, and the module's reason. */
+export const declaredEntity = z.object({
+  entityType: z.string().min(1),
+  table: sqlName,
+  reason: z.string().trim().min(1).max(ERASURE_REASON_MAX),
+});
+export type DeclaredEntity = z.infer<typeof declaredEntity>;
+/** An entity a module says it keeps people in, with the module. */
+export const keptEntity = declaredEntity.extend({ module: z.string().min(1) });
+export type KeptEntity = z.infer<typeof keptEntity>;
+
 /**
  * A module's erasure declaration (`manifest.erasure`).
  *
@@ -83,6 +137,10 @@ export type EntityErasure = z.infer<typeof entityErasure>;
 export const subjectErasureDeclaration = z.object({
   tables: z.array(sqlName).min(1),
   entities: z.array(entityErasure),
+  /** The entities the module says hold no people, each with its reason. Absent when it says so of none. */
+  holdsNoPeople: z.array(declaredEntity).optional(),
+  /** The entities whose records of a person stay after an erasure, each with its reason. Absent when there is none. */
+  keepsPeople: z.array(declaredEntity).optional(),
 });
 export type SubjectErasureDeclaration = z.infer<typeof subjectErasureDeclaration>;
 
@@ -232,6 +290,76 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
   };
 }
 
+/**
+ * What a place's modules say of their tables, with its answer to an erasure and apart from the counts: it is read from the
+ * modules, so a count that fails takes none of it away. `undeclaredTables` is empty when every table is accounted for.
+ */
+export const moduleDeclarations = z.object({
+  /** The modules that keep tables and say nothing of any, by id. */
+  undeclared: z.array(z.string().min(1)),
+  /** The tables of the others that nothing is said of, at most `UNDECLARED_TABLES_NAMED` a module. */
+  undeclaredTables,
+  /** What they say they keep of a person, with the reason (`keepsPeople`). */
+  kept: z.array(keptEntity),
+});
+export type ModuleDeclarations = z.infer<typeof moduleDeclarations>;
+
+/**
+ * What nothing declares in any place the erasure reached: whole modules, and tables of the others. On every receipt, apart
+ * from `remaining`, which one answer without counts leaves out whole. `partly`: a place could not say, so there may be more.
+ */
+export const receiptUndeclared = z.object({
+  modules: z.array(z.string().min(1)),
+  tables: undeclaredTables,
+  partly: z.literal(true).optional(),
+});
+export type ReceiptUndeclared = z.infer<typeof receiptUndeclared>;
+
+/** Every place's word on its modules, as the receipt carries it: what any of them names stands, whatever another does not say. */
+function undeclaredFields(answers: readonly { readonly declarations?: unknown }[]): { undeclared: ReceiptUndeclared; kept?: KeptEntity[] } {
+  const said = answers.map((a): Partial<ModuleDeclarations> => moduleDeclarations.safeParse(a.declarations).data ?? {});
+  const { undeclaredTables: tables, undeclaredTablesPartly } = mergeUndeclaredTables(said);
+  // Two versions of an app can keep the same record type in different tables, or for different reasons: each stands.
+  const kept = new Map(said.flatMap((p) => p.kept ?? []).map((e) => [JSON.stringify([e.module, e.entityType, e.table, e.reason]), e]));
+  return {
+    undeclared: {
+      modules: [...new Set(said.flatMap((p) => p.undeclared ?? []))],
+      tables: tables ?? [],
+      ...(!tables || undeclaredTablesPartly ? { partly: true as const } : {}),
+    },
+    ...(kept.size > 0 ? { kept: [...kept.values()] } : {}),
+  };
+}
+
+/** What one module has that no erasure asked and nothing declares: `tables` and `entityTypes` both empty for one that declares nothing. */
+export const notDeclared = z.object({
+  module: z.string().min(1),
+  tables: z.array(z.string().min(1)),
+  /** Tables left unnamed past `UNDECLARED_TABLES_NAMED`. */
+  more: z.number().int().nonnegative(),
+  /** The record types declared to hold text about people, with no erasure that reaches them. */
+  entityTypes: z.array(z.string().min(1)),
+});
+export type NotDeclared = z.infer<typeof notDeclared>;
+
+/**
+ * A receipt's own word on what nothing declares, one line a module. What a module says it keeps is declared, and not in it.
+ * A module one version says nothing of is named whole, whatever another version names in it.
+ */
+export function notDeclaredOf(receipt: { readonly undeclared?: ReceiptUndeclared; readonly unreachedEntities?: readonly UnreachedEntity[] }): NotDeclared[] {
+  const lines = new Map<string, NotDeclared>();
+  const at = (module: string): NotDeclared => {
+    const line = lines.get(module) ?? { module, tables: [], more: 0, entityTypes: [] };
+    lines.set(module, line);
+    return line;
+  };
+  const whole = new Set(receipt.undeclared?.modules);
+  for (const module of whole) at(module);
+  for (const { module, tables, more } of receipt.undeclared?.tables ?? []) if (!whole.has(module)) Object.assign(at(module), { tables: [...tables], more });
+  for (const { module, entityType } of receipt.unreachedEntities ?? []) if (!whole.has(module)) at(module).entityTypes.push(entityType);
+  return [...lines.values()];
+}
+
 const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
 
 /** What each kind of file event an erasure keeps holds, said in each sentence about them. */
@@ -271,6 +399,40 @@ export const DIRECTORY_RECORDS_NOTE = "The platform's directory keeps records of
  * clear is beyond the erasure (kernel-design §13.1, limit 6). It says nothing of what an environment does.
  */
 export const LAKE_CLEAR_COPY_NOTE = 'A copy of an event shipped to the lake in the clear is not reached by the erasure: it keeps its payload there.';
+
+/** The modules and tables no erasure asked, and what a module says it keeps, one sentence each: on the receipt and beside `done`. */
+function notAskedNotes(undeclared: ReceiptUndeclared, kept: readonly KeptEntity[] = []): string[] {
+  const notes: string[] = [];
+  for (const module of undeclared.modules) {
+    notes.push(`The module '${module}' does not declare which of its records are a person's, so none were erased there: what the person wrote or is named in there is kept.`);
+  }
+  for (const { module, tables, more } of undeclared.tables) {
+    notes.push(`The module '${module}' does not say whether ${tables.join(', ')}${more > 0 ? ` and ${more} more` : ''} ${tables.length + more === 1 ? 'holds' : 'hold'} people, so records of the person may be left there.`);
+  }
+  notes.push(...new Set(kept.map((line) => `What ${line.entityType} holds of the person is kept: ${line.reason.replace(/\.$/, '')}.`)));
+  if (undeclared.partly) notes.push(TABLES_NOT_SAID_NOTE);
+  return notes;
+}
+
+/** These lines in words: each module with its tables and record types, or "all of it". */
+export const notDeclaredWords = (lines: readonly NotDeclared[]): string =>
+  lines.map(({ module, tables, more, entityTypes }) => {
+    const named = [...tables, ...(more > 0 ? [`${more} more`] : []), ...entityTypes];
+    return `${named.length > 0 ? named.join(', ') : 'all of it'} in '${module}'`;
+  }).join('; ');
+
+/** Beside `done`, always: an event is found by the person it is about, so one about something else keeps what it carries. */
+export const OTHER_EVENTS_NOTE = 'An event recorded about something other than the person keeps its payload, and a name or a text can be in it.';
+/** Beside `done` on a receipt made before the tables were recorded. */
+export const TABLES_NOT_RECORDED_NOTE =
+  'The receipt does not record which tables the erasure did not reach: it was made before the platform recorded them. Erase again to have them named.';
+/** Beside `done` on a receipt made before the stores of the app's earlier versions were recorded. */
+export const EARLIER_STORAGE_NOT_RECORDED_NOTE =
+  'The receipt does not record which shared stores earlier versions of the app used. Erase again to have them named.';
+/** On a receipt, and beside `done`, where a place the erasure reached runs a version that cannot name its tables. */
+export const TABLES_NOT_SAID_NOTE =
+  "An app version this erasure reached could not say which of its tables it does not erase or keeps, so records of the person may be left there unnamed. " +
+  'Push the app again and erase again. A script the app has left cannot be pushed again: it can say so only once its copy is deleted.';
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
 export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
@@ -317,9 +479,10 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
 }
 
 /** A receipt's `remaining` and `remainingNotes`, from the module answers of every store the erasure reached. */
-export function erasureRemainderFields(answers: readonly { readonly remaining?: unknown }[]): { remaining?: ErasureRemainder; remainingNotes: string[] } {
+export function erasureRemainderFields(answers: readonly { readonly remaining?: unknown; readonly declarations?: unknown }[]): { remaining?: ErasureRemainder; undeclared: ReceiptUndeclared; kept?: KeptEntity[]; remainingNotes: string[] } {
   const remaining = mergeErasureRemainders(answers);
-  return { ...(remaining ? { remaining } : {}), remainingNotes: erasureRemainderNotes(remaining) };
+  const unasked = undeclaredFields(answers);
+  return { ...(remaining ? { remaining } : {}), ...unasked, remainingNotes: [...notAskedNotes(unasked.undeclared, unasked.kept), ...erasureRemainderNotes(remaining)] };
 }
 
 /**
@@ -331,8 +494,8 @@ export const SHRED_RECEIPT_LAST_TRY_NOTE =
 
 /**
  * What an erasure's status says beside `done` and `done-here`, always: what done covers, that some records
- * are kept and an address or text can be among them, and, when the receipt could not count the file events
- * the erasure keeps, why. True of a receipt of any age: one minted before `remainingNotes` existed is not
+ * are kept and an address or text can be among them, when the receipt could not count the file events
+ * the erasure keeps, why, and the modules and tables no erasure asked, by name. True of a receipt of any age: one minted before `remainingNotes` existed is not
  * pointed at them.
  *
  * `open` is the opening of a `done-here` status (`shredStillOwedNoteOf`): this scope is done and what is still owed or not
@@ -343,14 +506,15 @@ export const SHRED_RECEIPT_LAST_TRY_NOTE =
  * erasure status, the same read at the app's scope, whose receipt carries the app's own.
  */
 export function shredStatusNoteOf(
-  receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] },
+  receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[]; readonly unreachedEntities?: readonly UnreachedEntity[];
+    readonly undeclared?: ReceiptUndeclared; readonly kept?: readonly KeptEntity[]; readonly earlierStorage?: unknown; readonly forks?: readonly { readonly scopeId: string; readonly notDeclared?: readonly NotDeclared[] }[] },
   of: 'scope' | 'dependent' = 'scope',
   open?: string,
   /** Say that the receipt's counts are its landing try's only (the status of a scope: a try that failed partway kept none). */
   lastTry = false,
 ): string {
   const notes = [
-    (open === undefined ? 'Done means' : `${open} Done here means`) + ' that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
+    (open === undefined ? 'Done means' : `${open} Done here means`) + ' that what the app declares for erasure and the platform\'s classified events are erased in this scope under this id. ' +
       'Some records are kept, and an address or text about the person can be among them' +
       (receipt.remainingNotes && receipt.remainingNotes.length > 0
         ? of === 'dependent'
@@ -371,5 +535,15 @@ export function shredStatusNoteOf(
   else if (events === undefined) {
     notes.push("The file events the erasure keeps were not counted: this app's version cannot count them (push it again and erase again to count them).");
   }
+  for (const { module, entityType } of receipt.unreachedEntities ?? []) {
+    notes.push(`No erasure reaches the ${entityType} records of the module '${module}', though it says they hold text about people.`);
+  }
+  notes.push(...(receipt.undeclared ? notAskedNotes(receipt.undeclared, receipt.kept) : [TABLES_NOT_RECORDED_NOTE]));
+  // Only a scope's own status: a host with no versions on record writes none, and a dependent's line points at its own.
+  if (lastTry && receipt.earlierStorage === undefined) notes.push(EARLIER_STORAGE_NOT_RECORDED_NOTE);
+  for (const fork of receipt.forks ?? []) {
+    if (fork.notDeclared?.length) notes.push(`Nothing declares whether these hold people in the copy ${fork.scopeId} of this scope: ${notDeclaredWords(fork.notDeclared)}.`);
+  }
+  notes.push(OTHER_EVENTS_NOTE);
   return notes.join(' ');
 }

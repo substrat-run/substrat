@@ -43,6 +43,7 @@ export const erasureEntities = defineEntities({
     }),
     erasable: ['title', 'body'],
     erasure: { subjects: ['author', 'editor'] },
+    keepsPeople: 'Who wrote a note stays with it.',
   },
   ersignup: {
     table: 'er_signups',
@@ -57,6 +58,7 @@ export const erasureEntities = defineEntities({
     primaryKey: ['note_id'],
     erasable: ['comment'],
     erasure: { mode: 'custom' },
+    keepsPeople: 'The score is part of the average.',
   },
   erloose: {
     table: 'er_loose',
