@@ -350,7 +350,8 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           host,
           authenticate: UNSAFE_devPlatformActorAuth(),
           storeDrivers: [graph],
-          resolveVerticalRef: async (r) => (r === servingRef || r === opts.pointerRef ? (redactOnly as unknown as VerticalClient) : undefined),
+          // The bound version's own script is asked too: the scope was bound to it before it was put on the serving one.
+          resolveVerticalRef: async (r) => ([servingRef, opts.pointerRef, boundVersion.ref].includes(r) ? (redactOnly as unknown as VerticalClient) : undefined),
           platformScopeStores: platform.caller,
         });
         const status = (await shred(api, scope.s, scope.subject)).status;
@@ -490,7 +491,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           host,
           authenticate: UNSAFE_devPlatformActorAuth(),
           storeDrivers: [graph],
-          resolveVerticalRef: async (r) => (r === servingRef ? (redactOnly as unknown as VerticalClient) : undefined),
+          resolveVerticalRef: async (r) => (r === servingRef || r === served.ref ? (redactOnly as unknown as VerticalClient) : undefined),
           platformScopeStores: caller,
         });
         const res = await shred(api, scope.s, scope.subject);

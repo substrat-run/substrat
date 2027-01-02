@@ -1,9 +1,10 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { REAP_CONNECTIONS_PER_UNIT, recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
-import { roleDefinition, upstreamReferenceMarker, type Scope } from '@substrat-run/contracts';
+import { platformActorId, roleDefinition, scopeId, tenantId, upstreamReferenceMarker, type Scope } from '@substrat-run/contracts';
 import { removeAtScope } from '../../control-plane-api/dist/removal-at-scope.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
+import { CloudflareScopeHost } from '../src/host.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { appInstallIndexStub, INSTALL_INTENTS_TABLE } from '../src/app-install-index.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
@@ -1722,6 +1723,31 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const behind = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tenant_id FROM directory_mirror_cutover_behind`).toArray());
     expect(behind).toEqual([]);
     expect(await directory.backfillScopeScriptCopy(t, world.scope, 'script-old', entry(t, 'backfillScopeCopy') as never)).toBe('reaping');
+  });
+
+  it('the admin log asked for level holds a change only the tenant object has made, or the read fails; asked without, it answers as it is', async () => {
+    const { directory, world: { t, scope } } = await verified();
+    const on = await flip(directory, t, 'on');
+    const put = { ...entry(t, 'setScopeServingRef'), actor: ulid(), scopeId: scope, before: { servingRef: null }, after: { servingRef: 'script-new' } };
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t,
+      op: { kind: 'scope', op: { kind: 'move', scopeId: scope, set: { servingRef: 'script-new' }, cond: {}, confirm: null, audit: put as never } },
+    });
+    // Through the host, which hands the question on.
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: { idFromName: (name: string) => env.BACKFILL_CONTROL_PLANE.idFromName(name), get: () => directory } as never });
+    const read = async (level?: boolean) => (await host.admin.auditLog(platformActorId.parse(ulid()),
+      { tenantId: tenantId.parse(t), scopeId: scopeId.parse(scope), action: 'setScopeServingRef', level })).map((row) => row.id);
+    expect(await read()).toEqual([]);
+    const refused = await runInDurableObject(directory, async (instance) => {
+      const cutover = (instance as unknown as { directoryCutover: { catchUpScopes: () => Promise<void> } }).directoryCutover;
+      const drain = vi.spyOn(cutover, 'catchUpScopes').mockRejectedValue(new Error('not reached'));
+      const said = await Promise.resolve(instance.auditLog({ tenantId: t, scopeId: scope, level: true })).then(() => 'answered', (e: Error) => e.message);
+      drain.mockRestore();
+      return said;
+    });
+    expect(refused).toBe('not reached');
+    expect(await read(true)).toEqual([put.id]);
   });
 
   it('a read by script name drains a tenant behind first, and refuses rather than answer from a copy that may lack a write (#5265)', async () => {

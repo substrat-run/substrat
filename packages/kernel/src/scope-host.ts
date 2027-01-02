@@ -7509,6 +7509,11 @@ export interface AuditLogFilter {
    * The console reads 'desc'.
    */
   order?: 'asc' | 'desc';
+  /**
+   * With `tenantId`: the answer also holds every change of the tenant's scopes already made when it is asked, or the
+   * read fails. Without it a hosted directory may answer moments before such a change reaches the log.
+   */
+  level?: boolean;
 }
 
 /**
