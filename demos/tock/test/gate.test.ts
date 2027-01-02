@@ -224,10 +224,8 @@ async function installed(): Promise<Install> {
   const back = new URL((await fetch(authorize, { redirect: 'manual' })).headers.get('location')!);
   const callback = await onApp(back.pathname + back.search, { headers: { ...routed({ t, s }), cookie: cookies(login) }, redirect: 'manual' });
   expect(callback.status, await callback.clone().text()).toBe(302);
-  const at = { t, s, cookie: cookies(callback) };
-  // A scope's first invocation is what pins its tenant on its supervisor, and its facet has no way out before that.
-  await tried(at, 'scope');
-  return at;
+  // Never invoked: a test's first call from the scope is made inside its very first invocation.
+  return { t, s, cookie: cookies(callback) };
 }
 
 /** Make these calls from the app's own code behind `door`, for this install: what each got. */

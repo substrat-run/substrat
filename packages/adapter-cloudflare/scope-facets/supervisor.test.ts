@@ -190,7 +190,11 @@ describe('a scope served by its supervisor (Track B)', () => {
 
   it('restarts the facet under its tenant only once no call is inside it, a catch-up included', async () => {
     const { t, s } = await freshScope();
-    // Provisioning names no tenant the supervisor pins from, so the facet still runs unbound.
+    // As a scope provisioned before a provision pinned its tenant: no pin, so the facet runs unbound.
+    await runInDurableObject(stub(s) as DurableObjectStub, (_i, state) => {
+      state.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'tenant'`);
+    });
+    await reset(s);
     expect((await supervisorSide(s)).record.tenant).toBeUndefined();
     const w = await watch(t, s);
     const before = await stub(s).probe();
@@ -221,9 +225,11 @@ describe('a scope served by its supervisor (Track B)', () => {
     const victimIsolate = (await stub(victim.s).probe()).isolate;
 
     // A hostile bundle claims the victim's tenant in every reply, before and after the platform
-    // names its own: nothing is pinned, nothing restarts, and it never loads in the victim's isolate.
-    const hostile = await freshScope();
+    // names its own, in the provision and in a call: nothing is pinned, nothing restarts, and it never
+    // loads in the victim's isolate.
+    const hostile = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()) };
     await stub(hostile.s).claimTenant(victim.t);
+    await host.provisionScopeLocal({ tenantId: hostile.t, scopeId: hostile.s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
     const before = await stub(hostile.s).probe();
     await invoke(hostile.t, hostile.s, 'facets/touch', { noteId: 'n1' });
     const after = await stub(hostile.s).probe();
@@ -233,7 +239,7 @@ describe('a scope served by its supervisor (Track B)', () => {
 
     // A tenant pinned first stays pinned, whatever the facet claims after.
     const pinned = await freshScope();
-    await invoke(pinned.t, pinned.s, 'facets/touch', { noteId: 'n1' });
+    expect((await supervisorSide(pinned.s)).record.tenant).toBe(pinned.t);
     await stub(pinned.s).claimTenant(victim.t);
     await invoke(pinned.t, pinned.s, 'facets/touch', { noteId: 'n2' });
     expect((await supervisorSide(pinned.s)).record.tenant).toBe(pinned.t);
