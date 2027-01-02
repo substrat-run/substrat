@@ -157,6 +157,8 @@ the same transaction as the rest of the erasure, and its `ctx.sql` reaches only 
 own tables. If it throws, nothing is erased and the erasure can simply be run again, so it must
 be safe to run twice.
 
+A module that keeps tables and declares nothing here is named on every receipt: the person's rows there are kept.
+
 An entity with `erasable` fields and no `erasure` is not reached by an erasure. `pnpm lint:model`
 warns on it, and every erasure receipt names it.
 

@@ -34,7 +34,7 @@ describe('subject access record paging (#3303)', () => {
       fields: [{ name: 'note', blank: null }],
     };
     const plans: ModuleErasurePlan[] = [
-      { moduleId: '@test/visits', declaration: { tables: ['visits'], entities: [entity] }, ownTables: new Set(['visits']) },
+      { moduleId: '@test/visits', declaration: { tables: ['visits'], entities: [entity] }, ownTables: new Set(['visits']), created: new Set(['visits']) },
     ];
     const sql = { query: <T>(q: string, params: readonly unknown[] = []) => db.prepare(q).all(...params) as T[] };
     return { db, read: (cursor: string, limit?: number) => readSubjectPage({ sql, plans, subjectId: WHO, page: { cursor, ...(limit ? { limit } : {}) } }) };

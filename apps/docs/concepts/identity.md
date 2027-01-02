@@ -599,6 +599,25 @@ that storage is dealt with. A false alarm is preferred to a hidden one, and such
 to be few. The pass that retries owed erasures holds nothing for them, since nothing can reach them,
 so keeping them costs nothing while they wait.
 
+**A database or file bucket your app keeps per tenant is not reached.** An app may declare a store of
+its own for each tenant ([`tenantStores`](/concepts/tenancy)), outside its scopes. No erasure
+touches one, and the app has no way today to tell the platform that it erased the person there, so
+erase them there yourself. The receipt names each such store of the app, and of each plugin the erasure
+reached, under `unreachedStores`: the app, the binding, the kind and what it means, never an id. The
+status names them under `stillOwed.unreachedStores` and is never `done` while one exists, whoever the
+person is and even where the app erased them there itself. Nothing retries it, so a caller waiting for
+`done` should read `unreachedStores` rather than wait. A store an earlier version of the app declared
+counts for as long as it exists. Where the stores cannot be read, `unreachedStoresUnread` says so.
+
+The `ATTACHMENTS` bucket, which holds the files attached to your records, is named on the receipt too,
+and the status's note says that files are kept: an erasure deletes no file. It does not keep the
+status from `done`.
+
+An erasure owed at an install that was removed stays owed while a store the app declared is still there,
+with the store named in its reason. It is tried again at most once a day after the first day, and
+settles once the store has been deleted. A plugin that was uninstalled before the erasure was asked is
+passed through, and its store is not named.
+
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
 `personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about

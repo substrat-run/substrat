@@ -256,7 +256,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)).toMatchObject({ ownData: { outcome: 'erased' } });
     // The dependent's line says what its scope kept, as the master's status does beside `done`.
     const distantLine = done.state === 'done' ? done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData : undefined;
-    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
+    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope under this id\. Some records are kept/) });
     // The receipt held here is the master's: the line never points at its remainingNotes, which are about the master's scope.
     expect(distantLine?.outcome === 'erased' && distantLine.note).not.toContain("the receipt's remainingNotes");
     // The app's own status, the same read at its scope by the same caller, is where its own notes are.
