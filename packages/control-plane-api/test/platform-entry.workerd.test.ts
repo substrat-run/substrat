@@ -659,12 +659,13 @@ describe('a supervised scope\'s facet, uploaded and loaded on workerd (#3466)', 
   });
 });
 
-describe('the supervisor class kept for a version without it, on workerd', () => {
+describe('the supervisor\'s and the sweeper\'s class kept for a version without them, on workerd', () => {
   it('starts, serves the app, and answers a call on an object of it with a refusal', async () => {
     const VERTICAL = `export default {
   async fetch(request, env) {
     const said = await env.KEPT.get(env.KEPT.idFromName('s')).facetMoveStateLocal('s').catch((e) => e.message);
-    return Response.json({ said });
+    const sweeper = await env.SWEPT.get(env.SWEPT.idFromName('s')).ensureArmed().catch((e) => e.message);
+    return Response.json({ said, sweeper });
   },
 };`;
     const uploaded = withPlatformEntry({
@@ -674,6 +675,7 @@ describe('the supervisor class kept for a version without it, on workerd', () =>
       doClasses: ['ScopeDO'],
       compatibilityDate: RUNTIME_BASELINE,
       keepSupervisorClass: true,
+      keepSweeperClass: true,
     });
     // What the version declares is unchanged, and nothing binds the class.
     expect([uploaded.doClasses, uploaded.bindings]).toEqual([['ScopeDO'], []]);
@@ -684,11 +686,15 @@ describe('the supervisor class kept for a version without it, on workerd', () =>
       compatibilityFlags: uploaded.compatibilityFlags,
       bindings: { ROUTER_SECRET: SECRET },
       // Only the test binds it, to reach an object of the class.
-      durableObjects: { KEPT: { className: 'SupervisedScopeDO', useSQLite: true } },
+      durableObjects: { KEPT: { className: 'SupervisedScopeDO', useSQLite: true }, SWEPT: { className: 'SweeperDO', useSQLite: true } },
     });
     runtimes.push(mf);
     const res = await mf.dispatchFetch('http://vertical.test/');
-    expect(await res.json()).toEqual({ said: expect.stringMatching(/does not serve scopes from facets/) });
+    expect(await res.json()).toEqual({
+      said: expect.stringMatching(/does not serve scopes from facets/),
+      // It starts, and has no call to answer.
+      sweeper: expect.stringMatching(/does not implement the method "ensureArmed"/),
+    });
   });
 });
 
