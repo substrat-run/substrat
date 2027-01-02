@@ -10,7 +10,7 @@ import {
   type PlatformSweepOptions,
   type StorageGaugeSweepOptions,
 } from '../src/platform-sweep.js';
-import { STORAGE_GAUGE_PRUNE_BATCH, type ScopeStorageAttempt, type ScopeStorageReadingInput } from '../src/storage-gauge.js';
+import { STORAGE_GAUGE_PRUNE_BATCH, ScopeVisitFailed, scopeVisitFailureOf, type ScopeStorageAttempt, type ScopeStorageReadingInput } from '../src/storage-gauge.js';
 import type { FetchLike } from '../src/connector-transport.js';
 import type { ScopeHost } from '../src/scope-host.js';
 
@@ -66,7 +66,7 @@ function gaugeHost(opts: {
         tenantId: T,
         scopeId: scope as ScopeId,
         attemptedAt,
-        error: null,
+        error: null, code: null,
       }));
     admin.recordScopeStorage = async (_a: unknown, readings: ScopeStorageReadingInput[]) => {
       recorded.push(...readings);
@@ -201,7 +201,8 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
         const first = await pass();
         expect(first.seen).toEqual([stalest]);
         expect(first.read).toEqual([]);
-        expect(first.written.map((x) => [x.scopeId, x.bytes])).toEqual([[stalest, null]]);
+        const code = { unreachable: 'no-deployment', threw: 'threw', 'not held': 'refused' }[outcome];
+        expect(first.written.map((x) => [x.scopeId, x.bytes, x.code])).toEqual([[stalest, null, code]]);
         expect(first.report).toMatchObject({ platformRequestNetCanaryUnreached: 1, storage: { skipped: 1, recorded: 0 } });
         expect(first.report.errors.filter((e) => e.kind === 'storage')).toEqual([]);
         const second = await pass();
@@ -209,6 +210,45 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
         expect(second.read).toEqual([behind]);
       },
     );
+
+    it('a window scope is due an hour early in its window, any other at the full day, and one outside its window not at all', async () => {
+      // The control plane names a scope's own prune hour where the lake's net visits only then. `atEdge` was read at :59 of
+      // its hour yesterday and this pass is at :00 (23h01m ago): due. `anyEarly`, read 23.5h ago with no window, is not
+      // (the lake's net unset for its app, as before); `anyDue`, 24h ago, is. `outside` was never read but is not in its window.
+      const [atEdge, anyEarly, anyDue, outside] = [sid(), sid(), sid(), sid()];
+      const { host } = gaugeHost({
+        scopes: [atEdge, anyEarly, anyDue, outside],
+        tried: { [atEdge]: ago(DAY - 59 * 60_000), [anyEarly]: ago(DAY - DAY / 48), [anyDue]: ago(DAY + 1) },
+      });
+      const asked: string[] = [];
+      const r = reader();
+      const when = (s: { id: string }) => (s.id === atEdge ? 'window' : s.id === outside ? false : 'any') as 'window' | 'any' | false;
+      const report = await sweep(host, {
+        drainRetries: false,
+        drainPlatformRequestsFn: async (_t, s) => (asked.push(s), drained),
+        platformRequestsLeftToNet: () => true,
+        platformRequestsCanaryWhen: when,
+        storageGauge: { read: r.read, now: () => new Date(NOW).toISOString() },
+      });
+      expect(asked.sort()).toEqual([atEdge, anyDue].sort());
+      expect(r.asked.sort()).toEqual([atEdge, anyDue].sort());
+      expect(report).toMatchObject({ platformRequestNetLeft: 2, platformRequestNetCanary: 2, storage: { read: 2, recorded: 2 } });
+    });
+
+    it('counts the window scopes due in their window that a full batch left for tomorrow', async () => {
+      const [a, b, c] = [sid(), sid(), sid()];
+      const { host } = gaugeHost({ scopes: [a, b, c], tried: { [a]: ago(2 * DAY), [b]: ago(DAY - 60_000), [c]: ago(DAY / 2) } });
+      const r = reader();
+      const report = await sweep(host, {
+        drainRetries: false,
+        drainPlatformRequestsFn: async () => drained,
+        platformRequestsLeftToNet: () => true,
+        platformRequestsCanaryWhen: () => 'window',
+        storageGauge: { read: r.read, batch: 1, now: () => new Date(NOW).toISOString() },
+      });
+      // `a` is taken; `b` was due too and waits a day; `c` was read half a day ago, so it was not due.
+      expect(report).toMatchObject({ platformRequestNetCanary: 1, platformRequestNetCanaryWindowLeft: 1 });
+    });
 
     it('walks every scope, and says why, when the attempts cannot be read or there is no gauge to time it', async () => {
       const [a, b] = [sid(), sid()];
@@ -318,8 +358,8 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     const r = reader((s) => (s === old ? new StorageReadUnsupported('cannot read a database size (501); redeploy it') : new Error('boom')));
     const report = await sweep(host, { drainPlatformRequestsFn: async () => drained, storageGauge: { read: r.read } });
     // Both are recorded as failing attempts, so /meters names them…
-    expect(recorded.find((x) => x.scopeId === old)).toMatchObject({ bytes: null, error: expect.stringMatching(/501/) });
-    expect(recorded.find((x) => x.scopeId === broken)).toMatchObject({ bytes: null, error: 'boom' });
+    expect(recorded.find((x) => x.scopeId === old)).toMatchObject({ bytes: null, error: expect.stringMatching(/501/), code: 'unsupported' });
+    expect(recorded.find((x) => x.scopeId === broken)).toMatchObject({ bytes: null, error: 'boom', code: 'threw' });
     // …but only the ordinary failure reaches `errors`, which the failure digest mails.
     expect(report.errors).toEqual([{ kind: 'storage', id: broken, error: 'boom' }]);
     expect(report.storage).toMatchObject({ failed: 2, unsupported: 1 });
@@ -346,6 +386,20 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     expect(report.errors).toEqual([{ kind: 'storage', id: broken, error: 'store down' }]);
     // Each scope counts once: read + failed + skipped is the scopes tried.
     expect(report.storage).toMatchObject({ read: 1, failed: 1, skipped: 0, unsupported: 1 });
+  });
+
+  it.each([
+    ['no-deployment', new ScopeVisitFailed('no-deployment', 'no deployment resolves')],
+    ['script-gone', { status: 502, message: 'app unreachable during database-size: Worker not found.' }],
+    ['unreachable', { status: 502, message: 'app unreachable during database-size: reset' }],
+    ['timed-out', { status: 504, message: 'no answer' }],
+    ['refused', { status: 404, message: 'the app does not hold it' }],
+    ['refused', new ScopeNotHeld('not held')],
+    ['unsupported', { status: 501, message: 'not served' }],
+    ['threw', { status: 500, message: 'broke' }],
+    ['threw', 'a string'],
+  ])('a visit that failed is %s by what its error carries', (code, err) => {
+    expect(scopeVisitFailureOf(err)).toBe(code);
   });
 
   it('a store read that hangs past its deadline fails that scope only, and the batch is recorded (#2212)', async () => {
@@ -545,10 +599,10 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     });
     const by = new Map(recorded.map((x) => [x.scopeId, x]));
     expect(by.get(attachmentsDown)).toEqual({
-      tenantId: T, scopeId: attachmentsDown, bytes: 4096, stores: [{ binding: 'GRAPH', bytes: 3 }], error: 'attachments down', readAt: expect.any(String),
+      tenantId: T, scopeId: attachmentsDown, bytes: 4096, stores: [{ binding: 'GRAPH', bytes: 3 }], error: 'attachments down', code: 'threw', readAt: expect.any(String),
     });
-    expect(by.get(storesDown)).toEqual({ tenantId: T, scopeId: storesDown, bytes: 4096, attachments: 7, error: 'store down', readAt: expect.any(String) });
-    expect(by.get(bothDown)).toEqual({ tenantId: T, scopeId: bothDown, bytes: 4096, error: 'store down; attachments down', readAt: expect.any(String) });
+    expect(by.get(storesDown)).toEqual({ tenantId: T, scopeId: storesDown, bytes: 4096, attachments: 7, error: 'store down', code: 'threw', readAt: expect.any(String) });
+    expect(by.get(bothDown)).toEqual({ tenantId: T, scopeId: bothDown, bytes: 4096, error: 'store down; attachments down', code: 'threw', readAt: expect.any(String) });
     expect(by.get(bothOld)).toEqual({ tenantId: T, scopeId: bothOld, bytes: 4096, readAt: expect.any(String) });
     // One digest entry per failing scope, and each scope counts once; unsupported counts each read.
     expect(report.errors.map((e) => e.id).sort()).toEqual([attachmentsDown, storesDown, bothDown].sort());

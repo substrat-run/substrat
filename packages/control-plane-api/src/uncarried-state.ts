@@ -55,6 +55,49 @@ export function uncarriedClassesOf(manifestJson: string | null | undefined): rea
   return [...named].filter((cls) => cls !== scopeClass && !PLATFORM_CLASSES.has(cls)).sort();
 }
 
+/** The bindings a script holds now, as the dispatch namespace answers them. Throws when they cannot be read whole. */
+export type ReadScriptBindingsFn = (script: string) => Promise<readonly unknown[]>;
+
+/**
+ * {@link uncarriedClassesOf} for the script itself: the classes its bindings name now and, with `manifestJson`, those
+ * the version it was uploaded from declared. A binding does not show a class nothing binds, and a manifest does not
+ * show what a script holds now, so the two are joined. Null when either cannot be read.
+ *
+ * An empty list, or one without a class binding the script was uploaded with (each its manifest declares, or
+ * `mustBind`), is not the script's whole answer, so it is unread and never "no class".
+ */
+export function scriptClassesHeld(
+  script: string, bindings: readonly unknown[], { manifestJson, mustBind }: { readonly manifestJson?: string | null; readonly mustBind?: string } = {},
+): readonly string[] | null {
+  const read = storedState.shape.bindings.safeParse(bindings).data;
+  if (!read?.length) return null;
+  const classes = read.filter((b) => b.type === 'durable_object_namespace');
+  if (classes.some((b) => !b.class_name) || (mustBind && !classes.some((b) => b.class_name === mustBind))) return null;
+  const uploadedWith = storedStateOf(manifestJson)?.bindings.filter((b) => b.type === 'durable_object_namespace') ?? [];
+  if (!uploadedWith.every((b) => classes.some((c) => c.name === b.name && c.class_name === b.class_name))) return null;
+  // The namespace may name the script itself as the one that defines the class.
+  const live = uncarriedClassesOf(JSON.stringify({ bindings: read.map(({ script_name: at, ...b }) => (at && at !== script ? { ...b, script_name: at } : b)) }));
+  const declared = manifestJson === undefined ? [] : uncarriedClassesOf(manifestJson);
+  return live && declared && [...new Set([...live, ...declared])].sort();
+}
+
+/**
+ * Why a script that holds the classes `own` stays, or null: one of them is not among those the script the app is
+ * served from binds, or one side could not be read. Unread is held. By what it binds, since a script keeps every
+ * class it was ever given, one its running version stopped using included. A class on both is not held here: whether an
+ * install was moved from the script is another guard's to ask (`moved-from-scripts.ts`), and it holds the script
+ * only until every such install is reaped. So a class on both is let go with all its objects on the old script,
+ * those the app shares between installs included.
+ */
+export function classesHeldRefusal(own: readonly string[] | null, serving: { readonly ref: string | null; readonly classes: readonly string[] | null }): string | null {
+  if (!own) return 'which data classes of the app it declares could not be read';
+  if (own.length === 0) return null;
+  if (!serving.classes) return `it declares data classes of the app (${own.join(', ')}), and which of them the serving script '${serving.ref}' binds could not be read`;
+  const only = own.filter((cls) => !serving.classes!.includes(cls));
+  if (only.length === 0) return null;
+  return `it declares data classes of the app (${only.join(', ')}) that ${serving.ref ? `the serving script '${serving.ref}' does not bind` : 'no serving script binds'}`;
+}
+
 /**
  * Whether a stored manifest binds the app's sign-in store, and once: the class the platform's entry reads it
  * through, by its class and not by the binding's name. Bound a second time, it may hold objects under names a

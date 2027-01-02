@@ -99,7 +99,7 @@ import type {
   HeldScopeAcknowledgement,
   HeldScopeCopy,
 } from '@substrat-run/contracts';
-import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
+import type { BlobStoreRecord, KeptAddresses, TenantStoreRecord } from '@substrat-run/kernel';
 
 import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
@@ -688,8 +688,11 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // #4696: the plan a retirement is confirmed against. Sent back as `plan` to the archive and the reap,
   // which refuse when the family, a state or a name moved since; an archive given one answers the plan it left.
   retirePlan = (t: TenantId, s: ScopeId): Promise<RetirePlan> => this.call(`/tenants/${t}/scopes/${s}/retire-plan`);
-  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan }> =>
+  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan; releasedAddresses?: string[] }> =>
     this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
+  // #5796: how many platform addresses the team's archived apps keep, and which archiving `archiving` would release.
+  keptAddresses = (t: TenantId, archiving: readonly ScopeId[] = []): Promise<KeptAddresses> =>
+    this.call(`/tenants/${t}/kept-addresses${archiving.length > 0 ? `?archiving=${archiving.join(',')}` : ''}`);
   unarchiveScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
     this.post(`/tenants/${t}/scopes/${s}/unarchive`, opts && { acknowledge: opts });
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
@@ -821,11 +824,14 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * Call this AFTER `provisionScope`: the plane reads the scope's row first and
    * refuses one that is not recorded for this app. The row stays `provisioning`
    * until `activateScope`, so a failure here leaves nothing serving.
+   *
+   * The answer names the version on the scope's record, or why it has none (`notBound`): a first install gets it
+   * with `activateScope`.
    */
   provisionInstance = (
     verticalSlug: string,
     input: { tenantId: TenantId; scopeId: ScopeId; owner: string; slug: string; name: string },
-  ): Promise<{ tenantId: TenantId; scopeId: ScopeId; owner: string }> =>
+  ): Promise<{ tenantId: TenantId; scopeId: ScopeId; owner: string; boundVersionId?: string | null; notBound?: string }> =>
     this.post(
       `/verticals/${seg(verticalSlug)}/instances`,
       input,

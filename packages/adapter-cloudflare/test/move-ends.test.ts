@@ -4,8 +4,8 @@
  * a move takes no other load and does no work of its own, and is held by what it keeps, not by what it remembers.
  */
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { isScopeMovedRefusal, isScopeMovingRefusal, principalId, type CapabilityId, type PrincipalId } from '@substrat-run/contracts';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { isScopeMovedRefusal, isScopeMovingRefusal, principalId, substratError, type CapabilityId, type PrincipalId } from '@substrat-run/contracts';
 import { SCOPE_COPY_LEASE_MS, ulid } from '@substrat-run/kernel';
 import { moveWorld, type MoveWorld, type Node, type Script } from './move-window-fixture.js';
 
@@ -86,7 +86,7 @@ describe('a bind to a new version that gave no answer keeps its copy until it ca
     try {
       older.forEach((script) => quick.older.add(script));
       const a = await quick.publish(['A', 'B'], 'B');
-      const n = await quick.install(a, 'own script');
+      const n = await quick.install(a, 'own script', older.includes('B') ? 'preview' : 'install');
       quick.dir.admin.bindScopeVersion = async () => { throw new Error('the directory gave no answer'); };
       let sealing = 0;
       let wiped = 0;
@@ -106,6 +106,27 @@ describe('a bind to a new version that gave no answer keeps its copy until it ca
   });
 });
 
+it('a copy that is served by the time its move gives it up keeps what was saved there', async () => {
+  const a = await w.publish(['A', 'B'], 'B');
+  const n = await w.install(a, 'own script');
+  const { admin } = w.dir;
+  const bind = admin.bindScopeVersion.bind(admin);
+  const refused = vi.spyOn(admin, 'bindScopeVersion').mockRejectedValueOnce(substratError('precondition_failed', 'scope binding changed; reload the scope and retry'));
+  let wiped = false;
+  w.steps.before = async ({ path, script, s }) => {
+    if (s !== n.s || script !== 'B' || path !== '/internal/wipe-carried') return;
+    delete w.steps.before;
+    wiped = true;
+    // Routed there by hand after the move had read the route for the last time.
+    await bind(w.staff, n.t, n.s, a.versions[1]!);
+    await w.wake(n, 'B');
+    await w.save(n, 'after');
+  };
+  expect((await w.bind(n, a.versions[1]!)).status).toBe(412);
+  refused.mockRestore();
+  expect([wiped, await w.seen(n)], await w.account(n)).toEqual([true, ['first', 'after']]);
+});
+
 describe('the store a move left', () => {
   it.each<[string, number, unknown[]]>([
     ['is told so again when it did not answer', 1, []],
@@ -122,6 +143,84 @@ describe('the store a move left', () => {
     const refused = await answerIn(n, old, 'save');
     expect((failures === 1 ? isScopeMovedRefusal : isScopeMovingRefusal)(refused), String(refused)).toBe(true);
     expect(await w.told(n)).toEqual(told);
+  });
+
+  it('tells who writes beside it that the app is served elsewhere, before its clean-up and after, and the copy that is served does not', async () => {
+    const { n, old } = await moved();
+    const asked = (ref: string) => w.hostAt(ref).refuseUnlessServed(n.s).then(() => 'served', isScopeMovedRefusal);
+    expect([await asked(old), await asked(await w.refOf(n))]).toEqual([true, 'served']);
+    await w.sweep();
+    expect([await w.heldIn(n, 'A'), await asked(old)]).toEqual([[], true]);
+  });
+
+  it('says since when it is shut, over being told again, a restart, a later load and a wipe, and forgets it once it is opened', async () => {
+    const { n, old } = await moved();
+    const store = w.clientFor(old);
+    const since = async () => ((await store.loadMarker(n.s)) as { shutSince?: number | null }).shutSince;
+    const first = await since();
+    expect(first).toEqual(expect.any(Number));
+    expect(first).toBeLessThanOrEqual(Date.now());
+    const { left } = (await store.moveSeal(n.s, { act: 'open', moveId: null })) as { left: string };
+    await store.moveSeal(n.s, { act: 'leave', moveId: left });
+    await restart(n, 'A');
+    expect(await since()).toBe(first);
+
+    const [again, loadStamp] = [ulid(), ulid()];
+    const { tables } = await w.clientFor(await w.refOf(n)).exportScopeStamped(n.s);
+    const load = (stamp: string, awaits?: string) => store.restoreScope(n.t, n.s, tables, { sourceScopeId: n.s, exact: true, loadStamp: stamp, ...(awaits ? { awaits } : {}) });
+    await load(loadStamp, again);
+    expect(await since()).toBe(first);
+    expect(await store.wipeCarriedCopy({ scopeId: n.s, expectLoadStamp: loadStamp, expectAwaits: again, carriedTo: 'elsewhere', at: new Date().toISOString() })).toEqual({ wiped: true });
+    await restart(n, 'A');
+    expect(await since()).toBe(first);
+
+    const last = ulid();
+    await load(ulid(), last);
+    await store.moveSeal(n.s, { act: 'open', moveId: last });
+    expect(await since()).toBeNull();
+    await restart(n, 'A');
+    expect(await since()).toBeNull();
+  });
+
+  it('keeps that time where it restarts in the middle of a load in pieces, whose first step drops what said it was shut', async () => {
+    const { n, old } = await moved();
+    const at = (await w.clientFor(old).loadMarker(n.s)) as { shutSince?: number | null };
+    const store = w.objectOf(n, 'A') as unknown as {
+      stageDumpPage(stageId: string, seq: number, tables: unknown[]): Promise<{ failure?: unknown }>;
+      loadStagedStep(stageId: string, dest: string, opts: { sourceScopeId: string }): Promise<{ refused?: unknown; done?: true }>;
+    };
+    const stageId = ulid();
+    expect((await store.stageDumpPage(stageId, 0, (await w.clientFor(await w.refOf(n)).exportScopeStamped(n.s)).tables)).failure).toBeUndefined();
+    expect(await store.loadStagedStep(stageId, n.s, { sourceScopeId: n.s })).toMatchObject({ refused: false });
+    await restart(n, 'A');
+    const kept = await runInDurableObject(w.objectOf(n, 'A'), (_i, state) => [...state.storage.kv.list({ prefix: 'substrat:staged-load' })].map(([key, value]) => [key, typeof value === 'number' ? value : null]));
+    expect(kept).toEqual(expect.arrayContaining([['substrat:staged-load', null], ['substrat:staged-load:shut-since', at.shutSince]]));
+  });
+
+  it('forgets it too where staff let go of it as a kept copy', async () => {
+    const { n, old } = await moved();
+    const store = w.clientFor(old);
+    expect(await store.wipeCarriedCopy({ scopeId: n.s, expectLoadStamp: 'another', protectIfChanged: true, carriedTo: 'elsewhere', at: new Date().toISOString() })).toEqual({ wiped: false });
+    const [mark, at] = [await store.keptCopy(n.s), await store.loadMarker(n.s)];
+    if (at === 'unfenced') throw new Error('the store says what it holds');
+    expect(at.shutSince).toEqual(expect.any(Number));
+    expect(await store.releaseKeptCopy({ scopeId: n.s, revision: at.revision, loadStamp: at.loadStamp, mark: mark! })).toMatchObject({ released: true });
+    expect(await store.loadMarker(n.s)).toMatchObject({ shutSince: null });
+  });
+
+  it('starts that time as it wakes where it was shut by a version that did not keep it', async () => {
+    const { n, old } = await moved();
+    await runInDurableObject(w.objectOf(n, 'A'), async (_i, state) => {
+      for (const key of (await state.storage.list({ prefix: 'substrat:staged-load:shut' })).keys()) await state.storage.delete(key);
+    });
+    const from = Date.now();
+    await restart(n, 'A');
+    expect(((await w.clientFor(old).loadMarker(n.s)) as { shutSince?: number | null }).shutSince).toBeGreaterThanOrEqual(from);
+  });
+
+  it('says of a store that is served that it is not shut', async () => {
+    const { n } = await moved();
+    expect(await w.clientFor(await w.refOf(n)).loadMarker(n.s)).toMatchObject({ shutSince: null });
   });
 
   it('answers no read either, and does no work of its own', async () => {
@@ -232,7 +331,8 @@ describe('what a move could not hold still is on its answer and on the bind in t
     'script %s: %s, and the copy it left is %s while its request has not gone on', async (script, field, state) => {
       w.older.add(script);
       const a = await w.publish(['A', 'B'], 'B');
-      const n = await w.install(a, 'own script');
+      // An install goes to no script that would serve its copy before the route names it.
+      const n = await w.install(a, 'own script', script === 'B' ? 'preview' : 'install');
       let left: string | undefined;
       w.steps.before = async ({ s }) => {
         if (s !== n.s || left || (await w.recordOf(n)).verticalVersionId !== a.versions[1]) return;
@@ -276,7 +376,7 @@ describe("a host's own doors tell a move's refusal from any other", () => {
     if (at === 'unfenced') throw new Error('the script answers no marker');
     // Taken again for the same move, so either case runs alone.
     expect(await client.moveSeal(n.s, { act: 'seal', moveId: 'm1', ms: 60_000, expect: at })).toEqual({ done: true });
-    if (act === 'leave') expect(await client.moveSeal(n.s, { act, moveId: 'm1' })).toEqual({ done: true });
+    if (act === 'leave') expect(await client.moveSeal(n.s, { act, moveId: 'm1' })).toMatchObject({ done: true });
     const answers = Object.fromEntries(await Promise.all(Object.entries(doors).map(async ([door, call]) =>
       [door, await call().then(() => 'taken', (e: unknown) => (told(e) ? 'told' : String(e)))])));
     expect(answers).toEqual(Object.fromEntries(Object.keys(doors).map((door) => [door, 'told'])));

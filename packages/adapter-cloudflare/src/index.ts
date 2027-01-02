@@ -31,8 +31,8 @@ export type {
 } from './host.js';
 export { defineScopeDO, defineScopeFacet } from './scope-do.js';
 export type { ScopePersonProfiles } from './scope-do.js';
-// Track B (#3466): the scope supervisor and its facet, switched — only an entry generated with
-// `substrat.entry.scopes: "supervised"` exports them, and no deployed vertical declares it.
+// Track B (#3466): the scope supervisor and its facet, switched — only an entry whose app declares
+// `scopes` (`substrat.entry`, or `substrat.handWrittenEntry`) exports them, and no deployed vertical does.
 export {
   defineScopeSupervisorDO,
   facetEntrySource,
@@ -44,6 +44,8 @@ export {
   type ScopeSupervisorEnv,
   type ScopeSupervisorOptions,
 } from './scope-supervisor-do.js';
+// #3535: the class of a plugin's scopes inside its host app. No deployed app defines it yet.
+export { definePluginScopeDO, PLATFORM_PLUGINS_KEY, PLUGIN_FACET_PROTOCOL, type PluginCarried, type PluginFacet, type PluginScopeOptions, type PluginScopeState } from './plugin-scope.js';
 export {
   assertNotSupervised,
   holdsScopeData,
@@ -53,6 +55,7 @@ export {
   LIVE_RESUME_HEADER,
   SUPERVISOR_MARKER_TABLE,
 } from './scope-facets.js';
+export { supervisedScopesFrom } from './supervised-scopes-from.js';
 // Track B: an existing scope moved into a facet and back, behind switches set in no environment.
 export {
   copyAndSeal,
@@ -77,7 +80,7 @@ export {
   type ScopeClassRecord,
 } from './scope-facet-move.js';
 // Track B (#3466): the delivery broker as a facet behind its supervisor, switched — an upload carries
-// the facet only behind the control plane's `SCOPE_FACETS`, and the platform's supplied broker forwards
+// the facet only behind the control plane's `BROKER_FACETS`, and the platform's supplied broker forwards
 // to the supervisor a generated entry registers (`registerSupervisedDeliveryBroker`).
 export {
   defineDeliveryBrokerSupervisorDO,
@@ -281,6 +284,13 @@ export {
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
+export {
+  SCOPE_DUE_CALLS_PER_DAY,
+  SCOPE_DUE_DAY_SOURCE,
+  SCOPE_DUE_WRITES_PER_DAY,
+  type ScopeDueDayLimits,
+  type ScopeDuePassAnswer,
+} from './scope-due-day.js';
 export {
   defineTenantDueIndexDO,
   TENANT_DUE_INDEX_LAG_CAP,

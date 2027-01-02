@@ -30,11 +30,11 @@
   <div class="card">
     <h2>1. Store a loopback mail connection</h2>
     <div class="row">
-      <input id="c-addresses" placeholder="addresses, comma-separated" />
       <select id="c-owner"><option value="scope">this scope's own</option><option value="tenant">the tenant's</option></select>
-      <button data-call="connect">Store</button>
+      <button data-call="connect">Open the platform's form</button>
     </div>
     <pre id="out-connect"></pre>
+    <div class="mono">The platform's form asks for the sender addresses, stores the connection and sends you back here.</div>
   </div>
 
   <div class="card">
@@ -48,17 +48,6 @@
     <pre id="out-queue"></pre>
   </div>
 
-  <div class="card">
-    <h2>3. Relay a mail synchronously</h2>
-    <div class="row">
-      <input id="r-to" placeholder="to" />
-      <input id="r-from" placeholder="from (empty: none)" />
-      <input id="r-scope" placeholder="another scope id (empty: this one)" />
-      <button data-call="relay">Relay</button>
-    </div>
-    <pre id="out-relay"></pre>
-  </div>
-
 <script>
   const $ = (id) => document.getElementById(id);
   const val = (id) => $(id).value.trim();
@@ -70,10 +59,14 @@
     return r.status + '\n' + shown;
   }
   const calls = {
-    connect: async () => ['out-connect', await call('POST', '/api/fixture/connect', { addresses: val('c-addresses'), owner: val('c-owner') })],
+    connect: async () => {
+      const r = await fetch('/api/fixture/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ owner: val('c-owner') }) });
+      const body = await r.json().catch(() => null);
+      if (r.ok && body && typeof body.url === 'string') { location.assign(body.url); return ['out-connect', 'to the platform form …']; }
+      return ['out-connect', r.status + '\n' + JSON.stringify(body, null, 2)];
+    },
     queue: async () => ['out-queue', await call('POST', '/api/mails', { to: val('q-to'), ...(val('q-from') ? { from: val('q-from') } : {}) })],
     requests: async () => ['out-queue', await call('GET', '/api/mail-requests')],
-    relay: async () => ['out-relay', await call('POST', '/api/fixture/relay-mail', { to: val('r-to'), ...(val('r-from') ? { from: val('r-from') } : {}), ...(val('r-scope') ? { scopeId: val('r-scope') } : {}) })],
   };
   for (const b of document.querySelectorAll('button[data-call]')) {
     b.addEventListener('click', async () => {

@@ -290,12 +290,13 @@ export type DependentOwnData = z.infer<typeof dependentOwnData>;
 /**
  * K-63: an app the erasure did not reach because the link to it ran through the past: an uninstalled install's last
  * version, or every version of an app whose running one cannot be read, named this chain's app, while a live install of
- * the same app now names a different one. Named on the receipt so the walk leaves nothing out in silence.
+ * the same app now names a different one; or an uninstalled install's last version is gone, so whose people it took is
+ * not known. Named on the receipt so the walk leaves nothing out in silence.
  */
 export const dependentNotReached = z.object({
   vertical: verticalSlug,
   scopeId,
-  /** The app of the chain the past link named. */
+  /** The app it takes its people from, which only such a link connects to the chain. */
   via: verticalSlug,
   reason: z.string().min(1),
 });

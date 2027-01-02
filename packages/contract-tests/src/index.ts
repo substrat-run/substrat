@@ -8,7 +8,9 @@ export { accessSummaryContractSuite, type AccessSummaryFixture } from './access-
 export { egressPolicyContractSuite, type EgressPolicyFixture } from './egress-policy-suite.js';
 export { appEnvironmentsContractSuite, type AppEnvironmentsFixture } from './app-environments-suite.js';
 export { heldHostnamesContractSuite, type HeldHostnamesFixture } from './held-hostnames-suite.js';
+export { keptAddressLimitContractSuite, type KeptAddressLimitFixture } from './kept-address-limit-suite.js';
 export { homeScopeContractSuite } from './home-scope-suite.js';
+export { scopeActivationContractSuite } from './scope-activation-suite.js';
 export { derivedDigestOf, heldMigrations, heldVersion } from './held-migrations.js';
 export type { ScopeHostFixture, ScopeHostSuiteOptions } from './scope-host-suite.js';
 export { permissionContractSuite } from './permission-suite.js';
@@ -139,6 +141,7 @@ export { derivedMod, DERIVED_MODULE_ID } from './derived-module.js';
 export { derivedHandlersContractSuite } from './derived-suite.js';
 export { updatedStampsContractSuite } from './stamps-suite.js';
 export { subjectErasureContractSuite, type RawScopeQuery } from './subject-erasure-suite.js';
+export { restoredIntentsContractSuite } from './restored-intents-suite.js';
 export { restoreErasureContractSuite, type RestoreErasureProbes } from './restore-erasure-suite.js';
 export { subjectAccessContractSuite } from './subject-access-suite.js';
 export { erasureMod, erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
@@ -258,6 +261,7 @@ export {
   contractTestBareOps,
   contractTestInitialModules,
   contractTestModules,
+  mailWaitMod,
   liveMod,
   liveModManifest,
   permMod,

@@ -11,7 +11,8 @@ export interface ScopeReturnedHostOptions {
 
 /**
  * A held scope brought back runs the host's `afterScopeReturns` once the scope is active: what waited in it
- * while it was held can run there and then. No other move runs it, and a hook that throws leaves the scope active.
+ * while it was held can run there and then. So does a held tenant made active again, for each of its active
+ * scopes. No other move runs it, and a hook that throws leaves the scope active.
  */
 export function scopeReturnedContractSuite(
   adapterName: string,
@@ -73,6 +74,29 @@ export function scopeReturnedContractSuite(
         throws = false;
       }
       expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+    });
+
+    it('a tenant active again runs it for each of its active scopes, and a tenant that was active does not', async () => {
+      const own = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: own, slug: `sr-${own.toLowerCase()}`, name: 'Returned tenant' });
+      const [a, b, held] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+      for (const s of [a, b, held]) {
+        await host.provisionScope(staff, { tenantId: own, scopeId: s, kind: 'served' } as never);
+        await host.admin.activateScope(staff, own, s);
+      }
+      await host.admin.suspendScope(staff, own, held);
+      seen.length = 0;
+      await host.admin.setTenantStatus(staff, own, 'active');
+      await host.admin.setTenantStatus(staff, own, 'suspended');
+      expect(seen).toEqual([]);
+      throws = true;
+      try {
+        await host.admin.setTenantStatus(staff, own, 'active');
+      } finally {
+        throws = false;
+      }
+      expect([...seen].sort()).toEqual([a, b].sort());
+      expect((await host.admin.getTenant(staff, own))?.status).toBe('active');
     });
   });
 }

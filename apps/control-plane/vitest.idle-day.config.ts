@@ -2,8 +2,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { bundledEntry } from '../../tools/bundled-entry.mjs';
+import { ownSourceMaps } from '../../tools/vitest/own-source-maps.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url).href);
 const migrations = fileURLToPath(new URL('./migrations/', import.meta.url).href);
 
 /**
@@ -13,8 +16,10 @@ const migrations = fileURLToPath(new URL('./migrations/', import.meta.url).href)
  * does, so nothing another test wrote may be there, and because it must not be retried.
  */
 export default defineConfig({
-  // The whole `AUTH_DB` schema, so a new migration needs no line here.
   define: {
+    // `facet-cost.test.ts`, opt-in: `SUBSTRAT_PROBE_FACET_COST=object|facet|facet-kept|move`. Never part of the gate.
+    __PROBE_FACET_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_FACET_COST ?? ''),
+    // The whole `AUTH_DB` schema, so a new migration needs no line here.
     __AUTH_DDL__: JSON.stringify(
       readdirSync(migrations)
         .filter((file) => file.endsWith('.sql'))
@@ -24,6 +29,7 @@ export default defineConfig({
     ),
   },
   plugins: [
+    ownSourceMaps(),
     cloudflareTest({
       main: './test/idle-day/worker.ts',
       miniflare: {
@@ -34,6 +40,8 @@ export default defineConfig({
           CONNECT_STATE_KEY: 'idle-connect-state-key-of-its-own-32',
           PLATFORM_SECRET: 'idle-platform-secret',
           APP_VERSION_ID: '01JTESTVRSN0000000000000AA',
+          // The app's scope class as a facet's code, in text, as an upload of a supervised entry carries it.
+          SCOPE_FACET: new TextDecoder().decode(await bundledEntry(here('./test/idle-day/facet.ts'), { nodeCompat: true })),
         },
         // The workers `wrangler.jsonc` names and no test has. The suite counts a call into any of them.
         serviceBindings: {
@@ -42,8 +50,10 @@ export default defineConfig({
           CONNECTOR_CALLS: () => new Response('not here', { status: 501 }),
           PEER_CALLS: () => new Response('not here', { status: 501 }),
         },
+        workerLoaders: { SCOPE_LOADER: {} },
         durableObjects: {
           APP_SCOPE: { className: 'IdleScopeDO', useSQLite: true },
+          APP_SCOPE_SUPERVISED: { className: 'IdleSupervisedScopeDO', useSQLite: true },
           APP_SWEEPER: { className: 'IdleSweeperDO', useSQLite: true },
         },
       },

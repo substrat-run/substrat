@@ -2,6 +2,7 @@ import type { HostnameBinding, Scope } from '@substrat-run/contracts';
 import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import { Dialog } from '../components';
 import type { ArchiveAsk } from '../lib/retire';
+import { KeptReleases } from './KeptReleases';
 import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
 
 /**
@@ -89,6 +90,7 @@ export function ArchiveDialog({ ask, scope, handle, hostnames, retention, onConf
             No hostnames bound — no live traffic is affected.
           </span>
         )}
+        <KeptReleases releases={ask?.releases} />
       </div>
     </Dialog>
   );

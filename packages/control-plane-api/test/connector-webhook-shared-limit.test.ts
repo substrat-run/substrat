@@ -28,7 +28,11 @@ const BOX_KEY = new Uint8Array(32).fill(7);
 const SECRET = 'whsec-test';
 const START = Date.parse('2026-12-29T12:00:00.000Z');
 const enc = new TextEncoder();
-const PER_MINUTE = WEBHOOK_ADMISSION_DEFAULTS.perSourceAndConnectionPerMinute;
+// A tenth of the production limit, in the copies and in the stand-in alike: every call is a signature,
+// an address mark and a credential read. The default is asserted on its own below.
+const PER_MINUTE = 12;
+/** Five times the limit, and under it in each copy. */
+const CALLS = 5 * PER_MINUTE;
 
 let dir: string;
 let host: SqliteScopeHost;
@@ -88,7 +92,7 @@ interface Call { to?: ConnectionId; from?: string; good?: boolean; copy?: number
 function copiesOver(counter: (at: { now: number }) => WebhookFaultCounter | undefined, options: { copies?: number; admission?: WebhookAdmissionOptions } = {}) {
   const at = { now: START };
   const shared = counter(at);
-  const copies = Array.from({ length: options.copies ?? COPIES }, () => new WebhookAdmission(options.admission));
+  const copies = Array.from({ length: options.copies ?? COPIES }, () => new WebhookAdmission({ perSourceAndConnectionPerMinute: PER_MINUTE, ...options.admission }));
   const lines: string[] = [];
   const deps: VerticalConnectorDeps = {
     host, actor: staff, now: () => new Date(at.now).toISOString(),
@@ -130,7 +134,7 @@ function world(lag?: number, options?: Parameters<typeof copiesOver>[1]) {
   }, options);
   return { ...copies, asked: () => asked };
 }
-const HELD = { 404: PER_MINUTE + COPIES, 429: 600 - PER_MINUTE - COPIES };
+const HELD = { 404: PER_MINUTE + COPIES, 429: CALLS - PER_MINUTE - COPIES };
 
 describe('the shared limit on refused webhook calls (#4806)', () => {
   it.each<[string, WebhookFaultCounter | undefined, boolean]>([
@@ -139,13 +143,13 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
     ['a counter that never answers', { limit: () => new Promise(() => undefined) }, false],
   ])('with %s, leaves each copy its own limit and refuses nothing for it', async (_what, counter, wait) => {
     // The six together pass what one would refuse: what the shared count is for.
-    expect(await copiesOver(() => counter).send(600, {}, { wait })).toEqual({ 404: 600 });
+    expect(await copiesOver(() => counter).send(CALLS, {}, { wait })).toEqual({ 404: CALLS });
     expect(await copiesOver(() => counter, { copies: 1 }).send(PER_MINUTE + 5, {}, { wait })).toEqual({ 404: PER_MINUTE, 429: 5 });
   });
 
   it('stops one caller at one connection in every copy, says so once a copy, and touches no other connection, caller or verified call', async () => {
     const w = world();
-    expect(await w.send(600)).toEqual(HELD);
+    expect(await w.send(CALLS)).toEqual(HELD);
     // One line for each copy that stopped it. Neither they nor the keys hold the address's mark, and no line the caller's address.
     expect(w.lines).toHaveLength(COPIES);
     const mark = (await markedWebhookPath(BOX_KEY, busy)).split('.').at(-1)!;
@@ -155,15 +159,19 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
     // The other connection, and another caller at this one, each have a limit of their own.
     expect(await w.send(PER_MINUTE, { to: quiet })).toEqual({ 404: PER_MINUTE });
     expect(await w.send(PER_MINUTE, { from: 'ip:203.0.113.8' })).toEqual({ 404: PER_MINUTE });
-    // The same caller's verified calls to the other connection never ask the counter.
+    // The same caller's verified calls to the other connection never ask the counter. All in one copy, past
+    // its own limit: a call that verifies gives its place back.
     const asked = w.asked().length;
-    expect(await w.send(PER_MINUTE + 6, { to: quiet, good: true })).toEqual({ 200: PER_MINUTE + 6 });
+    expect(await w.send(PER_MINUTE + 6, { to: quiet, good: true, copy: 0 })).toEqual({ 200: PER_MINUTE + 6 });
     expect(w.asked()).toHaveLength(asked);
   });
 
   it('gives way by the calls under way, and by what the counter lags', async () => {
-    expect(await world().send(600, {}, { together: 10 * COPIES })).toEqual({ 404: PER_MINUTE + 10 * COPIES, 429: 600 - PER_MINUTE - 10 * COPIES });
-    expect(await world(50).send(600)).toEqual({ 404: PER_MINUTE + 50 + COPIES, 429: 600 - PER_MINUTE - 50 - COPIES });
+    // Two calls a copy under way: a round that starts under the limit is judged whole.
+    const together = 2 * COPIES;
+    expect(await world().send(CALLS, {}, { together })).toEqual({ 404: PER_MINUTE + together, 429: CALLS - PER_MINUTE - together });
+    const lag = 5;
+    expect(await world(lag).send(CALLS)).toEqual({ 404: PER_MINUTE + lag + COPIES, 429: CALLS - PER_MINUTE - lag - COPIES });
   });
 
   it('says once that it stopped a caller, however many of its calls were being counted', async () => {
@@ -178,20 +186,20 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
 
   it('answers for a connection that is gone as for a live one, asking the directory once a copy', async () => {
     const lookups = vi.spyOn(host.admin, 'connectionTenant');
-    expect(await world().send(600, { to: connectionId.parse(ulid()) })).toEqual(HELD);
+    expect(await world().send(CALLS, { to: connectionId.parse(ulid()) })).toEqual(HELD);
     expect(lookups).toHaveBeenCalledTimes(COPIES);
   });
 
   it('asks the counter again after the stop, and opens with a new minute', async () => {
     const w = world();
-    await w.send(600);
+    await w.send(CALLS);
     w.at.now = START + 31_000;
-    expect(await w.send(60)).toEqual({ 404: COPIES, 429: 60 - COPIES });
+    expect(await w.send(2 * COPIES)).toEqual({ 404: COPIES, 429: COPIES });
     w.at.now = START + 62_000;
     expect(await w.send(1, { good: true })).toEqual({ 200: 1 });
-    // As before, but the copy that just verified one judges all of its hundred, under its own limit.
-    const itsRest = 600 / COPIES - PER_MINUTE / COPIES - 1;
-    expect(await w.send(600)).toEqual({ 404: HELD[404] + itsRest, 429: HELD[429] - itsRest });
+    // As before, but the copy that just verified one judges all of its share, under its own limit.
+    const itsRest = CALLS / COPIES - PER_MINUTE / COPIES - 1;
+    expect(await w.send(CALLS)).toEqual({ 404: HELD[404] + itsRest, 429: HELD[429] - itsRest });
   });
 
   it('refuses a good call of a stopped caller, asking it to wait, except in a copy that verified one of theirs in the last ten minutes', async () => {
@@ -200,18 +208,21 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
     expect((await one({ copy: 1 })).status).toBe(200);
     expect((await one({ copy: 2, from: 'ip:203.0.113.8' })).status).toBe(200);
     w.at.now += 9 * 60_000;
-    await w.send(600);
+    await w.send(CALLS);
     expect((await one({ copy: 1 })).status).toBe(200);
     for (const copy of [0, 2]) {
       const refused = await one({ copy });
       expect([refused.status, refused.headers.get('retry-after')]).toEqual([429, '60']);
     }
-    // And the copy's own limit on what does not verify still holds for the caller it lets past.
+    // And the copy's own limit on what does not verify still holds for the caller it lets past,
+    // and what it refuses them while they are stopped is not asked of the counter.
+    const asked = w.asked().length;
     await w.send(PER_MINUTE, { copy: 1 });
+    expect(w.asked()).toHaveLength(asked);
     expect((await one({ copy: 1 })).status).toBe(429);
     // Ten minutes after the last one verified, the copy has no reason to let it past.
     w.at.now += 10 * 60_000 + 1;
-    await w.send(600);
+    await w.send(CALLS);
     expect((await one({ copy: 1 })).status).toBe(429);
   });
 
@@ -247,6 +258,13 @@ describe('the shared limit on refused webhook calls (#4806)', () => {
     await w.send(1);
     w.at.now += stopFor - 1;
     expect(await w.send(1)).toEqual({ 429: 1 });
+  });
+
+  it('allows 120 unverified calls a minute from one source to one connection by default', () => {
+    expect(WEBHOOK_ADMISSION_DEFAULTS.perSourceAndConnectionPerMinute).toBe(120);
+    const admission = new WebhookAdmission();
+    for (let i = 0; i < 120; i++) expect(admission.enter('a', 'c', START)).toBeDefined();
+    expect(admission.enter('a', 'c', START)).toBeUndefined();
   });
 
   it('never shortens the time a verified call counts for, when an older call finishes last', () => {

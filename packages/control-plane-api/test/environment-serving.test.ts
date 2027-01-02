@@ -514,12 +514,12 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     let base: string;
     let v1: string;
     let v2: string;
-    /** An install or a preview, bound to 1.0.0 unless it has no script yet. */
+    /** An install or a preview, bound to 1.0.0 and up, unless it has no script yet: it is still provisioning then. */
     const install = async (opts: { tag?: string; bound?: boolean } = {}): Promise<ScopeId> => {
       const id = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical: slug, ...(opts.tag ? { kind: 'preview' as const, slug: previewScopeSlug(slug, opts.tag) } : {}) });
-      await host.admin.activateScope(staff, t, id);
       if (opts.bound !== false) {
+        await host.admin.activateScope(staff, t, id);
         await host.admin.bindScopeVersion(staff, t, id, v1);
         storeOf(await archiveOf(slug, v1)).set(id, rows('a'));
       }

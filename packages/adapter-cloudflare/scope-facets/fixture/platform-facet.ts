@@ -138,6 +138,20 @@ export class ScopeFacet extends Base {
   }
 
   /**
+   * K-63: one profile read through the supervisor, as a hostile bundle could ask it: every argument is
+   * the bundle's own choice, past the one the door takes. What it answered, or what it refused.
+   */
+  async profileAsk(args: unknown[]): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle as unknown as { personProfile(...a: unknown[]): Promise<unknown> } | undefined;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      return { value: await handle.personProfile(...args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
    * #3316: hand the supervisor a count of the bundle's own making, as a hostile bundle could: what it
    * refused, or null when it took it.
    */
@@ -206,6 +220,20 @@ export class ScopeFacet extends Base {
     const due = Object.fromEntries(Object.keys(wake.due).map((phase) => [phase, Date.now() - 1]));
     await this.ctx.storage.put(SCOPE_WAKE_KEY, { ...wake, due });
     return true;
+  }
+
+  /** Both looks due now, with the work of one kind already taken by a drain from elsewhere: the wake asks for the other alone. */
+  async wakeWithout(gone: 'intents' | 'events'): Promise<void> {
+    const wake = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY))!;
+    const past = Date.now() - 1;
+    if (gone === 'intents') this.ctx.storage.sql.exec(`UPDATE _substrat_platform_requests SET status = 'done'`);
+    else this.ctx.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+    await this.ctx.storage.put(SCOPE_WAKE_KEY, { ...wake, due: { intents: past, events: past } });
+  }
+
+  /** When each of the scope's looks is due, as stored. */
+  async wakeDue(): Promise<ScopeWakeState['due']> {
+    return (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY))?.due ?? {};
   }
 
   /**

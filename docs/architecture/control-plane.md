@@ -1169,7 +1169,13 @@ adapter judges it inside the unit that acts on the row. `unbindHostname` answers
 writes nothing; `listHostnames` leaves held rows out unless asked (`held`); a reap, of one scope or of a tenant, leaves them; and `bindHostname`
 refuses another tenant as it refuses any taken name, until the tenant is reaped and twelve
 months have passed since the scope was archived. Staff release one with `free`, naming the
-holder. A custom domain set `active` on a deployment with no custom-hostname provisioner has no
+holder. One team keeps at most `KEPT_ADDRESS_LIMIT` (20) of them (#5796): `archiveScope` judges that
+in its own unit and releases the team's longest archived ones, as many as it added and no more, so a
+team already over the limit stays where it is. It never releases a name of the scopes it archives,
+answers the released names, and writes an `unbindHostname` admin row for each. Staff raise the number
+for one team with the quota of its `kept-addresses` entitlement; a lower quota does not lower it.
+`keptAddresses` answers the count, the limit and a forecast for a dialog.
+A custom domain set `active` on a deployment with no custom-hostname provisioner has no
 id to tell it by, and is held too; the staff release is the way out.
 
 This corrects the earlier getScope-only rationale: CP-less deployments do not consult
@@ -1585,6 +1591,11 @@ deleted. Staff read it at `GET /stale-scopes`, and the console lists it on the S
 grouped by finding. Each row opens the scope, where Archive and Retire are the way to act. The pass
 that takes the day's report writes one `stale-scopes` line to the control plane's log with the
 counts. **The report moves nothing.** It deletes no scope and changes no retention setting.
+
+**Which scopes the platform has not reached** is another staff read, `GET /scope-visits` (#3540): every
+active scope whose storage gauge holds no reading from the last 30 hours, with `not-tried`, `no-answer` or
+`failed`, and a code for what stood in the way (`no-deployment`, `script-gone`, `unreachable`, `timed-out`,
+`refused`, `unsupported` or `threw`), never the app's own words. The gauge reads a scope on the visit it gets each day, so its newest reading is its last visit.
 
 **Not tenant export** — that is the next section, and deliberately a separate act: deleting a
 tenant and handing a tenant its data are different requests, arriving from different people,

@@ -318,7 +318,7 @@ const RESERVED = new Set([
   'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'connectors', 'declareConnectorEvents',
-  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
+  'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom', 'supervisedScopesFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
   'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
   'registerRoutesDoor', 'routesFacetHooksFrom', 'routesScopeTarget', 'RoutesDoorCalls', 'pinnedNodeFor',
@@ -403,11 +403,6 @@ export function renderEntry(config: EntryConfig): string {
   if (config.storeCalls && config.routes === undefined) fail('storeCalls: a store call is made from a route of the app\'s own, and it declares no routes');
   const supervisor = config.supervisor;
   if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not an app slug`);
-  // K-63: a facet's env is empty, so module code there could not read the profile copy and would see
-  // null for everyone. Refused rather than emitted quietly wrong.
-  if (supervisor !== undefined && people?.profile !== undefined) {
-    fail('people: a supervised scope cannot read the profile copy yet (its facet reaches no store); declare no profile with supervisor');
-  }
   // 25d A: the routes facet is loaded through the supervisor's loader, and holds the app's routes.
   const routesFacet = supervisor?.routesFacet === true;
   if (routesFacet && config.routes === undefined) fail('supervisor: routesFacet runs the app\'s routes in their facet, and it declares no routes');
@@ -505,6 +500,7 @@ export function renderEntry(config: EntryConfig): string {
   line('  defineScopeSweeperDO,');
   line('  SCOPE_SWEEPER_NAME,');
   if (supervisor !== undefined) line('  scopeFacetCodeFrom,');
+  if (supervisor?.newScopesOnly) line('  supervisedScopesFrom,');
   if (supervisor?.broker) {
     line('  brokerFacetCodeFrom,');
     line('  defineDeliveryBrokerSupervisorDO,');
@@ -586,13 +582,29 @@ export function renderEntry(config: EntryConfig): string {
     line(`const OPERATIONS = readOperationSurface(${JSON.stringify(config.operationSurface, null, 2)});`);
     line();
   }
+  // K-63: the read of the profile copy, the same for the scope class and for the supervisor, which makes
+  // it for a facet (its env is empty).
+  const profileRead = () => {
+    line('  // `ctx.personProfile` reads the platform\'s profile copy from the tenant\'s identity directory (K-63).');
+    line('  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),');
+  };
+  const supervisorClass = (name: string, app: string) => {
+    if (people?.profile !== undefined) {
+      line(`export const ${name} = defineScopeSupervisorDO({`);
+      line('  code: scopeFacetCodeFrom,');
+      line(`  app: ${lit(app)},`);
+      profileRead();
+      line('});');
+    } else {
+      line(`export const ${name} = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(app)} });`);
+    }
+  };
   const objectScopeClass = () => {
     line('/** The scope class: the kernel, the published modules and this app, on one database per scope. */');
     if (people?.profile !== undefined) {
       line('export const ScopeDO = defineScopeDO(MODULES, {}, {');
       line('  permissions,');
-      line('  // `ctx.personProfile` reads the platform\'s profile copy from the tenant\'s identity directory (K-63).');
-      line('  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),');
+      profileRead();
       line('});');
     } else {
       line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
@@ -607,7 +619,7 @@ export function renderEntry(config: EntryConfig): string {
     line(' * and runs the class above as its facet, loaded from the bundle `SCOPE_FACET` carries with no network');
     line(' * and an empty env. A scope `ScopeDO` holds stays there (docs/architecture/scope-facets.md).');
     line(' */');
-    line(`export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+    supervisorClass('SupervisedScopeDO', supervisor.app);
   } else if (supervisor !== undefined) {
     line('/**');
     line(' * The scope class: the platform\'s supervisor (#3466, Track B). It takes every call, holds the alarm');
@@ -615,7 +627,7 @@ export function renderEntry(config: EntryConfig): string {
     line(' * from the bundle `SCOPE_FACET` carries with no network and an empty env. Fresh scopes only: an');
     line(' * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).');
     line(' */');
-    line(`export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+    supervisorClass('ScopeDO', supervisor.app);
   } else {
     objectScopeClass();
   }
@@ -659,8 +671,8 @@ export function renderEntry(config: EntryConfig): string {
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
   if (supervisor?.newScopesOnly) {
-    line('  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push. */');
-    line('  SCOPE_SUPERVISED: DurableObjectNamespace;');
+    line('  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push; absent once `SCOPE` is that class. */');
+    line('  SCOPE_SUPERVISED?: DurableObjectNamespace;');
   }
   if (supervisor !== undefined) {
     line('  /** The Worker Loader the supervisor loads the scope\'s facet through (#3466). */');
@@ -779,8 +791,7 @@ export function renderEntry(config: EntryConfig): string {
     line('    attachmentExtractors: defaultAttachmentExtractors(),');
     line('    permissions,');
     if (supervisor?.newScopesOnly) {
-      line('    supervisedScope: env.SCOPE_SUPERVISED,');
-      line("    newScopes: 'supervised',");
+      line('    ...supervisedScopesFrom(env),');
     }
     line('    // The service accounts the door minted, so a reconcile does not count them as people (#1896).');
     line('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
@@ -790,8 +801,7 @@ export function renderEntry(config: EntryConfig): string {
     line('    scope: env.SCOPE,');
     line('    attachmentExtractors: defaultAttachmentExtractors(),');
     line('    permissions,');
-    line('    supervisedScope: env.SCOPE_SUPERVISED,');
-    line("    newScopes: 'supervised',");
+    line('    ...supervisedScopesFrom(env),');
     line('  });');
   } else {
     line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');

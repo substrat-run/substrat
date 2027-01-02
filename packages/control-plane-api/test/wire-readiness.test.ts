@@ -22,6 +22,7 @@ import {
   WIRE_CONFIRM_ROWS_MAX,
   WIRE_READINESS_ADVISORY,
   WIRE_READINESS_AS_OF,
+  WIRE_READINESS_BOUNDS,
   WIRE_READINESS_REASONS as R,
   wireConfirmation,
   wireKeyDropSince,
@@ -693,6 +694,16 @@ describe('the readiness report', () => {
       expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, R.stillDual]);
     }
     for (const s of v.scripts) expect(reasonsFor(flipped.withdrawal, s), s).toEqual([]);
+    // Asked without the counts: none is read, none reads as zero, and every gate is blocked on it,
+    // though the admitted flip no longer judges them.
+    const read = vi.spyOn(observability as Required<ObservabilityReader>, 'wireCounts');
+    const uncounted = await report(app, { counts: false, keyDrop: { issuer: 'router', kid: kids.router[0], since: T0 } });
+    expect(read).not.toHaveBeenCalled();
+    expect(uncounted.first.counts).toEqual({ unread: R.countsNotAsked });
+    for (const gate of ['signedOnly', 'credentialWithdrawal', 'keyDrop', 'version2', 'mcpLineCaller'] as const) {
+      expect(uncounted.fleetWide((p) => p.blockers[gate]).filter((b) => b.reason === R.countsNotAsked), gate).toHaveLength(1);
+    }
+    read.mockRestore();
     expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
     const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
     for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
@@ -917,7 +928,7 @@ describe('the readiness report', () => {
   });
 
   it('W3: names the up-calls that arrived on the shared credential beside each script’s text, from the page’s own counts; unattributed, sampled or unread counts hold the withdrawal', async () => {
-    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number; ownValue?: true }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
     const asked: string[][] = [];
     const observability = {
       wireUpCallCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
@@ -932,8 +943,10 @@ describe('the readiness report', () => {
     const [serving, served, preview] = v.scripts as [string, string, string];
     // The serving script's text names two families; only one of them arrives. The preview's names none.
     await rewrite(await recordOf(v.slug, serving), { upCalls: ['drain-prompt', 'consent'] });
-    const counts: Record<string, { path: string; count: number }[]> = {
+    const counts: Record<string, { path: string; count: number; ownValue?: true }[]> = {
       [serving]: [{ path: '/internal/drain-scope', count: 3 }],
+      // On the script's own value: shown, and no blocker of the shared credential's withdrawal.
+      [served]: [{ path: '/internal/email/send', count: 2, ownValue: true }],
       [preview]: [{ path: '/internal/connections/connect-url', count: 1 }, { path: '/internal/connections/connect-links', count: 1 }, { path: '/internal/unlisted', count: 1 }],
     };
     answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ?? []).map((c) => ({ deploymentRef: ref, ...c }))), unattributed: 4 });
@@ -941,10 +954,10 @@ describe('the readiness report', () => {
     // Asked once per page, for that page's scripts alone.
     expect(asked).toEqual([[serving, served], [preview]]);
     expect(r.first.upCallCounts).toEqual({ since: expect.any(String), until: expect.any(String), unattributed: 4, sampled: false, complete: true });
-    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived])).toEqual([
-      [serving, { 'drain-prompt': 3 }],
-      [served, {}],
-      [preview, { consent: 2, '/internal/unlisted': 1 }],
+    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived, s.upCallsOnOwnValue])).toEqual([
+      [serving, { 'drain-prompt': 3 }, {}],
+      [served, {}, { 'email-relay': 2 }],
+      [preview, { consent: 2, '/internal/unlisted': 1 }, {}],
     ]);
     const week = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
     expect([reasonsFor(r.withdrawal, serving), reasonsFor(r.withdrawal, served), reasonsFor(r.withdrawal, preview)]).toEqual([
@@ -1054,6 +1067,10 @@ describe('the readiness report', () => {
     expect(settingsCalls - before).toBe(2);
     const sum = r.pages.reduce((a, p) => ({ bound: a.bound + p.readSignals!.bound, unbound: a.unbound + p.readSignals!.unbound, unknown: a.unknown + p.readSignals!.unknown }), { bound: 0, unbound: 0, unknown: 0 });
     expect(sum).toEqual({ bound: 1, unbound: 1, unknown: 1 });
+    expect(r.scripts.find((s) => s.deploymentRef === unread)!.readSignalsUnread).toBe(R.settingsUnread);
+    // Left out before any flip, the counts are still named as a blocker once, not once more as unread.
+    const uncounted = await report(app, { counts: false });
+    expect(uncounted.first.blockers.signedOnly.filter((b) => b.reason === R.countsNotAsked)).toHaveLength(1);
     expect(JSON.stringify(r.pages)).not.toContain('"text"');
     expectNothingSecret(r.pages);
 
@@ -1063,6 +1080,80 @@ describe('the readiness report', () => {
     expect(refused.status).toBe(501);
     expect(await refused.text()).toContain('reads no script settings');
     expect((await post(app, '/wire-auth/readiness', { faults: {}, bindings: true })).status).toBe(422);
+    expect((await post(app, '/wire-auth/readiness', { faults: {}, counts: false })).status).toBe(422);
+  });
+
+  it('reads a page’s settings several at once, never more than the bound, and answers in walk order', async () => {
+    expect(WIRE_READINESS_BOUNDS).toEqual({ reads: 5, readMs: 10_000, pageMs: 50_000 });
+    const app = appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 2 } });
+    const v = await vertical(app, 'ready-wide');
+    const order = (await report(app, { limit: 50 })).scripts.map((s) => s.deploymentRef);
+    expect(order).toHaveLength(v.scripts.length);
+    scripts.set(order[0]!, (scripts.get(order[0]!) ?? []).filter((b) => b.name !== 'SUBSTRAT_READ_SIGNALS'));
+    const read = settingsApi.read.bind(settingsApi);
+    let inFlight = 0;
+    let most = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
+      most = Math.max(most, ++inFlight);
+      // The first script's read answers only once the third's has started, so two are in flight on any
+      // machine and the answer is still in walk order. The second's lingers, so that a third started
+      // beside both would be counted; a slow machine can only miss that, never fail on it.
+      if (script === order[2]) release();
+      if (script === order[0]) await held;
+      if (script === order[1]) await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight--;
+      return read(script);
+    });
+    const r = await report(app, { limit: 50, bindings: true });
+    expect(most).toBe(2);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.readSignalsBound])).toEqual(order.map((ref, i) => [ref, i > 0]));
+  });
+
+  it('lists a script whose settings do not answer in time as unknown, with why, and the page still answers', async () => {
+    const app = appWith(fleet(), undefined, undefined, { wireReadinessBounds: { readMs: 20 } });
+    const v = await vertical(app, 'ready-slow');
+    const slow = v.scripts[1]!;
+    const read = settingsApi.read.bind(settingsApi);
+    let aborted = false;
+    vi.spyOn(settingsApi, 'read').mockImplementation((script, signal) => {
+      if (script !== slow) return read(script);
+      signal!.addEventListener('abort', () => (aborted = true));
+      return new Promise<never>(() => {});
+    });
+    const r = await report(app, { limit: 50, bindings: true });
+    expect(r.scripts.find((s) => s.deploymentRef === slow)).toMatchObject({ readSignalsUnread: R.settingsSlow });
+    expect(r.scripts.find((s) => s.deploymentRef === slow)!.readSignalsBound).toBeUndefined();
+    expect(r.first.readSignals).toEqual({ bound: 2, unbound: 0, unknown: 1, reads: 3 });
+    expect(aborted).toBe(true);
+  });
+
+  it('ends a page past its time with a next page, and the pages still cover the fleet once, in order', async () => {
+    const app = appWith(fleet());
+    await vertical(app, 'ready-long');
+    const whole = await report(app, { limit: 50, bindings: true });
+    const short = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 1, pageMs: 0 } }), { limit: 50, bindings: true });
+    expect(short.pages.map((p) => p.scripts.length)).toEqual([1, 1, 1]);
+    expect(short.scripts).toEqual(whole.scripts);
+    // Past its time, a page still takes as many scripts as it reads at once.
+    const floor = await report(appWith(fleet(), undefined, undefined, { wireReadinessBounds: { reads: 2, pageMs: 0 } }), { limit: 50 });
+    expect(floor.pages.map((p) => p.scripts.length)).toEqual([2, 1]);
+  });
+
+  it('counts a page’s time from when the request began, the counts read included', async () => {
+    await vertical(appWith(fleet()), 'ready-late');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const observability = {
+      // The counts read takes two minutes of the page's time.
+      wireCounts: async ({ since, until }: { since: string; until: string }) => {
+        vi.setSystemTime(Date.now() + 120_000);
+        return { since, until, rows: [], sampled: false, complete: true };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith({ ...fleet(), cutoverWindowHours: '1' }, observability, undefined, { wireReadinessBounds: { reads: 1, pageMs: 60_000 } });
+    const res = await post(app, '/wire-auth/readiness', { limit: 50 });
+    expect(((await res.json()) as WireReadinessReport).scripts).toHaveLength(1);
   });
 
   it('answers 501 on a host that keeps no capability records', async () => {

@@ -29,7 +29,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { connectionPersonWaitOf, credentialsTheAppSees, typedHostFieldOf, importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
+import { connectionPersonWaitOf, credentialsTheAppSees, typedHostFieldOf, importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ConnectorStateNotice, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -2627,15 +2627,16 @@ async function runningDeclarations(
   schedules: NonNullable<DeployManifest['schedules']>;
   freshness: NonNullable<DeployManifest['freshness']>;
   freshTypes: string[];
+  swept: boolean;
 }> {
   const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
   const prod = deployment.channels.find((ch) => ch.channel === 'prod');
   const runningId = runningVersionId ?? prod?.versionId ?? null;
   const runningVersion = runningId ? deployment.versions.find((v) => v.id === runningId) : undefined;
-  const declared = runningId ? await cp.versionSchedules(slug, runningId) : { schedules: null, freshness: null };
+  const declared: Awaited<ReturnType<typeof cp.versionSchedules>> = runningId ? await cp.versionSchedules(slug, runningId) : { schedules: null, freshness: null };
   const schedules = declared.schedules ?? [];
   const freshness = declared.freshness ?? [];
-  return { runningId, runningVersion, schedules, freshness, freshTypes: [...new Set(freshness.map((f) => f.eventType))] };
+  return { runningId, runningVersion, schedules, freshness, freshTypes: [...new Set(freshness.map((f) => f.eventType))], swept: declared.sweeper !== false };
 }
 
 /**
@@ -2652,7 +2653,7 @@ async function appSchedulesIn(ctx: TeamContext, appScopeId: string) {
   const cp = teamPlane(ctx);
   const scope = scopeId.parse(appRow.app_scope_id);
   const slug = appRow.vertical_slug;
-  const { runningId, runningVersion, schedules, freshness, freshTypes } = await runningDeclarations(cp, scope, slug);
+  const { runningId, runningVersion, schedules, freshness, freshTypes, swept } = await runningDeclarations(cp, scope, slug);
   if (schedules.length === 0 && freshness.length === 0) {
     // A version pushed before the manifest fields, or one declaring neither —
     // the UI hides the panel rather than nagging every app.
@@ -2700,11 +2701,11 @@ async function appSchedulesIn(ctx: TeamContext, appScopeId: string) {
     running: { versionId: runningId, version: runningVersion?.version ?? null },
     schedules:
       schedules.length > 0
-        ? deriveScheduleHealth(schedules, runsByOperation, lastSweepAt, Date.now())
+        ? deriveScheduleHealth(schedules, runsByOperation, lastSweepAt, Date.now(), swept)
         : null,
     freshness:
       freshness.length > 0
-        ? deriveFreshnessHealth(freshness, runsByEventType, lastSweepAt, Date.now())
+        ? deriveFreshnessHealth(freshness, runsByEventType, lastSweepAt, Date.now(), swept)
         : null,
     lastSweepAt,
   };
@@ -3901,6 +3902,7 @@ async function connectionsFor(env: Env, tenantId: TenantId, principal: Dashboard
 const connectionView = (r: {
   id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId?: string | null;
   expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string;
+  stateUsage?: ConnectorStateNotice;
 }) => ({
   id: r.id,
   label: r.label,
@@ -3917,6 +3919,8 @@ const connectionView = (r: {
   lapsed: connectorOAuthLapsed(r),
   // Its app's connector answered that a person has to act at the provider; read off the platform's own line.
   waitsFor: connectionPersonWaitOf(r),
+  // Its app connector's state close to a limit, as the control plane's list answers it.
+  stateUsage: r.stateUsage ?? null,
 });
 
 const providerForm = (spec: ProviderSpec, env: Env) => ({
@@ -5764,7 +5768,7 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. `onDataLeft` as `deleteApp`'s. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean, onDataLeft: () => void): Promise<string | null> {
+async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean, onDataLeft: () => void, onReleased: (hostnames: string[]) => void): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -5801,6 +5805,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
       node,
       appScopeId: scopeId.parse(appRow.app_scope_id),
       controlPlane: cp,
+      onReleased,
       ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
     },
     onDataLeft,
@@ -8153,8 +8158,9 @@ const routeHandlers = {
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
   'dashboard/remove-app': async (ctx, { id, exportOffered }) => {
     let dataLeft = false;
-    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true', () => { dataLeft = true; }));
-    return { removed: true as const, ...(dataKept === null ? {} : { dataKept }), ...(dataLeft ? { dataLeft: true as const } : {}) };
+    const released: string[] = [];
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true', () => { dataLeft = true; }, (names) => released.push(...names)));
+    return { removed: true as const, ...(released.length > 0 ? { releasedAddresses: released } : {}), ...(dataKept === null ? {} : { dataKept }), ...(dataLeft ? { dataLeft: true as const } : {}) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
     thenSyncDelegations(ctx, retryAppIn(ctx, failed, peopleMaster, contracts)),
@@ -8245,6 +8251,8 @@ const routeHandlers = {
     revokeAppConnectLinkIn(ctx, app, provider, linkId),
   'dashboard/list-domains': async (ctx, page) => listDomainsIn(ctx, listPageQuery.parse(page)),
   'dashboard/list-kept-domains': async (ctx, page) => listKeptDomainsIn(ctx, listPageQuery.parse(page)),
+  'dashboard/get-kept-address-limit': async ({ c, node }, { archiving }) =>
+    controlPlaneFor(c.env, node.tenantId, node.principal).keptAddresses((archiving?.split(',') ?? []).map((id) => scopeId.parse(id))),
   'dashboard/add-domain': async (ctx, body) => addDomainIn(ctx, body),
   'dashboard/verify-domain': async (ctx, { hostname }) => verifyDomainIn(ctx, hostname),
   'dashboard/remove-domain': async (ctx, { hostname }) => removeDomainIn(ctx, hostname),

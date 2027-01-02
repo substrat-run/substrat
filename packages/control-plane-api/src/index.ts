@@ -196,7 +196,7 @@ export {
 } from './store-move-job.js';
 export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
-  ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
+  ARCHIVE_SCRIPTS_READ_PER_APP, ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
@@ -224,7 +224,7 @@ export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
 } from './catalog-scripts.js';
 export {
-  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, reapSignInRecords, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
+  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, openRoutedStore, reapSignInRecords, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, STALE_ROUTE_MS, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
 export { MOVE_SEAL_TIMES, type MoveSealTimes } from './scope-move-seal.js';
@@ -357,6 +357,7 @@ export {
   type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
+export { readScopeVisits, SCOPE_VISIT_LATE_HOURS, SCOPE_VISITS_NAMED, type ScopeVisitLateWhy, type ScopeVisitsReading } from './scope-visits.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 export {
@@ -408,6 +409,7 @@ export {
 export {
   isTerminalDispatchFailure,
   isTerminalProviderError,
+  scopeMoveRefusalOf,
   providerErrorStatus,
   RETRYABLE_CLIENT_STATUSES,
 } from './provider-error.js';
@@ -550,7 +552,8 @@ export {
   type OutsideBindTarget,
   type OutsideConnectorRunDeps,
 } from './outside-connector-bindings.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptBindingsReader, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export type { ReadScriptBindingsFn } from './uncarried-state.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,
@@ -563,11 +566,12 @@ export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-per
 export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
+export { BROKER_FACETS_SETTING, facetApps, SCOPE_FACETS_SETTING, selectsApp } from './scope-facets-setting.js';
+export { readFacetUsage, type FacetUsageAdmin } from './facet-usage.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
 export {
   SUPERVISOR_SIGNED_PATH_NAMES,
   SUPERVISOR_SIGNED_PATHS,
-  SUPERVISOR_SIGNED_PEER_HELD,
   supervisorSignedApps,
   supervisorSignedEnvironmentOf,
   supervisorSignedHeld,
@@ -649,6 +653,8 @@ export type { ScopeStoreEnsurerOptions, StoreCanaryEnsured, StoreCanaryTarget, S
 export {
   withPlatformEntry,
   platformEntrySkipReason,
+  hasSweeper,
+  platformSelfVisitDecision,
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
@@ -658,6 +664,7 @@ export {
   kernelFreeMoveRefusal,
   versionsNotKnownKernelFree,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
@@ -1160,3 +1167,4 @@ export {
   type MintedConnectionBook,
   type MintedConnectionInput,
 } from './minted-connections.js';
+export { readUnboundInstalls, SCOPE_PROVISION_FAILED_OPERATION, SWEEP_PROVISION_FAILED_OPERATION, type UnboundInstallsDeps } from './unbound-installs.js';

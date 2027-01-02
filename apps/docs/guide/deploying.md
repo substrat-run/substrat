@@ -471,6 +471,13 @@ left in the old script is deleted by the platform's scheduled sweep, the same fo
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
+An install that has come up, and that the platform has no script on record for, is served first. `substrat scope bind`
+and a `scope rebind` onto another app answer **409** for it and change nothing: a promote to prod serves the installs of
+the team that owns a private app, and platform staff serve any other with `substrat scope adopt-serving <scopeId>`.
+Then send the bind or the rebind again. A fresh install, one that is still provisioning, needs no such step: it is bound
+while the script its app is served from holds no data of it, or is the script it is bound to. Where that script
+holds data of it, the bind is refused with **409** too, and platform staff look at where the data is.
+
 A move to another script carries the scope's own database, and the scope's rows in the app's
 `IdentityDO`: who signs in, open invites, the owner's seat and the settings delivered to it. Where the
 version a scope runs declares any other Durable Object class of its own, or its manifest cannot be read,
@@ -482,6 +489,13 @@ along, and its answer names the other settings, which are set again there. It is
 scope runs binds a D1 database by id in its `wrangler` config and the other app's served version does not bind
 that same id. That is asked of a rebind that takes the scope's data along; one that leaves it behind
 (`--abandon-data`, for a scope that never came up) is not asked. Within the same app nothing changes.
+
+A new install gets its version on record as it becomes active. If that fails, or the app released a version while
+the install was being set up, it stays `provisioning` and the next attempt finishes it. An install that was archived
+before it ever became active cannot be restored: install the app again. An older install can be on its app's script with no version on record. Nothing
+rebinds it by itself unless its team promotes its own private app again. Bind it to the version the app serves now with
+`substrat scope bind <scopeId> --version <versionId>`. That changes the record, not the code it runs.
+`adopt-serving` does nothing for it, since it is on the script already.
 
 A script keeps every class it was ever given, with what the class holds, also after a later version of the app
 stops declaring it. A move within the app, such as an update to a new major, goes on and leaves that behind: the
@@ -505,6 +519,14 @@ A preview's version bind carries the database alone, and so does a push onto
 an existing preview, whose answer names what stayed. `adopt-serving` and `scope rebind` also refuse a scope whose
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left
 where they were in `installsNotMoved`.
+
+Where the platform has no record of the script a scope runs on, and the app still serves an earlier major,
+`adopt-serving` asks each script the app is served from whether it holds the scope's rows. It is refused with
+**409**, naming the script, while an earlier major's script holds any, while a script holds only the mark of a copy
+whose data was moved elsewhere, and while a script never can say: it no longer exists, or was built before it could
+be asked. A script that cannot say just now is a **503**, and the call may be sent again. Nothing is written in any
+of these cases. With `--vertical`, and in a promote, the other installs still move. A bind and a
+`scope rebind` of such an install are refused in the same way.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 

@@ -1,5 +1,70 @@
 # @substrat-run/builder
 
+## 0.21.22
+
+### Patch Changes
+
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [e775f4e]
+- Updated dependencies [181b19d]
+- Updated dependencies [181b19d]
+- Updated dependencies [175535d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [d86eadd]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [2763eda]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [07dfc2b]
+- Updated dependencies [de69224]
+- Updated dependencies [ab04ea6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/kernel@0.312.0
+  - @substrat-run/control-plane-api@0.312.0
+  - @substrat-run/contracts@0.300.0
+  - @substrat-run/adapter-cloudflare@0.312.0
+  - @substrat-run/cli@0.115.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.86
+  - @substrat-run/model-providers@0.9.20
+  - @substrat-run/builder-generator@0.12.122
+
+## 0.21.21
+
+### Patch Changes
+
+- Updated dependencies [768d4c5]
+- Updated dependencies [4355319]
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [d9d02ec]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/adapter-cloudflare@0.311.0
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/control-plane-api@0.311.0
+  - @substrat-run/kernel@0.311.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.85
+  - @substrat-run/cli@0.114.2
+  - @substrat-run/model-providers@0.9.19
+  - @substrat-run/builder-generator@0.12.121
+
 ## 0.21.20
 
 ### Patch Changes

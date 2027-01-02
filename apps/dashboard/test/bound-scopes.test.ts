@@ -20,7 +20,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { KEPT_ADDRESS_LIMIT, ulid } from '@substrat-run/kernel';
 import { ControlPlaneError, TenantNarrowedControlPlane } from '../src/authority.js';
 import {
   BoundScopeError,
@@ -326,6 +326,23 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect(await host.admin.listHostnames(staff, { tenantId: A })).toEqual([]);
       // The whole point: the count the refusal named is now zero, so the vertical can go.
       await expect(planeFor(A).deleteVertical('acme/courses')).resolves.toMatchObject({ deleted: true });
+    });
+
+    it('says which kept addresses the team’s limit made it release, the longest archived first (#5796)', async () => {
+      const ids = await threeInstalls();
+      const db = (host as unknown as { directory: { transaction(fn: () => void): () => void; prepare(sql: string): { run(...p: unknown[]): unknown } } }).directory;
+      db.transaction(() => {
+        for (let i = 0; i < KEPT_ADDRESS_LIMIT; i++) {
+          const [scope, at] = [ulid(), new Date(Date.UTC(2026, 0, 1 + i)).toISOString()];
+          db.prepare(`INSERT INTO scopes (scope_id, tenant_id, jurisdiction, status, created_at, archived_at) VALUES (?, ?, 'eu', 'archived', ?, ?)`).run(scope, A, at, at);
+          db.prepare(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`).run(`old-${i}.substrat.run`, A, scope, at);
+        }
+      })();
+      const named = (await host.admin.listHostnames(staff, { tenantId: A })).length;
+      expect(named).toBeGreaterThan(0);
+      const { releases } = await planeFor(A).keptAddresses(ids.map((id) => scopeId.parse(id)));
+      expect(releases).toEqual(Array.from({ length: named }, (_, i) => `old-${i}.substrat.run`));
+      expect((await retireBoundScopes(planeFor(A), { vertical: 'acme/courses', scopeIds: ids, confirm: '3' })).releasedAddresses).toEqual(releases);
     });
 
     it('counts distinct scopes — naming one twice is not how you reach the typed number', async () => {
@@ -822,7 +839,7 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     });
 
     it('over the real plane, an unbound acknowledgement is refused with its reason, and a bound one passes the gate', async () => {
-      const { bound } = await lineages();
+      const { from, bound } = await lineages();
       const s1 = await bound('hr');
       const plane = planeFor(A);
       // `planeFor` intercepts the rebind itself, so the real plane's gate is asked directly here.
@@ -831,6 +848,11 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       const ask = (body: unknown) => real.request(`/tenants/${A}/scopes/${s1}/rebind-vertical`, {
         method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
+      // First of all that it runs on no script on record: serving it makes a review read before then stale.
+      const unrecorded = await ask({ vertical: 'acme/coaching', ackMigrations: true });
+      expect([unrecorded.status, ((await unrecorded.json()) as { reason?: string }).reason]).toEqual([409, undefined]);
+      await host.admin.setVerticalServing(staff, 'acme/courses', { ref: 'courses-serving', versionId: from, doClasses: [], migrationTag: 't' });
+      await host.admin.setScopeServingRef(staff, A, s1, 'courses-serving');
       const refused = await ask({ vertical: 'acme/coaching', ackMigrations: true });
       expect([refused.status, ((await refused.json()) as { reason?: string }).reason]).toEqual([412, 'rebind_review_unbound']);
       const { review } = await plane.rebindReview(s1, 'acme/coaching');

@@ -1,5 +1,5 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +9,16 @@ import {
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_FEATURE_HAND_WRITTEN_SCOPES,
+  PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURES_HEADER,
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   platformActorId,
   scopeId,
   storedDeployManifest,
+  SUPERVISED_SCOPE_CLASS,
   tenantId,
   type AppEnvironmentView,
 } from '@substrat-run/contracts';
@@ -40,11 +45,16 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
-  /** The same host behind a plane whose scope-facets switch is off. */
+  /** The same host behind a plane that opens neither facet to any app. */
   let appOff: ReturnType<typeof createControlPlaneApi>;
+  /** And behind one that opens them to the apps in `scopesOpen` and `brokersOpen`. */
+  let appNamed: ReturnType<typeof createControlPlaneApi>;
+  const scopesOpen = new Set<string>();
+  const brokersOpen = new Set<string>();
   const uploads: string[] = [];
   const deletes: string[] = [];
   const sent = new Map<string, VerticalBundle['modules']>();
+  const unreadable = new Set<string>();
   const deployment = {
     exportScope: async () => [],
     exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
@@ -71,7 +81,10 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
         uploads.push(ref);
         sent.set(ref, bundle.modules);
       },
-      fetchVerticalModules: async (ref: string) => sent.get(ref) ?? [],
+      fetchVerticalModules: async (ref: string) => {
+        if (unreadable.has(ref)) throw new Error('not readable');
+        return sent.get(ref) ?? [];
+      },
       deleteVerticalScript: async (ref: string) => {
         deletes.push(ref);
       },
@@ -79,8 +92,9 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
       resolveVerticalVersion: async () => deployment,
       platformBaseDomains: ['global.substrat.run'],
     };
-    app = createControlPlaneApi({ ...shared, scopeFacets: true });
+    app = createControlPlaneApi({ ...shared, scopeFacetApps: 'all', brokerFacetApps: 'all' });
     appOff = createControlPlaneApi(shared);
+    appNamed = createControlPlaneApi({ ...shared, scopeFacetApps: scopesOpen, brokerFacetApps: brokersOpen });
   });
   afterAll(async () => {
     await host.close();
@@ -112,16 +126,27 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
     if (broker === true) fd.set(PLATFORM_BROKER_FACET_MODULE, blob('export class BrokerFacet {}', 'text/plain'), PLATFORM_BROKER_FACET_MODULE);
     const res = await on.request('/verticals/desk/deploy', { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(status);
+    lastRefusal = status === 201 ? '' : await res.clone().text();
     return status === 201 ? ((await res.json()) as { id: string }).id : '';
   };
+  let lastRefusal = '';
+  /** Which facets a plane tells `substrat push` it ships for the tenant's `desk`, asked as the CLI asks. */
+  const told = async (on: typeof app, tenant: string, query = '?limit=1') => {
+    const res = await on.request(`/verticals/desk/versions${query}`, { headers: { ...auth, 'x-substrat-tenant': tenant } });
+    const features = (res.headers.get(PLATFORM_FEATURES_HEADER) ?? '').split(',');
+    // A hand-written entry's scope facet is the same facet, so every answer below holds for it too.
+    expect(features.includes(PLATFORM_FEATURE_HAND_WRITTEN_SCOPES)).toBe(features.includes(PLATFORM_FEATURE_SCOPE_FACET));
+    return features.filter((f) => f === PLATFORM_FEATURE_SCOPE_FACET || f === PLATFORM_FEATURE_BROKER_FACET);
+  };
+  const BOTH = [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET];
   const recorded = async (slug: string, versionId: string) =>
     storedDeployManifest.parse(JSON.parse((await host.admin.versionManifest(staff, slug, versionId))!)).platformBrokerFacet;
   /** As a version pushed before the record, or through an older control plane: its stored manifest holds none. */
-  const forgetRecord = (versionId: string) => {
+  const forgetRecord = (versionId: string, manifest: Record<string, unknown> = {}) => {
     const db = (host as unknown as { directory: { prepare(q: string): { get(...a: unknown[]): unknown; run(...a: unknown[]): unknown } } }).directory;
     const { manifest_json } = db.prepare('SELECT manifest_json FROM vertical_versions WHERE id = ?').get(versionId) as { manifest_json: string };
-    const { platformBrokerFacet: _, ...rest } = JSON.parse(manifest_json) as Record<string, unknown>;
-    db.prepare('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?').run(JSON.stringify(rest), versionId);
+    const { platformBrokerFacet: _, platformScopeFacet: __, ...rest } = JSON.parse(manifest_json) as Record<string, unknown>;
+    db.prepare('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?').run(JSON.stringify({ ...rest, ...manifest }), versionId);
   };
   const promote = (slug: string, versionId: string, on = app) =>
     on.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { method: 'POST', headers: json, body: JSON.stringify({ versionId }) });
@@ -207,21 +232,91 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
     expect(uploads.length).toBe(before);
   });
 
-  it('with the scope-facets switch off, no new version reaches a script whose brokers are supervised', async () => {
+  it('opens each facet to the apps its own setting names, and tells any other app no before it uploads', async () => {
+    const { tenant, slug } = await tenantFor('named');
+    const { tenant: other, slug: otherSlug } = await tenantFor('not-named');
+    scopesOpen.add(slug);
+    // Asked for an app that does not exist yet: the push would claim it under the tenant's name.
+    expect(await told(appNamed, tenant)).toEqual([PLATFORM_FEATURE_SCOPE_FACET]);
+    expect(await told(appNamed, other)).toEqual([]);
+    expect(await told(appNamed, tenant, '?limit=2')).toEqual([]);
+
+    await push(tenant, false, undefined, appNamed);
+    await push(tenant, true, undefined, appNamed, 422);
+    expect(lastRefusal).toMatch(new RegExp(`does not ship a supervised broker's facet for '${slug}': remove substrat\\.entry\\.broker.*operator to open it for '${slug}' \\(BROKER_FACETS\\)`));
+    await push(other, false, undefined, appNamed, 422);
+    expect(lastRefusal).toMatch(new RegExp(`does not ship a supervised scope's facet for '${otherSlug}': remove substrat\\.entry\\.scopes.*operator to open it for '${otherSlug}' \\(SCOPE_FACETS\\)`));
+
+    brokersOpen.add(slug);
+    expect(await told(appNamed, tenant)).toEqual(BOTH);
+    await push(tenant, true, undefined, appNamed);
+  });
+
+  it('with no setting opening them, an app that runs the facets still pushes them, and one that only pushed them once does not', async () => {
     const { tenant, slug } = await tenantFor('one-way-off');
     const broker = await push(tenant, true);
-    const brokerAgain = await push(tenant, true);
-    expect((await promote(slug, broker)).status).toBe(200);
-    // Off: a version that keeps the broker facet is refused at push, and one without it at the serve.
+    expect(await told(appOff, tenant)).toEqual([]);
     await push(tenant, true, undefined, appOff, 422);
+
+    expect((await promote(slug, broker)).status).toBe(200);
+    expect(await told(appOff, tenant)).toEqual(BOTH);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const kept = () => log.mock.calls.filter(([m]) => m === 'facets.kept-running').map(([, row]) => JSON.parse(row as string));
+    await push(tenant, true);
+    expect(kept()).toEqual([]);
+    const next = await push(tenant, true, undefined, appOff);
+    expect(kept()).toEqual([{ slug, facet: 'scope' }, { slug, facet: 'broker' }]);
+    log.mockRestore();
+    expect((await promote(slug, next, appOff)).status).toBe(200);
+    // Without the broker facet the promote refuses, which is why the push above may not.
     const plain = await push(tenant, 'plain', undefined, appOff);
-    const before = uploads.length;
-    const back = await promote(slug, plain, appOff);
-    expect(back.status, await back.clone().text()).toBe(422);
-    expect(((await back.json()) as { error: string }).error).toContain(`version ${broker}, which it runs now`);
-    expect(uploads.length).toBe(before);
-    // A version accepted while it was on is still served.
-    expect((await promote(slug, brokerAgain, appOff)).status).toBe(200);
+    expect((await promote(slug, plain, appOff)).status).toBe(422);
+
+    // A version from before the record is told from its bundle; where that cannot be read, nothing is guessed.
+    forgetRecord(next);
+    expect(await told(appOff, tenant)).toEqual(BOTH);
+    await push(tenant, true, undefined, appOff);
+    const ref = (await host.admin.getVersion(staff, next, slug))!.deploymentRef!;
+    unreadable.add(ref);
+    expect(await told(appOff, tenant)).toEqual([]);
+    await push(tenant, true, undefined, appOff, 503);
+    expect(lastRefusal).toMatch(/could not be read/);
+  });
+
+  it('an app that runs only the scope facet keeps that one, and is not opened to the broker\'s', async () => {
+    const { tenant, slug } = await tenantFor('scopes-run');
+    expect((await promote(slug, await push(tenant, false))).status).toBe(200);
+    expect(await told(appOff, tenant)).toEqual([PLATFORM_FEATURE_SCOPE_FACET]);
+    await push(tenant, false, undefined, appOff);
+    await push(tenant, true, undefined, appOff, 422);
+    // Once it serves a release without the facet, it runs none.
+    expect((await promote(slug, await push(tenant, 'plain'))).status).toBe(200);
+    expect(await told(appOff, tenant)).toEqual([]);
+  });
+
+  it('counts what a named environment serves, and the version an install on no serving script is bound to', async () => {
+    const { tenant, id: t, slug } = await tenantFor('env-runs');
+    const broker = await push(tenant, true);
+    const plain = await push(tenant, 'plain');
+    const stage = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'staging') });
+    await host.admin.activateScope(staff, t, stage);
+    await host.admin.bindScopeVersion(staff, t, stage, plain);
+    expect(await told(appOff, tenant)).toEqual([]);
+    // From before the record, a version with both scope classes still says so itself.
+    forgetRecord(plain, { doClasses: ['ScopeDO', SUPERVISED_SCOPE_CLASS] });
+    expect(await told(appOff, tenant)).toEqual([PLATFORM_FEATURE_SCOPE_FACET]);
+    await host.admin.bindScopeVersion(staff, t, stage, broker);
+    expect(await told(appOff, tenant)).toEqual(BOTH);
+
+    const base = `/verticals/${encodeURIComponent(slug)}/environments`;
+    expect((await app.request(base, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    const served = await app.request(`${base}/staging/serve`, { method: 'POST', headers: json, body: JSON.stringify({ versionId: broker }) });
+    expect(served.status, await served.clone().text()).toBe(200);
+    expect((await host.admin.listScopes(staff, { tenantId: t, vertical: slug })).find((s) => s.id === stage)?.servingRef).toBeTruthy();
+    // Its bundle is asked for, which only a version some script serves is.
+    forgetRecord(broker);
+    expect(await told(appOff, tenant)).toEqual(BOTH);
   });
 
   // Last: it lists the app, so a later push of the same name elsewhere would be a fork.

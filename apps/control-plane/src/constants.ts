@@ -28,9 +28,26 @@ export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 
 
 /**
  * How long a scope's drain object leaves an archived or suspended scope alone before it reads the scope's
- * record again. Only a check: bringing the scope back kicks the object (`afterScopeReturns`).
+ * record again. Only a check: bringing the scope or its tenant back kicks the object (`afterScopeReturns`).
  */
 export const HELD_SCOPE_REST_MS = 24 * 60 * 60_000;
+
+/**
+ * How long after a lost kick the one later try is made, for a kick no scope's own ask stands behind
+ * (`kickPlatformDrainUnasked`). Past the 10 seconds over which the runtime counts an object's requests before it calls
+ * it overloaded, and well inside the 30 seconds a request's work may go on after its answer.
+ */
+export const DRAIN_KICK_LATER_TRY_MS = 15_000;
+
+/** In the worker's env: another wait than {@link DRAIN_KICK_LATER_TRY_MS}. A symbol, so that no binding or var can be it. */
+export const KICK_LATER_TRY = Symbol('kick later try');
+
+/**
+ * How long a scope's drain object leaves a scope alone whose store a move holds: one whose route changes now, which takes
+ * seconds, and one that is not opened yet. Only a check: a store that is opened asks for what waits in it, which ends the rest.
+ */
+export const MOVING_SCOPE_REST_MS = 30_000;
+export const SHUT_SCOPE_REST_MS = 15 * 60_000;
 
 /** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;
@@ -88,7 +105,20 @@ export const LAKE_PRUNE_HANDOFF_LEASE_MS = 26 * 60 * 60_000;
 
 /**
  * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or
- * moved to another script, a scope of an app the setting no longer selects, or any row while the setting
+ * suspended, a scope of an app the setting no longer selects, or any row while the setting
  * is off. Such rows are old and sort first, so left alone they would fill the capped read.
  */
 export const INTENT_DRAIN_NET_CLEARS = 20;
+
+/**
+ * #3540: the most scopes whose intents a whole walk could not tell that are noted as due since ever, to make an
+ * incomplete index complete again (`intent-net-day.ts`). More is an outage: the passes go on walking until it is over.
+ * Well under the index's read cap, which such rows take places of.
+ */
+export const INTENT_DRAIN_NET_UNKNOWN = 50;
+
+/**
+ * The most scopes the storage gauge reads in one pass, which is also the most the intent drain net's daily canary drains
+ * in one (#3540). Named here, at the kernel's own default, because the net reserves a whole batch of calls before the walk.
+ */
+export const STORAGE_GAUGE_BATCH = 100;

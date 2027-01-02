@@ -659,6 +659,45 @@ describe('a supervised scope\'s facet, uploaded and loaded on workerd (#3466)', 
   });
 });
 
+describe('the supervisor\'s and the sweeper\'s class kept for a version without them, on workerd', () => {
+  it('starts, serves the app, and answers a call on an object of it with a refusal', async () => {
+    const VERTICAL = `export default {
+  async fetch(request, env) {
+    const said = await env.KEPT.get(env.KEPT.idFromName('s')).facetMoveStateLocal('s').catch((e) => e.message);
+    const sweeper = await env.SWEPT.get(env.SWEPT.idFromName('s')).ensureArmed().catch((e) => e.message);
+    return Response.json({ said, sweeper });
+  },
+};`;
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [{ name: 'worker.js', content: new TextEncoder().encode(VERTICAL), contentType: 'application/javascript+module' }],
+      bindings: [],
+      doClasses: ['ScopeDO'],
+      compatibilityDate: RUNTIME_BASELINE,
+      keepSupervisorClass: true,
+      keepSweeperClass: true,
+    });
+    // What the version declares is unchanged, and nothing binds the class.
+    expect([uploaded.doClasses, uploaded.bindings]).toEqual([['ScopeDO'], []]);
+    const mf = new Miniflare({
+      modules: uploaded.modules.map((m) => ({ type: 'ESModule' as const, path: m.name, contents: new TextDecoder().decode(m.content) })),
+      modulesRoot: '/',
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: uploaded.compatibilityFlags,
+      bindings: { ROUTER_SECRET: SECRET },
+      // Only the test binds it, to reach an object of the class.
+      durableObjects: { KEPT: { className: 'SupervisedScopeDO', useSQLite: true }, SWEPT: { className: 'SweeperDO', useSQLite: true } },
+    });
+    runtimes.push(mf);
+    const res = await mf.dispatchFetch('http://vertical.test/');
+    expect(await res.json()).toEqual({
+      said: expect.stringMatching(/does not serve scopes from facets/),
+      // It starts, and has no call to answer.
+      sweeper: expect.stringMatching(/does not implement the method "ensureArmed"/),
+    });
+  });
+});
+
 describe('a supervised broker\'s facet, uploaded and reached through the platform\'s broker on workerd (#3466, scope-facets.md §8)', () => {
   /**
    * The vertical stands in for what a supervised entry does: it registers its broker's supervisor under
@@ -1021,6 +1060,16 @@ export default {
     const before = (await memory(routed['x-substrat-scope'])) as { calls: number };
     expect(await memory('01JZ0000000000000000SCP002')).toEqual({ calls: 1, first: tenantA });
     expect(await memory(routed['x-substrat-scope'])).toEqual({ calls: before.calls + 1, first: tenantA });
+  });
+
+  it('names each scope itself in its routes\' calls after the install has called, so a preview, a fork and a child never go out as the install (D-91)', async () => {
+    const caller = async (scope: string) =>
+      ((await (await mf.dispatchFetch('https://acme.example/api/out?to=https%3A%2F%2Fapi.example.com%2Fwho', { headers: { ...as(tenantA), 'x-substrat-scope': scope } })).json()) as { body: { caller: string } }).body.caller;
+    const install = routed['x-substrat-scope'];
+    // To the routes a preview, a fork and a child are each a scope of the tenant beside the install.
+    for (const scope of [install, '01JZ0000000000000000PRV001', '01JZ0000000000000000FRK001', '01JZ0000000000000000CHD001', install]) {
+      expect(JSON.parse(await caller(scope))).toEqual({ tenant: tenantA, scope });
+    }
   });
 
   it('sends the routes\' calls through the gate alone, with the asserted tenant as the claim and the asserted tenant and scope as the caller, written by the exit over what the routes wrote', async () => {

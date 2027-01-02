@@ -1,5 +1,44 @@
 # @substrat-run/vertical-host
 
+## 0.312.0
+
+### Minor Changes
+
+- 181b19d: Staff can ask for a rollback of a scope out of its facet that the scope's own wakes run, for a scope too large for one call, see how far it has come, and withdraw it, each in the admin log. An app version built before this is refused and not asked.
+- 88ac57c: An app that ships both scope forms also starts where `SCOPE` binds the supervisor class alone, says there which scopes its facets hold, leaves a moved scope's old object asleep, refuses to provision a scope afresh that the caller says exists, and lets the platform read its rewind holds. Until the platform makes that change itself, a push or upload that binds `SCOPE` to `SupervisedScopeDO` is refused, and so is a push that carries `SupervisedScopeDO` without binding it as `SCOPE_SUPERVISED`.
+
+### Patch Changes
+
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [2763eda]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/kernel@0.312.0
+  - @substrat-run/contracts@0.300.0
+
+## 0.311.0
+
+### Patch Changes
+
+- Updated dependencies [4355319]
+- Updated dependencies [e8fe25b]
+- Updated dependencies [3913966]
+- Updated dependencies [a102a0a]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [4506f1f]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+  - @substrat-run/kernel@0.311.0
+
 ## 0.310.0
 
 ### Minor Changes

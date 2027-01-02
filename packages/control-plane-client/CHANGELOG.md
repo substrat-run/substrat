@@ -1,5 +1,35 @@
 # @substrat-run/control-plane-client
 
+## 0.34.1
+
+### Patch Changes
+
+- Updated dependencies [ac93a15]
+- Updated dependencies [181b19d]
+- Updated dependencies [61000f8]
+- Updated dependencies [340787a]
+- Updated dependencies [6c4c9eb]
+- Updated dependencies [e775f4e]
+- Updated dependencies [c7faa4d]
+- Updated dependencies [e8c3de6]
+- Updated dependencies [88ac57c]
+  - @substrat-run/contracts@0.300.0
+
+## 0.34.0
+
+### Minor Changes
+
+- 3913966: A scope's move names the Durable Object classes that stay on the script it leaves, a push onto an existing preview names what its copy did not take, and a rebind of a scope with its data onto another app is refused while it would leave a class its request does not name (`leaveClasses`) or a database the app binds by id and the other app does not.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+
+### Patch Changes
+
+- Updated dependencies [4355319]
+- Updated dependencies [0e8cacf]
+- Updated dependencies [768d4c5]
+- Updated dependencies [d4ebb3a]
+  - @substrat-run/contracts@0.299.0
+
 ## 0.33.0
 
 ### Minor Changes

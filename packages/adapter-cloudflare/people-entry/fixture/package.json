@@ -1,0 +1,18 @@
+{
+  "name": "fixture-people-vertical",
+  "private": true,
+  "type": "module",
+  "substrat": {
+    "slug": "people-fixture",
+    "name": "fixture-people-vertical",
+    "permissions": "perms.ts",
+    "runtimeNeeds": {
+      "entry": ".workerd-uploaded/worker.generated.ts",
+      "stores": [
+        { "binding": "SCOPE", "class": "ScopeDO" },
+        { "binding": "SWEEPER", "class": "SweeperDO" },
+        { "binding": "AUTH", "class": "IdentityDO" }
+      ]
+    }
+  }
+}

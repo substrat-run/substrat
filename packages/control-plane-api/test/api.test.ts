@@ -6,12 +6,13 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, readSweepMarker, scopeNotHeldRefusal, setSweepFailing, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_JUDGED_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery, type ControlPlaneApiOptions } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
 import {
+  hasSweeper,
   BUNDLE_NOT_ADMITTED_REASON,
   ControlPlaneError,
   DeployUploadError,
@@ -35,6 +36,9 @@ import { fakeBucket } from './fake-r2-bucket.js';
 import { createR2DirectoryBackupStore } from '../src/r2-backups.js';
 import type { PlatformRetention } from '../src/platform-runtime.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * The transport contract (control-plane.md §4.5). These drive the HTTP surface
@@ -2126,6 +2130,7 @@ describe('control-plane API', () => {
     await host.admin.activateScope(staff, tL, sL);
     await host.admin.archiveScope(staff, tL, sL);
     const legacyVertical = {
+      listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       deleteScope: async () => {
         throw new ControlPlaneError(501, 'auth-server does not implement POST /internal/delete-scope');
       },
@@ -2389,7 +2394,7 @@ describe('control-plane API', () => {
       return scripts.get(ref)!;
     };
     const deployment = (ref: string): VerticalClient =>
-      ({
+      marked(ref, ({
         exportScope: async (sid: string) => {
           calls.push(`export ${ref} ${sid}`);
           return storeOf(ref).get(sid) ?? [];
@@ -2435,7 +2440,7 @@ describe('control-plane API', () => {
           calls.push(`delete ${ref} ${input.scopeId}`);
           storeOf(ref).delete(input.scopeId);
         },
-      }) as unknown as VerticalClient;
+      }) as unknown as VerticalClient);
     let dapp: ReturnType<typeof createControlPlaneApi>;
     let withMoveTimes: (moveSealTimes: { sealMs: number; flipMs: number }) => typeof dapp;
     const dj = (path: string, method: string, body?: unknown) =>
@@ -5333,15 +5338,15 @@ describe('control-plane API — vertical registry', () => {
       expect((await get(`/verticals/fsm/versions/${id}/registry`)).status).toBe(404);
     });
 
-    it('refuses a manifest naming platformBrokerFacet, which only a push records (scope-facets.md §8)', async () => {
+    it.each(['platformScopeFacet', 'platformBrokerFacet'])('refuses a manifest naming %s, which only a push records (scope-facets.md §7, §8)', async (key) => {
       const id = ulid();
       const res = await post(id, JSON.stringify({
         version: id.toLowerCase(), entry: 'index.js', compatibilityDate: '2026-07-01',
-        digests: { manifest: 'm', permission: 'p', migration: 'g' }, platformBrokerFacet: false,
+        digests: { manifest: 'm', permission: 'p', migration: 'g' }, [key]: false,
       }));
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toBe(
-        'manifestJson is not a deploy manifest: platformBrokerFacet: recorded by the control plane at push, never sent',
+        `manifestJson is not a deploy manifest: ${key}: recorded by the control plane at push, never sent`,
       );
       expect((await get(`/verticals/fsm/versions/${id}/registry`)).status).toBe(404);
     });
@@ -5596,7 +5601,11 @@ describe('control-plane API — vertical registry', () => {
     const withField = await get(`/verticals/fsm/versions/${v5}/schedules`);
     expect(withField.status).toBe(200);
     // freshness rides the same read (#1232) — null here, since v5 declared none.
-    expect(await withField.json()).toEqual({ schedules, freshness: null });
+    // K-69: and it binds no sweeper, so no pulse is owed; `todo`-shaped versions, which do, say so.
+    expect(await withField.json()).toEqual({ schedules, freshness: null, sweeper: false });
+    expect([hasSweeper({ bindings: [], platformSweeper: true }), hasSweeper({ bindings: [], sweeperClasses: ['OwnTimer'] }), hasSweeper({ bindings: [{ name: 'SWEEPER' }] })]).toEqual([true, true, true]);
+    // Retired by the setting: gone only in a build whose scopes visit themselves.
+    expect([undefined, true].map((platformSelfVisit) => hasSweeper({ bindings: [], platformSweeper: true, platformSelfVisit }, true))).toEqual([true, false]);
     // v3 retained no manifest at all — null, never an invented empty list. (#2339: v1 holds
     // migrations, so it carries a manifest.)
     const without = await get(`/verticals/fsm/versions/${v3}/schedules`);
@@ -6000,11 +6009,11 @@ describe('control-plane API — deploy', () => {
     const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {}`;
     const code = (...marks: string[]) => `${broker} ${scopeObject} ${marks.map((m) => `async ${m}() {}`).join(' ')} } export default {}`;
     const slug = 'lake-prune-marks';
-    const both = await pushRequired(slug, form(manifest(), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_LAKE_PRUNE_ASK_MARK)));
+    const both = await pushRequired(slug, form(manifest(), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_JUDGED_MARK)));
     expect(both.status).toBe(201);
-    expect(await stored(both, slug)).toMatchObject({ platformBroker: true, platformLakePruneHandOff: true, platformLakePruneAsk: true });
+    expect(await stored(both, slug)).toMatchObject({ platformBroker: true, platformLakePruneHandOff: true, platformLakePruneAsk: true, platformLakePruneJudged: true });
     const ask = await pushRequired(slug, form(manifest({ version: '0.1.1' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_ASK_MARK)));
-    expect(await stored(ask, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: true });
+    expect(await stored(ask, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: true, platformLakePruneJudged: false });
     const handOff = await pushRequired(slug, form(manifest({ version: '0.1.2' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)));
     expect(await stored(handOff, slug)).toMatchObject({ platformLakePruneHandOff: true, platformLakePruneAsk: false });
     // Neither mark in its code, or the mark with no broker supplied: neither is recorded.
@@ -8420,7 +8429,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
   };
   const dispatchCalls: string[] = [];
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => { dispatchCalls.push('export'); return ensure(ref).get(sc) ?? []; },
       // A deployment that predates the load stamp (#1722): a move off it keeps its source.
       exportScopeStamped: async (sc: string) => {
@@ -8435,7 +8444,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         ensure(ref).set(sc, tables);
         return { tables: tables.length };
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-adopt-'));

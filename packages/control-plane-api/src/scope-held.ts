@@ -65,12 +65,26 @@ export const holdsScopeData = (tables: readonly { name: string; rows: readonly u
 export const holdsData = (tables: readonly { name: string; rows: number }[]): boolean =>
   tables.some((t) => t.rows > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
-/** Whether a store holds data of a scope, as its own table counts say. One that answers that it does not hold the scope holds none. */
+/**
+ * The other spine tables an erasure redacts a person in, or that name what they uploaded. A store that merely woke may
+ * have a row in one: the wake itself can ask for a `provision-reconcile` in `_substrat_platform_requests`. An erasure
+ * sent there for that row alone finds nothing of the person.
+ */
+export const SPINE_PAYLOAD_TABLES: ReadonlySet<string> = new Set([
+  '_substrat_platform_requests', '_substrat_job_runs', '_substrat_job_steps', '_substrat_idempotency', '_substrat_attachments', '_substrat_source_uploads',
+]);
+
+/**
+ * Whether a store holds data of a scope, as its own table counts say, a row in a table of `also` included. One that
+ * answers that it does not hold the scope holds none.
+ */
 export async function storeHoldsData(
   holder: Pick<VerticalClient, 'listScopeTables'>, scopeId: ScopeId, retry: <T>(fn: () => Promise<T>) => Promise<T>,
+  also: ReadonlySet<string> = new Set(),
 ): Promise<boolean> {
   try {
-    return holdsData((await retry(() => holder.listScopeTables(scopeId))).map((t) => ({ name: t.name, rows: t.rowCount })));
+    const tables = (await retry(() => holder.listScopeTables(scopeId))).map((t) => ({ name: t.name, rows: t.rowCount }));
+    return holdsData(tables) || tables.some((t) => t.rows > 0 && also.has(t.name));
   } catch (e) {
     if (isScopeNotHeld(e, scopeId)) return false;
     throw e;

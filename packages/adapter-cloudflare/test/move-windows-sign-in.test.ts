@@ -54,10 +54,13 @@ const timePasses = async (n: Node) => {
   const copies = await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s });
   for (const { scriptRef, moveId } of copies) await w.clientFor(scriptRef).moveSeal(n.s, { act: 'release', moveId });
 };
-/** Runs `act` once, when `step` of this scope's move has been answered. */
+/**
+ * Runs `act` once, when `step` of this scope's move has been answered. Of this scope's alone: a request an earlier test
+ * left dead has its call tried again once the call's deadline is over, in the middle of whichever test runs then.
+ */
 const after = (n: Node, step: string, act: () => Promise<unknown>) => {
   w.steps.after = async (at) => {
-    if (at.s !== n.s && !at.path.startsWith('/internal/identity-carry/')) return;
+    if (at.s !== n.s) return;
     if (stepOf(at) !== step) return;
     delete w.steps.after;
     await act();
@@ -186,12 +189,12 @@ describe.each(MOVERS)('%s', (_name, make) => {
         expect(await marksOf(n)).toEqual([]);
       }) as never);
     }
-    w.steps.before = async (at) => { const step = stepOf(at); if (step) steps.push(step); };
+    w.steps.before = async (at) => { const step = at.s === n.s ? stepOf(at) : undefined; if (step) steps.push(step); };
     const moved = await go();
     expect(moved.status, moved.text).toBe(200);
     const from = steps.indexOf('replace B');
     expect(steps.slice(from, steps.indexOf('bind') + 3)).toEqual(
-      ['replace B', 'load B', 'mark', 'hold B', 'seal A', 'look A', 'bind', 'leave A', 'release B']);
+      ['replace B', 'load B', 'mark', 'hold B', 'seal A', 'look A', 'bind', 'leave A', 'open B']);
     expect([...ids]).toEqual([(await w.dir.admin.listScopeScriptCopies(w.staff, { tenantId: n.t, scopeId: n.s }))[0]!.moveId]);
   });
 
@@ -224,6 +227,7 @@ describe.each(MOVERS)('%s', (_name, make) => {
       await timePasses(n);
       await w.sweepExpired();
       await w.sweep();
+      await w.wake(n, 'B');
       expect(await marksOf(n)).toEqual([]);
       expect(await states(n)).not.toContain('pending');
       const other = serves === 'A' ? 'B' : 'A';
@@ -371,15 +375,14 @@ describe.each(MOVERS)('%s', (_name, make) => {
       await w.save(n, 'after');
     });
 
-    it.each([['A', 'the script it leaves'], ['B', 'rules out a move back to such a script']] as const)(
+    it.each([['A', /the script it leaves.*Push the app again/], ['B', /to such a (version|script).*(Push the app|Release it) again/]] as const)(
       'is refused before anything is copied where the store in script %s cannot be held still, with everyone signing in as before', async (script, says) => {
         const { n, go } = await make();
         w.older.add(script);
         const steps: string[] = [];
-        w.steps.before = async (at) => { const step = stepOf(at); if (step) steps.push(step); };
+        w.steps.before = async (at) => { const step = at.s === n.s ? stepOf(at) : undefined; if (step) steps.push(step); };
         const moved = await go();
-        expect([moved.status, moved.text]).toEqual([409, expect.stringContaining('Push the app again')]);
-        expect(moved.text).toContain(says);
+        expect([moved.status, moved.text]).toEqual([409, expect.stringMatching(says)]);
         expect(steps.filter((s) => !/^(read|release) /.test(s)), 'it only asked').toEqual([]);
         expect([await states(n), await w.signsIn(n, 'sub|owner', 'A'), await w.signsIn(n, 'sub|owner', 'B')]).toEqual([[], n.owner, null]);
         await w.save(n, 'after');

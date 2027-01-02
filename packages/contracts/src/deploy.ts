@@ -3911,6 +3911,13 @@ export const storedDeployManifest = deployManifest.extend({
    */
   platformKernelScope: z.literal(false).optional(),
   /**
+   * #3466 (scope-facets.md §7): recorded at push, whether this version's uploads ship a supervised
+   * scope's facet (`platformScopeFacetDecision`), so a control plane can tell that an app already runs
+   * one without reading its bundle. Written by the control plane only, as `platformBrokerFacet` is.
+   * ABSENT: a version pushed before it, which says nothing either way.
+   */
+  platformScopeFacet: z.boolean().optional(),
+  /**
    * #3466 (scope-facets.md §8): recorded at push, whether this version's uploads ship the supervised
    * broker's facet (`platformBrokerFacetDecision`), so its brokers run behind the supervisor. Written
    * by the control plane only: a push cannot send it (`deployManifest` has no such field) and the
@@ -3934,6 +3941,18 @@ export const storedDeployManifest = deployManifest.extend({
    * Only the scopes of such a version can have their prune taken over from the pass. ABSENT: a version pushed before it.
    */
   platformLakePruneAsk: z.boolean().optional(),
+  /**
+   * K-69 (#3540): recorded at push beside the two above, whether this version's scopes take the prune, either way, only
+   * after their own alarm has judged it once, read from the bundle ({@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}). Both
+   * marks above count only beside this one. ABSENT: a version pushed before it, which the pass keeps visiting.
+   */
+  platformLakePruneJudged: z.boolean().optional(),
+  /**
+   * K-69 (#3540): recorded at push, whether this version's scopes can run all of their recurring work with no
+   * scope sweeper, read from the bundle ({@link PLATFORM_SELF_VISIT_MARK}, and a host registered for them).
+   * ABSENT: a version pushed before it, which needs its sweeper.
+   */
+  platformSelfVisit: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

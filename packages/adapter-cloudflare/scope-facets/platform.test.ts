@@ -16,7 +16,7 @@
  *     on every commit with no control plane), and a facet naming any other is refused;
  *   - in a standalone script, a commit whose handoff ran before that pin (the pinning call's own) is
  *     handed off once by the existing durable alarm after it, across a reset, and never where the pin
- *     cannot be established.
+ *     cannot be established. A provision pins, so this is a scope provisioned before one did (`unpinned`).
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
@@ -66,6 +66,8 @@ interface PlatformStub {
   walk(): Promise<{ walked: Walked; handleNames: string[]; handleCalls: Record<string, string> }>;
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
   wakeNow(): Promise<boolean>;
+  wakeWithout(gone: 'intents' | 'events'): Promise<void>;
+  wakeDue(): Promise<{ intents?: number; events?: number }>;
   backdate(binId: string, days: number): Promise<boolean>;
   purgeAlarm(): Promise<{ notBefore?: number } | null>;
   brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null>;
@@ -98,7 +100,7 @@ async function freshScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
 const invoke = async (t: TenantId, s: ScopeId, op: string, input: unknown, on = host) =>
   (await on.getScope(owner, t, s)).invoke(op, input);
 
-/** A provisioned scope whose tenant the platform's own call has pinned: its first invoke. */
+/** A provisioned scope, its tenant pinned, that has committed once: its first invoke. */
 async function pinnedScope(on = host): Promise<{ t: TenantId; s: ScopeId }> {
   const scope = await freshScope(on);
   await invoke(scope.t, scope.s, 'facets/touch', { noteId: 'first' }, on);
@@ -128,12 +130,24 @@ const kicks: { secret: string | null; body: WakeKick }[] = [];
 /** What the control plane adds to its wake answer for a scope: a delivery mode, its environment, who drains. */
 type KickAnswer = { broker: 'off' | 'live'; brokerEnvironment?: string; events?: 'scope' | 'pass' };
 const kickAnswers = new Map<string, KickAnswer>();
+/** What a scope's calls do while its kick is out, once. */
+const duringKick = new Map<string, () => Promise<unknown>>();
 
 /** Reset the whole object, facet included, as a crash or an eviction would. */
 const reset = (s: ScopeId, ns: DurableObjectNamespace = e.PLATFORM_SCOPE) =>
   runInDurableObject(stubIn(ns, s) as DurableObjectStub, (_instance, state) => {
     state.abort('scope-facets test: reset');
   }).catch(() => undefined);
+
+/** A scope as one provisioned before a provision pinned its tenant is: its receipt written, no pin held. */
+async function unpinnedScope(on = host, ns: DurableObjectNamespace = e.PLATFORM_SCOPE): Promise<{ t: TenantId; s: ScopeId }> {
+  const scope = await freshScope(on);
+  await runInDurableObject(stubIn(ns, scope.s) as DurableObjectStub, (_i, state) => {
+    state.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'tenant'`);
+  });
+  await reset(scope.s, ns);
+  return scope;
+}
 
 /**
  * A pinned scope the control plane has put in live delivery to `environment`'s broker (undefined:
@@ -195,6 +209,9 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       if (url.origin !== PLATFORM_CONTROL_PLANE_URL) return realFetch(input, init);
       const body = JSON.parse(String(init?.body)) as WakeKick;
       kicks.push({ secret: new Headers(init?.headers).get(PLATFORM_SECRET_HEADER), body });
+      const meanwhile = duringKick.get(body.scopeId);
+      duringKick.delete(body.scopeId);
+      await meanwhile?.();
       const wake = { platformRequests: 'pass', events: 'pass', ...kickAnswers.get(body.scopeId) };
       return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake });
     });
@@ -260,6 +277,37 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     });
   });
 
+  it.each(['intents', 'events'] as const)("%s committed while the kick for the other kind is out get a look of their own", async (made) => {
+    const { t, s } = await pinnedScope();
+    const leave = (kind: 'intents' | 'events') =>
+      kind === 'intents' ? invoke(t, s, 'facets/request', { slug: 'cafe' }) : invoke(t, s, 'facets/touch', { noteId: ulid() });
+    await leave('intents');
+    duringKick.set(s, () => leave(made));
+    await stub(s).wakeWithout(made);
+    const before = Date.now();
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    const sent = await until(async () => kicks.filter((k) => k.body.scopeId === s), (k) => k.length > 0, 5_000);
+    expect(sent[0]!.body).toMatchObject({ platformRequests: made === 'events', events: made === 'intents' });
+    const looks = await until(() => stub(s).wakeDue(), (due) => (due[made] ?? 0) > before);
+    expect(looks[made]).toBeGreaterThan(before);
+  });
+
+  it('an intent a restore in place brings back gets a look, though the scope asked for it before', async () => {
+    const { t, s } = await pinnedScope();
+    await invoke(t, s, 'facets/request', { slug: 'cafe' });
+    const dump = await host.exportScopeLocal(s);
+    expect(await stub(s).wakeNow()).toBe(true);
+    await runDurableObjectAlarm(stub(s) as DurableObjectStub);
+    // Asked for, and the control plane said its pass takes it: no look is left.
+    expect(await until(() => stub(s).wakeDue(), (due) => due.intents === undefined)).toEqual({});
+    const before = Date.now();
+    await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
+    expect((await stub(s).wakeDue()).intents).toBeGreaterThan(before);
+    // The supervisor holds the one alarm, and the facet's look is in it.
+    const alarm = await runInDurableObject(stub(s) as DurableObjectStub, (_i, state) => state.storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(Date.now() + 2_000);
+  });
+
   it('a look stored in the past with the alarm gone is run by the scope\'s next call: the supervisor pre-arms it', async () => {
     const { t, s } = await pinnedScope();
     await invoke(t, s, 'facets/touch', { noteId: 'second' });
@@ -316,7 +364,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       expect(a, a.what).toEqual({ what: a.what, error: expect.stringMatching(/refused/) });
     }
 
-    const unpinned = await freshScope();
+    const unpinned = await unpinnedScope();
     const early = await stub(unpinned.s).misuse(unpinned.t, unpinned.s, other);
     for (const a of early) expect(a, a.what).toEqual({ what: a.what, error: expect.stringMatching(/refused/) });
     expect(early.filter((a) => a.what.endsWith('this scope')).map((a) => a.error)).toEqual([
@@ -482,11 +530,11 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   });
 
   it('in a standalone script, handing off on every commit with no control plane, production\'s broker answers from the start', async () => {
-    const { t, s } = await pinnedScope(standalone);
-    // The pinning call's own handoff waits for the pin, so the guard still stands; the first handoff
+    const { t, s } = await freshScope(standalone);
+    // Nothing is handed off before the first commit, so the guard still stands; the first handoff
     // that reaches production's broker removes it, so a later managed config cannot erase empty.
     expect(await guardRow(s, undefined, e.STANDALONE_SCOPE)).toBe(true);
-    await invoke(t, s, 'facets/touch', { noteId: 'second' }, standalone);
+    await invoke(t, s, 'facets/touch', { noteId: 'first' }, standalone);
     expect((await brokerMarks(t, s)).event).toEqual(expect.any(String));
     expect(await guardRow(s, undefined, e.STANDALONE_SCOPE)).toBe(false);
     expect(await stubIn(e.STANDALONE_SCOPE, s).brokerAt(null, t, s)).toBeNull();
@@ -613,7 +661,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   // handed off until a kick confirms the broker's environment, and that kick's mode starts its window.
   it("hands a commit made before the tenant's pin off once, by the alarm after the pin, across a reset", async () => {
     const ns = e.STANDALONE_SCOPE;
-    const { t, s } = await freshScope(standalone);
+    const { t, s } = await unpinnedScope(standalone, ns);
     await invoke(t, s, 'facets/touch', { noteId: 'first' }, standalone);
     // Refused before the pin: the broker has nothing, and the retry waits under the facet's own ids.
     expect((await brokerMarks(t, s)).event).toBeUndefined();
@@ -639,7 +687,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     [
       'a call whose receipt names another tenant',
       async () => {
-        const { t, s } = await freshScope();
+        const { t, s } = await unpinnedScope();
         const other = tenantId.parse(ulid());
         const outcome = await invoke(other, s, 'facets/touch', { noteId: 'foreign' }).then(() => 'committed', () => 'refused');
         return { t, s, other, outcome };

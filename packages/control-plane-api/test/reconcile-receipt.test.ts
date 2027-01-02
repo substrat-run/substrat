@@ -123,6 +123,39 @@ describe('scope reconcile receipt (#1653)', () => {
     expect(report.provisionReconcile?.behind).toBe(0);
   });
 
+  describe('an install that is still provisioning, of an app with a static client too', () => {
+    const installed: string[] = [];
+    const seats = (label: string) =>
+      ({ provisionInstance: async () => { installed.push(label); return { seatedContracts: [] }; } }) as unknown as VerticalClient;
+    const install = async (on: { version?: string; servingRef?: string }, resolves: (ref: string) => boolean = () => true) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: T, scopeId: s, vertical: SLUG });
+      if (on.version) await host.admin.bindScopeVersion(staff, T, s, on.version);
+      await host.admin.setScopeServingRef(staff, T, s, on.servingRef ?? null);
+      const byRef = async (ref: string) => (resolves(ref) ? seats(ref) : undefined);
+      const res = await createControlPlaneApi({
+        host,
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        verticals: { [SLUG]: seats('static') },
+        resolveVerticalRef: byRef,
+        resolveVerticalVersion: async (slug, id) => byRef((await host.admin.getVersion(staff, id, slug))!.deploymentRef!),
+      }).request(`/verticals/${SLUG}/instances`, {
+        method: 'POST', headers: auth, body: JSON.stringify({ tenantId: T, scopeId: s, owner, slug: 'acme-r', name: 'Acme' }),
+      });
+      return [res.status, installed.splice(0), (await host.admin.getScopeRecord(staff, T, s))?.provisionedVersionId ?? null, await res.text()];
+    };
+
+    it('is provisioned in the script on its record, which its receipt names, and by the static client with none', async () => {
+      expect((await install({ version: v1 })).slice(0, 3)).toEqual([201, [`${SLUG}-1.0.0`], v1]);
+      expect((await install({ version: v1, servingRef: REF })).slice(0, 3)).toEqual([201, [REF], v1]);
+      expect((await install({})).slice(0, 3)).toEqual([201, ['static'], null]);
+    });
+
+    it('is not provisioned anywhere else while the script on its record resolves to no deployment', async () => {
+      expect(await install({ version: v1 }, () => false)).toEqual([501, [], null, expect.stringContaining(`'${SLUG}-1.0.0'`)]);
+    });
+  });
+
   /**
    * Copilot's finding on #1661. `verticalForScope` falls back from the serving ref to the
    * bound version's deployment when the ref does not resolve. The receipt used to be read

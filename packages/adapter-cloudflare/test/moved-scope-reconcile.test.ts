@@ -164,8 +164,8 @@ describe('a moved scope is reconciled at its new script', () => {
         const s = await scopeOf(req);
         sent.push({ path, ref, ...(s ? { scopeId: s } : {}) });
         await steps.before?.(path, ref, s);
-        // Scripts that cannot seal, so a removal can still land after the move's last look at the copy it leaves.
-        if (path === '/internal/move-seal' && !seals) return new Response(null, { status: 404 });
+        // A source that cannot seal, so a removal can still land after the move's last look at the copy it leaves.
+        if (path === '/internal/move-seal' && !seals && ['seal', 'leave'].includes(((await req.clone().json()) as { act: string }).act)) return new Response(null, { status: 404 });
         const app = s && kinds.get(s) === 'no-owner-record' ? apps.none : apps.record;
         const res = await app.fetch(req, { CADENCE_DUE_SCOPE: ref === pushed ? FROM : TO });
         await steps.after?.(path, ref, s);

@@ -203,9 +203,13 @@ export function facetRollbackDueAt(request: FacetRollbackRequest): number {
  * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one step there, where
  * the rollback's seal is written: `sealed` (its tombstone toward the object form is written, so only the
  * route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
- * `superseded` (a later token was admitted here already).
+ * `superseded` (a later token was admitted here already). `left`: the scope was moved to another script since
+ * (`MoveSealCall`), so a rollback has nothing to bring back; an erasure and a deletion go on. Absent from an older facet.
  */
-export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
+export type FacetRollbackFence = { sealed: true } | { fenced: true; left?: true } | { refused: 'superseded' };
+
+/** Why a rollback of a facet whose scope went to another script stops before it copies anything. */
+export const FACET_LEFT_REFUSAL = 'the scope was moved to another script, and this facet is the copy it left; nothing was copied';
 
 /** What withdrawing a rollback by wakes answers (`withdrawFacetRollback`). */
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
@@ -328,15 +332,15 @@ export interface FacetMoveProgressFacts {
   sourceReadAt: number | null;
   /** When this scope last emitted an event (its newest outbox id's time), epoch ms. */
   lastEventAt: number | null;
-  /** Where a live transition claim on the scope points (a wake's toward the facet, a rollback's toward the object form), or null. */
-  claim: ScopeClass | null;
+  /** Who holds the scope's transition claim now: a wake running this, another transition, or nobody. */
+  run: NonNullable<FacetMoveRunProgress['run']>;
 }
 
 /**
  * How far a move under way has come (`facetMoveRunProgress` in contracts), from its registration and what the
  * scope keeps anyway. Null when nothing runs: no registration, or one that stopped by itself.
  */
-export function facetMoveProgressOf(registration: FacetMoveRegistration | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
+export function facetMoveProgressOf(registration: Omit<FacetMoveRegistration, 'progressAt'> | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
   if (!registration || registration.stopped) return null;
   const times = {
     ...(facts.sourceReadAt !== null && registration.copy ? { sourceReadAt: new Date(facts.sourceReadAt).toISOString() } : {}),
@@ -344,7 +348,7 @@ export function facetMoveProgressOf(registration: FacetMoveRegistration | null, 
   };
   const tryNumber = registration.attempts + 1;
   if (facts.sealed) return { phase: 'sealed', try: tryNumber, ...times };
-  const run = facts.claim === 'supervised' ? 'running' : facts.claim === 'object' ? 'held' : 'idle';
+  const { run } = facts;
   const copy = registration.copy;
   if (!copy) return { phase: 'waiting', run, try: tryNumber, ...times };
   const phase = copy.loaded && copy.text && 'done' in copy.text ? 'checking' : copy.final ? 'loading' : 'copying';
@@ -419,6 +423,12 @@ export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTw
   'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
+
+/** `facetMoveTriesDetail` for a rollback by wakes: the facet serves, and the object form's copy is the one not kept: wiped now or, where the facet cannot be asked, later. */
+export const facetRollbackTriesDetail = (tries: number, lastError: string): string =>
+  `the rollback failed ${tries} tries that copied and stopped by itself (last: ${lastError}). The facet serves the scope, whole, and the ` +
+  'copy in its own object is not kept. A scope that takes writes all through a copy may never seal: ask again in a quiet hour, which ' +
+  'starts the count afresh, or withdraw the rollback';
 
 /**
  * How far a paused copy got (row 27 step 4: a scope too large for one wake). The source keeps the
@@ -655,7 +665,9 @@ export function servingScopeStub<T extends object>(
       if (!again && !signed(method) && !REACHES_OBJECT_COPY.has(method)) return call(method, args, true);
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
-    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
+    // A held call goes under the record's word as the calls below do (`upTo`), but is never asked again here:
+    // the supervisor has spent its proof by the time the facet answers moved, so its caller makes it again.
+    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof, answer.upTo)) as ServedCall, method);
     // Under the record's word: a facet loaded since under a later token (a rollback came back and another
     // move began, or a rollback was taken over) answers that it moved, and nothing ran. An erasure and a
     // deletion too: the object form has reached its own copy by now. Asked once more from the object form,
@@ -911,6 +923,8 @@ export interface ScopeWorkState {
   handoff: HandoffState | null;
   wake: ScopeWakeState | null;
   dueAlarm: PurgeAlarmState | null;
+  /** When the scope owes itself a visit (`SELF_VISIT_KEY`). Absent from a side built before it was carried. */
+  selfVisit?: number | null;
 }
 
 /**

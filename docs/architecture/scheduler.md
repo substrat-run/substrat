@@ -395,6 +395,52 @@ over every site, which is what retirement is judged on) and the named tenants. T
 answers 501 on a control plane with no index. It is a read: retiring the reserve is a person's call
 on it.
 
+**A lost wake, per app (#3540).** While `INTENT_DRAIN_NET` selects an app, in `compare` or `on`, every pass
+logs an `intent-net-unwoken` line (`intent-net-unwoken.ts`): for each such app, how many scopes' requests it
+judged, how many requests are more than five minutes old and no wake of their scope ever asked about, and the
+first ten of those scopes. The comparison's `missed` does not show them, since the pass runs such a request
+long before the hour `missed` starts at. `young` counts the ones not yet five minutes old: most are seconds
+from their wake, but one lost that late is run by the same pass, so only zero in both is clean. A pass that
+found some also adds to the evidence above, under `intent-net-unwoken`: the counts, and the tenants. The scope
+ids are on the line alone. Two things to know when reading it: a wake record that cannot be read counts as
+never asked, so such a pass can name a scope whose wake was fine, and only the first page of a scope's queue
+is judged, so for a long one `requests` is a floor. A scope that is archived, or whose tenant is suspended, is
+not judged and not in `read`. Under `on` the pass reads only the listed scopes and the day's visits, so a zero
+covers an app once each of its live scopes was visited.
+
+**What the intent drain's net costs a day (#3540).** The same table keeps, under the source
+`intent-drain-net-day`, two counts per UTC day for the apps `INTENT_DRAIN_NET` names, read at the same
+route (`scope-due-day.ts`). Each has a daily limit, an option of `defineTenantDueIndexDO` with a default
+of 10 000:
+
+- `calls`: one per scope the pass asks for its intents on the net's account, which is the overdue rows
+  and the daily canary. A pass reserves every row it read and a whole canary batch before it asks any,
+  and corrects that to what it asked at its end, on the day it began. A pass that is killed therefore
+  counts too much, never too little. It may begin while the day is under the limit, so a day ends at most
+  one pass's reservation over it, overlapping passes included. At the limit, or when the day cannot be
+  read or recorded, the pass walks every scope. Counted too are the calls only the net makes: those the
+  pass makes to scopes' drain objects after its walk, in `compare` as well, to correct, clear or note a
+  row. They are reserved as a batch just before they are made, and at the limit none is made and the rows
+  stand (`correctionsHeld`). Not counted is what the walk without the net would have called for as well,
+  since that work costs the same either way: what a drain does once it has asked its scope (running and
+  settling its intents), and a drain after the scope's schedules.
+- `indexWrites`: one per note or clear that changed a scope's row, added in that row's own transaction,
+  whichever object sent it. It is never over its limit: past it both are refused and no row changes.
+
+While a limit holds, a pass that would leave scopes walks every one of them instead, which costs what a day
+without the net costs, and the two counts stand still. `limitWalks` counts those passes, whichever limit it
+was, so a day at a limit reads as how many passes the net was off.
+
+A refused clear only has its scope asked again. A refused note leaves a scope with work that no row
+lists, so from the first one the index is **incomplete**: every pass walks every scope (`fellBack:
+incomplete`), also after the day has turned. The mark is a row of the same table, so a restart of the
+object does not lift it. Only a whole walk does: it claims the mark before it starts, has every active
+scope of the named apps with work pending noted again, and ends the mark if no note was refused and no
+other walk began meanwhile. A scope whose intents that walk could not tell is noted as due since ever, so
+the next passes ask it, each ask a call in the count, until it answers, also when its version changes meanwhile; with more than 50 of those the passes go on walking. Each walk
+of an incomplete index logs what it did as `renoted`. With the setting unset nothing is counted, and the
+clears of what it left behind go on uncounted.
+
 **Copy cleanup is every tenant's alarm's (K-69, #3540).** A copy-ledger write in the directory hands the
 tenant's copies to its due-work object, and the alarm wipes each eligible source and claims each expired
 move. The pass sweeps no copies: it only checks that each tenant with a copy due within the horizon has
@@ -539,8 +585,37 @@ one summary row with their number in the first one's record (`rowsHeld` on the l
 writes about one row per scope, at most 21 a pass, and none more while it lasts; a healthy fleet writes none. The pure host has no
 sweeper and no counterpart.
 
+**With no sweeper bound** (K-69). A scope whose script binds no `SWEEPER`, and whose bundle registers the app's
+host, does all of its recurring work from its own alarm, and no due switch is read: there is no pass to divide
+the work with. What only a pass did, the scope does for itself (`scope-self-visit.ts`): once the platform notes
+it (a provision, a seat, a reconcile, so after each promote), its alarm visits it once and takes over the
+executor retries, the first attempts and the freshness checks of the version noted. A module switched back on
+asks for the same visit, and a run that was refused is asked for again within the hour. A scope held by a
+suspension, an archive, a pause or a serving hold, its own or its tenant's, takes nothing over and does not wake
+for it: the delivery that lifts the hold asks for the visit, and a pause arms its own end. A visit is also asked for by the
+platform's daily size reading of the scope (`databaseSizeIfHeld`): an idle scope commits nothing, so a lost alarm
+has no other way back. A scope the platform routes to and never noted runs nothing, and each reading then logs
+`scope-not-noted` with its ids. A facet's
+supervisor makes the visit and the runs, with the app's host, where it asked the sweeper. The scope files no
+pulse, so the dashboard judges such a version's schedules by their own runs and never calls its sweeper silent.
+A sweeper's `startJobs` hook has no counterpart. An app built on a release before this, pushed without a
+sweeper, would run nothing: the sweeper leaves an app only once it is pushed on one that has it, which its
+bundle says (`PLATFORM_SELF_VISIT_MARK`).
+
+**With its sweeper retired** (K-69). A generated entry binds a sweeper of its own, so an app pushed once would
+still have to be pushed again to lose it. `VERTICAL_SWEEP_NET=retired:` with `all` or app IDs says it instead,
+at the app's next push or serve: `SUBSTRAT_SWEEP_NET=retired` on a script whose scope class can visit itself
+and whose host is registered is the case above, though `SWEEPER` is bound. The sweeper's alarm then visits
+nothing and sets no next one; its roster stays. Reconcile the app's scopes after it, so each makes its first
+visit at once; one left out makes it at its next daily size reading, and until then its alarm runs what it held. A build from before reads the value as unbound and its sweeper passes as before, so the
+setting may name an app too early: nothing stops. Nor is anything done twice while both run, since a pass
+asks the scope before it runs what the alarm holds. *Which apps can take it* is the `self-visit` row of the
+control plane's old-build list (`GET /api/old-build-paths`): it names the scopes whose served version was not
+pushed on a release that has this, read from the version's stored manifest (`platformSelfVisit`). *The way back*:
+unset the setting, or name another mode, serve the app, and reconcile its scopes, which starts the sweeper again.
+
 **Binding the net.** The uploader binds both switches per app from two control-plane settings:
-`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:` or `on:`, then `all` or
+`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:`, `on:` or `retired:`, then `all` or
 app IDs). A setting reaches an app's scripts at its next upload or in-place serve (a push, a promote, a
 rollback), never a script already deployed. Without the first-attempt switch the net proves no scope of a
 script that registers executors (connector events), since no drain then answers `alarmOwned`; a script that
@@ -705,6 +780,9 @@ it:
   backout carry out the record and never re-decide, so none of them can refuse a version that
   was accepted, and a version pushed before the record existed keeps what it had — no
   platform sweeper.
+- **A later version without schedules.** The script goes on exporting the class, since Cloudflare refuses an upload
+  that stops exporting one it still has objects of. Nothing binds it then, its alarm does nothing, and its roster
+  stays, so a version with schedules served after it starts the sweep again at its reconcile.
 - **Which plane.** A plane from before #1902 supplies nothing, so a CLI that leaves the
   sweeper to the platform asks first: every control-plane response lists
   `x-substrat-platform-features: scope-sweeper` (the capability half of the handshake the CLI

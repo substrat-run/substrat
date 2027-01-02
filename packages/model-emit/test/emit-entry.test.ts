@@ -218,6 +218,22 @@ describe('renderEntry', () => {
     );
   });
 
+  it('hands the supervisor the same read of the profile copy, beside or in place of the scope class (K-63, #3466)', () => {
+    const people = { master: 'todo', resolve: 'todo/resolve-person', profile: 'todo/person-profile' };
+    const read = [
+      "  // `ctx.personProfile` reads the platform's profile copy from the tenant's identity directory (K-63).",
+      '  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),',
+      '});',
+    ];
+    const supervised = (name: string) => [`export const ${name} = defineScopeSupervisorDO({`, '  code: scopeFacetCodeFrom,', "  app: 'notes',", ...read].join('\n');
+    const alone = renderEntry({ ...BASE, people, supervisor: { app: 'notes' } });
+    expect(alone).toContain(supervised('ScopeDO'));
+    expect(alone).not.toContain('defineScopeDO(');
+    const both = renderEntry({ ...BASE, people, supervisor: { app: 'notes', newScopesOnly: true } });
+    expect(both).toContain(supervised('SupervisedScopeDO'));
+    expect(both).toContain(['export const ScopeDO = defineScopeDO(MODULES, {}, {', '  permissions,', ...read].join('\n'));
+  });
+
   it("keeps a master's sessions' refresh tokens, so a route can call another app as the person (#3161)", () => {
     const out = renderEntry({ ...BASE, refreshTokens: true });
     expect(out).toContain('  refreshTokens: true,\n});');
@@ -283,10 +299,16 @@ describe('renderEntry', () => {
     const scopeClass = (s: string) => s.match(/^export const ScopeDO = [^]*?;$/m)?.[0];
     expect(scopeClass(out)).toBe(scopeClass(object));
     expect(out).toContain("export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'todo' });");
-    expect(out).toContain('  SCOPE_SUPERVISED: DurableObjectNamespace;\n');
-    expect(out).toMatch(/ supervisedScope: env\.SCOPE_SUPERVISED,\n +newScopes: 'supervised',\n/);
+    // Read off the env, so the same module also starts in a script that binds `SCOPE` alone.
+    expect(out).toContain('  SCOPE_SUPERVISED?: DurableObjectNamespace;\n');
+    const both = { ...BASE, supervisor: { app: 'todo', newScopesOnly: true } };
+    for (const entry of [out, renderEntry({ ...both, door: './door.js', services: 'serviceAccounts' } as EntryConfig)]) {
+      expect(entry).toContain('  supervisedScopesFrom,\n');
+      expect(entry).toContain('    ...supervisedScopesFrom(env),\n');
+      expect(entry).not.toMatch(/env\.SCOPE_SUPERVISED/);
+    }
     // `scopes: "supervised"` has one class, so its host is told of no other.
-    expect(renderEntry({ ...BASE, supervisor: { app: 'todo' } })).not.toMatch(/SupervisedScopeDO|SCOPE_SUPERVISED|newScopes/);
+    expect(renderEntry({ ...BASE, supervisor: { app: 'todo' } })).not.toMatch(/SupervisedScopeDO|SCOPE_SUPERVISED|supervisedScopesFrom/);
   });
 
   it.each<[string, Partial<EntryConfig>, RegExp]>([
@@ -315,12 +337,8 @@ describe('renderEntry', () => {
     ['a blank services record', { services: ' ' }, /services: name the key/],
     ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
     ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not an app slug/],
-    [
-      'a profile question in a supervised scope',
-      { supervisor: { app: 'notes' }, people: { master: 'todo', resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
-      /a supervised scope cannot read the profile copy/,
-    ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
+    ['an operations bag named supervisedScopesFrom', { operations: [{ from: './a.js', names: ['supervisedScopesFrom'] }] }, /"supervisedScopesFrom" is a name/],
     ['an operations bag named SupervisedScopeDO', { operations: [{ from: './a.js', names: ['SupervisedScopeDO'] }] }, /"SupervisedScopeDO" is a name/],
     ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {

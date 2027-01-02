@@ -26,7 +26,7 @@ import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type 
  * Deploy: `pnpm --filter @substrat-run/control-plane deploy` (builds the console,
  * then `wrangler deploy`; needs Workers Paid for DO SQLite + a D1 for the roster).
  */
-import { WorkerEntrypoint } from 'cloudflare:workers';
+import { WorkerEntrypoint, waitUntil } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
@@ -118,6 +118,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, ConnectionId, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
+import { facetUploadOptions } from './facet-settings.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
@@ -148,6 +149,7 @@ import {
   runCrossVerticalFrom,
   HOME_SCOPE_TYPE,
   isPrimaryScope,
+  ScopeVisitFailed,
   StorageReadUnsupported,
   takeScopeStorageReading,
   emptyOrphanAttachmentReport,
@@ -159,6 +161,7 @@ import {
   globalFetch,
   type CrossVerticalOptions,
   type PlatformSweepReport,
+  type SweepNetMode,
   type ReconcileOutcome,
   type ConnectionBinder,
   type ScopeHost,
@@ -284,6 +287,7 @@ import {
   type StoreDriverApprovals,
   createWfpBindingsPatcher,
   createWfpModulesFetcher,
+  createWfpScriptBindingsReader,
   createWfpScriptDeleter,
   restorePassBoxApplication,
   loaderMigrationExtractor,
@@ -380,6 +384,7 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  scopeMoveRefusalOf,
   fileStaleIntents,
   staleIntentAfterMs,
   intentDrainNetCompare,
@@ -531,6 +536,7 @@ import {
   advanceCopyJob,
   advanceStoreMoveJob,
   copyJobThrewRetryMs,
+  openRoutedStore,
   isStoreMoveJob,
   type CopyJobRecord,
   type StoreMoveJobRecord,
@@ -572,6 +578,8 @@ import {
   type IntentClaimState,
   type IntentClaims,
 } from './intent-claim.js';
+import { intentNetUnwoken, INTENT_NET_UNWOKEN_MS } from './intent-net-unwoken.js';
+import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetDay, type IntentNetFellBack } from './intent-net-day.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
   MailInError,
@@ -649,6 +657,7 @@ import {
   intentCheckTally,
   scopeWakeAnswerOf,
   scopeWakeCheckLogOf,
+  RETURNED_KICK,
   SCOPE_WAKE_KICK,
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
@@ -693,8 +702,10 @@ import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './de
 import {
   LAKE_BEHIND_KEY,
   lakeBehindApply,
+  lakeBehindDayOf,
   lakeBehindToday,
   lakeBehindVisits,
+  lakeHourTaken,
   type LakeBehindChange,
   type LakeBehindState,
   type LakeBehindStore,
@@ -704,7 +715,11 @@ import {
   RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
   BROKER_INTENT_RETURNS_MS,
+  DRAIN_KICK_LATER_TRY_MS,
   HELD_SCOPE_REST_MS,
+  KICK_LATER_TRY,
+  MOVING_SCOPE_REST_MS,
+  SHUT_SCOPE_REST_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -715,6 +730,7 @@ import {
   DRAIN_ROW_ERROR_CHARS,
   LAKE_PRUNE_HANDOFF_LEASE_MS,
   INTENT_DRAIN_NET_CLEARS,
+  STORAGE_GAUGE_BATCH,
 } from './constants.js';
 
 /**
@@ -757,10 +773,17 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
   later: {
     waitsMs: BROKER_INTENT_RETURNS_MS,
     // D-90 (§5): a return keeps the peer calls the live receiver handed back, so it follows them (a started process).
-    of: (wants) =>
-      brokerAskedFor(wants, 'intents')
-        ? ['intents', BROKER_KICK, ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`)]
-        : null,
+    // And one that was held when its own wake asked no longer asks, so this object comes back for it too.
+    of: (wants) => {
+      const byBroker = brokerAskedFor(wants, 'intents');
+      const returned = wants?.has(RETURNED_KICK) === true;
+      if (!byBroker && !returned) return null;
+      return [
+        'intents',
+        ...(byBroker ? [BROKER_KICK, ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`)] : []),
+        ...(returned ? [RETURNED_KICK] : []),
+      ];
+    },
   },
   run: async (env, { tenantId: t, scopeId: s }, wants, returns, storage) => {
     // K-69: only what the kicks asked for. Each intent run spends one of its attempts, whose ceiling
@@ -770,19 +793,22 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const keep: string[] = [];
     let intentsLeft = true;
     let held = false;
+    let move: 'moving' | 'moved' | undefined;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
     const carried = takeCarried(t, s, returns, Date.now());
     // Only from a kick that asked for the intents: a lake kick's record says nothing of the ask before it.
     const forIntents = carried?.forIntents ? carried : undefined;
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
+      const returned = wants?.has(RETURNED_KICK) === true;
       const report = await drainOneScope(env, t, s, {
         ...(forIntents ? { rec: forIntents.rec, ...(forIntents.verdict ? { verdict: forIntents.verdict } : {}) } : {}),
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
         byBroker,
-        onlyIfRetired: returns >= BROKER_INTENT_RETURNS_MS.length,
+        // A returned scope was told to stop asking, so its returns always run what is left, a broker's or not.
+        onlyIfRetired: !returned && returns >= BROKER_INTENT_RETURNS_MS.length,
         // D-90 (§5): but for the queued peer calls the broker's peer receiver owns, unless handed back.
         peerReturned: peerCallsReturnedIn(wants),
         brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
@@ -791,6 +817,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope is reaped: nothing is left to drain, now or later, so its drain object ends.
       if (report.gone) return { gone: true };
       held = report.held === true;
+      move = report.move;
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
@@ -801,6 +828,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
           ...(byBroker ? [BROKER_KICK] : []),
           ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`),
           ...(wants?.has(BROKER_SEED_KICK) === true ? [BROKER_SEED_KICK] : []),
+          ...(returned ? [RETURNED_KICK] : []),
         );
       }
       // D-90 (§5): a young call the going-live pass ran is no broker's; the return follows it as handed back.
@@ -808,7 +836,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // A deployment out of reach was not asked, so nothing says its intents are settled.
       // D-90 (§5): a peer call left to the broker's peer receiver is its to retry, not this object's to come back for.
       const left = report.pending - (report.peerLeftToBroker ?? 0);
-      intentsLeft = report.unreachable === true || (report.brokerOwned === true && (left > 0 || report.more === true));
+      intentsLeft = report.unreachable === true || ((report.brokerOwned === true || returned) && (left > 0 || report.more === true));
     }
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
@@ -819,10 +847,10 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // K-73: the carried record, unless the run drained intents first: that can take minutes, and the scope may
       // have moved meanwhile, so the lake then reads its own.
       const known = asked('intents') ? undefined : carried;
-      const full = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
+      const left = await drainScopeLake(env, t, s, { byBroker, backlog, ...(known ? { known } : {}) }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         failed = true;
-        return false;
+        return 'done' as const;
       });
       // A scope that is reaped asks no more, and its drain object ends. The intents' drain above has read the
       // record where it ran; a record that cannot be read here says nothing.
@@ -832,12 +860,17 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       }
       // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
       // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
-      if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+      // G (#3473): and what a retired scope's broker left behind is asked for once as the broker's (`as-broker`).
+      if (left !== 'done') more.push('events', ...(byBroker || left === 'as-broker' ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    if (held) {
+    if (held || move) {
       // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
-      const waiting = wants === null ? ['intents'] : [...wants].filter((w) => w !== 'events' && w !== BROKER_LAKE_KICK && w !== LAKE_BACKLOG_KICK);
-      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms: HELD_SCOPE_REST_MS, wants: waiting } };
+      // Its own wake is told to stop asking (`drainScopeAnswer`), so what waits is this object's once it is back.
+      // A scope a move holds waits the same way, for a short time: the ask its store makes once it is opened ends the rest.
+      const names = wants === null ? ['intents'] : [...wants].filter((w) => w !== 'events' && w !== BROKER_LAKE_KICK && w !== LAKE_BACKLOG_KICK);
+      const waiting = [...new Set([...names, RETURNED_KICK])];
+      const ms = held ? HELD_SCOPE_REST_MS : move === 'moving' ? MOVING_SCOPE_REST_MS : SHUT_SCOPE_REST_MS;
+      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms, wants: waiting } };
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
@@ -1023,17 +1056,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /**
    * #3540: a due note for this scope, handed over by the pass that read it from the index and drained the
    * scope itself (what an index-driven net's own drain would have noted), or a clear for a row no drain
-   * object would clear (its scope gone, archived or moved, its app no longer selected, the setting off).
+   * object would clear (its scope gone or archived, its app no longer selected, the setting off).
    * Sent from this object's storage, as its own drains' notes are, so the two never disagree about what
-   * the index holds.
+   * the index holds. `uncounted`: a clear made with the setting off, outside the day's count of index writes.
    */
-  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null, decidedAt?: number, decidedOldestAt?: number): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'unbound'> {
+  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null, decidedAt?: number, decidedOldestAt?: number, uncounted?: boolean): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'refused' | 'unbound'> {
     const index = tenantDueIndexFor(this.env);
     if (!index) return 'unbound';
     // `decidedAt` and `decidedOldestAt` (a clear only): the stamp and the oldest of the row the pass read,
     // so a note written since that read stays, one in the same millisecond included.
     const decided = oldestAt === null && decidedAt !== undefined ? { decidedAt, ...(decidedOldestAt !== undefined ? { decidedOldestAt } : {}) } : {};
-    return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true, ...decided });
+    return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true, ...decided, ...(uncounted ? { uncounted } : {}) });
   }
 
   /** When the scope's own wake last asked for its intents, or null when it never has. */
@@ -1112,7 +1145,7 @@ function digestMarksFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): DigestMarkStore 
 }
 
 /** The answers of a drain object that has the kick stored, as against one out of reach or not asked. */
-const KICK_TAKEN: readonly KickOutcome[] = ['ran', 'coalesced', 'deferred'];
+const KICK_TAKEN: readonly KickOutcome[] = ['ran', 'coalesced', 'deferred', 'rested'];
 
 /** The claim a mail is sent under, at the scope's drain object; none where it is not bound. */
 export function claimIntentFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ClaimIntent {
@@ -1317,9 +1350,12 @@ function scopeWakeAnswerFor(env: Env) {
  * the broker (`BROKER_LIVE_HOLD_MS`) and ships the older ones, which is the broker's backstop.
  * #4364: a `backlog` the pass handed over is shipped here whoever owns the phase too: the pass asks
  * this object before it ships a scope again (`resumeLakeBacklog`), so there is still one shipper.
- * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, that backstop is retired too:
- * such a kick leaves every event to the broker, and writes `delivery-drain-retired-lake` with the
- * events it left and those the backstop would have shipped (`overdueEvents`).
+ * G (#3473): where `DELIVERY_DRAIN_RETIRED` retires the scope's drain, such a kick leaves every event to
+ * the broker, and where one is older than the hold this object asks itself once as the broker, as
+ * `keepIntents` does for an overdue intent. Nothing else would ask for such an event until the scope's
+ * next: one committed before its scope heard that the lake is its broker's, one a redrain reopened, one
+ * whose delivery is a dead letter. Each such run writes `delivery-drain-retired-lake`, zeros included,
+ * naming the pair: runs of zero `overdueEvents` are the evidence that its broker ships its lake by itself.
  */
 /**
  * Target architecture §11: the columns the bound events stream was provisioned with. Every stream a
@@ -1331,32 +1367,32 @@ const EVENT_ROW_SHAPE: EventRowShape = { traceId: true };
 
 /**
  * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
- * lake, unheld). G (#3473): a scope whose drain the switch retires leaves every event to its broker.
+ * lake, unheld). G (#3473): a scope whose drain the switch retires first leaves every event to its broker.
  */
 export async function lakeDrainOf(
   env: Env,
   rec: Scope,
   byBroker: boolean,
   now: number,
-): Promise<{ retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
+): Promise<{ app: string | null; retired: boolean; hold: ReturnType<typeof lakeHoldOf> } | undefined> {
   const owner = await brokerLakeOwnerOf(env, rec);
   if (!owner) return undefined;
   const retired = owner.drainRetired === true;
-  return { retired, hold: lakeHoldOf(retired, byBroker, now) };
+  return { app: rec.vertical, retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
 /**
  * Ships one scope's lake from its drain object. `known` (K-73) serves the owner check and the read of the events
  * while it is young; the stamp reads the record itself, since it has to land where the rows are then.
  */
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<boolean> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean; known?: CarriedScope }, storage?: DurableObjectStorage): Promise<'done' | 'more' | 'as-broker'> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker, opts.known);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
-  if (!owner && !handedOver) return false;
+  if (!owner && !handedOver) return 'done';
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
   const host = hostFor(opts.known ? { ...env, [KICK_CARRIED]: opts.known } : env);
-  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const { shipped, stamped, held, overdue = 0, left, skipped } = await drainScopeEvents(host, { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1365,11 +1401,14 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
     if (storage) await noteLakeRefusedOnly(storage, s, 'threw').catch(() => undefined);
     throw err;
   });
-  // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
-  if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
+  if (retired && !opts.byBroker) {
+    console.log('delivery-drain-retired-lake', { tenantId: t, app: owner?.app, scopeId: s, heldEvents: held ?? 0, overdueEvents: overdue });
+    // The run this asks for says whether only refused rows are left, so this one, which shipped nothing, does not.
+    if (overdue > 0) return 'as-broker';
+  }
   if (storage) await noteLakeRefusedOnly(storage, s, { shipped, held, skipped });
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
-  return left !== undefined && stamped !== 0;
+  return left !== undefined && stamped !== 0 ? 'more' : 'done';
 }
 
 /**
@@ -1399,7 +1438,8 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope, at?: { d
   // #3540 (c): under `on`, a marked scope outside its hour and not behind is not visited at all: its own
   // wake asks for this kick (`lakeBackstopSelects`), and its hour's visit kicks it.
   if (await passLakeKickSkipped(env, scope, at?.due)) return true;
-  await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
+  // A lost kick shipped nothing: the scope stays behind, whatever its prune answers, so the next pass kicks it again.
+  if (await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']) === 'lost') env[PASS_LAKE_NET]?.kickLost.add(scope.id);
   return true;
 }
 
@@ -1435,17 +1475,26 @@ async function passLakeKickSkipped(env: Env, rec: Scope, due: boolean | undefine
   // Its own hour is the one its prune is judged `due` in, by the phase's one instant: the prune visits it then,
   // and so does the kick, however late in the pass the clock now reads. A pass that hands no `due` reads its own.
   const ownHour = due ?? outboxPruneHour(rec.id) === new Date().getUTCHours();
-  if (ownHour || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
-  const skipped = lakeBehindVisits(await passLakeBehind(env, net), { scopeId: rec.id, hour: outboxPruneHour(rec.id) }, Date.now()) === null;
+  if (!(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
+  const at = { scopeId: rec.id, hour: outboxPruneHour(rec.id) };
+  // In its hour, kicked by the first pass of the hour only: a later one leaves it out once that pass took its hand-over.
+  const skipped = ownHour
+    ? lakeHourTaken(await passLakeBehind(env, net), at, Date.now())
+    : lakeBehindVisits(await passLakeBehind(env, net), at, Date.now()) === null;
+  // In its hour and not left out: behind from here until its prune call says it took the hand-over. A drain or a
+  // kick that throws before that call leaves it in today's set, so the next pass of the hour calls it again.
+  if (ownHour && !skipped) net.behindAdd.add(rec.id);
+  net.marked.add(rec.id);
   if (skipped) net.tally.kickSkipped();
   return skipped;
 }
 
 /**
  * #3365: ask a scope's drain object for a drain. `unwired` where the namespace is not bound (the
- * caller drains inline, as before), `lost` where the object could not be reached: the intents are
- * durable, so a lost kick costs latency and the sweep is the backstop. K-69: `wants` names what the
- * drain is for, the scope's intents unless said otherwise.
+ * caller drains inline, as before), `lost` where the object could not be reached. Not tried again here: an
+ * overloaded object is not to be asked again at once, and a scope told that its work is still its own asks again
+ * by itself. A caller with no such ask behind it kicks through {@link kickPlatformDrainUnasked}. K-69:
+ * `wants` names what the drain is for, the scope's intents unless said otherwise.
  */
 /** What a kick may ask the scope's drain object for. */
 type PlatformDrainWant =
@@ -1453,6 +1502,7 @@ type PlatformDrainWant =
   | typeof BROKER_KICK
   | typeof BROKER_LAKE_KICK
   | typeof SCOPE_WAKE_KICK
+  | typeof RETURNED_KICK
   | typeof LAKE_BACKLOG_KICK
   | typeof BROKER_SEED_KICK
   | `${typeof BROKER_PEER_RETURNED_KICK}${string}`;
@@ -1473,9 +1523,37 @@ export async function kickPlatformDrain(
     const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as Pick<PlatformDrainKickDO, 'kick'>;
     return await stub.kick(scope.tenantId, scope.scopeId, wants, known, verdict);
   } catch (err) {
-    console.warn('platform drain kick lost; the sweep is the backstop', { scopeId: scope.scopeId, err });
+    console.warn(
+      "platform drain kick lost; what waits runs at the scope's own next ask, or at the platform's next look at the scope where the scope does not ask",
+      // The text on its own: a logged error keeps its marks and loses its message.
+      { scopeId: scope.scopeId, wants, reason: err instanceof Error ? err.message : String(err), err },
+    );
     return 'lost';
   }
+}
+
+/**
+ * A kick for what the scope does not ask for by itself: a return from a hold, and a failed request staff made
+ * pending again. One that is lost is tried once more after {@link DRAIN_KICK_LATER_TRY_MS}, behind the answer, so
+ * nobody waits for it. Safe to repeat, since a kick only stores what it asks for.
+ */
+export async function kickPlatformDrainUnasked(
+  env: Pick<Env, 'PLATFORM_DRAIN_KICK' | typeof KICK_LATER_TRY>,
+  scope: { tenantId: TenantId; scopeId: ScopeId },
+  wants?: readonly PlatformDrainWant[],
+): Promise<void> {
+  const first = kickPlatformDrain(env, scope, wants);
+  // Held from the start, not from the loss: a return answers after `AFTER_SCOPE_RETURNS_MS` whatever its kick does, and
+  // one lost after that would end with the request, its later try and its log line too. No suite shows this: the test
+  // runtime does not cut a finished request off.
+  waitUntil(
+    first.then(async (answer) => {
+      if (answer !== 'lost') return;
+      await new Promise((resolve) => setTimeout(resolve, env[KICK_LATER_TRY] ?? DRAIN_KICK_LATER_TRY_MS));
+      await kickPlatformDrain(env, scope, wants);
+    }),
+  );
+  await first;
 }
 
 /**
@@ -1641,6 +1719,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_LAKE_NET]?: PassLakeNet;
   [PASS_SETTLED_MAIL]?: SettledMailTally;
   [KICK_CARRIED]?: CarriedScope;
+  [KICK_LATER_TRY]?: number;
   SOURCE_BUILDER?: Fetcher;
   STUDIO_ACCESS?: {
     allowed(team: string, subject: string): Promise<boolean>;
@@ -1660,11 +1739,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   MIGRATION_LOADER?: WorkerLoader;
   /**
-   * #3466 (Track B): `on` ships a supervised scope's facet: a push whose bundle carries one is uploaded
-   * with the Worker Loader its supervisor loads it through, and the plane lists `scope-facet`. Unset,
-   * or anything else, refuses such a push. Set in no environment.
+   * #3466 (Track B): the apps whose pushes may carry a supervised scope's facet: `on` for every app, or
+   * exact registry app IDs, comma-separated (`facetApps`). Such a push is uploaded with the Worker Loader
+   * its supervisor loads it through, and the plane lists `scope-facet` to that app's `substrat push`. Any
+   * other app's is refused, unless the app already runs one. Unset, `off` or unreadable: none.
    */
   SCOPE_FACETS?: string;
+  /**
+   * scope-facets.md §8: the same, in the same forms, for a supervised broker's facet, beside
+   * `SCOPE_FACETS` and never opened by it: a script that has run one takes no version without it again.
+   */
+  BROKER_FACETS?: string;
   /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
@@ -1978,11 +2063,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SUPERVISOR_RELAY_SERVICE?: string;
   /**
-   * K-58 step 6 (#3374): this environment's control-plane Worker service name. Set, every upload and
-   * in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a binding to `ScopePrompts` with the app
-   * in its props, and a script whose kernel reads it asks for its drains over it instead of with the
-   * shared credential. Unset binds nothing. Cleared, each script loses it at its next upload and asks
-   * as before.
+   * K-58 step 6 (#3374): this Worker's own service name, stated in each environment's wrangler.jsonc
+   * (a name, not a switch). Every upload and in-place serve gives its script `SUBSTRAT_SCOPE_PROMPTS`, a
+   * binding to `ScopePrompts` with the app in its props, and a script whose kernel reads it asks for its
+   * drains over it instead of with the shared credential, which still answers a script that does not.
+   * Missing or malformed binds nothing and warns once (`scopePromptsUploadOptions`).
+   */
+  SCOPE_PROMPTS_WORKER?: string;
+  /**
+   * The secret `SCOPE_PROMPTS_WORKER` replaces, read only where that var is absent. A new name because a
+   * var and a secret sharing a name refuse the deploy.
    */
   SCOPE_PROMPTS_SERVICE?: string;
   /**
@@ -2024,8 +2114,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PASS_NET?: string;
   /**
    * #3540 (c): the day (`YYYY-MM-DD`) the `LAKE_PASS_NET` compare figures were first read in this
-   * environment, written by the owner when they decide `on`; `on:` is honoured a week after it and not
-   * before. Unset (the default): `on:` reads as `compare:`.
+   * environment, written by the owner when they decide `on`; `on:` is honoured once a whole
+   * UTC day has passed after it, with one promote of a selected app in that day, and not before. Unset (the default): `on:` reads as `compare:`.
    */
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   /**
@@ -2277,6 +2367,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The archive-script retention (`pruneArchiveScripts`): `off` (the default, and any other value)
    * runs nothing; `report` logs how many archive scripts the guard would let go and deletes none;
    * `delete` deletes up to `ARCHIVE_SCRIPT_DELETES_PER_PASS` of them a pass and marks each version.
+   * Either names the scripts it holds for a data class of the app's own, `ARCHIVE_SCRIPTS_READ_PER_APP` read an app.
    */
   ARCHIVE_SCRIPT_RETENTION?: string;
   /**
@@ -2336,7 +2427,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * reads nor calls the rest for their intents (`leftToNet` on the line). Exact app IDs only: `on:all` is
    * refused. A left scope due for the storage gauge is drained that pass (`canary`), once a day per scope. The
    * issuer's scopes are never left. A read that failed or stopped at its cap, or a canary the pass could not time,
-   * walks every scope that pass and logs `fellBack`. Undo: `compare:`
+   * walks every scope that pass and logs `fellBack`, and so does a day at its limit (`intent-net-day.ts`). Undo: `compare:`
    * or unset, and the next pass walks every scope again.
    */
   INTENT_DRAIN_NET?: string;
@@ -2734,10 +2825,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_EXECUTOR_FIRST_DUE?: string;
   /**
-   * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
+   * K-69: `compare:`, `on:` or `retired:` followed by `all` or exact registry app IDs, whose pushed scripts get
    * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
    * scope where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too, or where its script registers no executor. Unset ⇒ none: every pass visits
-   * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
+   * every scope. `retired`: no sweeper, each scope visits itself where its build can (`alarm-net-settings.ts`).
+   * Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_SWEEP_NET?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
@@ -2759,11 +2851,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   GATED_FENCE?: string;
   /**
    * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
-   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * signed call themselves: a relay, a peer call, and the control plane's own calls. Unset ⇒ none. An app whose
    * release cannot take the path is refused, with the reason in the log, and so is every app where this
    * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
-   * upload or serve. The peer one selects no app yet, whatever it
-   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   * upload or serve.
    */
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
@@ -3079,7 +3170,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...egressGateUploadOptions(env),
     // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
     ...lakeWriterUploadOptions(env),
-    // K-58 step 6 (#3374): off unless set; no wrangler config sets it.
+    // K-58 step 6 (#3374): the drain door, named by SCOPE_PROMPTS_WORKER (wrangler.jsonc).
     ...scopePromptsUploadOptions(env),
   };
 }
@@ -3209,7 +3300,7 @@ let sweepNetRefusalLogged = false;
  */
 function alarmNetUploadOptions(env: Env): {
   executorFirstDueApps?: ReadonlySet<string> | 'all';
-  sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
+  sweepNet?: { mode: SweepNetMode; apps: ReadonlySet<string> | 'all' };
 } {
   const first = executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE);
   if (first.state === 'refused' && !executorFirstDueRefusalLogged) {
@@ -3545,11 +3636,12 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
 async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
-  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
-  if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000) });
+  if (pass.candidates || pass.unread || pass.failed.length || pass.held.length || pass.skipped.length) {
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates, unread: pass.unread,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -3558,7 +3650,8 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
 async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
   const mode = storeScriptRetentionMode(env.STORE_SCRIPT_RETENTION);
   const deleteScript = deleteVerticalScriptFor(env);
-  if (!mode || !deleteScript) return;
+  const readBindings = readScriptBindingsFor(env);
+  if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
   const pass = await pruneStoreScripts({
     admin,
@@ -3566,6 +3659,7 @@ async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> 
     drivers: STORE_DRIVERS,
     listScripts: () => listDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace: dispatchNamespaceOf(env), fetch: globalFetch }),
     deleteScript,
+    readBindings,
     backups: env.SCOPE_BACKUPS ? createR2BackupStore(env.SCOPE_BACKUPS) : undefined,
     now,
   }, { mode, rotation: Math.floor(now / 900_000) });
@@ -3689,6 +3783,12 @@ function deleteVerticalScriptFor(env: Env) {
     namespace: dispatchNamespaceOf(env),
     apiToken: env.CF_API_TOKEN,
   });
+}
+
+/** Reads what one script of the namespace binds now, for the retentions above to judge the classes it declares. */
+function readScriptBindingsFor(env: Env) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  return createWfpScriptBindingsReader({ accountId: env.CF_ACCOUNT_ID, namespace: dispatchNamespaceOf(env), apiToken: env.CF_API_TOKEN });
 }
 
 /**
@@ -4213,6 +4313,8 @@ const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN')
 // reads land in the access log and its reaps in the admin log under this id. Shared with the
 // parity reading, which files the batched pass's receipts by it (K-69).
 const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
+/** Verticals whose scopes' objects live in a namespace of their own, which the pass does not reach. */
+const SWEPT_ELSEWHERE: readonly string[] = ['dashboard'];
 /**
  * #4806: one per isolate, at module scope because the app is built per request. Each source is held to a
  * per-minute limit at each connection, and an id the directory did not know is answered from memory,
@@ -4870,6 +4972,7 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
 }
 
 /** The control-plane API's ladder from a scope to its running deployment, outside a request. */
+// A tenant that cannot be read leaves the slug as the scope names it: no app is registered under that one, so it picks no script.
 function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
   return {
     resolveVertical: resolveVerticalFor(env),
@@ -5079,6 +5182,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         const handOff = owned && net.net.mode === 'on' ? await passLakeHandOff(env, net, rec) : false;
         // The hour recorded is the one the kernel judged `due` by (its `sweptAt`), read off a due scope.
         net.touched = true;
+        net.day ??= lakeBehindDayOf(Date.now());
+        if (handOff) net.marked.add(a.scopeId);
         if (a.due) net.pruneHour ??= outboxPruneHour(a.scopeId);
         // Outside the hour, a scope that took no hand-over in its own hour today, or whose hour had no pass,
         // gets a plain visit, as does every one where the behind set is full or cannot be read.
@@ -5087,13 +5192,20 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           net.tally.add({ scopeId: a.scopeId, owned, on: 'skipped' });
           return 0;
         }
+        // In its hour, called by the first pass of the hour only: a later pass of the hour leaves it out once that
+        // pass took its hand-over, so a resting scope is woken by the lake once a day, not once a pass of its hour.
+        if (handOff && a.due && lakeHourTaken(await passLakeBehind(env, net), { scopeId: a.scopeId, hour: outboxPruneHour(a.scopeId) }, Date.now())) {
+          net.tally.add({ scopeId: a.scopeId, owned, on: 'hour-taken' });
+          return 0;
+        }
         if (handOff && a.due) {
           // Behind until it says it took it: a call that throws leaves the scope in today's set too.
           net.behindAdd.add(a.scopeId);
           const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS, ...(a.retentionDays === undefined ? {} : { retentionDays: a.retentionDays }) }, a.drainedBefore, a.limit, a.due, a.storedMail);
           sawMail(a, taken?.settledMail);
           // Taken with a lap open a whole day or more, the alarm's hourly runs do not keep up: the pass's visits keep it for the day.
-          if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0)) {
+          // Nor does one visit clear a batch's worth of settled mail (#5709), which only a visit in the hour clears: called by the next pass of it.
+          if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0) && !mailLeft(taken.settledMail) && !net.kickLost.has(a.scopeId)) {
             net.behindAdd.delete(a.scopeId);
             net.behindRemove.add(a.scopeId);
           }
@@ -5102,6 +5214,23 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         }
         const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due, a.storedMail) : undefined;
         if (owned) sawMail(a, answer?.settledMail);
+        // Caught up: the visit pruned with no error, less than a whole batch, and says no prune lap is open. A short
+        // batch alone does not say so: the prune also stops at the rows it examines (`OUTBOX_PRUNE_SCAN`) with its lap
+        // open, and this visit took back any hand-over, so nothing but the next visit goes on with it.
+        const caughtUp = !!answer && answer.pruned !== null && answer.pruned < a.limit &&
+          typeof answer.alarm === 'object' && answer.alarm.lapDays === undefined && !net.kickLost.has(a.scopeId);
+        // A scope behind for the day that is caught up leaves the set, so the passes after it leave it to its next hour.
+        // A remove wins over an add at the pass's end: the prune is the last step of a scope's try, and a step added
+        // after it must not add the scope to the set in the same pass.
+        if (behind === 'behind' && caughtUp) net.behindRemove.add(a.scopeId);
+        if (behind === 'missed-hour') {
+          // Looked at once for its missed hour, recorded when the pass ends, so later passes leave it to its next hour.
+          // The visit goes on with an open lap and starts none: a new day's prune starts only in the scope's own hour.
+          // One not caught up stays visited for the day; a visit that throws never gets here and is behind through the
+          // pass's event-drain errors.
+          net.covered.add(outboxPruneHour(a.scopeId));
+          if (!caughtUp) net.behindAdd.add(a.scopeId);
+        }
         net.tally.add({
           scopeId: a.scopeId,
           owned,
@@ -5120,6 +5249,11 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       await (await clientFor(a.tenantId, a.scopeId, a.vertical)).acknowledgeOutboxPruneReport(a.scopeId, a.upTo);
     },
   };
+}
+
+/** Whether a visit stopped at its limit with settled mail left to clear. Mail only counted (`CLEAR_STORED_MAIL` off) is not left. */
+function mailLeft(answer: SettledMailAnswer | undefined): boolean {
+  return answer !== undefined && (answer.dueMore || (answer.stored?.mode === 'clear' && answer.stored.more));
 }
 
 /** (c) #3540: a prune's count, with what the scope's own alarm deleted under a hand-over when a visit answered it. */
@@ -5376,6 +5510,14 @@ interface PassLakeNet {
   behind?: Promise<LakeBehindState | 'unreadable'>;
   behindAdd: Set<string>;
   behindRemove: Set<string>;
+  /** Scopes whose drain object's kick was lost this pass: nothing shipped, so none of them is caught up. */
+  kickLost: Set<string>;
+  /** Missed hours whose scopes this pass visited (`missed-hour`), recorded with the set when it ends. */
+  covered: Set<number>;
+  /** The scopes this pass met that it may leave out (owned, their version marked): only these belong in the set. */
+  marked: Set<string>;
+  /** The UTC day the prune phase first met a selected scope: `pruneHour` and `covered` are its hours. */
+  day?: string;
   /** The UTC hour this pass's prune phase judged `due` by, read off a due scope and recorded in the set when it ends. */
   pruneHour?: number;
   /** Whether the prune phase reached a selected scope at all; without one the set is left as it is. */
@@ -5396,7 +5538,7 @@ function passLakeNetOf(env: Env): PassLakeNet | undefined {
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
   if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
   return net.state === 'selected'
-    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set() }
+    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set(), covered: new Set(), marked: new Set(), kickLost: new Set() }
     : undefined;
 }
 
@@ -5423,11 +5565,12 @@ function passLakeBehind(env: Env, net: PassLakeNet): Promise<LakeBehindState | '
  */
 async function finishLakeBehind(env: Env, net: PassLakeNet): Promise<{ behindSet?: Record<string, unknown> }> {
   if (net.net.mode !== 'on' || !net.touched) return {};
-  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour ?? -1 };
+  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour ?? -1, covered: [...net.covered], ...(net.day === undefined ? {} : { day: net.day }) };
   try {
+    const read = await passLakeBehind(env, net);
     const store = lakeBehindStoreOf(env);
     if (!store) return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
-    const kept = await store.applyLakeBehind(change);
+    const kept = await store.applyLakeBehind({ ...change, seen: read === 'unreadable' ? -1 : (read.seq ?? 0) });
     return { behindSet: { size: kept.scopes.length, full: kept.full, hours: kept.hours.length, added: change.add.length, removed: change.remove.length } };
   } catch {
     return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
@@ -5506,7 +5649,7 @@ export function hostFor(env: Env): CloudflareScopeHost {
     // the scope's own timers, retries and background work by it.
     lifecycleDelegation: lifecycleDelegationFor(env),
     // A scope back from a suspension or an archive: its drain object, which leaves a held scope alone, is kicked.
-    afterScopeReturns: async (scope) => void (await kickPlatformDrain(env, scope)),
+    afterScopeReturns: async (scope) => kickPlatformDrainUnasked(env, scope, ['intents', RETURNED_KICK]),
     // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry, and a first
     // delivery after a restore, are made due there.
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
@@ -5688,7 +5831,7 @@ function deploymentSizeReaderFor<C>(
   return async (scope) => {
     if (!scope.vertical) return null;
     const client = await resolve(scope);
-    if (!client) throw new Error(`no deployment resolves for app '${scope.vertical}'`);
+    if (!client) throw new ScopeVisitFailed('no-deployment', `no deployment resolves for app '${scope.vertical}'`);
     try {
       return await read(client, scope.id);
     } catch (err) {
@@ -6048,10 +6191,10 @@ function intentDrainObjectFor(env: Env, t: string, s: string): Pick<PlatformDrai
 }
 
 /** Clear one row through its scope's drain object, which forgets the note too, so a later selection notes it afresh. */
-async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string; oldestAt?: number; stamp?: number }): Promise<boolean> {
+async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string; oldestAt?: number; stamp?: number }, uncounted?: boolean): Promise<boolean> {
   const ref = { tenantId: row.tenantId, scopeId: row.scopeId, script: row.script };
   // The stamp and oldest of the row this clear was decided from: a note written since stays, one with the same stamp included.
-  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null, row.stamp, row.stamp === undefined ? undefined : row.oldestAt).catch(() => undefined);
+  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null, row.stamp, row.stamp === undefined ? undefined : row.oldestAt, uncounted).catch(() => undefined);
   return answered === 'cleared';
 }
 
@@ -6059,9 +6202,9 @@ async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: str
  * #3540: one pass's comparison of its walk with the index's overdue rows, read before the walk, and the
  * `intent-drain-net` line. A row whose scope the walk drained is brought up to what that drain found, by
  * the scope's drain object, as the drain an index-driven net asks for would bring it. A row whose scope the
- * walk did not reach is cleared when the directory no longer holds the scope as active, holds it on
- * another script than the row says, or holds it for an app the setting no longer selects: no drain object
- * would clear any of those. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
+ * walk did not reach is cleared when the directory no longer holds the scope as active, or holds it for an
+ * app the setting no longer selects: no drain object would clear either. Any other such scope gave no answer,
+ * and its row stays, whatever version it is on by now. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
  */
 async function compareIntentDrainNet(
   env: Env,
@@ -6070,17 +6213,21 @@ async function compareIntentDrainNet(
   read: ScopeDueOverduePage,
   walk: ReadonlyMap<string, ScopeDueWalked>,
   holdFromMs: number,
+  /** Whether this pass may still make the calls that correct and clear rows (`intent-net-day.ts`). */
+  mayCorrect: IntentNetDay['mayCorrect'],
   /** `on`: the scopes the intent phase left to the net this pass (`platformRequestNetLeft`). */
   leftToNet?: number,
   /**
-   * `on` that walked every scope this pass: the read stopped at its cap, or the pass could not time the daily
-   * canary (`platformRequestNetFellBack`: no gauge, or its attempts read failed).
+   * `on` that walked every scope this pass: the read stopped at its cap, a daily limit (`intent-net-day.ts`), or the
+   * pass could not time the daily canary (`platformRequestNetFellBack`: no gauge, or its attempts read failed).
    */
-  fellBack?: 'capped' | 'no-canary' | 'attempts-unread',
+  fellBack?: IntentNetFellBack | 'no-canary' | 'attempts-unread',
   /** `on`: scopes it would have left, drained this pass as the daily canary (`platformRequestNetCanary`). */
   canary?: number,
   /** `on`: of those, the ones whose drain reached no deployment or threw (`platformRequestNetCanaryUnreached`). */
   canaryUnreached?: number,
+  /** `on`: window scopes due in their window and not taken this pass (`platformRequestNetCanaryWindowLeft`). */
+  canaryWindowLeft?: number,
 ): Promise<void> {
   const mode = net.state === 'selected' ? net.mode : 'compare';
   const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk, ...(mode === 'on' ? { mode } : {}) });
@@ -6088,27 +6235,32 @@ async function compareIntentDrainNet(
   let gone = 0;
   let deselected = 0;
   let clearsHeld = 0;
-  for (const { ref, oldestAt } of cmp.forward) {
-    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
-    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
-  }
+  const clears: { row: (typeof cmp.check)[number]; fate: 'gone' | 'deselected' }[] = [];
   for (const row of cmp.check) {
-    if (gone + deselected >= INTENT_DRAIN_NET_CLEARS) {
+    if (clears.length >= INTENT_DRAIN_NET_CLEARS) {
       clearsHeld += 1;
       continue;
     }
     const rec = await admin.getScopeRecord(SWEEP_ACTOR, row.tenantId as TenantId, row.scopeId as ScopeId).catch(() => 'unknown' as const);
     if (rec === 'unknown') continue;
-    const fate = unreachedRowFate(rec, row, net);
-    if (fate === 'keep') continue;
+    const fate = unreachedRowFate(rec, net);
+    if (fate !== 'keep') clears.push({ row, fate });
+  }
+  const corrections = cmp.forward.length + clears.length;
+  const held = !(await mayCorrect(corrections));
+  for (const { ref, oldestAt } of held ? [] : cmp.forward) {
+    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
+    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
+  }
+  for (const { row, fate } of held ? [] : clears) {
     if (await clearIntentDueRow(env, row)) {
       if (fate === 'deselected') deselected += 1;
       else gone += 1;
     }
   }
   console.log(JSON.stringify({
-    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
-    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
+    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld, ...(held ? { correctionsHeld: corrections } : {}),
+    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(canaryWindowLeft ? { canaryWindowLeft } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
   }));
   // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
   // overdue that the index did not list. Recorded only when there is one, so a pass that missed nothing
@@ -6127,6 +6279,21 @@ async function compareIntentDrainNet(
   }
 }
 
+/** An incomplete index after this pass's whole walk: every scope noted again, and one line saying whether it is complete (`intent-net-day.ts`). */
+async function renoteIntentNet(env: Env, admin: HostAdmin, net: IntentDrainNet, walk: ReadonlyMap<string, ScopeDueWalked>, claim: number, mayCorrect: IntentNetDay['mayCorrect']): Promise<void> {
+  const report = await renoteIncompleteIndex({
+    claim, net, walk, mayCorrect, index: tenantDueIndexFor(env)!,
+    listActive: async () => {
+      const { scopes, unreadable } = admin.listScopesReadable
+        ? await admin.listScopesReadable(SWEEP_ACTOR, { status: 'active' })
+        : { scopes: await admin.listScopes(SWEEP_ACTOR, { status: 'active' }), unreadable: [] };
+      return { scopes: scopes.filter((s) => !s.vertical || !SWEPT_ELSEWHERE.includes(s.vertical)), unreadable: unreadable.length };
+    },
+    note: async (ref, oldestAt) => intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined),
+  });
+  console.log(JSON.stringify({ substrat: 'intent-drain-net', renoted: report }));
+}
+
 /** The tenant due evidence source the intent drain net's comparison records its misses under. */
 const INTENT_DRAIN_NET_EVIDENCE = 'intent-drain-net';
 
@@ -6141,7 +6308,7 @@ async function clearIntentDrainNetRows(env: Env, nowMs: number): Promise<void> {
   const page = await index.overdueScopes({ now: nowMs, overdueAfterMs: 0, limit: INTENT_DRAIN_NET_CLEARS });
   if (page.scopes.length === 0) return;
   let cleared = 0;
-  for (const row of page.scopes) if (await clearIntentDueRow(env, row)) cleared += 1;
+  for (const row of page.scopes) if (await clearIntentDueRow(env, row, true)) cleared += 1;
   console.log(JSON.stringify({ substrat: 'intent-drain-net', mode: 'off', rows: page.scopes.length, capped: page.capped, cleared }));
 }
 
@@ -6929,6 +7096,7 @@ async function reconcileOneScope(
   // #1653: the sweep records `expected` when this resolves, so it must be the version of
   // the deployment actually reached — refused BEFORE the call, so the wrong code's hook
   // does not run either. Read the pointer only when the serving script was the rung.
+  // A failed read names the bound version, which picks no script: the line below refuses a mismatch and the sweep retries.
   const serving =
     reached.via === 'serving-script'
       ? await host.admin.verticalServing(SWEEP_ACTOR, rec.vertical).catch(() => null)
@@ -7207,11 +7375,18 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     peerIntent?: unknown;
     peerCall?: unknown;
     source?: unknown;
+    awaits?: unknown;
   };
   const ids = tenantId.safeParse(body.tenantId);
   const sids = scopeId.safeParse(body.scopeId);
   if (!ids.success || !sids.success) {
     return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+  }
+  // A store a move loaded and did not open, asking for that: it has no work to drain while it is shut, so it asks nothing else.
+  if (body.awaits === true) {
+    const resolveRef = resolveVerticalRefFor(env);
+    if (!resolveRef) return refuse('unavailable', 'this control plane reaches no script; ask again');
+    return Response.json({ opened: await openRoutedStore({ admin: hostFor(env).admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: ids.data, scopeId: sids.data }) });
   }
   const kick = drainKickOf(body);
   // Runs inline: the router backgrounds this call with `ctx.waitUntil`, so completing the
@@ -7249,13 +7424,17 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
-  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour. Never where the
-  // scope's drain is retired (such a kick holds every event, so asking again ships nothing), and answered `pass`
-  // again once the last run found only rows the lake refuses.
+  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour, a retired scope's
+  // included (its kick has what its broker left behind shipped), and answered `pass` again once the last run found only
+  // rows the lake refuses.
   const lakeBackstopBase =
-    kick.events && body.source === 'scope' && delivery.lake === true && delivery.drainRetired !== true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
+    kick.events && body.source === 'scope' && delivery.lake === true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
   const lakeBackstopAsk = lakeBackstopBase;
   const refusedOnly = lakeBackstopBase && (await lakeRefusedOnlyOf(env, ids.data, sids.data));
+  // A held scope's intents are not its to ask for now: nothing runs them until it is back, and then its drain
+  // object does (`RETURNED_KICK`). Answered `scope` it would ask on its back-off for as long as it is held, so it is
+  // answered `pass` below, where the kick was taken.
+  const heldNow = Boolean(env.PLATFORM_DRAIN_KICK) && modeRec !== undefined && HELD_SCOPE_STATUSES.has(modeRec.status);
   const wake = {
     ...owners,
     ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
@@ -7338,8 +7517,16 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
           ...(peerWay.seed ? ([BROKER_SEED_KICK] as const) : []),
           // #3461: the scope's own wake asking for its intents, which its drain object remembers.
           ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
+          ...(heldNow ? ([RETURNED_KICK] as const) : []),
         ]),
       };
+      // Told to stop only once its drain object has the ask: a lost kick left nothing behind to run it from.
+      if (heldNow && answer.drain !== 'lost') wake.platformRequests = 'pass';
+      // The last drain found the scope held where its own record says active: its tenant is, or a move held its store. The same answer, heard
+      // on the scope's second ask, since no ask reads the tenant. This kick ends the rest, so it is looked at again now.
+      // A scope still being provisioned rests too, and is told nothing: its activation kicks nothing, so its own asks
+      // are what runs its requests.
+      if (answer.drain === 'rested' && modeRec?.status === 'active') wake.platformRequests = 'pass';
       // K-74: the drain object has the ask stored, so the broker may count the intent handed over.
       if (kick.broker && (KICK_TAKEN as readonly (string | undefined)[]).includes(answer.drain)) answer.brokerKept = true;
       if (named) answer.namedDrain = await queue(named, ['intents']);
@@ -7421,7 +7608,7 @@ function pruneAnswerFor(env: Env, rec: Scope, prune: unknown) {
     {
       selected: (r) => isPrimaryScope(r) && lakeBackstopSelects(env, r.vertical!),
       lakeOwned: async (r) => deliveryOfScope(env, r).lake === true && (await host.brokerRetirementVerdict(r).catch(() => 'unreadable')) === 'leaves',
-      askMark: (r) => host.lakePruneAsk(r).catch(() => false as const),
+      askMark: (r) => host.lakePruneAsk(r),
       recordReport: (r, report) => host.recordScopeReport(SWEEP_ACTOR, r.tenantId, r.id, report, Date.now()),
       behind: async (r) => {
         await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [r.id], remove: [], hour: -1 });
@@ -7922,7 +8109,11 @@ export function timedDrain<A extends unknown[], R>(
 }
 
 /** What a scope's drain reports when it never reached a queue at all (#1840). */
-export type ScopeDrainReport = PlatformDrainReport & { unreachable?: boolean };
+export type ScopeDrainReport = PlatformDrainReport & {
+  unreachable?: boolean;
+  /** Beside `unreachable`: a move holds the store, which named none of its requests, so none ran (`scopeMoveRefusalOf`). */
+  move?: 'moving' | 'moved';
+};
 
 /**
  * Whether a scope has a queue to drain and a deployment to drain it through (#1840). A scope
@@ -8087,6 +8278,8 @@ async function drainOneScope(
     rounds?: number;
     deadline?: number;
     holdFrom?: string;
+    /** #3540: with `holdFrom`, `PlatformDrainOptions.unwokenPast`. */
+    unwokenPast?: string;
     /** A5 (#3471): the drain a delivery broker asked for, which a live tenant's hold does not apply to. */
     byBroker?: boolean;
     /**
@@ -8187,7 +8380,7 @@ async function drainOneScope(
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
   const backgroundPause = drainBackgroundPauseFor(env, host, t, vertical);
-  const report = await drainScopePlatformRequests(
+  const report: ScopeDrainReport = await drainScopePlatformRequests(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
     // to be told on (the auth-server's journal); a kernel scope ignores it.
@@ -8309,6 +8502,7 @@ async function drainOneScope(
       ...(opts?.deadline !== undefined ? { deadline: opts.deadline } : {}),
       // K-69: the pass's check mode — an intent younger than this is its scope's own wake's.
       ...(opts?.holdFrom !== undefined ? { holdFrom: opts.holdFrom } : {}),
+      ...(opts?.unwokenPast !== undefined ? { unwokenPast: opts.unwokenPast } : {}),
       ...(opts?.scopeWokeAt ? { scopeWokeAt: opts.scopeWokeAt } : {}),
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
       ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
@@ -8322,7 +8516,12 @@ async function drainOneScope(
       ...(intentDrainNetSelects(intentDrainNetFor(env), vertical) ? { reportOldest: true } : {}),
       attempted,
     },
-  );
+  ).catch((err: unknown): ScopeDrainReport => {
+    const move = attempted.length === 0 ? scopeMoveRefusalOf(err) : null;
+    if (!move) throw err;
+    return { drained: 0, done: 0, failed: 0, pending: 0, unreachable: true, move };
+  });
+  if (report.move) return { ...report, attempted };
   await fileStaleIntents({
     list: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
     record: (entry) => host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }),
@@ -8460,6 +8659,10 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     // #1054: the ledger against Cloudflare's AI analytics, for staff. Absent the account token, 501.
     ...(modelCostReaderFor(env) ? { modelReconciliation: { reader: modelCostReaderFor(env)!, gatewayProviders: GATEWAY_PROVIDERS } } : {}),
+    sweeperRetired: (app) => {
+      const net = sweepNetApps(env.VERTICAL_SWEEP_NET);
+      return net.state === 'selected' && net.mode === 'retired' && (net.apps === 'all' || net.apps.has(app));
+    },
     // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
     // on or off, so what a watch period recorded can still be read after the switch is turned off.
     ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),
@@ -8534,7 +8737,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...withTenantStudioEnd(env),
     serviceActor: SERVICE_ACTOR,
     askStudioBuilder: askStudioBuilder(env),
-    ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+    ...facetUploadOptions(env),
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),
@@ -8690,9 +8893,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
       ]);
     },
     // #3365: a re-driven delivery is the scope's drain's to run now.
-    onDeliveryRedriven: async (scope) => {
-      await kickPlatformDrain(env, scope);
-    },
+    onDeliveryRedriven: (scope) => kickPlatformDrainUnasked(env, scope),
     // Where the refs the console shows actually resolve, so staff get a link into the
     // Cloudflare dashboard instead of an id to hunt for. Account id + namespace only —
     // no credential — and absent when the account is not configured, which is the
@@ -9038,20 +9239,33 @@ export default {
       // The issuer is never left: the pending read is how it is told its delivery mode, and its mail reserve is
       // kicked from it (`issuerMailReserve`); it has no scope wake that would note its intents.
       const intentNetOn = intentNet.state === 'selected' && intentNet.mode === 'on';
-      const intentNetFellBack = !intentNetOn ? undefined : intentNetRead === null ? 'unread' as const : intentNetRead.capped ? 'capped' as const : undefined;
+      // A lost wake, for each app the setting selects, which the comparison does not show (`intent-net-unwoken.ts`).
+      const unwokenByApp = intentCheck && intentNet.state === 'selected' ? intentNetUnwoken(intentNet.apps) : null;
+      const unwokenPast = new Date(passStartedAt.getTime() - INTENT_NET_UNWOKEN_MS).toISOString();
+      // A day whose calls are used, a day that cannot be counted, and an index a note was refused by walk every scope too
+      // (`intent-net-day.ts`): asked after the read above, so a note refused since is seen.
+      const intentNetDay = intentNet.state === 'selected'
+        ? await beginIntentNetDay(tenantDueIndexFor(env)!, {
+            at: passStartedAt.getTime(), on: intentNetOn, read: intentNetRead && { rows: intentNetRead.scopes.length, capped: intentNetRead.capped },
+          })
+        : undefined;
+      const intentNetFellBack = intentNetDay?.fellBack;
       if (intentNetFellBack) {
         console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: intentNetFellBack, walked: 'every scope' }));
       }
       const intentNetDue = intentNetRead && !intentNetFellBack ? new Set(intentNetRead.scopes.map((r) => `${r.tenantId}/${r.scopeId}`)) : null;
       const leftToNet = intentNetDue && intentNetOn
-        ? (scope: Scope) =>
-            intentDrainNetOn(intentNet, scope.vertical) && !isIssuerMailBrokerApp(env, scope.vertical) &&
-            !intentNetDue.has(`${scope.tenantId}/${scope.id}`)
+        ? (scope: Scope) => {
+            if (!intentDrainNetOn(intentNet, scope.vertical) || isIssuerMailBrokerApp(env, scope.vertical)) return false;
+            if (!intentNetDue.has(`${scope.tenantId}/${scope.id}`)) return true;
+            intentNetDay!.asked.add(scope.id);
+            return false;
+          }
         : undefined;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
-        const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s) } : {};
+        const check = intentCheck ? { holdFrom, scopeWokeAt: () => scopeWokeAtFor(env, t, s), ...(unwokenByApp ? { unwokenPast } : {}) } : {};
         // #4183: each scope a budget of the pass, so a lifted scope's backlog is spread over passes.
         // #4140: an expiring snapshot fork its deployment refuses is standing, not a failed drain.
         const r = await drainedOrNotHeld({
@@ -9065,6 +9279,7 @@ export default {
           }),
         });
         intentCheck?.add(r, s);
+        if (unwokenByApp && r.vertical && intentDrainNetSelects(intentNet, r.vertical)) unwokenByApp.add(r.vertical, t, s, r);
         retiredCheck?.add(r);
         if (intentNetWalk && r.script !== undefined && intentDrainNetSelects(intentNet, r.vertical)) {
           const wake = walkedWakeOf(r);
@@ -9102,7 +9317,7 @@ export default {
         actor: SWEEP_ACTOR,
         // #1343 phase 2: a dashboard scope's object lives in the dashboard's own namespace, which
         // no script this pass reaches serves. A backstop: the directory is to hold no such row.
-        servedElsewhere: ['dashboard'],
+        servedElsewhere: SWEPT_ELSEWHERE,
         fetch: globalFetch,
         sweepers: {},
         // #3324: run at the end of `scheduled`, by `runConnectorSweep`.
@@ -9145,11 +9360,22 @@ export default {
         // kick calls on demand — the sweep is the reliability backstop, the kick is the latency path.
         drainPlatformRequestsFn: platformDrain.drain,
         ...(leftToNet ? { platformRequestsLeftToNet: leftToNet } : {}),
+        // K-69 (#3540): where `LAKE_PASS_NET=on` visits a scope in its own prune hour only, its canary is taken in that
+        // hour too, so the canary's drain and the gauge's reading ride the lake's one wake of the day.
+        ...(leftToNet
+          ? {
+              platformRequestsCanaryWhen: (scope: Scope) =>
+                scope.vertical === null || !lakeBackstopSelects(env, scope.vertical)
+                  ? ('any' as const)
+                  : outboxPruneHour(scope.id) === passStartedAt.getUTCHours() ? ('window' as const) : false,
+            }
+          : {}),
         // #1524: the stored storage gauge. The kernel reads only scopes the drain above just
         // reached, so a reading lands on a DO that is already awake and never wakes an idle one.
         // K-69 (#3540): where the tenants' due-work objects can run it, it hands them to their tenant's alarm.
         storageGauge: {
           ...gaugeReaders,
+          batch: STORAGE_GAUGE_BATCH,
           ...(tenantOwnsDueWork(env, 'gauge') ? { owner: storageGaugeOwnerFor(env) } : {}),
         },
         // #1172 — a push repairs its own installs. `onProvision` runs once per scope, at
@@ -9237,6 +9463,10 @@ export default {
         staleScopes: {},
       });
       if (env[PASS_SETTLED_MAIL]) env[PASS_SETTLED_MAIL].failures = report.telemetry?.mailFailures;
+      // #3540 (c): a scope whose lake step threw this pass took no hand-over, whatever stage it threw at: behind for the
+      // day, so a later pass of its hour, or of any hour, calls it again rather than leaving it to a recorded hour. Only
+      // one the pass may leave: any other is called every pass anyway, and would use up the set's fixed number.
+      for (const e of report.errors) if (e.kind === 'event-drain' && env[PASS_LAKE_NET]?.marked.has(e.id)) env[PASS_LAKE_NET].behindAdd.add(e.id);
       // #3313: the day's stale-scopes report, one line on the pass that takes it (and on every pass of
       // a failing run), so the tail shows the fleet's counts without opening the console.
       const stale = staleScopesLogOf(report.staleScopes);
@@ -9244,15 +9474,26 @@ export default {
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
       const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
+      if (unwokenByApp) {
+        console.log(JSON.stringify(unwokenByApp.line()));
+        const evidence = unwokenByApp.evidence(passStartedAt.getTime());
+        if (evidence) await recordTenantDueEvidence(tenantDueIndexFor(env)!, evidence);
+      }
       // `on` whose daily canary could not be timed walked every scope: said as the other fallbacks are, on every such pass.
       if (report.platformRequestNetFellBack) {
         console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: report.platformRequestNetFellBack, walked: 'every scope' }));
       }
-      if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft,
-          intentNetFellBack === 'capped' ? 'capped' : report.platformRequestNetFellBack, report.platformRequestNetCanary,
-          report.platformRequestNetCanaryUnreached)
+      await intentNetDay?.end(report.platformRequestNetCanary);
+      if (intentNetRead && intentNetWalk && intentNetDay) {
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS,
+          intentNetDay.mayCorrect, report.platformRequestNetLeft,
+          intentNetFellBack ?? report.platformRequestNetFellBack, report.platformRequestNetCanary,
+          report.platformRequestNetCanaryUnreached, report.platformRequestNetCanaryWindowLeft)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
+        if (intentNetDay.claim !== undefined) {
+          await renoteIntentNet(env, host.admin, intentNet, intentNetWalk, intentNetDay.claim, intentNetDay.mayCorrect)
+            .catch((err: unknown) => console.error('intent drain net: the index is still incomplete; the next pass walks every scope', err));
+        }
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())
           .catch((err: unknown) => console.error('intent drain net: clearing the rows of a setting now off failed', err));

@@ -76,7 +76,9 @@ export type ReconcileOnWake =
   /** The journal is at its cap: nothing written, asked again on the next wake. */
   | 'full'
   /** No version identity (local dev, a test host): nothing to compare. */
-  | 'no-version';
+  | 'no-version'
+  /** There is something to write and the caller said it may not yet (`mayWrite`): nothing written. */
+  | 'would-write';
 
 /** The slice of the object's SQL handle this reads and writes. */
 export interface WakeSql {
@@ -108,12 +110,15 @@ export function reconcileOnWake(
    * drain reads the scope's pending intents in pages (#4183).
    */
   capsLifted = false,
+  /** False in a facet's call whose supervisor has armed no alarm yet: answers `would-write` before the first write. */
+  mayWrite = true,
 ): ReconcileOnWake {
   if (!version) return 'no-version';
   const asked = (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, RECONCILE_ASKED_KEY).toArray()[0] as
     | { value: string }
     | undefined)?.value;
   if (asked === version && (!upgrade || !reaskDue(sql, version))) return 'asked';
+  if (!mayWrite) return 'would-write';
   const again = asked === version;
   const setMeta = (key: string, value: string) =>
     sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);

@@ -19,8 +19,8 @@ export function supervisorSignedRelayOn(value: unknown): boolean {
 
 /**
  * The peer call's switch (#3466), on the script's env: exactly `on` has the peer door
- * (`/internal/vertical-invoke`) hand the router's envelope, its signature and the exact body to the
- * target scope's supervisor, which verifies them itself before the call reaches the facet. Read as
+ * (`/internal/vertical-invoke`) hand the caller's envelope (the router's, or the control plane's on a call
+ * it delivers from a queue), its signature and the exact body to the target scope's supervisor, which verifies them itself before the call reaches the facet. Read as
  * the relay's switch is (`supervisorSignedRelayOn`). Anything else is off, and the door works as it
  * did before the switch existed. A scope served as an object ignores it.
  */
@@ -77,10 +77,17 @@ export function signedPlatformProofOf(
  * The `Symbol.for` key adapter-cloudflare's `defineScopeSupervisorDO` sets: its supervisor verifies the
  * router's relay and the control plane's calls itself. The uploader reads it from the bundle's text before
  * it binds {@link SUPERVISOR_SIGNED_RELAY_VAR} or {@link SUPERVISOR_SIGNED_PLATFORM_VAR}: a script whose
- * supervisor predates it is never switched. It says nothing of the peer call (`supervisorSignedRefusal`
- * in `@substrat-run/control-plane-api`).
+ * supervisor predates it is never switched. It says nothing of the peer call, which has
+ * {@link SUPERVISOR_ADMITS_QUEUED_PEER_KEY}.
  */
 export const SUPERVISOR_VERIFIES_SIGNED_KEY = 'substrat.supervisor-verifies-signed';
+
+/**
+ * The same, for the peer call: this supervisor admits the one the control plane delivers from a queue as
+ * well as the router's. The uploader binds {@link SUPERVISOR_SIGNED_PEER_VAR} only where it reads this.
+ * Its own key, since published adapters carry the one above and refuse that call.
+ */
+export const SUPERVISOR_ADMITS_QUEUED_PEER_KEY = 'substrat.supervisor-admits-queued-peer';
 
 /**
  * The `Symbol.for` key vertical-host's `mountPlatformSurface` sets: its door hands the supervisor the

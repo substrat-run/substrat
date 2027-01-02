@@ -63,6 +63,7 @@ import {
   type BrokerPeerAsk,
   platformRequestId,
   scopeId as scopeIdOf,
+  scopeMovingOf,
   SUPERVISOR_RELAY_BINDING,
   tenantId as tenantIdOf,
   type PlatformRequestEntry,
@@ -223,6 +224,9 @@ export function lakeShipAnswerOf(answer: { brokerLake?: unknown } | null | undef
   return answer?.brokerLake === 'shipping' ? 'shipping' : 'not-owned';
 }
 
+/** How long a queued peer call waits for a scope a move holds still: a move changes its route within seconds. */
+const SCOPE_MOVING_WAIT_MS = 5_000;
+
 /**
  * D-90 (§5): the platform's peer receiver over a script's own scopes. The broker runs it as an object; its
  * supervisor runs it for a broker in a facet, which gets no way to read a call or to settle one.
@@ -233,7 +237,11 @@ export function platformPeerReceiver<Env extends PlatformBrokerEnv>(
 ): DeliveryReceiver {
   return peerIntentReceiver({
     read: async (m) => {
-      const row = await scopeOf(env, m.scopeId).pendingPlatformRequestById(m.id);
+      const row = await scopeOf(env, m.scopeId).pendingPlatformRequestById(m.id).catch((err: unknown) => {
+        // A move holds the scope for seconds, and nothing was called: it waits, and no attempt is counted.
+        if (scopeMovingOf(err)) throw new DeliveryFailure(`peer call ${m.id} waits for a move of its scope`, { waitMs: SCOPE_MOVING_WAIT_MS });
+        throw err;
+      });
       return row ? platformRequestOf(row) : null;
     },
     // The control plane reads the intent itself: the broker's copy is only what told it a call is pending.

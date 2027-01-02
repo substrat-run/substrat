@@ -39,6 +39,7 @@ import {
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
   connectorPersonWait,
+  connectorStateNotice,
   defineRoutes,
   subjectAccessBody,
   dnsRecord,
@@ -145,6 +146,8 @@ const integrationConnection = z.object({
   lapsed: z.boolean(),
   /** What it waits for a person to do at the provider, and since when; null when it waits for nobody. */
   waitsFor: z.object({ code: connectorPersonWait, since: z.string() }).nullable(),
+  /** Its app connector's state is at 80 percent or more of a limit: which limit, how full, and whose state; null when none is. */
+  stateUsage: connectorStateNotice.nullable(),
 });
 /**
  * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`
@@ -1766,7 +1769,8 @@ export const dashboardRoutes = defineRoutes({
     // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
     // copy is being made, or after a refused wipe, its record goes only after the wipe.
     // `dataLeft` (#5537): the delete went on, but some stored data could not be deleted and is recorded.
-    output: z.object({ removed: z.literal(true), dataKept: z.string().optional(), dataLeft: z.literal(true).optional() }),
+    // `releasedAddresses` (#5796): the kept addresses this delete released to stay within the team's limit.
+    output: z.object({ removed: z.literal(true), dataKept: z.string().optional(), dataLeft: z.literal(true).optional(), releasedAddresses: z.array(z.string()).optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
   'dashboard/retry-app': {
@@ -2263,6 +2267,14 @@ export const dashboardRoutes = defineRoutes({
     output: pageOutput(keptDomainRow),
     http: { method: 'GET', path: '/domains/kept' },
   },
+  'dashboard/get-kept-address-limit': {
+    summary: 'How many addresses this team keeps and its limit, and which of them archiving the named apps would release',
+    // `archiving`: the apps' scope ids, comma-separated, in the order they would be archived.
+    input: z.object({ archiving: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}(,[0-9A-HJKMNP-TV-Z]{26})*$/).optional() }),
+    // `releases`: the longest kept first. A forecast: the archive judges again and answers what it released.
+    output: z.object({ kept: z.number().int(), limit: z.number().int(), releases: z.array(z.string()) }),
+    http: { method: 'GET', path: '/domains/kept/limit' },
+  },
   'dashboard/add-domain': {
     summary: "Add a custom domain to one of this team's apps; lands verifying with the DNS records to publish",
     input: z.object({
@@ -2742,6 +2754,8 @@ export const dashboardRoutes = defineRoutes({
       failure: z.object({ scopeId: z.string(), message: z.string(), copyRefused: z.literal(true).optional(), unanswered: z.literal(true).optional() }).nullable(),
       // The retired installs some of whose stored data could not be deleted (recorded by the plane).
       dataLeft: z.array(z.string()).optional(),
+      // #5796: the team's kept addresses these archives released to stay within its limit.
+      releasedAddresses: z.array(z.string()).optional(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
       needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),
