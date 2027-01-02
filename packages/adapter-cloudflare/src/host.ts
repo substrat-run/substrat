@@ -1483,7 +1483,7 @@ export interface ControlPlaneStub {
   dueDependentErasures(now: string, limit: number, tenantId?: string): Promise<OwedDependentErasure[]>;
   claimDependentErasure(tenantId: string, subjectId: string, scopeId: string, readNextAt: string, until: string): Promise<boolean>;
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
-  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null, found?: readonly string[]): Promise<DueOwedErasure>;
   recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
   dueOwedErasures(now: string, limit: number, tenantId?: string): Promise<DueOwedErasure[]>;
   claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
@@ -14343,7 +14343,7 @@ export class CloudflareScopeHost implements ScopeHost {
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
       },
-      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) => this.cp.holdOwedErasure(tenantId, scopeId, subjectId, actors),
+      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors, found) => this.cp.holdOwedErasure(tenantId, scopeId, subjectId, actors, found),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) =>
         this.cp.recordOwedErasure(tenantId, scopeId, subjectId, attempt, this.adminEntry(actor, 'subjectShredOwed', { tenantId, scopeId }, null, null)),
       dueOwedErasures: async (actor, now, limit, tenantId) => {

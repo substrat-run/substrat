@@ -2130,6 +2130,7 @@ describe('control-plane API', () => {
     await host.admin.activateScope(staff, tL, sL);
     await host.admin.archiveScope(staff, tL, sL);
     const legacyVertical = {
+      listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       deleteScope: async () => {
         throw new ControlPlaneError(501, 'auth-server does not implement POST /internal/delete-scope');
       },

@@ -9515,9 +9515,9 @@ export class ControlPlaneDO extends DurableObject {
    * Written here, in the directory, for every tenant: the ledger moves to the tenant's object with the
    * admin log's writer, as its admin rows are written with it.
    */
-  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null, found?: readonly string[]): DueOwedErasure {
     const now = new Date().toISOString();
-    const held = this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    const held = this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now, found));
     this.armOwedErasures(tenantId, held.nextAt);
     return held;
   }

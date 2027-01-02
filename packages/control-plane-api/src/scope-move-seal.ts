@@ -1,7 +1,7 @@
 import type { PlatformActorId, Scope, ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { isPrimaryScope, moveMarkOf, ulidTime, MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
-import { carriedAwayTo, CLASS_MOVE_MARK_PREFIX, listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
+import { storeCarriedAwayTo, CLASS_MOVE_MARK_PREFIX, listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
 import { storeHoldsData } from './scope-held.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -361,7 +361,7 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
  */
 export async function heldInFacet(holder: VerticalClient, scopeId: ScopeId, retry: Retry): Promise<boolean> {
   try {
-    return (await retry(() => carriedAwayTo(holder, scopeId)))?.startsWith(CLASS_MOVE_MARK_PREFIX) ?? false;
+    return (await retry(() => storeCarriedAwayTo(holder, scopeId)))?.startsWith(CLASS_MOVE_MARK_PREFIX) ?? false;
   } catch (e) {
     if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return false;
     throw e;
