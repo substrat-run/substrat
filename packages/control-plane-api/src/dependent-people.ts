@@ -339,7 +339,7 @@ export function ownDataWaitReason(doorError: string): string {
  */
 export function ownDataOfReceipt(
   receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed' | 'remaining' | 'remainingNotes'>
-    & Partial<Pick<SubjectShredReceipt, 'intentsRedacted' | 'jobRunsRedacted' | 'storeErasures'>>,
+    & Partial<Pick<SubjectShredReceipt, 'intentsRedacted' | 'unreachedEntities' | 'undeclared' | 'kept' | 'jobRunsRedacted' | 'storeErasures'>>,
 ): DependentOwnData {
   // The words the master's status carries beside `done`, over the app's own receipt: a line that reads done says what was
   // kept. Pointed at the app's own status, since the receipt the line's reader holds is the master's.

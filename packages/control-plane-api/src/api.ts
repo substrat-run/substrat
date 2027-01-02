@@ -1,6 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
-import { stillOwedIsClear } from '@substrat-run/contracts';
+import { notDeclaredOf, stillOwedIsClear } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import { facetUsageQuery } from '@substrat-run/contracts';
 import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
@@ -469,6 +469,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
+import { holdingOpen, removedInstallReasonOf, unreachedStoresOf, unreachedStoresSeen, withKeptFiles } from './unreached-stores.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
@@ -15330,6 +15331,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(scriptsGone.size > 0 ? { scriptsGone: [...scriptsGone].sort() } : {}),
       // #5537: the removed copies whose storage was left, which the erasure did not reach, and what could not be read.
       ...(await strandedCopiesOf(c, tenantId, scopeId)),
+      // #37: the tenant's databases and buckets of this app and its plugins, which no erasure reaches.
+      ...(await (async () => {
+        const { stores, ...unread } = await unreachedStoresSeen(c.var.admin, c.get('actor'), tenantId, [scope.vertical, ...chain.map((d) => d.vertical)]);
+        return { ...(stores.length > 0 ? { unreachedStores: stores } : {}), ...unread };
+      })()),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
         admin: c.var.admin,
         actor: c.get('actor'),
@@ -15953,6 +15959,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     (await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'eraseAtForks', order: 'desc', limit: SHRED_STATUS_ROWS }))
       .find((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId);
 
+  /** A fork's line on a receipt, as its own receipt has it. */
+  const undeclaredLine = (receipt: SubjectShredReceipt): Pick<ForkErasure, 'notDeclared'> => {
+    const notDeclared = notDeclaredOf(receipt);
+    return notDeclared.length > 0 ? { notDeclared } : {};
+  };
+
+  /** The person's newest receipt at a scope, as far back as is read, and whether the read reached it or the log's start. */
+  const newestReceiptAt = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string): Promise<{ receipt?: SubjectShredReceipt; complete: boolean }> => {
+    const read = await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
+    const row = read.rows.find((e) => subjectOf(e) === subjectId);
+    return { receipt: subjectShredReceipt.safeParse(row?.after).data, complete: read.complete };
+  };
+
   /**
    * #37: try each fork the erasure held as owed once, as the route tries its own scope, and keep what was
    * true of each then in one `eraseAtForks` row. A fork not erased now stays owed, and the scheduled pass
@@ -15976,7 +15995,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // One another starter has is still owed here, and that starter finishes it.
       const claimed = await claimOwedRow(c, f.owed, new Date().toISOString());
       const tried = claimed === false ? { owed: f.owed } : await tryOwedErasure(c, f.scope, f.owed, actors, undefined, shredOptions, undefined, claimed === true);
-      forks.push({ scopeId: f.scope.id, archived: f.archived, outcome: 'receipt' in tried ? 'erased' : 'owed' });
+      forks.push({ scopeId: f.scope.id, archived: f.archived, ...('receipt' in tried ? { outcome: 'erased', ...undeclaredLine(tried.receipt) } : { outcome: 'owed' }) });
     }
     const forkNotes = forkNotesOf(forks);
     await c.var.admin.recordForkErasures!(c.get('actor'), target.tenantId, target.id, subjectId, forks, forkNotes)
@@ -16139,6 +16158,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (claimed === false) continue;
         const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
         if (!scope || scope.status === 'reaped') {
+          // #37: a removed install leaves the tenant's stores of its app. One the app declared keeps the row owed, on the
+          // same ladder; a ledger that cannot be read throws, so the row is tried again. A removed preview or copy settles:
+          // the stores are the install's, whose own erasure names them.
+          const stores = scope && isPrimaryScope(scope) ? await unreachedStoresOf(admin, input.actor, scope.tenantId, [scope.vertical]) : [];
+          const open = removedInstallReasonOf(row.scopeId, stores);
+          if (open !== null) {
+            const owed = await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
+              { outcome: 'owed', reason: open, actors: row.actors ?? null, ...(claimed ? { claimed } : {}) });
+            if (owed) await alertLongOwed(c, row, owed);
+            tally.owed += 1;
+            continue;
+          }
           // #5537: a reap that could not wipe some of the scope's storage left it named in the ledger. Then the
           // reason says so, rather than that nothing is left; the row settles either way, as no erasure reaches it.
           const stranded = scope
@@ -16159,7 +16190,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               ? `scope ${row.scopeId} is gone, but ${kept}; no erasure reaches a held copy`
               : `scope ${row.scopeId} is gone: nothing is left to erase there`;
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'refused', reason, ...(claimed ? { claimed } : {}) });
+            { outcome: 'refused', reason: withKeptFiles(reason, stores), ...(claimed ? { claimed } : {}) });
           tally.settled += 1;
           continue;
         }
@@ -16502,9 +16533,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * leads to (`dependentsOf`), judged by the tenant's installs as they stand now. One where the person has been erased since (its key
    * a tombstone) is not named, so erasing them there, as the reason says, ends it. A read that fails says so, never nothing.
    */
-  const notReachedNow = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string): Promise<Pick<SubjectShredStillOwed, 'notReached' | 'notReachedUnread'>> => {
+  const notReachedNow = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string, scopeRead: Promise<Scope | undefined>): Promise<Pick<SubjectShredStillOwed, 'notReached' | 'notReachedUnread'>> => {
     try {
-      const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const scope = await scopeRead;
       if (!scope) return { notReachedUnread: `scope ${scopeId} is not in the directory, so the apps that take their people from it cannot be read` };
       const notReached: DependentNotReached[] = [];
       await dependentsOf(c.var.admin, c.get('actor'), scope, notReached);
@@ -16598,6 +16629,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /**
+   * #37: the tenant's stores of the scope's app and of the apps on its dependent lines, an uninstalled one's included, as
+   * the ledger has them now, and what they leave open. A ledger that cannot be read says so; a scope record that cannot
+   * is `notReachedNow`'s to say, from the same read.
+   */
+  const storesNow = async (c: ReqCtx, tenantId: TenantId, scopeRead: Promise<Scope | undefined>, lines: readonly DependentErasure[]) => {
+    const scope = await scopeRead.catch(() => undefined);
+    const { stores, ...unread } = await unreachedStoresSeen(c.var.admin, c.get('actor'), tenantId, [scope?.vertical, ...lines.map((d) => d.vertical)]);
+    const open = holdingOpen(stores);
+    return { stores, stillOwedStores: { ...(open.length > 0 ? { unreachedStores: open } : {}), ...unread } };
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -16634,10 +16677,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const previous = mine[1];
       const forkRow = await keptForksOf(c, tenantId, scopeId, subjectId);
       const kept = forkRow && !(previous && forkRow.at <= previous.at) ? (forkRow.after as { forks: ForkErasure[] }) : undefined;
-      const forks = kept?.forks.map((f) => ({
-        ...f,
-        outcome: owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId) ? ('owed' as const) : ('erased' as const),
-      }));
+      const forks: ForkErasure[] | undefined = kept && [];
+      for (const { notDeclared: _, ...f } of kept?.forks ?? []) {
+        if (owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId)) forks!.push({ ...f, outcome: 'owed' });
+        else {
+          const own = await newestReceiptAt(c, tenantId, f.scopeId, subjectId);
+          if (!own.complete) unread.push(`the erasure rows of scope ${f.scopeId}`);
+          // A fork deleted since holds nothing more.
+          const line = own.receipt && !(await scopeLeftNothing(c, tenantId, f.scopeId)) ? undeclaredLine(own.receipt) : {};
+          forks!.push({ ...f, outcome: 'erased', ...line });
+        }
+      }
       // The dependents, from their own rows (the host's receipt row is written before they are asked), newest
       // outcome per dependent, and outstanding where the ledger still holds it.
       const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents, previous?.at);
@@ -16660,8 +16710,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
+      const scopeRead = c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const { stores, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines);
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),
+        ...(stores.length > 0 ? { unreachedStores: stores } : {}),
         ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}),
         ...(dependents.length > 0 ? { dependents } : {}),
       });
@@ -16680,10 +16733,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const stillOwed: SubjectShredStillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
         ...(unconfirmed.length > 0 ? { unconfirmed, unconfirmedApps } : {}),
-        ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
+        ...(await notReachedNow(c, tenantId, scopeId, subjectId, scopeRead)),
         ...(() => { const recordUnread = recordUnreadFor(unread, shallow); return recordUnread ? { recordUnread } : {}; })(),
         // #5537: nor while a removed copy may still hold the person, or the copies could not be read to tell.
         ...(await strandedCopiesOf(c, tenantId, scopeId)),
+        ...stillOwedStores,
       };
       // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
       // On done-here it opens with what is still open, so the note alone is never read as finished.
@@ -16702,9 +16756,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       };
       // Decided by the one function that judges every field of `stillOwed`, so a field added there is never left out here.
       if (!stillOwedIsClear(stillOwed)) {
-        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note: shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed), true) } as SubjectShredStatus);
+        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note: withKeptFiles(shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed), true), stores) } as SubjectShredStatus);
       }
-      return c.json({ state: 'done', at: done.at, receipt, note: shredStatusNoteOf(receipt, 'scope', undefined, true), ...(await finishedEverywhere()) } as SubjectShredStatus);
+      return c.json({ state: 'done', at: done.at, receipt, note: withKeptFiles(shredStatusNoteOf(receipt, 'scope', undefined, true), stores), ...(await finishedEverywhere()) } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost, or is further back than was read.
@@ -16725,17 +16779,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           }
         } else if (!(await scopeLeftNothing(c, tenantId, d.scopeId))) unconfirmedApps.push(shredUnconfirmedAppOf(d, 'own-data-unknown'));
       }
+      const scopeRead = c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const { stores, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines);
       const unconfirmed = unconfirmedApps.map((a) => a.scopeId);
       const recordUnread = recordUnreadFor(unread, shallow);
       const stillOwed: SubjectShredStillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
         ...(unconfirmed.length > 0 ? { unconfirmed, unconfirmedApps } : {}),
-        ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
+        ...(await notReachedNow(c, tenantId, scopeId, subjectId, scopeRead)),
         ...(recordUnread ? { recordUnread } : {}),
         ...(await strandedCopiesOf(c, tenantId, scopeId)),
+        ...stillOwedStores,
       };
       // As on done-here: what is still open comes first, so the note alone does not read as nothing left.
-      const note = !stillOwedIsClear(stillOwed) ? shredErasedNoteOf(shredStillOwedNoteOf(stillOwed)) : SHRED_STATUS_ERASED_NOTE;
+      const note = withKeptFiles(!stillOwedIsClear(stillOwed) ? shredErasedNoteOf(shredStillOwedNoteOf(stillOwed)) : SHRED_STATUS_ERASED_NOTE, stores);
       return c.json({ state: 'erased', receipt: null, note, stillOwed } satisfies SubjectShredStatus);
     }
     // The record read above is the directory's admin log, which a directory restore replaces with the copy's:

@@ -53,6 +53,33 @@ describe('subjectErasureOf (#2068)', () => {
     expect(decl?.tables).toEqual(['people', 'plain']);
   });
 
+  it('carries what holds no people and what is kept, each with its reason, for a model that erases nothing too', () => {
+    const plain = z.object({ id: z.string() });
+    const entities = defineEntities({
+      setting: { table: 'settings', fields: plain, holdsNoPeople: ' what a type is called ' },
+      signature: { table: 'signatures', fields: plain, keepsPeople: 'the proof that somebody signed' },
+      silent: { table: 'silent', fields: plain },
+    });
+    expect(subjectErasureOf(entities)).toEqual({
+      tables: ['settings', 'signatures', 'silent'],
+      entities: [],
+      holdsNoPeople: [{ entityType: 'setting', table: 'settings', reason: 'what a type is called' }],
+      keepsPeople: [{ entityType: 'signature', table: 'signatures', reason: 'the proof that somebody signed' }],
+    });
+    // Beside erasable fields, what is kept is the rest of the row.
+    const both = subjectErasureOf(defineEntities({ person: { table: 'people', fields, erasable: ['email'], erasure: { subjects: ['id'] }, keepsPeople: 'the code' } }));
+    expect(both).toMatchObject({ entities: [{ mode: 'blank' }], keepsPeople: [{ entityType: 'person' }] });
+  });
+
+  it.each([
+    ['holdsNoPeople beside erasable', { erasable: ['email'], holdsNoPeople: 'none' }, /it holds people or it does not/],
+    ['both words', { holdsNoPeople: 'none', keepsPeople: 'some' }, /it holds people or it does not/],
+    ['no reason', { holdsNoPeople: ' ' }, /holdsNoPeople is the reason/],
+    ['a reason too long', { keepsPeople: 'x'.repeat(301) }, /keepsPeople is the reason/],
+  ])('refuses %s', (_what, says, message) => {
+    expect(() => subjectErasureOf({ person: { table: 'people', fields, ...says } })).toThrow(message);
+  });
+
   it('is absent when nothing is erasable — a manifest with nothing personal is unchanged', () => {
     const entities = defineEntities({ plain: { table: 'plain', fields: z.object({ id: z.string() }) } });
     expect(subjectErasureOf(entities)).toBeUndefined();

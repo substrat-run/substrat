@@ -565,6 +565,7 @@ const MODEL_KEYS = new Set(['entities', 'lifecycles', 'handlers', 'exports', 've
 /** Entity keys read on their meaning. */
 const ENTITY_KEYS = new Set([
   'table', 'fields', 'erasable', 'erasure', 'parents', 'key', 'primaryKey', 'archive', 'trash', 'stamps', 'outsideText',
+  'holdsNoPeople', 'keepsPeople',
 ]);
 
 export function classifyModel(baseText: string | null, headText: string | null): Classification {
@@ -737,6 +738,10 @@ function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h:
     push('minor', `${path}.erasable`, `no longer erasable — a subject erasure stops reaching: ${erasable.removed.join(', ')}`, true);
   }
   if (canon(b.erasure, false) !== canon(h.erasure, false)) push('minor', `${path}.erasure`, 'subject erasure declaration changed');
+  // A claim that nothing is to be erased here is the owner's to read, so a new or reworded one is flagged.
+  for (const word of ['holdsNoPeople', 'keepsPeople'] as const) {
+    if (b[word] !== h[word]) push('minor', `${path}.${word}`, h[word] === undefined ? `${word} no longer declared` : `${word}: ${String(h[word])}`, h[word] !== undefined);
+  }
 
   const parents = setDiff(b.parents, h.parents);
   if (parents.removed.length) push('major', `${path}.parents`, `parent edge removed: ${parents.removed.join(', ')}`);

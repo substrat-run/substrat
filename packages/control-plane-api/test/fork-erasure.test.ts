@@ -143,9 +143,9 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
         spy.mockRestore();
       }
     };
-    const kept = /^Done means that what the app declares for erasure and the platform's classified events are erased in this scope\. Some records are kept, and an address or text about the person can be among them: see the receipt's remainingNotes\./;
+    const kept = /^Done means that what the app declares for erasure and the platform's classified events are erased in this scope under this id\. Some records are kept, and an address or text about the person can be among them: see the receipt's remainingNotes\./;
     expect(await status(undefined)).toMatchObject({ state: 'done', note: expect.stringMatching(/this app's version cannot count them/) });
-    expect(await status(null)).toMatchObject({ state: 'done', note: expect.stringMatching(/the count could not be made\.$/) });
+    expect(await status(null)).toMatchObject({ state: 'done', note: expect.stringMatching(/the count could not be made\. An event/) });
     expect(await status(2)).toMatchObject({ state: 'done', note: expect.stringMatching(kept) });
     expect((await status(2) as { note: string }).note).not.toMatch(/not counted/);
   });
