@@ -751,6 +751,7 @@ import { tenantDueEvidenceRange, tenantDueObjectsOf, type DirectoryArmedWorkRead
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
+  keepsSupervisorClass,
   platformBrokerDecision,
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
@@ -21021,8 +21022,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   // -- Track B: a version without the supervisor class never serves a scope a facet holds ----------
   // The serving record keeps the union of every class a script has run, and an upload declares only
-  // the classes it adds, so serving a version whose bundle does not export `SupervisedScopeDO` deletes
-  // nothing: the scopes a facet holds simply stop answering. So every door that changes what serves a
+  // the classes it adds and asks for none to be deleted. A version whose bundle does not export
+  // `SupervisedScopeDO` is uploaded with a class of that name that answers no call (`keepSupervisorClass`),
+  // so the scopes a facet holds would stop answering. So every door that changes what serves a
   // scope asks, before it uploads, binds or copies anything, where those scopes stand, and refuses
   // (409, `FACET_SCOPES_NEED_CLASS_REASON`) while any is supervised, moving into a facet or rolling
   // back out of one, or cannot be read (fail closed). There is no override. A target that declares the
@@ -21535,6 +21537,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #3491: what a request the broker relays may target, held by the relay binding's props.
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(keepsSupervisorClass(prior?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
@@ -21950,6 +21953,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #3491: what a request the broker relays may target, held by the relay binding's props.
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(keepsSupervisorClass(base?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
