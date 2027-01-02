@@ -4,7 +4,7 @@ import { connectorTestFetch, scopeHostContractSuite } from '@substrat-run/contra
 import { UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../test/test-host.js';
 
-vi.mock('cloudflare:workers', () => ({ env: {}, DurableObject: class {}, RpcTarget: class {} }));
+vi.mock('cloudflare:workers', () => ({ env: {}, DurableObject: class {}, RpcTarget: class {}, WorkerEntrypoint: class {} }));
 
 function namespace(binding) {
   const { url, token } = inject('celld');
