@@ -1,4 +1,5 @@
 import { knowingMoves } from './scope-moved.js';
+import type { ScopeCreated } from './directory-tenant-scopes.js';
 import type {
   EgressTenantPolicy,
   EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
@@ -1226,7 +1227,8 @@ export interface ControlPlaneStub {
       claimsHome?: boolean | 'sibling';
     },
     createdAt: string,
-  ): Promise<boolean>;
+    audit?: AdminEntry,
+  ): Promise<ScopeCreated>;
   setMigrationState(
     scopeId: string,
     schemaVersion: string,
@@ -7334,7 +7336,22 @@ export class CloudflareScopeHost implements ScopeHost {
     };
     // Fail-closed tenant gate throws out of the awaited cp call BEFORE migrate
     // or audit, so a rejected provision creates nothing and writes no audit row.
-    const created = await this.directory('provisionScope',
+    // The creation's admin row, written in the unit that writes the scope's: an install that stops or fails
+    // after it has its creation on record. An idempotent re-provision creates nothing and writes none.
+    const audit = this.adminEntry(
+      actor,
+      'provisionScope',
+      { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
+      null,
+      // #2993: a typed scope's audit row names its type, as on the pure host; a home scope's reads as it always did.
+      // #2995: a child's names its parent.
+      {
+        ...record,
+        ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
+        ...(parentScopeId === null ? {} : { parentScopeId }),
+      },
+    );
+    const answer = await this.directory('provisionScope',
       input.tenantId,
       input.scopeId,
       // #2993: the directory row records the type ('home' as NULL), and refuses a different one in
@@ -7352,7 +7369,11 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(claimsHome(homeClaim) ? { claimsHome: input.install === true ? true : ('sibling' as const) } : {}),
       },
       new Date().toISOString(),
+      audit,
     );
+    const created = answer === true || answer === 'recorded';
+    // A directory that predates `audit` created the scope and left its row to this host.
+    if (answer === true) await this.cp.recordAdmin(audit);
     await this.placeNewScope(input.scopeId);
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
     // first pass lays down only its type's tables. A host with no declared types asks nothing. A
@@ -7416,22 +7437,6 @@ export class CloudflareScopeHost implements ScopeHost {
         actor,
         { tenantId: input.tenantId, scopeId: input.scopeId },
         { appliedInUnit: switchedOff },
-      );
-    }
-    // Audit a real provision only; an idempotent re-provision changed nothing.
-    if (created) {
-      await this.recordAdmin(
-        actor,
-        'provisionScope',
-        { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
-        null,
-        // #2993: a typed scope's audit row names its type, as on the pure host; a home scope's reads as it always did.
-        // #2995: a child's names its parent.
-        {
-          ...record,
-          ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
-          ...(parentScopeId === null ? {} : { parentScopeId }),
-        },
       );
     }
     return created;
@@ -18990,15 +18995,12 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * K-69 (#3540): whether this scope's running version was recorded at push as one whose scopes can take
-   * the outbox prune over from the pass (`platformLakePruneHandOff`), and that version's id, which the
+   * the outbox prune over from the pass (`platformLakePruneHandOff`, beside `platformLakePruneJudged`), and that version's id, which the
    * pass hands the scope with the hand-over so a later push or rollback voids it. Read as
    * {@link brokerRetirementVerdict} reads, so the two place a scope alike; `false` for anything else.
    */
   async lakePruneHandOff(scope: Scope): Promise<{ versionId: string } | false> {
-    const running = await this.runningManifestOf(scope);
-    if (typeof running === 'string') return false;
-    const recorded = storedDeployManifest.shape.platformLakePruneHandOff.safeParse(Reflect.get(running.manifest, 'platformLakePruneHandOff'));
-    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+    return this.lakePruneMarked(scope, 'platformLakePruneHandOff');
   }
 
   /**
@@ -19006,10 +19008,15 @@ export class CloudflareScopeHost implements ScopeHost {
    * prune (`platformLakePruneAsk`), with that version's id; read as {@link lakePruneHandOff} reads. `false` for anything else.
    */
   async lakePruneAsk(scope: Scope): Promise<{ versionId: string } | false> {
+    return this.lakePruneMarked(scope, 'platformLakePruneAsk');
+  }
+
+  /** Either mark counts only beside `platformLakePruneJudged`: an older version takes a prune its alarm never judged. */
+  private async lakePruneMarked(scope: Scope, mark: 'platformLakePruneHandOff' | 'platformLakePruneAsk'): Promise<{ versionId: string } | false> {
     const running = await this.runningManifestOf(scope);
     if (typeof running === 'string') return false;
-    const recorded = storedDeployManifest.shape.platformLakePruneAsk.safeParse(Reflect.get(running.manifest, 'platformLakePruneAsk'));
-    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+    const recorded = [mark, 'platformLakePruneJudged'].every((key) => Reflect.get(running.manifest, key) === true);
+    return recorded ? { versionId: running.versionId } : false;
   }
 
   /**

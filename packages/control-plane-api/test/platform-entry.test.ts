@@ -45,6 +45,7 @@ import {
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
+  PLATFORM_LAKE_PRUNE_JUDGED_MARK,
   type DeployManifest,
 } from '@substrat-run/contracts';
 import {
@@ -74,6 +75,7 @@ import {
   platformEntryFlags,
   platformBrokerDecision,
   platformLakePruneAskDecision,
+  platformLakePruneJudgedDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,
@@ -379,6 +381,10 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     expect(platformLakePruneAskDecision({ supply: true }, asking)).toEqual({ supply: true });
     expect(platformLakePruneAskDecision({ supply: false }, asking)).toEqual({ supply: false });
     expect(platformLakePruneAskDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+    // The judged check is its own mark: a bundle that only asks is the older one.
+    const judges = bundle([js('worker.js', `export default {}; class S { ${PLATFORM_LAKE_PRUNE_JUDGED_MARK}() {} }`)]);
+    expect([judges, asking].map((b) => platformLakePruneJudgedDecision({ supply: true }, b).supply)).toEqual([true, false]);
+    expect(platformLakePruneJudgedDecision({ supply: false }, judges)).toEqual({ supply: false });
   });
 
   it("records that a version's scopes hand a sweeper's report to the broker only where the bundle carries #4281 (G)", () => {

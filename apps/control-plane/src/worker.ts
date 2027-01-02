@@ -149,6 +149,7 @@ import {
   runCrossVerticalFrom,
   HOME_SCOPE_TYPE,
   isPrimaryScope,
+  ScopeVisitFailed,
   StorageReadUnsupported,
   takeScopeStorageReading,
   emptyOrphanAttachmentReport,
@@ -2112,8 +2113,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   LAKE_PASS_NET?: string;
   /**
    * #3540 (c): the day (`YYYY-MM-DD`) the `LAKE_PASS_NET` compare figures were first read in this
-   * environment, written by the owner when they decide `on`; `on:` is honoured a week after it and not
-   * before. Unset (the default): `on:` reads as `compare:`.
+   * environment, written by the owner when they decide `on`; `on:` is honoured once a whole
+   * UTC day has passed after it, with one promote of a selected app in that day, and not before. Unset (the default): `on:` reads as `compare:`.
    */
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   /**
@@ -5827,7 +5828,7 @@ function deploymentSizeReaderFor<C>(
   return async (scope) => {
     if (!scope.vertical) return null;
     const client = await resolve(scope);
-    if (!client) throw new Error(`no deployment resolves for app '${scope.vertical}'`);
+    if (!client) throw new ScopeVisitFailed('no-deployment', `no deployment resolves for app '${scope.vertical}'`);
     try {
       return await read(client, scope.id);
     } catch (err) {
@@ -7603,7 +7604,7 @@ function pruneAnswerFor(env: Env, rec: Scope, prune: unknown) {
     {
       selected: (r) => isPrimaryScope(r) && lakeBackstopSelects(env, r.vertical!),
       lakeOwned: async (r) => deliveryOfScope(env, r).lake === true && (await host.brokerRetirementVerdict(r).catch(() => 'unreadable')) === 'leaves',
-      askMark: (r) => host.lakePruneAsk(r).catch(() => false as const),
+      askMark: (r) => host.lakePruneAsk(r),
       recordReport: (r, report) => host.recordScopeReport(SWEEP_ACTOR, r.tenantId, r.id, report, Date.now()),
       behind: async (r) => {
         await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [r.id], remove: [], hour: -1 });
