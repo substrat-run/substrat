@@ -43,6 +43,7 @@
  * `wire-settings.ts`. Do not run the walk while a push or promote of the same vertical is in flight,
  * and end with a confirming pass.
  */
+import { withScriptForm } from './script-form-hold.js';
 import { WireFleetTooLarge } from './wire-faults.js';
 import {
   errorCodeOf,
@@ -544,7 +545,7 @@ export async function runWireWalk(
 
       let outcome: WireSettingsOutcome;
       try {
-        outcome = await applyWireSettings(
+        const apply = () => applyWireSettings(
           api,
           script.deploymentRef,
           given.bindings.map((b) => ({ name: b.name, text: b.text })),
@@ -559,6 +560,8 @@ export async function runWireWalk(
               : {}),
           },
         );
+        // Track B, the end form: the write sends back the `SCOPE` it read, so it is held against a change of it.
+        outcome = await (input.apply ? withScriptForm({ admin, actor }, script.deploymentRef, 'a write of its settings', false, apply) : apply());
       } catch (error) {
         // The settings API's own messages name the script and a status, never a value.
         return failed('settings', error instanceof Error ? error.message : 'the settings call failed');

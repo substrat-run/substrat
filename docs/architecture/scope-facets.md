@@ -875,7 +875,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   or a scope is on (object, `supervised`, `new-supervised`; the broker in a facet or not) and the scopes on each. It reads
   the directory alone, so a version pushed after 3 December 2026 (for the broker, 16 December) and before
   the record is `unknown`, never a no, and it does not say which scopes stand in a facet, which only each
-  scope's own object records (§6). A named environment is seen only through a scope on its script. The answer is whole once its cursor is null. A deployed var holds
+  scope's own object records (§6). The version a turned script runs is marked `supervisorAlone`, since what it
+  declares no longer says it (below). A named environment is seen only through a scope on its script. The answer is whole once its cursor is null. A deployed var holds
   5 KB and a facet carries the kernel, so the upload does not use `SCOPE_FACET`: `substrat push`
   adds the facet to the release as a Text module, `substrat-scope-facet.txt`, inside the bundle
   digest, and the uploader adds a `worker_loader` binding named `SCOPE_LOADER` and has the platform
@@ -960,14 +961,27 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   - staff ask for it (`POST /verticals/:slug/scope-form`, and `GET` to read where a script stands). Every scope
     the directory places on the script, archived ones, previews and children included, and every copy still
     kept there must answer `supervised` with no move and no rollback under way, and no rewind hold may stand.
-    One that cannot be read refuses it, there is no override, and all of it is judged again right before the
-    upload. Meanwhile no other upload, move, rollback, restore or rewind runs on the script;
+    One that cannot be read refuses it, and so does one on no script whose version names none. There is no override,
+    and all of it is judged again right before the upload. Meanwhile no other upload, move, rollback, restore or
+    rewind runs on the script, no scope is begun or loaded there, and no write of its settings (a store attach,
+    the wire walk), which would send back the `SCOPE` it read before (`script-form-hold.ts`);
+  - an isolate from before the upload may answer for a while, so the script is asked until it has said the new
+    class three times on end. Until then the change is unfinished, and is asked for again;
+  - on a turned script every reconcile of a scope in use says that it exists (`existing`, below);
   - the object form's class stays exported and unbound. No class migration is sent and nothing is deleted;
-  - the way back is open whatever the setting says. It binds both classes again and reconciles every scope,
-    since the object form has never heard of one that began meanwhile. The script counts as back once every
-    scope answers from its facet. A plain preview, a fork or a kept copy that began meanwhile has no reconcile
-    and has to go first; a scope that is seated and not provisioned (a named environment's, or any of an app
-    with no owner of record) needs a release whose seat puts it on record (`placeHeldByFacet`).
+  - the way back is open whatever the setting says. Every scope answers from its facet, both classes are bound
+    again, and every scope is reconciled without the word that it exists: the object form has never heard of one
+    that began or arrived meanwhile, and would refuse it. Once every scope answers from its facet through that
+    record, each is reconciled again with the word, and only then does the script count as back. A scope that
+    began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
+    are and goes on when asked with that number (`born`). Its version has to begin scopes in a facet, or the
+    way back is refused. A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
+    a scope that is seated and not provisioned (a named environment's, or any of an app with no owner of record)
+    needs a release whose seat puts it on record (`placeHeldByFacet`);
+  - the state goes with a deleted script, whose name may be used again;
+  - **before the first app is turned**, every control plane that can upload to it has to run this code, and none
+    may be rolled back below it while a script has a state: an older one keeps the record and does not follow
+    it, so its next upload would bind the object form again.
 
   What a release carries for it:
   - its host starts with `SCOPE` alone. `supervisedScopesFrom(env)` adds nothing where the second class is
@@ -978,7 +992,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   - the object a scope moved out of stays asleep. Its alarm reads its own tombstone and runs none of the work
     still on record there, which the facet has;
   - a provision or a reconcile may say that the scope exists (`existing`), and is refused (409) with nothing
-    written where the deployment holds nothing of it. The platform does not send it yet;
+    written where the deployment holds nothing of it. The platform sends it on a turned script alone;
   - the platform can read the rewind holds (`GET /internal/switch-holds`), which live in an object of the
     class behind `SCOPE` and would not follow the change. The answer names the class it read, so an empty one
     from the other class is never taken for none, and a deployment that cannot answer says so;

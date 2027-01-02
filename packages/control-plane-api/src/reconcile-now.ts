@@ -25,6 +25,8 @@ export interface ReconcileNowDeps {
 export async function reconcileNow(
   deps: ReconcileNowDeps,
   node: { tenantId: TenantId; scopeId: ScopeId },
+  /** `reconcileThenReassert`'s, for the way back of a turned script alone. */
+  existing?: boolean,
 ): Promise<Awaited<ReturnType<VerticalClient['reconcileInstance']>> | null> {
   const { admin, actor } = deps;
   const scope = await admin.getScopeRecord(actor, node.tenantId, node.scopeId);
@@ -47,7 +49,7 @@ export async function reconcileNow(
       ownerless: 'seat',
       ...carry,
     }),
-  );
+  existing);
   await releaseReconciledCopy({ admin, actor }, scope, reached, result);
   // As the provision route and the sweep write it (#1172), so neither does the same reconcile again.
   if (ranAs) {

@@ -26,6 +26,7 @@ import {
 } from '@substrat-run/contracts';
 import { seatedEntitlementsOf, switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { ScriptFormAdmin } from './script-form-hold.js';
 import { seatInstance, type ScopeMarks } from './sign-in-record.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, isRouteMiss, type VerticalClient } from './vertical-client.js';
 
@@ -184,6 +185,9 @@ export interface SwitchCarry {
    * A deployment built before the field strips it, and its markers stay as they were.
    */
   contractBindings?: ContractBindingTo[];
+  /** Track B, the end form (`scope-end-form.ts`): on a turned script, the word that the scope exists, so its
+   *  reconcile is refused rather than begin an empty scope. Absent on every other script. */
+  existing?: true;
 }
 
 /** The slice of `HostAdmin` that `switchCarryFor` reads. */
@@ -245,22 +249,36 @@ export async function switchCarryFor(
  * Its own narrow admin slice: unlike the gather above, this one writes.
  */
 export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOffInUnit[] } | 'unsupported'>(
-  admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants' | ScopeMarks> & SwitchCarryAdmin,
+  admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants' | ScopeMarks> & SwitchCarryAdmin & ScriptFormAdmin,
   actor: PlatformActorId,
   found: Parameters<typeof seatInstance>[1],
   client: ConnectionRevocationClient,
   kind: 'provision' | 'reconcile',
   reconcile: (carry: SwitchCarry, opts: { deadlineMs?: number }) => Promise<T>,
+  /** Whether the scope is known to exist, from the way back of a turned script alone: the script's record says it elsewhere. */
+  existing?: boolean,
 ): Promise<T> {
   const node = { tenantId: found.tenantId, scopeId: found.id };
   return seatInstance({ admin, actor }, found, kind, async (opts) => {
-    const result = await reconcile(await switchCarryFor(admin, actor, node), opts);
+    const known = kind === 'reconcile' && (existing ?? (await knownOnTurned(admin, actor, found)));
+    const result = await reconcile({ ...(await switchCarryFor(admin, actor, node)), ...(known ? { existing: true as const } : {}) }, opts);
     // What the deployment reported switching off in the unit, for the re-assert to audit.
     const appliedInUnit = result === 'unsupported' ? undefined : result.switchedOff;
     await admin.reassertSystemSwitches(actor, node, { appliedInUnit });
     await resendConnectionRevocations(admin, actor, node, client);
     return result;
   });
+}
+
+/**
+ * Whether the scope's script binds the supervisor class alone, or is being turned so, and the scope has come up:
+ * every such scope answered from its facet before the upload, or began there. Never while the script goes back,
+ * where the object form has yet to be told of some (`returnScript`).
+ */
+async function knownOnTurned(admin: ScriptFormAdmin, actor: PlatformActorId, found: { status: string; servingRef?: string | null }): Promise<boolean> {
+  if (!found.servingRef || found.status === 'provisioning' || !admin.scriptScopeForm) return false;
+  const form = await admin.scriptScopeForm(actor, found.servingRef);
+  return form?.state === 'supervised' || form?.state === 'turning';
 }
 
 /** What `resendConnectionRevocations` asks the deployment serving the scope. */

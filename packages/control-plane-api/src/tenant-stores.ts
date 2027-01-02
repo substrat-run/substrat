@@ -10,6 +10,7 @@ import {
   type TenantStoreNeed,
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, HostAdmin, ScopeHost, TenantStoreRecord } from '@substrat-run/kernel';
+import { withScriptForm } from './script-form-hold.js';
 import { StoreAttachRefused, type ScriptBindingSpec, type PatchScriptBindingsFn } from './wfp.js';
 
 /**
@@ -126,6 +127,8 @@ export type ReuploadScriptFn = (scriptRef: string) => Promise<void>;
 
 /** What a store path attaches bindings with: the patcher, and the upload it falls back to. */
 interface StoreAttach {
+  host: Pick<ScopeHost, 'admin'>;
+  actor: PlatformActorId;
   patchBindings?: PatchScriptBindingsFn;
   reuploadScript?: ReuploadScriptFn;
 }
@@ -138,9 +141,12 @@ interface StoreAttach {
  * doors refuse every tenant.
  */
 async function attachStoreBindings(opts: StoreAttach, scriptRef: string, ensure: () => Promise<ScriptBindingSpec[]>): Promise<void> {
-  if (!opts.patchBindings) return;
+  const patch = opts.patchBindings;
+  if (!patch) return;
   try {
-    await opts.patchBindings(scriptRef, await ensure());
+    // Track B, the end form: the write sends back every binding it read, so one that read `SCOPE` before a
+    // change of it would undo the change. Held against one from the read to the write.
+    await withScriptForm({ admin: opts.host.admin, actor: opts.actor }, scriptRef, 'a store binding', false, async () => patch(scriptRef, await ensure()));
   } catch (e) {
     if (!(e instanceof StoreAttachRefused) || !opts.reuploadScript) throw e;
     await opts.reuploadScript(scriptRef);

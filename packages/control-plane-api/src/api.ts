@@ -505,7 +505,8 @@ import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { MOVED_RECONCILE_MS, reconcileMovedScope } from './moved-scope-reconcile.js';
-import { SCOPE_END_FORM_REASON, SCOPE_END_FORM_SETTING, bundleForScript, endFormBundle, formNowOf, judgeEndForm, END_FORM_ROWS_MAX, returnScript, turnScript, withScriptForm, type ChangeFormDeps, type EndFormDeps, type FormNow, type ScopeFormChange } from './scope-end-form.js';
+import { SCOPE_END_FORM_REASON, withScriptForm } from './script-form-hold.js';
+import { SCOPE_END_FORM_SETTING, bornSince, bundleForScript, endFormBundle, formNowOf, judgeEndForm, END_FORM_ROWS_MAX, returnScript, turnScript, type ChangeFormDeps, type EndFormDeps, type FormNow, type ScopeFormChange } from './scope-end-form.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { removeConnectionBinding } from './connection-binding-relay.js';
@@ -1429,6 +1430,8 @@ export interface ControlPlaneApiOptions {
    * stands and taking one back are open whatever it names.
    */
   scopeEndFormApps?: ReadonlySet<string> | 'all';
+  /** How long a change of a script's form waits between two asks of what it answers as. Absent ⇒ `SCOPE_FORM_SETTLE_MS`. */
+  scopeFormSettleMs?: number;
   /** What a script of the namespace binds now. Absent ⇒ the script itself is asked which class `SCOPE` names. */
   readScriptBindings?: ReadScriptBindingsFn;
   /**
@@ -8622,7 +8625,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const restoreCarryingSwitches = async (
     admin: HostAdmin, actor: PlatformActorId,
-    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker' | 'redactSubject'>,
+    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker' | 'redactSubject'> & { readonly scriptRef?: string | undefined },
     tenantId: TenantId,
     scopeId: ScopeId,
     tables: Parameters<VerticalClient['restoreScope']>[2],
@@ -8657,7 +8660,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The erasures the load may undo, owed at the deployment before it loads.
     const owed = await owedErasuresFor(admin, actor, tenantId, scopeId, source.scopeId);
     await oweEpochBeforeLoad(admin, actor, tenantId, scopeId, owed, !(source.epochMoves ?? !source.exact));
-    const loaded = await retryTransient(async () => {
+    // Track B, the end form: a scope loaded after its script was counted would be one nobody judged.
+    const loaded = await withScriptForm({ admin, actor }, dest.scriptRef, 'a load of a scope', false, () => retryTransient(async () => {
       const carried = await switchCarryFor(admin, actor, { tenantId, scopeId });
       return dest.restoreScope(tenantId, scopeId, tables, {
         ...carried,
@@ -8678,7 +8682,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!(e instanceof ControlPlaneError) || (e.status !== 501 && (e.status < 400 || e.status >= 500))) source.mayLand?.(true);
         throw e;
       });
-    });
+    }));
     const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId, epochMoves: source.epochMoves ?? !source.exact }, dest, scopeId, owed, loaded);
     if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
     return restored;
@@ -12390,7 +12394,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Track B: no scope starts into a facet or out of one while what its script binds as SCOPE is being
     // changed, or once it binds the supervisor class alone. Withdrawing what is registered stays open.
     if (action === 'withdraw' || action === 'withdraw-rollback') return facetMoveStepHeld(c, at, action);
-    const on = (await c.var.admin.getScopeRecord(c.get('actor'), at.tenantId, at.scopeId))?.servingRef;
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), at.tenantId, at.scopeId);
+    const on = (scope && (await routeOf(c, scope))) ?? at.vertical.scriptRef;
     try {
       return await withScriptForm({ admin: c.var.admin, actor: c.get('actor') }, on, `a scope's ${action}`, true, () => facetMoveStepHeld(c, at, action));
     } catch (e) {
@@ -17688,7 +17693,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     app.use(`/tenants/:tenantId/scopes/:scopeId/${door}`, async (c, next) => {
       if (c.req.method !== 'POST') return next();
       const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantIdSchema.parse(c.req.param('tenantId')), scopeIdSchema.parse(c.req.param('scopeId')));
-      await withScriptForm({ admin: c.var.admin, actor: c.get('actor') }, scope?.servingRef, `a ${door}`, false, next);
+      const on = scope && ((await routeOf(c, scope)) ?? (await verticalForScope(c, scope))?.scriptRef);
+      await withScriptForm({ admin: c.var.admin, actor: c.get('actor') }, on, `a ${door}`, false, next);
     });
   }
   app.post('/tenants/:tenantId/scopes/:scopeId/restore', async (c) => {
@@ -30258,16 +30264,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /** Reconcile one scope of a turned script, and say how it was reconciled (`ChangeFormDeps.reconcile`). */
-  const reconcileForWayBack: (c: Context<{ Variables: Vars }>, ...at: Parameters<ChangeFormDeps['reconcile']>) => ReturnType<ChangeFormDeps['reconcile']> = async (c, at) => {
+  const reconcileForWayBack: (c: Context<{ Variables: Vars }>, ...at: Parameters<ChangeFormDeps['reconcile']>) => ReturnType<ChangeFormDeps['reconcile']> = async (c, at, existing) => {
     const deps = { admin: c.var.admin, actor: c.get('actor'), deploymentFor: (s: Scope) => deploymentForScope(c, s) };
     const scope = await c.var.admin.getScopeRecord(deps.actor, at.tenantId, at.scopeId);
     if (!scope) return 'none';
     if (await namedEnvironmentOf(c.var.admin, deps.actor, scope)) {
-      await reconcileEnvironmentScope(deps, scope);
+      await reconcileEnvironmentScope(deps, scope, existing);
       return 'seated';
     }
     if (!isPrimaryScope(scope)) return 'none';
-    const answered = await reconcileNow(deps, at);
+    const answered = await reconcileNow(deps, at, existing);
     if (!answered) throw new ControlPlaneError(501, `nothing serves scope ${at.scopeId} now`);
     return answered.owner === null ? 'seated' : 'provisioned';
   };
@@ -30282,7 +30288,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const deps = endFormDeps(admin, actor);
     const binds: FormNow | 'unread' = await formNowOf(deps, ref).catch(() => 'unread' as const);
     const judged = binds === 'unread' ? { refusals: ['what it binds now could not be read'], scopes: [] } : await judgeEndForm(deps, slug, ref, binds);
-    return c.json({ script: ref, binds, recorded: await admin.scriptScopeForm(actor, ref), scopes: judged.scopes, refusals: judged.refusals });
+    const recorded = await admin.scriptScopeForm(actor, ref);
+    return c.json({
+      script: ref, binds, recorded, refusals: judged.refusals,
+      scopes: judged.scopes.map(({ tenantId, scopeId, copy, standing }) => ({ tenantId, scopeId, copy, standing })),
+      // What a way back asks its caller to name: these answer nothing from its upload until they are reconciled.
+      born: recorded && binds === 'supervised' ? (await bornSince(deps, judged, recorded)).filter((s) => !s.copy).length : 0,
+    });
   });
 
   app.post('/verticals/:slug/scope-form', async (c) => {
@@ -30292,14 +30304,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(501, 'this control plane does not change what a script binds as SCOPE');
     }
     const slug = c.req.param('slug');
-    const { script, to } = await readJsonBody(c, z.object({ script: z.string().min(1).max(255), to: z.enum(['supervised', 'object']) }).strict());
+    const { script, to, born } = await readJsonBody(c, z.object({ script: z.string().min(1).max(255), to: z.enum(['supervised', 'object']), born: z.number().int().min(0).optional() }).strict());
     const apps = options.scopeEndFormApps;
     // A way back that has uploaded nothing is given up by asking for 'supervised': no new turn, so open too.
     if (to === 'supervised' && apps !== 'all' && !apps?.has(slug) && (await admin.scriptScopeForm(actor, script))?.state !== 'returning') {
       return refuse(c, 'conflict', `app '${slug}' is not selected for the end form (${SCOPE_END_FORM_SETTING}); nothing was changed`);
     }
     const { ref, upload } = await endFormScriptOf(c, slug, script);
-    const deps: ChangeFormDeps = { ...endFormDeps(admin, actor), upload, reconcile: (at) => reconcileForWayBack(c, at) };
+    const deps: ChangeFormDeps = { ...endFormDeps(admin, actor), upload, reconcile: (at, existing) => reconcileForWayBack(c, at, existing),
+      ...(born === undefined ? {} : { born }), ...(options.scopeFormSettleMs === undefined ? {} : { settleMs: options.scopeFormSettleMs }) };
     const answer = await (to === 'supervised' ? turnScript : returnScript)(deps, slug, ref);
     return c.json({ script: ref, ...answer }, answer.outcome === 'unfinished' ? 202 : 200);
   });

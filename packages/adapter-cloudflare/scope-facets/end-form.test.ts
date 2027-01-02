@@ -106,7 +106,11 @@ describe('a script whose SCOPE is the supervisor class', () => {
     const both = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, ...supervisedScopesFrom({ SCOPE_SUPERVISED: e.SCOPE }) });
     for (const m of MODULES) both.registerModule(m);
     expect(await both.scopeClassLocal(s)).toBe('object');
+    // Nor does it take a caller's word for it, until a call without the word has put it on record.
+    const known = () => both.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true });
+    await expect(known()).rejects.toMatchObject({ code: 'conflict' });
     await again(both, t, s);
+    await known();
     expect(await both.facetMoveStateLocal(s)).toMatchObject({ class: 'supervised', registration: null });
     expect(await count(both, t, s)).toBe(1);
   });

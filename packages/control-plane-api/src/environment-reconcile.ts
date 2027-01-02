@@ -95,7 +95,7 @@ export interface EnvironmentScopeReconcileDeps extends EnvironmentReconcileDeps 
  * sweep reads receipts of installs alone. Null when nothing serves the scope; throws when it is no named
  * environment's, when the deployment refuses, or when its packages predate the route (409, nothing seated).
  */
-export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileDeps, scope: Scope): Promise<ReconciledInstance | null> {
+export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileDeps, scope: Scope, existing?: boolean): Promise<ReconciledInstance | null> {
   const { admin, actor } = deps;
   if (!scope.vertical) throw new Error(`scope ${scope.id} is bound to no app`);
   const peerCap = await environmentPeerCap(deps, scope);
@@ -120,6 +120,6 @@ export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileD
       peerCap,
       ...carry,
     }),
-  );
+  existing);
   return result;
 }

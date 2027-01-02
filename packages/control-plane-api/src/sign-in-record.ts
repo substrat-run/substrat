@@ -1,6 +1,7 @@
 import { errorCodeOf, substratError, type PlatformActorId, type Scope, type ScopeId, type ScopeSignIn, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { moveMarkOf, type HostAdmin } from '@substrat-run/kernel';
+import { withScriptForm, type ScriptFormAdmin } from './script-form-hold.js';
 import { AUDITED_CALL_DEADLINE_MS } from './vertical-client.js';
 
 /**
@@ -289,16 +290,18 @@ export function followBinding<C>(
  * (`reconcileMovedScope`).
  */
 export async function seatInstance<T>(
-  deps: MarkDeps,
+  deps: Omit<MarkDeps, 'admin'> & { readonly admin: MarkDeps['admin'] & ScriptFormAdmin },
   found: Pick<Scope, 'id' | 'tenantId' | 'status' | 'verticalVersionId' | 'servingRef'>,
   kind: 'provision' | 'reconcile',
   seat: (opts: { deadlineMs?: number }, mark: ScopeMark | null) => Promise<T>,
 ): Promise<T> {
-  return whileNotMoving(deps, found.tenantId, found.id, async (mark) => {
+  const seated = () => whileNotMoving(deps, found.tenantId, found.id, async (mark) => {
     if (!boundAs(mark, found)) throw new ControlPlaneError(409, 'this app was moved meanwhile, and nothing was sent to it; try again');
     const deadlineMs = mark && kind === 'provision' && found.status !== 'provisioning' ? mark.until - Date.now() : undefined;
     return seat(deadlineMs === undefined ? {} : { deadlineMs }, mark);
   }, { repeated: kind === 'reconcile' });
+  // Track B, the end form: a scope begun while its script is being turned could begin in the class about to go.
+  return kind === 'provision' ? withScriptForm(deps, found.servingRef, 'a provision', false, seated) : seated();
 }
 
 /** How long one delivery may take before it is aborted: inside the directory's 60 s sign-in hold, and inside its mark. */
