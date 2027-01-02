@@ -495,7 +495,7 @@ export const SHRED_RECEIPT_LAST_TRY_NOTE =
  * the erasure keeps, why, and the modules and tables no erasure asked, by name. True of a receipt of any age: one minted before `remainingNotes` existed is not
  * pointed at them.
  *
- * `open` is the opening of a `done-here` status (`shredStillOwedNoteOf`): this scope is done and what is still owed or not
+ * `open` is the opening of a `done-here` status (`shredStillOwedNoteOf`): this scope is erased as its app declares, and what is still owed or not
  * known. Given, it comes first and "Done means" reads "Done here means", so the note is never taken for finished.
  *
  * `of: 'dependent'` is the same words on a dependent app's line of another scope's status: the receipt its reader

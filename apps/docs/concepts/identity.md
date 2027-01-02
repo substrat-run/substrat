@@ -574,7 +574,7 @@ and the person's earlier receipts or the admin log are where to look) or `own-da
 own data is not known to be erased: ask the erasure again at the scope the status is about). An
 `erased` status opens its note the same way when something is still open.
 `unconfirmed` keeps its bare ids for a reader that knows only them. A `done-here` status's `note` opens
-with the same facts in words: that this scope is done, that the erasure is not finished, and what is
+with the same facts in words: that this scope is erased as far as its app declares, that the erasure is not finished, and what is
 still owed, not confirmed or not known, each with the `stillOwed` field that has the detail.
 
 The status reads the record back page by page, 200 rows a page and 25 pages at most, so other

@@ -702,7 +702,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
         stillOwed: { unconfirmed: [end], unconfirmedApps: [{ vertical: 'board', scopeId: end, via: 'notes', reason: 'not-found', next: SHRED_UNCONFIRMED_NEXT['not-found'] }] },
       });
       expect(first.state === 'done-here' && first.note).toMatch(
-        /^This scope is done, but the erasure is not finished: it is not confirmed at board: nothing was found there under the person's id \(unconfirmedApps\)\. Done here means /,
+        /^This scope is erased as far as its app declares, but the erasure is not finished: it is not confirmed at board: nothing was found there under the person's id \(unconfirmedApps\)\. Done here means /,
       );
       plantOthers(201, { action: 'eraseAtDependents', tenant: tn });
       expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
@@ -1123,7 +1123,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       { module: '@test/a', tables: [], more: 0, entityTypes: [], scopeId: m },
       { module: '@test/c', tables: [], more: 0, entityTypes: ['remark'], scopeId: m },
     ]);
-    expect(open.note).toMatch(/^This scope is done, but the erasure is not finished: '@test\/a', '@test\/c' have records nothing was asked about/);
+    expect(open.note).toMatch(/^This scope is erased as far as its app declares, but the erasure is not finished: '@test\/a', '@test\/c' have records nothing was asked about/);
 
     // Other people's rows of copies push this one's off the first page, and then past what is read.
     await post(m, subject);
@@ -1166,7 +1166,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       (s.state === 'done-here' || s.state === 'erased' ? s.stillOwed.unconfirmedApps ?? [] : []).map((a) => [a.vertical, a.scopeId, a.reason, a.next]).sort();
     const expected = [['manyfold', silent, 'own-data-unknown', SHRED_UNCONFIRMED_NEXT['own-data-unknown']], ['tock', direct, 'own-data-unknown', SHRED_UNCONFIRMED_NEXT['own-data-unknown']]].sort();
     expect(ownUnknown(status)).toEqual(expected);
-    expect(status.state === 'done-here' && status.note).toMatch(/^This scope is done, but the erasure is not finished: it is not confirmed at (manyfold, tock|tock, manyfold): the app's own data is not known to be erased \(unconfirmedApps\)\. Done here means /);
+    expect(status.state === 'done-here' && status.note).toMatch(/^This scope is erased as far as its app declares, but the erasure is not finished: it is not confirmed at (manyfold, tock|tock, manyfold): the app's own data is not known to be erased \(unconfirmedApps\)\. Done here means /);
     // The master's receipt lost, its key a tombstone: the same lines, first-level apps among them, are unconfirmed.
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
@@ -1178,7 +1178,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(lost.state === 'erased' && [...(lost.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
     expect(ownUnknown(lost)).toEqual(expected);
     // Erased, not done: its note says first what is still open, then that the receipt is lost.
-    expect(lost.state === 'erased' && lost.note).toMatch(/^This scope is done, but the erasure is not finished: it is not confirmed at .*\. Here, this person's key at this scope is recorded as destroyed/);
+    expect(lost.state === 'erased' && lost.note).toMatch(/^This scope is erased as far as its app declares, but the erasure is not finished: it is not confirmed at .*\. Here, this person's key at this scope is recorded as destroyed/);
 
     // Its twin: the only line is a scope no longer in the directory, which holds nothing to erase.
     const twin = dataSubjectId.parse(ulid());

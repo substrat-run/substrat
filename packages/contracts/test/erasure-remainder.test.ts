@@ -144,7 +144,7 @@ describe('a done-here note', () => {
   const s1 = '01JABCDEFGHJKMNPQRSTVWXYZ0';
   const s2 = '01JABCDEFGHJKMNPQRSTVWXYZ1';
   const none: SubjectShredStillOwed = { forks: [], dependents: [] };
-  const open = 'This scope is done, but the erasure is not finished: ';
+  const open = 'This scope is erased as far as its app declares, but the erasure is not finished: ';
 
   it.each<[string, SubjectShredStillOwed, string]>([
     ['forks', { ...none, forks: [s1 as never, s2 as never] }, 'it is still owed at 2 forks of this scope (forks)'],
@@ -162,14 +162,14 @@ describe('a done-here note', () => {
     ['notReachedUnread', { ...none, notReachedUnread: 'x' }, "what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)"],
     ['recordUnread', { ...none, recordUnread: 'x' }, 'what is left open is not known in full: the record was not read back far enough (recordUnread)'],
     ['stranded', { ...none, stranded: [{} as never, {} as never] }, 'it may still be held by 2 removed copies of this scope whose storage was left, which nothing retries (stranded)'],
-    ['notDeclared', { ...none, notDeclared: [{ module: 'm', tables: ['a'], more: 0, entityTypes: [], scopeId: s1 as never }] }, "'m' has records nothing was asked about and nothing declares: declare them, push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)"],
+    ['notDeclared', { ...none, notDeclared: [{ module: 'm', tables: ['a'], more: 0, entityTypes: [], scopeId: s1 as never }] }, "'m' has records nothing was asked about and nothing declares: declare them (an engine's come with its next version), push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)"],
     ['notDeclaredUnread', { ...none, notDeclaredUnread: [s1 as never] }, 'an app version at 1 scope could not say which of its tables it does not erase or keeps: push the app and erase again (notDeclaredUnread)'],
     ['strandedUnread', { ...none, strandedUnread: 'x' }, 'whether a removed copy of this scope still holds the person is not known (strandedUnread)'],
   ])('opens with what is still open: %s', (_name, stillOwed, part) => {
     expect(shredStillOwedNoteOf(stillOwed)).toBe(`${open}${part}.`);
   });
 
-  it('says first that this scope is done and what is open, then what done here covers', () => {
+  it('says first what is erased here and what is open, then what done here covers', () => {
     const stillOwed: SubjectShredStillOwed = { ...none, forks: [s1 as never], recordUnread: 'x' };
     const note = shredStatusNoteOf({ remaining: { ...one(0, 0, 0), attachmentEvents: 4 }, undeclared: { modules: [], tables: [] }, remainingNotes: ['x'] }, 'scope', shredStillOwedNoteOf(stillOwed));
     expect(note).toBe(`${open}it is still owed at 1 fork of this scope (forks); what is left open is not known in full: the record was not read back far enough (recordUnread). ` +
