@@ -961,7 +961,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     channel moves;
   - staff ask for it (`POST /verticals/:slug/scope-form`, and `GET` to read where a script stands). Every scope
     the directory places on the script, archived ones, previews and children included, and every copy still
-    kept there must answer `supervised` with no move and no rollback under way, and no rewind hold may stand.
+    kept there must answer `supervised` with no move and no rollback under way and no copy left unserved in its old object,
+    which nothing could reach once that class is unbound, and no rewind hold may stand.
     One that cannot be read refuses it, and so does one on no script whose version names none. There is no override,
     and all of it is judged again right before the upload. Meanwhile no other upload, move, rollback, restore or
     rewind runs on the script, no scope is begun or loaded there, and no write of its settings (a store attach,

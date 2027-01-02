@@ -124,15 +124,16 @@ async function standingsOn({ admin, actor }: EndFormDeps, slug: string, ref: str
   return { asked: [...asked.values()], unplaced };
 }
 
-type Answer = 'supervised' | 'object' | 'moving' | 'unread';
+type Answer = 'supervised' | 'object' | 'moving' | 'kept' | 'unread';
 
 /** Where one scope stands on the script. Anything that is not a finished move with nothing under way is not `supervised`. */
-async function standingOf(deps: EndFormDeps, ref: string, at: Standing): Promise<Answer> {
+async function standingOf(deps: EndFormDeps, ref: string, at: Standing, marks: boolean): Promise<Answer> {
   try {
     const client = await deps.clientFor(ref, { tenantId: at.tenantId, id: at.scopeId });
     if (!client) return 'unread';
     const state = await client.facetMoveState(at.scopeId);
     if (state.registration || state.progress || state.routeBack || state.rollback?.registration) return 'moving';
+    if (state.class === 'supervised' && marks && state.keptCopy !== null) return state.keptCopy === undefined ? 'unread' : 'kept';
     if (state.class === 'supervised') return state.rollback === undefined ? 'unread' : 'supervised';
     return 'object';
   } catch {
@@ -153,7 +154,12 @@ export interface EndFormJudgement {
  * ways: a scope the supervisor does not serve is lost to the end form, and one it does not answer for cannot
  * be proven to come back.
  */
-export async function judgeEndForm(deps: EndFormDeps, slug: string, ref: string, now: FormNow): Promise<EndFormJudgement> {
+export async function judgeEndForm(
+  deps: EndFormDeps, slug: string, ref: string, now: FormNow,
+  /** Whether an unserved copy in a scope's old object refuses too: nothing reaches one once the class is unbound. Judged
+   *  before a turn alone, since the supervisor class knows of no such mark. */
+  marks = now === 'object',
+): Promise<EndFormJudgement> {
   const refusals: string[] = [];
   let found: Awaited<ReturnType<typeof standingsOn>>;
   try {
@@ -161,11 +167,12 @@ export async function judgeEndForm(deps: EndFormDeps, slug: string, ref: string,
   } catch (e) {
     return { refusals: [`the scopes on it could not all be listed (${e instanceof Error ? e.message : String(e)})`], scopes: [] };
   }
-  const scopes = await mapConcurrent(found.asked, ASKED_AT_ONCE, async (at) => ({ ...at, standing: await standingOf(deps, ref, at) }));
+  const scopes = await mapConcurrent(found.asked, ASKED_AT_ONCE, async (at) => ({ ...at, standing: await standingOf(deps, ref, at, marks) }));
   const these = (standing: Answer) => scopes.filter((s) => s.standing === standing).map((s) => (s.copy ? `${s.scopeId} (a copy kept there)` : s.scopeId));
   for (const [standing, words] of [
     ['object', 'not in a facet, or not held there at all'],
     ['moving', 'on their way into a facet or out of one'],
+    ['kept', 'in a facet with a copy a rollback left in the object form, which an erasure could not reach once it is unbound'],
     ['unread', 'not read: the script did not say where they stand'],
   ] as const) {
     const ids = these(standing);
@@ -413,7 +420,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
       return failed;
     };
     await reconcileAll(false);
-    const after = await judgeEndForm(deps, slug, ref, 'object');
+    const after = await judgeEndForm(deps, slug, ref, 'object', false);
     const left = leftOf(after);
     if (left.length > 0 || after.scopes.length < asked.length) return unfinished(left.length > 0 ? left : after.refusals);
     const unproven = await reconcileAll(true);

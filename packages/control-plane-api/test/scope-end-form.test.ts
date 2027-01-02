@@ -95,7 +95,7 @@ describe('a script turned to the end form, and back', () => {
       if (said === 'throw') throw new ControlPlaneError(502, 'the deployment did not answer');
       const held = facets.has(`${ref} ${s}`);
       const cls = endForm(ref) ? (held ? 'supervised' : 'none') : held && objects.has(`${ref} ${s}`) ? 'supervised' : 'object';
-      return { class: cls, registration: null, rollback: null, ...said };
+      return { class: cls, registration: null, rollback: null, ...(endForm(ref) ? {} : { keptCopy: null }), ...said };
     },
     switchHolds: async () => {
       if (holds === 'throw') throw new ControlPlaneError(501, 'predates the read');
@@ -274,6 +274,8 @@ describe('a script turned to the end form, and back', () => {
       ['one scope has a move under way with no registration left', 'on their way', (w) => states.set(w.scopes[1]!, { progress: { state: 'running' } })],
       ['one scope is rolling back', 'on their way', (w) => states.set(w.scopes[1]!, { rollback: { registration: { attempts: 0 } } })],
       ['one scope\'s route back is held', 'on their way', (w) => states.set(w.scopes[1]!, { routeBack: { attempts: 1 } })],
+      ['a rollback left a copy of one scope in its old object', 'a copy a rollback left', (w) => states.set(w.scopes[1]!, { keptCopy: 'object' })],
+      ['no kept copy is told of by one scope\'s release', 'not read', (w) => states.set(w.scopes[1]!, { keptCopy: undefined })],
       ['one scope cannot be read', 'not read', (w) => states.set(w.scopes[1]!, 'throw')],
       ['one scope\'s release does not say whether it is rolling back', 'not read', (w) => states.set(w.scopes[1]!, { rollback: undefined })],
       ['an archived scope is in the object form', 'not in a facet', async (w) => host.admin.archiveScope(staff, t, await scopeOn(w.slug, w.ref, { held: 'object' }))],
@@ -505,6 +507,8 @@ describe('a script turned to the end form, and back', () => {
     expect(await res.json()).toMatchObject({ outcome: 'unfinished', left: [expect.stringContaining(w.scopes[0]!)] });
     expect(await recorded(w.ref)).toBe('turning');
     states.clear();
+    // A release that names no kept copies keeps nobody from going back.
+    for (const s of w.scopes) states.set(s, { keptCopy: undefined });
     expect((await change(w.slug, w.ref, 'object')).status).toBe(200);
     expect(boundTo(w.ref)).toEqual(BOTH);
     expect(await recorded(w.ref)).toBeNull();
