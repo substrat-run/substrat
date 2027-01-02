@@ -63,35 +63,59 @@ const source = `
         return Response.json({ unboundPrincipal, forgotten, unboundLogin: await kept() });
       }
       if (path === '/erased-login') {
-        const d = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-erased-login'));
-        const logins = async () => (await d.run('SELECT scope_id, sub, principal FROM identity ORDER BY scope_id, sub')).map((r) => [r.scope_id, r.sub, r.principal].join(' '));
+        const loginsOf = async (d) => (await d.run('SELECT scope_id, sub, principal FROM identity ORDER BY scope_id, sub')).map((r) => [r.scope_id, r.sub, r.principal].join(' '));
         // A store from before the refusal, holding a login written after its person's erasure.
-        await d.run('DROP TRIGGER identity_person_erased');
-        await d.markPersonErased('a', 'P-late');
-        await d.bindPersona('a', 'late', 'P-late');
-        await d.run(${JSON.stringify(ERASED_LOGIN_DDL)});
-        const late = await logins();
-        await d.unbindPrincipal('a', 'P-late');
-        const lateGone = await logins();
+        const old = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-erased-login-old'));
+        const dropped = [await old.run('DROP TRIGGER identity_person_erased'), await old.run('DROP TRIGGER identity_person_erased_moved')];
+        await old.markPersonErased('a', 'P-late');
+        await old.bindPersona('a', 'late', 'P-late');
+        for (const stmt of ${JSON.stringify(ERASED_LOGIN_DDL)}) await old.run(stmt);
+        const late = await loginsOf(old);
+        await old.unbindPrincipal('a', 'P-late');
+        const lateGone = await loginsOf(old);
 
-        await d.setPendingOwner('a', 'P-owner');
-        await d.bindPersona('parent', 'sib', 'P-sib');
-        await d.createInvite('a', 'P-inv', 'r', null, 'h', 'cap');
-        for (const who of ['P-owner', 'P-inv', 'P-ann']) await d.markPersonErased('a', who);
-        await d.markPersonErased('child', 'P-sib');
-        const refused = {
-          owner: await d.resolvePrincipal('a', 'stranger'),
-          invite: await d.claimInviteByCapability('a', 'guest', 'cap', 'P-inv'),
-          persona: (await d.bindPersona('a', 'ann', 'P-ann')) ?? null,
-          raw: [],
+        // Nothing below makes the triggers: they are the ones the directory made when it started.
+        const d = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-erased-login'));
+        // Each way a login is bound, in a scope of its own: for a person erased there, and for one who is not.
+        const invite = (s) => d.createInvite(s, 'P', 'r', null, 'h-' + s, 'cap');
+        const ways = {
+          resolvePrincipal: [(s) => d.setPendingOwner(s, 'P'), (s) => d.resolvePrincipal(s, 'sub')],
+          claimOwnerByAddress: [(s) => d.setPendingOwner(s, 'P', undefined, 'p@example.test'), (s) => d.claimOwnerByAddress(s, 'sub', 'p@example.test')],
+          claimOwnerByCapability: [
+            async (s) => { await d.setPendingOwner(s, 'P'); await d.recordOwnerClaim(s, 'P', { capabilityId: 'cap', tokenHash: 'h', expiresAt: Number.MAX_SAFE_INTEGER }); },
+            (s) => d.claimOwnerByCapability(s, 'sub', 'cap', 'P'),
+          ],
+          claimInvite: [
+            (s) => d.run("INSERT INTO invite (token_hash, scope_id, principal, role_key, claimed) VALUES (?, ?, 'P', 'r', 0)", 'h-' + s, s),
+            (s) => d.claimInvite(s, 'sub', 'h-' + s),
+          ],
+          claimInviteByCapability: [invite, (s) => d.claimInviteByCapability(s, 'sub', 'cap', 'P')],
+          admitInvite: [invite, (s) => d.admitInvite(s, 'sub', 'cap', 'P')],
+          bindPersona: [() => undefined, async (s) => { await d.bindPersona(s, 'sub', 'P'); return d.boundPrincipal(s, 'sub'); }],
         };
-        for (const verb of ['INSERT', 'INSERT OR IGNORE', 'INSERT OR REPLACE']) refused.raw.push(await d.run(verb + " INTO identity (scope_id, sub, principal) VALUES ('a', 'ann', 'P-ann')"));
+        const bound = {};
+        for (const [way, [prepare, bind]] of Object.entries(ways)) {
+          await prepare(way + '-erased');
+          await d.markPersonErased(way + '-erased', 'P');
+          await prepare(way);
+          bound[way] = { erased: [await bind(way + '-erased'), await d.boundPrincipal(way + '-erased', 'sub')], other: [await bind(way), await d.boundPrincipal(way, 'sub')] };
+        }
+        const open = await d.needsSetup('resolvePrincipal-erased');
+        await d.run('DELETE FROM identity');
+
+        await d.bindPersona('a', 'bea', 'P-bea');
+        await d.bindPersona('b', 'ann', 'P-ann');
+        await d.bindPersona('parent', 'sib', 'P-sib');
+        await d.markPersonErased('a', 'P-ann');
+        await d.markPersonErased('child', 'P-sib');
+        const raw = [];
+        for (const verb of ['INSERT', 'INSERT OR IGNORE', 'INSERT OR REPLACE']) raw.push(await d.run(verb + " INTO identity (scope_id, sub, principal) VALUES ('a', 'ann', 'P-ann')"));
+        raw.push(await d.run("UPDATE identity SET principal = 'P-ann' WHERE scope_id = 'a' AND sub = 'bea'"), await d.run("UPDATE identity SET scope_id = 'a' WHERE scope_id = 'b'"));
+        const renamed = await d.run("UPDATE identity SET principal = 'P-bea2' WHERE scope_id = 'a' AND sub = 'bea'");
         await d.setPendingOwner('child', 'P-sib', 'parent');
         const childSeat = await d.ownerSeat('child');
         await d.setPendingOwner('child2', 'P-sib', 'parent');
-        await d.bindPersona('a', 'bea', 'P-bea');
-        await d.bindPersona('b', 'ann', 'P-ann');
-        return Response.json({ late, lateGone, refused, childSeat: [childSeat.state, childSeat.firstSignIn?.open], open: await d.needsSetup('a'), logins: await logins() });
+        return Response.json({ dropped, late, lateGone, bound, open, raw, renamed, childSeat: [childSeat.state, childSeat.firstSignIn?.open], logins: await loginsOf(d) });
       }
       if (path === '/sign-up-rate') {
         // #2773: over real RPC, in the object's own memory: two of two admitted, the third refused, another
@@ -298,16 +322,19 @@ it('keeps a refresh token only while its login is bound somewhere in the directo
 });
 
 it('binds no login to a person erased in the scope, whichever way it is written, and leaves everyone else alone', async () => {
-  const answer = (await (await runtime.dispatchFetch('http://x/erased-login')).json()) as { refused: { raw: string[] } };
+  const answer = (await (await runtime.dispatchFetch('http://x/erased-login')).json()) as { raw: string[] };
+  const ways = ['resolvePrincipal', 'claimOwnerByAddress', 'claimOwnerByCapability', 'claimInvite', 'claimInviteByCapability', 'admitInvite', 'bindPersona'];
   expect(answer).toMatchObject({
+    dropped: [[], []],
     // A login that was already there stays until the person is unbound, as an erasure asked again does.
     late: ['a late P-late'],
     lateGone: [],
-    refused: { owner: null, invite: null, persona: null },
+    bound: Object.fromEntries(ways.map((way) => [way, { erased: [null, null], other: ['P', 'P'] }])),
+    open: true,
+    renamed: [],
     // The child scope's seat is recorded, held by nobody, and no first sign-in can take it.
     childSeat: ['unclaimed', false],
-    open: true,
-    logins: ['a bea P-bea', 'b ann P-ann', 'child2 sib P-sib', 'parent sib P-sib'],
+    logins: ['a bea P-bea2', 'b ann P-ann', 'child2 sib P-sib', 'parent sib P-sib'],
   });
-  expect(answer.refused.raw).toEqual(Array(3).fill(expect.stringMatching(/^refused: .*person-erased-here/)));
+  expect(answer.raw).toEqual(Array(5).fill(expect.stringMatching(/^refused: .*person-erased-here/)));
 });

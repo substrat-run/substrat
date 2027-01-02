@@ -129,7 +129,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
       migrateOwnerSeat(ctx.storage.sql as unknown as RegistrySql);
       migrateInvites(ctx.storage.sql as unknown as RegistrySql);
       migratePeople(ctx.storage.sql as unknown as RegistrySql);
-      ctx.storage.sql.exec(ERASED_LOGIN_DDL);
+      for (const stmt of ERASED_LOGIN_DDL) ctx.storage.sql.exec(stmt);
     });
   }
 

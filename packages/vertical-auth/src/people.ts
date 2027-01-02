@@ -417,14 +417,19 @@ export const PEOPLE_DDL: readonly string[] = [
 
 const ERASED_HERE = 'person-erased-here';
 
-/**
- * No login is bound to a person erased in the scope, whatever writes the row: an app's own statement, or one that says
- * `OR IGNORE` or `OR REPLACE`. Run after {@link PEOPLE_DDL} and the owner seat's, whose tables it names, so it is in
- * neither: a directory without `person_erased` runs the seat's alone. It judges new rows only; erasing removes the old.
- */
-export const ERASED_LOGIN_DDL = `CREATE TRIGGER IF NOT EXISTS identity_person_erased BEFORE INSERT ON identity
+const refuseErased = (name: string, when: string): string => `CREATE TRIGGER IF NOT EXISTS ${name} BEFORE ${when} ON identity
   WHEN EXISTS (SELECT 1 FROM person_erased WHERE scope_id = NEW.scope_id AND principal = NEW.principal)
   BEGIN SELECT RAISE(ABORT, '${ERASED_HERE}'); END`;
+
+/**
+ * No login is bound to a person erased in the scope, whatever writes the row, new or changed: an app's own statement, or
+ * one that says `OR IGNORE` or `OR REPLACE`. Run after {@link PEOPLE_DDL} and the owner seat's, whose tables it names, so it is in
+ * neither: a directory without `person_erased` runs the seat's alone. It judges each write; erasing removes the rows from before.
+ */
+export const ERASED_LOGIN_DDL = [
+  refuseErased('identity_person_erased', 'INSERT'),
+  refuseErased('identity_person_erased_moved', 'UPDATE OF principal, scope_id'),
+];
 
 /** What `write` answers, or `refused` when {@link ERASED_LOGIN_DDL} stopped it. `write` binds the login before it writes anything else. */
 export function unlessErased<T>(write: () => T, refused: T): T {
