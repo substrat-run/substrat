@@ -277,6 +277,11 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    scope refused by the rollback fence (`ScopeSupervisedFenced`). Either mistake fails loudly, and
    neither shows an empty scope. A switch is therefore for an app with no scopes yet, whose every
    scope is fresh.
+   The control plane holds the way back before the upload (`supervised-form.ts`): while a script runs a
+   version of this spelling and holds a scope or a copy of one, a promote, a release into an earlier major
+   and an environment serve onto it take a version of the same spelling only (409,
+   `facet_scopes_need_class`). The form is read from what the push recorded, else from the stored bundle.
+   Scopes are asked only where the running version's form cannot be read.
 3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
    time, a list) that sent an existing scope to the new class would open that class's own empty

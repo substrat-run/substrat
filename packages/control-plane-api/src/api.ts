@@ -469,6 +469,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
+import { supervisedFormRefusal as formRefusal } from './supervised-form.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
@@ -21640,6 +21641,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
   };
 
+  /** A version uploaded in place over what `script` runs, where that serves every scope from a facet (`supervised-form.ts`). */
+  const supervisedFormRefusal = (
+    admin: HostAdmin, actor: PlatformActorId, slug: string, script: { ref: string; versionId: string } | null | undefined, versionId: string,
+  ): Promise<SubstratError | null> => formRefusal({
+    admin, actor,
+    ...(options.fetchVerticalModules ? { fetchModules: options.fetchVerticalModules } : {}),
+    ...(options.resolveVerticalRef ? { clientFor: options.resolveVerticalRef } : {}),
+  }, slug, script, versionId);
+
   /**
    * The script a promote to prod would replace: the app's serving script, or an earlier major's for a release
    * into it. None for a first serve, and for a new major, whose fresh script no install is on yet.
@@ -21670,9 +21680,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     earlierMajor?: number,
   ): Promise<SubstratError | null> => {
+    const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
+    const form = await supervisedFormRefusal(admin, actor, slug, script, versionId);
+    if (form) return form;
     const target = await versionClassesOf(admin, actor, slug, versionId);
     if (declaresSupervisedClass(target)) return null;
-    const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
     return script ? inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target) : null;
   };
 
@@ -21967,7 +21979,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // seen. A re-serve of the version that already runs changes no code, and a new major's fresh
     // script holds no install yet.
     if (!opts.whileServed && !newMajor) {
-      const held = await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses);
+      const held = (await supervisedFormRefusal(admin, actor, slug, prior, versionId)) ?? (await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses));
       if (held) throw held;
     }
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
@@ -22353,7 +22365,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // their move onto a fresh script): refused before anything is deleted, uploaded or moved while one
     // stands in a facet and this version has no supervisor class. Under the environment's serve lease,
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
-    const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
+    const held = (await supervisedFormRefusal(admin, actor, slug, base, versionId)) ?? (await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses));
     if (held) throw held;
     // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved. What it leaves
     // is read here too, since the serve below records the script it leaves as an earlier major's, without its classes.
