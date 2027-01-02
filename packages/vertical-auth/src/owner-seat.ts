@@ -154,7 +154,8 @@ export function recordOwnerSeat(
  * it first, which on an install with open sign-up need not be the person who asked for it, and
  * the asker who did not open it in time was locked out until a claim link. When the parent binds
  * nobody to `owner`, the seat is left pending with its window already CLOSED, so only a claim
- * link takes it. First write wins, as in `recordOwnerSeat`.
+ * link takes it. First write wins, as in `recordOwnerSeat`. `bind: false` leaves it pending the same way
+ * without asking the parent: `principal` was erased in this scope, so no login is bound to them.
  */
 export function recordSiblingOwnerSeat(
   sql: RegistrySql,
@@ -162,15 +163,18 @@ export function recordSiblingOwnerSeat(
   principal: string,
   parentScopeId: string,
   now: number,
+  bind = true,
 ): void {
   if (ownerOfRecord(sql, scopeId) !== null) return;
   sql.exec('INSERT INTO owner_of_record (scope_id, principal) VALUES (?, ?)', scopeId, principal);
-  sql.exec(
-    'INSERT OR IGNORE INTO identity (scope_id, sub, principal) SELECT ?, sub, principal FROM identity WHERE scope_id = ? AND principal = ?',
-    scopeId,
-    parentScopeId,
-    principal,
-  );
+  if (bind) {
+    sql.exec(
+      'INSERT OR IGNORE INTO identity (scope_id, sub, principal) SELECT ?, sub, principal FROM identity WHERE scope_id = ? AND principal = ?',
+      scopeId,
+      parentScopeId,
+      principal,
+    );
+  }
   const bound = [...sql.exec('SELECT 1 FROM identity WHERE scope_id = ? AND principal = ? LIMIT 1', scopeId, principal)];
   if (bound.length === 0) {
     sql.exec('INSERT INTO pending_owner (scope_id, principal, claim_until) VALUES (?, ?, ?)', scopeId, principal, now);

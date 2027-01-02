@@ -3,6 +3,7 @@ import { Miniflare } from 'miniflare';
 import { fileURLToPath, URL } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { RUNTIME_BASELINE } from '@substrat-run/contracts';
+import { ERASED_LOGIN_DDL } from '../src/people.js';
 
 const src = (file: string) => JSON.stringify(fileURLToPath(new URL(`../src/${file}`, import.meta.url)));
 
@@ -20,6 +21,9 @@ const source = `
   import { EndedSessionsDO, deploymentEndedSessions } from ${src('ended-sessions-do.ts')};
   export { EndedSessionsDO };
   export class PlantingIdentityDO extends IdentityDO {
+    run(query, ...params) {
+      try { return [...this.ctx.storage.sql.exec(query, ...params)]; } catch (e) { return 'refused: ' + e.message; }
+    }
     plantRefresh(sid, sub, updatedAt) {
       this.ctx.storage.sql.exec('INSERT INTO session_refresh (sid, sub, refresh_token, updated_at) VALUES (?, ?, ?, ?)', sid, sub, 'rt-' + sid, updatedAt);
     }
@@ -57,6 +61,37 @@ const source = `
         const forgotten = await kept();
         await directory.unbind('scope-a', 'bob');
         return Response.json({ unboundPrincipal, forgotten, unboundLogin: await kept() });
+      }
+      if (path === '/erased-login') {
+        const d = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-erased-login'));
+        const logins = async () => (await d.run('SELECT scope_id, sub, principal FROM identity ORDER BY scope_id, sub')).map((r) => [r.scope_id, r.sub, r.principal].join(' '));
+        // A store from before the refusal, holding a login written after its person's erasure.
+        await d.run('DROP TRIGGER identity_person_erased');
+        await d.markPersonErased('a', 'P-late');
+        await d.bindPersona('a', 'late', 'P-late');
+        await d.run(${JSON.stringify(ERASED_LOGIN_DDL)});
+        const late = await logins();
+        await d.unbindPrincipal('a', 'P-late');
+        const lateGone = await logins();
+
+        await d.setPendingOwner('a', 'P-owner');
+        await d.bindPersona('parent', 'sib', 'P-sib');
+        await d.createInvite('a', 'P-inv', 'r', null, 'h', 'cap');
+        for (const who of ['P-owner', 'P-inv', 'P-ann']) await d.markPersonErased('a', who);
+        await d.markPersonErased('child', 'P-sib');
+        const refused = {
+          owner: await d.resolvePrincipal('a', 'stranger'),
+          invite: await d.claimInviteByCapability('a', 'guest', 'cap', 'P-inv'),
+          persona: (await d.bindPersona('a', 'ann', 'P-ann')) ?? null,
+          raw: [],
+        };
+        for (const verb of ['INSERT', 'INSERT OR IGNORE', 'INSERT OR REPLACE']) refused.raw.push(await d.run(verb + " INTO identity (scope_id, sub, principal) VALUES ('a', 'ann', 'P-ann')"));
+        await d.setPendingOwner('child', 'P-sib', 'parent');
+        const childSeat = await d.ownerSeat('child');
+        await d.setPendingOwner('child2', 'P-sib', 'parent');
+        await d.bindPersona('a', 'bea', 'P-bea');
+        await d.bindPersona('b', 'ann', 'P-ann');
+        return Response.json({ late, lateGone, refused, childSeat: [childSeat.state, childSeat.firstSignIn?.open], open: await d.needsSetup('a'), logins: await logins() });
       }
       if (path === '/sign-up-rate') {
         // #2773: over real RPC, in the object's own memory: two of two admitted, the third refused, another
@@ -260,4 +295,19 @@ it('keeps a refresh token only while its login is bound somewhere in the directo
     forgotten: ['both', 'bob'],
     unboundLogin: ['both'],
   });
+});
+
+it('binds no login to a person erased in the scope, whichever way it is written, and leaves everyone else alone', async () => {
+  const answer = (await (await runtime.dispatchFetch('http://x/erased-login')).json()) as { refused: { raw: string[] } };
+  expect(answer).toMatchObject({
+    // A login that was already there stays until the person is unbound, as an erasure asked again does.
+    late: ['a late P-late'],
+    lateGone: [],
+    refused: { owner: null, invite: null, persona: null },
+    // The child scope's seat is recorded, held by nobody, and no first sign-in can take it.
+    childSeat: ['unclaimed', false],
+    open: true,
+    logins: ['a bea P-bea', 'b ann P-ann', 'child2 sib P-sib', 'parent sib P-sib'],
+  });
+  expect(answer.refused.raw).toEqual(Array(3).fill(expect.stringMatching(/^refused: .*person-erased-here/)));
 });

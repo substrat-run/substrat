@@ -60,7 +60,7 @@ import {
   type MemberBinding,
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
-import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
+import { ERASED_LOGIN_DDL, PEOPLE_DDL, migratePeople, sqlPeopleStore, unlessErased, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { forgetUnboundRefresh, SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry, type RefreshPut } from './session-refresh.js';
 import { ENDED_SESSION_DDL, sqlEndedSessions } from './ended-sessions.js';
@@ -129,6 +129,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
       migrateOwnerSeat(ctx.storage.sql as unknown as RegistrySql);
       migrateInvites(ctx.storage.sql as unknown as RegistrySql);
       migratePeople(ctx.storage.sql as unknown as RegistrySql);
+      ctx.storage.sql.exec(ERASED_LOGIN_DDL);
     });
   }
 
@@ -273,7 +274,8 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   ): Promise<{ ownerAddressReserved: boolean }> {
     return this.ctx.storage.transactionSync(() => {
       if (parentScopeId) {
-        recordSiblingOwnerSeat(this.registrySql, scopeId, principal, parentScopeId, Date.now());
+        const erased = [...this.registrySql.exec('SELECT 1 FROM person_erased WHERE scope_id = ? AND principal = ?', scopeId, principal)].length > 0;
+        recordSiblingOwnerSeat(this.registrySql, scopeId, principal, parentScopeId, Date.now(), !erased);
         return { ownerAddressReserved: false };
       }
       if (ownerEmail) {
@@ -334,7 +336,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * window the seat is reached by claim link only. The subject is verified by the configured OIDC issuer.
    */
   async resolvePrincipal(scopeId: string, sub: string): Promise<string | null> {
-    return resolvePrincipalRow(this.registrySql, scopeId, sub, Date.now());
+    return unlessErased(() => resolvePrincipalRow(this.registrySql, scopeId, sub, Date.now()), null);
   }
 
   /**
@@ -342,7 +344,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * when the seat is reserved for no address or another one. `claimOwnerByAddress` has the rule.
    */
   async claimOwnerByAddress(scopeId: string, sub: string, verifiedEmail: string | null): Promise<string | null> {
-    return claimOwnerByAddressRow(this.registrySql, scopeId, sub, verifiedEmail);
+    return unlessErased(() => claimOwnerByAddressRow(this.registrySql, scopeId, sub, verifiedEmail), null);
   }
 
   /** The principal `sub` is bound to in this scope, or null. Never claims the owner seat. */
@@ -350,9 +352,12 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return boundPrincipalRow(this.registrySql, scopeId, sub);
   }
 
-  /** Bind a seeded preview's persona to the principal it was seated as (#3108). */
+  /**
+   * Bind a seeded preview's persona, or a person the master let in, to the principal it was seated as (#3108). Someone erased
+   * in the scope is left unbound (`personErased` says so), so an admission racing the erasure goes on to take its writes back.
+   */
   async bindPersona(scopeId: string, sub: string, principal: string): Promise<void> {
-    bindPersonaRow(this.registrySql, scopeId, sub, principal);
+    unlessErased(() => bindPersonaRow(this.registrySql, scopeId, sub, principal), undefined);
   }
 
   /**
@@ -395,7 +400,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * capability is the recorded live link and names the pending owner. Null otherwise.
    */
   async claimOwnerByCapability(scopeId: string, sub: string, capabilityId: string, principal: string): Promise<string | null> {
-    return claimOwnerByCapabilityRow(this.registrySql, scopeId, sub, capabilityId, principal, Date.now());
+    return unlessErased(() => claimOwnerByCapabilityRow(this.registrySql, scopeId, sub, capabilityId, principal, Date.now()), null);
   }
 
   /**
@@ -445,7 +450,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * bound principal resolves its permissions immediately.
    */
   async claimInvite(scopeId: string, sub: string, tokenHash: string, verifiedEmail?: string | null): Promise<string | null> {
-    return claimInviteRow(this.registrySql, scopeId, sub, tokenHash, verifiedEmail);
+    return unlessErased(() => claimInviteRow(this.registrySql, scopeId, sub, tokenHash, verifiedEmail), null);
   }
 
   /** The `become` capability an open invite's link is (#1686), or null — what a withdrawal revokes first. */
@@ -468,12 +473,12 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
 
   /** Bind a subject bound to nobody here by an invite exchanged by id (K-61 phase 3) — `admitInvite`. */
   async admitInvite(scopeId: string, sub: string, capabilityId: string, principal: string): Promise<string | null> {
-    return admitInviteRow(this.registrySql, scopeId, sub, capabilityId, principal);
+    return unlessErased(() => admitInviteRow(this.registrySql, scopeId, sub, capabilityId, principal), null);
   }
 
   /** Accept an invite with an exchanged `become` capability (#1686) — `claimInviteByCapability`. */
   async claimInviteByCapability(scopeId: string, sub: string, capabilityId: string, principal: string): Promise<string | null> {
-    return claimInviteByCapabilityRow(this.registrySql, scopeId, sub, capabilityId, principal);
+    return unlessErased(() => claimInviteByCapabilityRow(this.registrySql, scopeId, sub, capabilityId, principal), null);
   }
 
   /**
