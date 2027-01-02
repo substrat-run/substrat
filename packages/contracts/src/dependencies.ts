@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalContractName } from './app-contracts.js';
+import { PLATFORM_PROTOCOL_CONTRACTS, canonicalContractName, parseContractName } from './app-contracts.js';
 import { channelsOf, type DelegationChannel } from './delegations.js';
 import { verticalSlug } from './ids.js';
 import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from './people.js';
@@ -203,23 +203,62 @@ export interface OldSpellingInput {
           | undefined;
       }
     | undefined;
+  /** Each module's `peers`, by app (`deployModuleDeclaration.peerApps`); a module without the field is from an older CLI. */
+  readonly modules?: readonly { readonly peerApps?: readonly string[] | undefined }[] | undefined;
+  /** The capabilities that run, with the platform protocol contracts folded in. */
+  readonly provides?: readonly string[] | undefined;
+  readonly requires?: readonly string[] | undefined;
+  /** `substrat.offers`/`substrat.uses` as written; absent beside a protocol capability: an older CLI. */
+  readonly platformContracts?: { readonly offers?: readonly string[] | undefined; readonly uses?: readonly string[] | undefined } | undefined;
 }
 
 /** One spelling a version still writes. `detail` names what it carries, so a reader can find it. */
 export interface OldSpelling {
-  readonly spelling: 'calls' | 'people' | 'imports' | 'delegations';
+  readonly spelling: 'calls' | 'people' | 'imports' | 'delegations' | 'peers' | 'capabilities';
   readonly detail: string;
 }
 
 /**
- * What {@link oldSpellingsOf} does not read, and why, so an empty answer is never taken for all of D-89.
- * A stored manifest cannot say these: a module's `peers` are not in it, and `provides`/`requires` carry the
- * platform contracts `substrat.offers`/`substrat.uses` fold into, so the new and the old spelling look alike.
+ * The spellings a push is refused for while `refuseOldSpellings` is on (D-89, Q5). `peers` and the protocol
+ * `capabilities` are read and named, never refused here: the serving side's `peers` stay a module's until
+ * its offers stand for them, and when either is refused is not this reading's to decide.
  */
-export const OLD_SPELLINGS_NOT_COVERED: readonly string[] = [
-  "`peers`: a module's, read by the scope host from the modules it registers; a deploy manifest does not carry them",
-  'the `oidc-issuer` capability in `provides`/`requires`: `substrat.offers`/`substrat.uses` fold into it, so the stored manifest cannot tell the spellings apart (a push warns on it)',
-];
+export const OLD_SPELLINGS_REFUSED: readonly OldSpelling['spelling'][] = ['calls', 'people', 'imports', 'delegations'];
+
+/**
+ * What {@link oldSpellingsOf} does not read, so an empty answer is never taken for all of D-89. Nothing,
+ * since the push records each module's `peers` and the platform contracts as written: a version a CLI
+ * pushed before that is named per version instead ({@link oldSpellingsUnreadOf}).
+ */
+export const OLD_SPELLINGS_NOT_COVERED: readonly string[] = [];
+
+/** The protocol capability each platform contract folds into: `oidc-issuer` for `@substrat/oidc-issuer@1`. */
+function protocolCapabilityOf(contract: string): string | undefined {
+  const name = parseContractName(contract)?.canonical;
+  return name ? PLATFORM_PROTOCOL_CONTRACTS[name]?.capability : undefined;
+}
+
+const PROTOCOL_CAPABILITIES: ReadonlySet<string> = new Set(Object.values(PLATFORM_PROTOCOL_CONTRACTS).map((p) => p.capability));
+
+/** The protocol capabilities `capabilities` holds that `contracts`, as written, do not stand for. */
+function protocolCapabilitiesWrittenOld(capabilities: readonly string[] | undefined, contracts: readonly string[] | undefined): string[] {
+  const covered = new Set((contracts ?? []).flatMap((c) => protocolCapabilityOf(c) ?? []));
+  return [...new Set((capabilities ?? []).filter((c) => PROTOCOL_CAPABILITIES.has(c) && !covered.has(c)))];
+}
+
+/**
+ * Which of the spellings {@link oldSpellingsOf} reads a stored manifest cannot answer for, because the CLI
+ * that pushed it did not record them: `peers` when a module carries no `peerApps` field (or no module list was
+ * sent), `capabilities` when a protocol capability runs and the contracts as written were not sent. Empty
+ * for a version a current CLI pushed.
+ */
+export function oldSpellingsUnreadOf(manifest: OldSpellingInput): ('peers' | 'capabilities')[] {
+  const unread: ('peers' | 'capabilities')[] = [];
+  if (!manifest.modules || manifest.modules.some((m) => m.peerApps === undefined)) unread.push('peers');
+  const protocol = [...(manifest.provides ?? []), ...(manifest.requires ?? [])].some((c) => PROTOCOL_CAPABILITIES.has(c));
+  if (protocol && !manifest.platformContracts) unread.push('capabilities');
+  return unread;
+}
 
 /** How many imports a detail names before it counts the rest. */
 const OLD_SPELLING_NAMED = 5;
@@ -248,6 +287,15 @@ export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
   }
   const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor && channelsOf(d).includes('peer') ? [d.actor] : [])))];
   if (actors.length > 0) found.push({ spelling: 'delegations', detail: actors.map((a) => `'${a}'`).join(', ') });
+  const peers = [...new Set((manifest.modules ?? []).flatMap((m) => m.peerApps ?? []))];
+  if (peers.length > 0) found.push({ spelling: 'peers', detail: peers.map((a) => `'${a}'`).join(', ') });
+  if (manifest.platformContracts) {
+    const old = [
+      ...protocolCapabilitiesWrittenOld(manifest.provides, manifest.platformContracts.offers).map((c) => `'${c}' in provides`),
+      ...protocolCapabilitiesWrittenOld(manifest.requires, manifest.platformContracts.uses).map((c) => `'${c}' in requires`),
+    ];
+    if (old.length > 0) found.push({ spelling: 'capabilities', detail: old.join(', ') });
+  }
   return found;
 }
 

@@ -4,7 +4,7 @@
  * dependency existed answers the same way as one pushed by hand.
  */
 import { describe, expect, it } from 'vitest';
-import { OLD_SPELLINGS_NOT_COVERED, oldSpellingsOf, peopleOutsideCalls, replacementDependenciesOf } from '../src/index.js';
+import { OLD_SPELLINGS_NOT_COVERED, oldSpellingsOf, oldSpellingsUnreadOf, peopleOutsideCalls, replacementDependenciesOf } from '../src/index.js';
 
 describe('oldSpellingsOf', () => {
   it('says nothing of a version that writes the dependency, or depends on nothing', () => {
@@ -64,7 +64,23 @@ describe('what the reading means and does not', () => {
     expect(peopleOutsideCalls({ calls: ['todo'], people: { master: 'todo' } })).toBeUndefined();
   });
 
-  it('says what it cannot read', () => {
-    expect(OLD_SPELLINGS_NOT_COVERED.join(' ')).toMatch(/peers[\s\S]*oidc-issuer/);
+  it("names the apps a module's peers name, and a protocol capability no contract as written stands for", () => {
+    const current = { modules: [{ peerApps: ['todo', 'crm'] }, { peerApps: ['todo'] }], requires: ['oidc-issuer', 'scrive'], platformContracts: {} };
+    expect(oldSpellingsOf(current)).toEqual([
+      { spelling: 'peers', detail: "'todo', 'crm'" },
+      { spelling: 'capabilities', detail: "'oidc-issuer' in requires" },
+    ]);
+    expect(oldSpellingsUnreadOf(current)).toEqual([]);
+    // The same capability written as the contract, and modules naming no peer: nothing.
+    expect(oldSpellingsOf({ modules: [{ peerApps: [] }], provides: ['oidc-issuer'], platformContracts: { offers: ['@substrat/oidc-issuer@1'] } })).toEqual([]);
+  });
+
+  it('says, per version, what a CLI from before the record did not send, and covers everything else', () => {
+    expect(OLD_SPELLINGS_NOT_COVERED).toEqual([]);
+    const older = { modules: [{}], provides: ['oidc-issuer'] };
+    expect(oldSpellingsOf(older)).toEqual([]);
+    expect(oldSpellingsUnreadOf(older)).toEqual(['peers', 'capabilities']);
+    expect(oldSpellingsUnreadOf({})).toEqual(['peers']);
+    expect(oldSpellingsUnreadOf({ modules: [] })).toEqual([]);
   });
 });

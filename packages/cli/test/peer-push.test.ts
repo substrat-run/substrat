@@ -85,6 +85,8 @@ it.each([
   expect((result.manifests[0]!.registry as { issuerScopes?: string[] }).issuerScopes).toEqual(issuerScopes && [...issuerScopes].sort());
   // An app that owns its people declares no `people`, and the manifest carries none (K-63).
   expect(result.manifests[0]).not.toHaveProperty('people');
+  // D-89 (Q5): no protocol capability runs, so no platform contracts are recorded.
+  expect(result.manifests[0]).not.toHaveProperty('platformContracts');
 });
 
 it('push refuses a sign-in scope among the declared issuer scopes, before upload (#3134)', () => {
@@ -112,6 +114,25 @@ it('push carries the delegations in the registry and on every module', () => {
     ['@acme/board', [{ actor: 'todo', permissions: ['board:read'], channels: ['peer'] }]],
     ['@acme/tags', []],
   ]);
+});
+
+// D-89 (Q5): what the read of the old spellings needs and a deploy manifest has no field of its own for: each
+// module's `peers` by app, `[]` included (an absent field marks an older CLI), and the platform contracts as
+// written beside the capability they fold into.
+it('push records the apps each module names in peers, and the platform contracts as written', () => {
+  const result = pushed(
+    { uses: ['@substrat/oidc-issuer@1'] },
+    `export const permissions = { roles: [], entityGrants: [], modules: [
+      { manifest: { id: '@acme/board', permissions: [{ key: 'board:read', description: 'Read' }],
+        peers: [{ vertical: 'todo', operations: [], permissions: ['board:read'] }] } },
+      { manifest: { id: '@acme/tags', permissions: [] } },
+    ] };`,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const manifest = result.manifests[0] as { modules: { id: string; peerApps?: unknown }[]; requires?: unknown; platformContracts?: unknown };
+  expect(manifest.modules.map((m) => [m.id, m.peerApps])).toEqual([['@acme/board', ['todo']], ['@acme/tags', []]]);
+  expect(manifest.requires).toEqual(['oidc-issuer']);
+  expect(manifest.platformContracts).toEqual({ uses: ['@substrat/oidc-issuer@1'] });
 });
 
 // K-63: a dependency may shorten how long it keeps the master's answer and never lengthen it.

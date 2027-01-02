@@ -10,7 +10,9 @@
 import { runningVersionOf, type HostAdmin, type ServingPointer } from '@substrat-run/kernel';
 import {
   OLD_SPELLINGS_NOT_COVERED,
+  OLD_SPELLINGS_REFUSED,
   oldSpellingsOf,
+  oldSpellingsUnreadOf,
   peopleOutsideCalls,
   peopleOutsideCallsText,
   replacementDependenciesOf,
@@ -61,7 +63,8 @@ export function oldSpellingWarning(manifest: OldSpellingInput): string | null {
  * when it writes none.
  */
 export function oldSpellingRefusal(manifest: OldSpellingInput): string | null {
-  if (oldSpellingsOf(manifest).length === 0) return null;
+  // Only the spellings the switch refuses: `peers` and a protocol capability are read, never refused here.
+  if (!oldSpellingsOf(manifest).some((s) => OLD_SPELLINGS_REFUSED.includes(s.spelling))) return null;
   const parts = [oldSpellingWarning(manifest), importSpellingWarning(manifest.registry?.imports)].filter((p): p is string => p !== null);
   return `the old spellings of a dependency between two apps are refused on this control plane (D-89): ${parts.join('\n')}`;
 }
@@ -82,6 +85,11 @@ export interface OldSpellingsReading {
   unreadable: number;
   /** One row per running version that writes an old spelling, most installs first. */
   running: { vertical: string; versionId: string; version: string | null; installs: number; spellings: OldSpelling[] }[];
+  /**
+   * One row per running version whose push did not record what a spelling is read from (a CLI from before
+   * it), naming those spellings, most installs first: for them, absence from `running` says nothing.
+   */
+  unread: { vertical: string; versionId: string; version: string | null; installs: number; spellings: ('peers' | 'capabilities')[] }[];
   /** The spellings this read looks for. An empty `running` says nothing of any other. */
   covers: readonly OldSpelling['spelling'][];
   /** What it cannot read, and why (`OLD_SPELLINGS_NOT_COVERED`). */
@@ -106,7 +114,8 @@ export async function readOldSpellings(admin: ReadAdmin, actor: PlatformActorId,
     withOldSpelling: 0,
     unreadable: 0,
     running: [],
-    covers: ['calls', 'people', 'imports', 'delegations'],
+    unread: [],
+    covers: ['calls', 'people', 'imports', 'delegations', 'peers', 'capabilities'],
     notCovered: OLD_SPELLINGS_NOT_COVERED,
     complete: true,
     truncated: [],
@@ -168,13 +177,17 @@ export async function readOldSpellings(admin: ReadAdmin, actor: PlatformActorId,
         continue;
       }
       const spellings = oldSpellingsOf(parsed.data);
+      const unread = oldSpellingsUnreadOf(parsed.data);
+      if (spellings.length === 0 && unread.length === 0) continue;
+      const version = (await admin.getVersion(actor, versionId, vertical).catch(() => null))?.version ?? null;
+      if (unread.length > 0) reading.unread.push({ vertical, versionId, version, installs, spellings: unread });
       if (spellings.length === 0) continue;
       reading.withOldSpelling += installs;
-      const version = await admin.getVersion(actor, versionId, vertical).catch(() => null);
-      reading.running.push({ vertical, versionId, version: version?.version ?? null, installs, spellings });
+      reading.running.push({ vertical, versionId, version, installs, spellings });
     }
   }
   reading.running.sort((a, b) => b.installs - a.installs || a.vertical.localeCompare(b.vertical));
+  reading.unread.sort((a, b) => b.installs - a.installs || a.vertical.localeCompare(b.vertical));
   return reading;
 }
 
