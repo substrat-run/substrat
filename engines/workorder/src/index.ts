@@ -31,6 +31,7 @@ import {
   permissionKey,
   listsDeclaredBy,
   type EntityRef,
+  subjectErasureOf,
   type Page,
   type EntityRow,
   type Money,
@@ -116,6 +117,7 @@ import {
   assertAllowed,
   ulid,
   type ModuleRegistration,
+  type OnSubjectErased,
   type OperationContext,
   type OperationHandler,
   operationsFor,
@@ -140,7 +142,7 @@ export const workorderManifest = moduleManifest.parse({
   id: '@substrat-run/engine-workorder',
   // Versions the manifest SHAPE, not the package (#976): bumped only when this
   // declaration changes, and read by `src/model.ts`, which carries it into `model.json`.
-  version: '0.0.1',
+  version: '0.0.2',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'workorder:create', description: 'Create work orders' },
@@ -157,6 +159,8 @@ export const workorderManifest = moduleManifest.parse({
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   attachmentTargets: [{ entityType: 'workorder', readPermission: 'workorder:read' }],
   entityRelations: [{ entityType: 'workorder', parentType: 'facility' }],
+  // What a subject erasure reaches here (K-46), derived from the entities.
+  erasure: subjectErasureOf(workorderEntities),
   // #811: DERIVED from the operations' own `paged.over`, never written twice —
   // the index the kernel provisions and the vocabulary the operation offers are
   // one fact. `table` and `idColumn` come from the entity registry.
@@ -682,9 +686,24 @@ const closeOp: OperationHandler<{ orderId: string }, WorkOrder> = async (ctx, in
   return closeWorkOrder(ctx, input);
 };
 
+/**
+ * The notes on an erased customer's orders, which may be about them and which only the order ties to
+ * them. The note a technician wrote goes with the technician by the entities' own declaration.
+ */
+const eraseNotesOnCustomersOrders: OnSubjectErased = (ctx, { subjectId }) => {
+  for (const table of ['workorder_time_entries', 'workorder_material_lines']) {
+    ctx.sql.exec(
+      `UPDATE ${table} SET note = NULL
+        WHERE note IS NOT NULL AND order_id IN (SELECT id FROM workorder_orders WHERE customer_id = ?)`,
+      [subjectId],
+    );
+  }
+};
+
 export const workorderModule: ModuleRegistration = {
   manifest: workorderManifest,
   migrations: workorderMigrations,
+  onSubjectErased: eraseNotesOnCustomersOrders,
   // Each emitted event's payload schema (#3367), for the generated asyncapi.json; the host never reads it.
   emittedPayloads: workorderEmittedPayloads,
   ...operationsFor(workorderOperations)({

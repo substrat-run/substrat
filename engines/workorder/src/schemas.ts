@@ -63,24 +63,9 @@ export type WorkOrder = z.infer<typeof workOrder>;
  * schema, and the alternative is every composer retyping the shape, which is a
  * description held in agreement by nothing.
  */
-export const timeEntry = z.object({
-  id: z.string(),
-  order_id: z.string(),
-  technician: z.string(),
-  hours: z.string(),
-  note: z.string().nullable(),
-  reported_at: z.string(),
-});
+export const timeEntry = workorderEntities['workorder-time-entry'].fields;
 export type TimeEntry = z.infer<typeof timeEntry>;
 
 /** A reported material line, as the engine publishes it. */
-export const materialLine = z.object({
-  id: z.string(),
-  order_id: z.string(),
-  article: z.string(),
-  qty: z.string(),
-  note: z.string().nullable(),
-  reported_by: z.string(),
-  reported_at: z.string(),
-});
+export const materialLine = workorderEntities['workorder-material-line'].fields;
 export type MaterialLine = z.infer<typeof materialLine>;

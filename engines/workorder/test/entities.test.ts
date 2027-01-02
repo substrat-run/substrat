@@ -24,11 +24,8 @@ describe('the registry agrees with the migration journal', () => {
     });
   }
 
-  it('describes only what the platform can point at', () => {
-    // Three tables, one entity: time entries and material lines are rows this
-    // engine owns and totals, never the subject of an EntityRef.
-    expect(Object.keys(workorderEntities)).toEqual(['workorder']);
-    expect(journal.size).toBeGreaterThan(2);
+  it('describes every table the journal leaves, so an erasure can reach each', () => {
+    expect(Object.values(workorderEntities).map((e) => e.table).sort()).toEqual([...journal.keys()].sort());
   });
 
   it("names no parent — the parent is the vertical's noun", () => {
