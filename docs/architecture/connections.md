@@ -743,11 +743,8 @@ week-long rounds with neither single-use nor revocation.
 `…/list` and the revoke name links by id; neither browses a scope. The list requires
 `linkIds` (1 to 100, the ids the app's own mints answered) and returns those that are
 this tenant's and this scope's, omitting any other rather than refusing it; the app keeps
-each id on its own row beside the `subjectRef` it minted for. The rule is from when the gate was
-the shared credential, which proved *a platform script* and not the app whose `(tenantId, scopeId)`
-it named, so a browse would have let any app that learned another tenant's two ids read that
-tenant's links. The list is now opened only by the caller the egress proved, for that caller's own
-scope, and still takes holding the link's id.
+each id on its own row beside the `subjectRef` it minted for. The list is opened only by the
+caller the egress proved, for that caller's own scope, and it also takes the link's id.
 
 The signed state is the same `signConnectState` claim with one more field, `linkId`, and
 an `exp` equal to the row's expiry. The dashboard treats it as a platform round that has a
