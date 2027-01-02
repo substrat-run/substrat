@@ -65,6 +65,7 @@ export interface StorageOnRecord {
 /**
  * {@link StorageOnRecord} of one app, over every version a channel has named, an install is bound to or a release into an
  * earlier major served. Each version's manifest is read, newest first, at most `most` of them.
+ * An install recorded under the app's name without its team is not counted, so for a team's app `versions` is at least this many.
  */
 export async function storageOnRecordOf(
   admin: HostAdmin,
