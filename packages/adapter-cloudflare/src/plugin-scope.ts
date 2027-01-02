@@ -14,7 +14,7 @@
  * - **Deleting the scope loads no plugin code**, so it works for a plugin this script no longer carries.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { substratError, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
+import { carriedPlugin, PLUGIN_FACET_PROTOCOL, substratError, type CarriedPlugin, SUPERVISOR_VERIFIES_SIGNED_KEY, supervisorSignedRelayOn, type SignedPlatformProof } from '@substrat-run/contracts';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { assertPluginName } from './plugin-name.js';
 import { pluginEntrySource, encodeSeam, readSeam } from './plugin-seam.js';
@@ -24,25 +24,8 @@ import { argsWithSignedTables } from './signed-dump.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { signedPlatformArgs, wireNoncesOf } from './supervisor-signed.js';
 
-/**
- * What a packaged facet says it speaks. Raised when the object in front starts to need more of a facet than one
- * admitted before can answer, which refuses those: they are packaged again. The oldest release whose facet
- * answers this protocol is `FLOOR` in demos/todo/vitest.plugin-releases.config.ts, beside the test that proves it.
- */
-export const PLUGIN_FACET_PROTOCOL = 1;
-
-/** Where a script's plugins are published, by `<app>@<major>`: set before any handler runs, never replaced. */
-export const PLATFORM_PLUGINS_KEY = 'substrat.plugins';
-
-/** One plugin version as the host's script carries it: what the control plane read of it, and the facet's text. */
-export interface PluginFacet {
-  /** The plugin's release. Its events carry it, not the host's. */
-  readonly version: string;
-  /** The sha256 of the facet's text, as the control plane took it. */
-  readonly digest: string;
-  readonly protocol: number;
-  readonly text: string;
-}
+/** What this class reads of a plugin its script carries. `version` is the plugin's release: its events carry it, not the host's. */
+export type PluginFacet = Pick<CarriedPlugin, 'version' | 'digest' | 'protocol' | 'text'>;
 
 /** Whether a script can open a plugin's scope: `missing` and `protocol` are a scope that is shut and keeps its data. */
 export type PluginCarried = 'yes' | 'missing' | 'protocol';
@@ -50,6 +33,8 @@ export type PluginCarried = 'yes' | 'missing' | 'protocol';
 export interface PluginScopeState {
   readonly plugin: string | null;
   readonly tenantId: string | null;
+  /** The home scope of the app it was opened inside, which the platform's calls that remove or delete it must name. */
+  readonly home: string | null;
   readonly carried: PluginCarried | null;
   readonly deleted: boolean;
 }
@@ -101,7 +86,7 @@ type PluginScopeEnv = Pick<
 
 /** The object's own calls, as the host makes them. */
 export interface PluginScopeStub {
-  openPlugin(plugin: string, tenantId: string): Promise<void>;
+  openPlugin(plugin: string, tenantId: string, home?: string | null): Promise<void>;
   servePlugin(plugin: string, method: string, args: unknown[], proof?: SignedPlatformProof | null): Promise<unknown>;
   pluginState(): Promise<PluginScopeState>;
 }
@@ -124,31 +109,32 @@ export function definePluginScopeDO(
     constructor(ctx: DurableObjectState, env: PluginScopeEnv) {
       super(ctx, env);
       ctx.storage.sql.exec(
-        `CREATE TABLE IF NOT EXISTS _substrat_plugin_scope (one INTEGER PRIMARY KEY CHECK (one = 1), plugin TEXT NOT NULL, tenant TEXT NOT NULL, deleted_at TEXT)`,
+        `CREATE TABLE IF NOT EXISTS _substrat_plugin_scope (one INTEGER PRIMARY KEY CHECK (one = 1), plugin TEXT NOT NULL, tenant TEXT NOT NULL, home TEXT, deleted_at TEXT)`,
       );
     }
 
-    #record(): { plugin: string; tenant: string; deleted: boolean } | null {
-      const row = this.ctx.storage.sql.exec(`SELECT plugin, tenant, deleted_at FROM _substrat_plugin_scope`).toArray()[0];
-      return row ? { plugin: String(row['plugin']), tenant: String(row['tenant']), deleted: row['deleted_at'] !== null } : null;
+    #record(): { plugin: string; tenant: string; home: string | null; deleted: boolean } | null {
+      const row = this.ctx.storage.sql.exec(`SELECT plugin, tenant, home, deleted_at FROM _substrat_plugin_scope`).toArray()[0];
+      return row ? { plugin: String(row['plugin']), tenant: String(row['tenant']), home: row['home'] === null ? null : String(row['home']), deleted: row['deleted_at'] !== null } : null;
     }
 
     /**
-     * This scope's birth: which plugin it is for, and whose. Written once. The same again changes nothing, so a
+     * This scope's birth: which plugin it is for, whose, and inside which home scope. Written once. The same again changes nothing, so a
      * provision can be made again; anything else is refused, another major of the same plugin too.
      */
-    async openPlugin(plugin: string, tenantId: string): Promise<void> {
+    async openPlugin(plugin: string, tenantId: string, home: string | null = null): Promise<void> {
       assertPluginName(plugin);
-      this.ctx.storage.sql.exec(`INSERT OR IGNORE INTO _substrat_plugin_scope (one, plugin, tenant) VALUES (1, ?, ?)`, plugin, tenantId);
+      this.ctx.storage.sql.exec(`INSERT OR IGNORE INTO _substrat_plugin_scope (one, plugin, tenant, home) VALUES (1, ?, ?, ?)`, plugin, tenantId, home);
       const held = this.#record()!;
       if (held.plugin !== plugin) throw substratError('conflict', `plugin scope: this scope is for '${held.plugin}', not '${plugin}'`);
       if (held.tenant !== tenantId) throw substratError('conflict', 'plugin scope: this scope is for another tenant');
+      if (held.home !== home) throw substratError('conflict', 'plugin scope: this scope is inside another home scope');
       if (held.deleted) throw substratError('conflict', 'plugin scope: this scope was deleted');
     }
 
     async pluginState(): Promise<PluginScopeState> {
       const held = this.#record();
-      return { plugin: held?.plugin ?? null, tenantId: held?.tenant ?? null, carried: held ? carriedHere(held.plugin) : null, deleted: held?.deleted ?? false };
+      return { plugin: held?.plugin ?? null, tenantId: held?.tenant ?? null, home: held?.home ?? null, carried: held ? carriedHere(held.plugin) : null, deleted: held?.deleted ?? false };
     }
 
     async servePlugin(plugin: string, method: string, args: unknown[], proof?: SignedPlatformProof | null): Promise<unknown> {
@@ -239,13 +225,8 @@ export function definePluginScopeDO(
   };
 }
 
-function published(plugin: string): PluginFacet | undefined {
-  const plugins = (globalThis as Record<symbol, unknown>)[Symbol.for(PLATFORM_PLUGINS_KEY)] as Readonly<Record<string, PluginFacet>> | undefined;
-  return plugins && Object.hasOwn(plugins, plugin) ? plugins[plugin] : undefined;
-}
-
 function carriedHere(plugin: string): PluginCarried {
-  const found = published(plugin);
+  const found: PluginFacet | undefined = carriedPlugin(plugin);
   return !found ? 'missing' : found.protocol === PLUGIN_FACET_PROTOCOL ? 'yes' : 'protocol';
 }
 
@@ -253,7 +234,7 @@ function carriedHere(plugin: string): PluginCarried {
 function pluginFacetOf(plugin: string): PluginFacet {
   const carried = carriedHere(plugin);
   if (carried === 'missing') throw substratError('unavailable', `plugin scope: this script carries no '${plugin}', so the scope is shut; its data is kept`);
-  const found = published(plugin)!;
+  const found: PluginFacet = carriedPlugin(plugin)!;
   if (carried === 'protocol') {
     throw substratError('unavailable', `plugin scope: '${plugin}' was packaged for protocol ${found.protocol}, and this script speaks ${PLUGIN_FACET_PROTOCOL}: package it again`);
   }

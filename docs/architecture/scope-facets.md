@@ -1997,16 +1997,16 @@ needed:
 ## 10. The scope of a plugin inside its host app (D-84)
 
 `definePluginScopeDO` (`packages/adapter-cloudflare/src/plugin-scope.ts`) stands in front of a plugin's facet as the
-supervisor of §1 stands in front of an app's. **No deployed app defines it**: no release carries a plugin's code yet,
-and nothing installs one.
+supervisor of §1 stands in front of an app's. **No deployed app defines it**: a plugin's release can carry its code
+(below) and an app can take one in (below), and nothing puts that code in a host's script or asks for an install.
 
 - **It is a class of its own, and holds only what a plugin is lent.** There is no alarm, socket, broker, sweeper,
   directory or egress gate in it, whatever the app turns on. The facet has no network, its env is two constants, and a
   call carries no handle. So no clock runs a plugin's code, and what would need one (a schedule, a purge, a job that
   continues) does not run.
 - **Which plugin a scope is for is a fact from its birth.** A provision records the plugin and its major
-  (`<app>@<major>`) and the tenant in the object's own table, once. The same again changes nothing. Another plugin,
-  another major or another tenant is refused. The facet's storage never holds the record.
+  (`<app>@<major>`), the tenant and the home scope in the object's own table, once. The same again changes nothing. Another
+  plugin, another major, another tenant or another home is refused. The facet's storage never holds the record.
 - **The caller names the plugin.** `forPlugin('<app>@<major>')` on the app's scope host is a view whose every call goes
   to this class and names the plugin. The scope is never opened as one of the app's, and a name that is not the
   scope's own is refused. (A deployment's rewind holds are kept in one place for all its scopes, a plugin's too.) An object no provision reached is refused too.
@@ -2028,5 +2028,55 @@ and nothing installs one.
   protocol: it is packaged again. `pluginStateLocal` says which. Its deletion still works, since it runs
   no plugin code; an export and an erasure need the code.
 
-`scope-facets/plugin-scope.test.ts` holds these. `demos/todo/test/workerd-plugin-releases/` runs `demos/notes` in Todo's
+**How a plugin's release carries its code.** An app that declares `substrat.plugin` in package.json (`inside: true`, and
+`roles`, what each of the host's roles is worth here) gets two more Text modules in its one release:
+`substrat-plugin-facet.txt`, the facet `substrat push` packages from the versions the app pins, and
+`substrat-plugin-facts.txt`, its name, version, protocol, roles, that map, and each contract it offers with the operation
+behind every member, what it answers, and the keys those check. The push and the control plane
+judge them by one function (`pluginInsideProblems` in contracts): both or neither, the facts repeat what the release
+says, the protocol is known, a mapped role is the app's own and one a person may hold, and the facet is within its
+limit. The push also refuses an app whose door maps the same roles otherwise, and one whose own files read a
+person's profile. The control plane does not run the facet, so taking it does not say that it works.
+
+- **They are in the release's digest**, so an admission covers them.
+- **The version's own script keeps them, and nothing in it imports them.** That script is the release's archive: every
+  later upload reads it back and takes its digest again.
+- **A script that serves the app is uploaded without them** (`servedModules`): production's and an environment's.
+
+**How it gets into an app and out again.** The app's generated entry needs no change. Its host finds the class by a binding
+of a reserved name (`SUBSTRAT_PLUGIN_SCOPE`), and the platform's surface has routes of its own under `/internal/plugins/`,
+which a host built before them answers 404. With the signed platform switch on, each is the control plane's signed
+call: the scope's object checks the export, the load and the deletion itself, and the route checks the rest.
+
+- **`provision`** opens the plugin's scope with the home scope as its parent, binds it to that home for the contracts the
+  app uses as the person, and then writes the plugin into the home scope's settings. It may be repeated, and an
+  update, a load or a new script of the app's needs it again. Nobody is seated in the scope: its owner is its own id,
+  which no login has.
+- **`export` and `restore`** copy the plugin's scope alone, and a copy of the home scope holds none of it. A load drops the
+  binding, so every call is refused until the scope is provisioned again. Loading the home scope back leaves the plugin's
+  data as it is.
+- **`remove`** takes it out of the home's settings first and then unbinds it. The data stays. **`delete-scope`** is refused
+  until then. Both are refused, with nothing changed, unless the caller names the home and the tenant the plugin's own
+  object holds.
+
+**How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
+anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the
+login is (`identity.person`, as a dependent would), on every call, so access taken away holds from the next one. The
+answer must be the person signed in, its roles are mapped by the plugin's facts, and the call carries them with the
+contract's keys as its ceiling, which the plugin's scope counts only while it is bound to that home. A plugin that is
+in the settings and not in the script is unavailable, and never looked for as another app. In the first version a
+plugin and its host have the same owner; another owner waits until the host's own code runs isolated too.
+
+The answer is
+another app's data: the door hands it on only as the contract declares it, a row or a page of rows, by the output the
+plugin's facts carry for each member.
+
+Not done: a person's erasure does not reach the
+plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
+door's question, which no router signed, so the plugin is shut there. Before any plugin is installed anywhere, the control
+plane must refuse the home's record of a plugin (`substrat:plugin:…`) at every door that takes a caller's settings.
+
+`scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
+removal inside Todo's own generated entry; after `pnpm build`, `pnpm --filter @substrat-run/demo-todo dev:plugin-inside`
+shows the same on a screen at `localhost:8898`. `demos/todo/test/workerd-plugin-releases/` runs it in Todo's
 own script under the class, its facet from an older release and then from this one. Nothing here has run on the edge.

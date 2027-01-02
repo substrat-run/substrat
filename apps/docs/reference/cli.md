@@ -913,6 +913,19 @@ The warning leaves the exit code unchanged. Push checks literal manifest keys in
 of `substrat.permissions` without executing the app. `push --check` also checks computed keys
 on the loaded modules, naming the permissions entry when the declaration file is unknown.
 
+**A plugin for inside its host app.** An app whose model says `plugin: true` can have its release carry its module
+for the host's own script as well:
+
+```json
+"plugin": { "inside": true, "roles": { "member": ["writer"] } }
+```
+
+`roles` says what each of the host's roles is worth in this app; a role it does not name gives nothing. The push
+packages the module from the `@substrat-run` versions the app pins, and adds it and a small facts file to the
+release. It is refused if the app's `rolesFromMaster` maps those roles otherwise, if the app's own files read
+`ctx.personProfile`, if the packaged module is over 4 MB, or if the platform does not take one yet. The app itself is served as before. **No host loads
+such a module yet**, so there is nothing to gain from declaring it today.
+
 #### `push --check` (the local gate, without pushing)
 
 ```bash

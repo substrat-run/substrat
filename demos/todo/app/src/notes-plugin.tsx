@@ -18,9 +18,9 @@
  * on the dev server) its features turn up here. Someone not switched on, or a workspace where the
  * plugin does not run, sees Todo as it is without it: no notes, and no word about them.
  *
- * Reading only. Notes lets this app read item notes for a person, not write them (its
- * `delegations`), because a write would name a list nobody asked Todo about. A note on an item is
- * written at Notes' own door.
+ * The notepad is read and written here. A note on an item is read only: Notes lets this app read
+ * those for a person, not write them, because a write would name a list nobody asked Todo about. It
+ * is written at Notes' own door, which a Notes that runs inside Todo (D-84) does not have.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, reads, useLive, walk } from './api.js';
@@ -165,7 +165,7 @@ type ItemState = { text: string; done: boolean } | 'deleted';
  * and its notes follow it as done, delete it and the note is still the plugin's, now on an item
  * Todo no longer has, and bin the list and Todo stops vouching for it, so its notes leave here.
  */
-export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: string }[]>; me: string }) {
+export function NotesPage({ lists, me }: { lists: () => Promise<{ id: string; name: string }[]>; me: string }) {
   // Todo's own answer this page rests on, kept current by its socket: when the person's lists move
   // (a share revoked, a list binned), the notes are read again and Todo's vouching is asked afresh.
   const changed = useLive(reads.myLists({})).data;
@@ -217,6 +217,7 @@ export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: 
 
   return (
     <section>
+      <Notepad me={me} />
       <p className="sub">
         Notes on the items of lists you can see, from the Notes plugin. The plugin keeps the notes and only each
         item's id; the item itself is read from Todo as it is now.
@@ -258,6 +259,65 @@ export function NotesPage({ lists }: { lists: () => Promise<{ id: string; name: 
         </div>
       ))}
     </section>
+  );
+}
+
+/** The workspace's notepad: everyone the plugin lets in reads it, and a note is its writer's. */
+export function Notepad({ me }: { me: string }) {
+  const [notes, setNotes] = useState<Note[] | null>(null);
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const newest = useNewest();
+  const load = useCallback(async () => {
+    const current = newest();
+    const res = await fetch(`${BASE}/notes?limit=100`, { credentials: 'same-origin' }).catch(() => null);
+    // A refusal is the page's to say, below.
+    if (!res?.ok || !current()) return;
+    const { entries } = (await res.json()) as { entries: Note[] };
+    if (current()) setNotes(entries);
+  }, [newest]);
+  useEffect(() => void load(), [load]);
+  useWhenLooked(load);
+  if (notes === null) return null;
+  return (
+    <div className="notepad">
+      <div className="card">
+        {notes.length === 0 ? <p className="empty">Nothing on the notepad yet.</p> : null}
+        {notes.map((n) => (
+          <div className="row" key={n.id}>
+            <span>{n.text}</span>
+            <span className="muted">
+              {n.author_id === me ? 'You, ' : ''}
+              {new Date(n.created_at).toLocaleString()}
+            </span>
+          </div>
+        ))}
+      </div>
+      <form
+        className="inline"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const res = await fetch(`${BASE}/notes`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: text.trim() }),
+          }).catch(() => null);
+          if (!res?.ok) return setError(res ? await refusal(res) : 'the Notes plugin is not running');
+          setError(null);
+          setText('');
+          form.reset();
+          await load();
+        }}
+      >
+        <wa-input name="note" placeholder="New note…" label="New note" class="wa-visually-hidden-label" onInput={(e) => setText((e.target as HTMLInputElement).value)} />
+        <wa-button type="submit" variant="brand" disabled={!text.trim() || undefined}>
+          Write
+        </wa-button>
+      </form>
+      {error ? <p className="sub">The note was not kept: {error}</p> : null}
+    </div>
   );
 }
 

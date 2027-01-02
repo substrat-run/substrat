@@ -45,7 +45,7 @@ import { RoutesFacetCallsRefused, routesFacetCallsRefusal } from './routes-facet
  * module's scope class, as `renderScopeFacet` writes it. Returns the bundle's text, what the upload
  * would carry as `SCOPE_FACET`. Throws `CannotRun`, naming the remedy, for anything the author fixes.
  */
-export async function bundleScopeFacet(dirArg: string): Promise<string> {
+export async function bundleScopeFacet(dirArg: string, ownFiles?: (files: string[]) => void): Promise<string> {
   const dir = resolve(dirArg);
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) throw new CannotRun(`no package.json under ${dir}`);
@@ -78,6 +78,7 @@ export async function bundleScopeFacet(dirArg: string): Promise<string> {
     `the scope facet does not bundle from ${dir}: ${first}\n` +
     '  Remedy: depend on @substrat-run/adapter-cloudflare at a release that exports defineScopeFacet, ' +
     'and keep the provision module bundleable for a worker.',
+    ownFiles,
   );
 }
 

@@ -1175,6 +1175,7 @@ export const WIRE_PLATFORM_CALL_ONLY_PATHS: readonly string[] = Object.freeze(
     'snapshot', 'provision', 'environment-seat', 'reconcile', 'attachment-sweep', 'people/erase', 'facet-move', 'facet-move/withdraw',
     'facet-rollback', 'facet-rollback/request', 'facet-rollback/withdraw', 'switch-holds', 'members/invite', 'import-events',
     'connector-grants', 'prune-drained', 'prune-report-ack', 'platform-requests/route-due', 'service-accounts/carry',
+    'plugins/provision', 'plugins/state', 'plugins/remove',
   ].map((name) => `/internal/${name}`),
 );
 export const WIRE_PLATFORM_CALL_ONLY_PREFIXES: readonly string[] = Object.freeze(['/internal/staff-read/']);

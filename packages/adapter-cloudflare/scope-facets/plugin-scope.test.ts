@@ -8,13 +8,15 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { defineOperations, definePermissions, moduleId, moduleManifest, permissionKey, principalId, scopeId, tenantId, z, type ScopeId } from '@substrat-run/contracts';
+import { defineOperations, definePermissions, moduleId, moduleManifest, permissionKey, PLUGIN_FACET_PROTOCOL, principalId, scopeId, tenantId, z, type ScopeId } from '@substrat-run/contracts';
 import { operationsFor, scopeNotHeldRefusal, ulid, type ModuleRegistration } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { PLATFORM_PLUGINS_KEY, PLUGIN_FACET_PROTOCOL, type PluginFacet, type PluginScopeStub } from '../src/plugin-scope.js';
+import { PLATFORM_PLUGINS_KEY } from '@substrat-run/contracts';
+import type { PluginFacet, PluginScopeStub } from '../src/plugin-scope.js';
 import { MODULES, OWNER_ROLE_KEY, permissions, ROLES, typedPermissions } from './fixture/module.js';
 import { PLATFORM_MODULES, PLATFORM_ROLES, platformPermissions } from './fixture/platform-module.js';
 import type { SignedRelayEnv } from './fixture/worker.js';
+import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 import { deleteCall, FOR_NOW, signed } from './signed-support.js';
 
 const e = env as unknown as SignedRelayEnv;
@@ -160,15 +162,16 @@ describe('a plugin inside its host app (#3535)', () => {
     expect(await alarmOf(s)).toBeNull();
   });
 
-  it('is for one plugin and one tenant for ever', async () => {
+  it('is for one plugin, one tenant and one home for ever', async () => {
     const { app, t, s, invoke, provision } = await pluginScope();
     for (const other of ['notes@1', 'bins@2']) {
       await expect(provision(app.forPlugin(other))).rejects.toThrow(`this scope is for 'bins@1', not '${other}'`);
       await expect(invoke('bins/exists', { binId: 'b1' }, app.forPlugin(other))).rejects.toThrow(`this scope is for 'bins@1', not '${other}'`);
     }
     await expect(() => at(s).openPlugin(PLUGIN, tenantId.parse(ulid()))).rejects.toThrow(/for another tenant/);
+    await expect(() => at(s).openPlugin(PLUGIN, t, ulid())).rejects.toThrow(/inside another home scope/);
     expect(() => app.forPlugin('bins')).toThrow(/not a plugin and its major/);
-    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: PLUGIN, tenantId: t, carried: 'yes', deleted: false });
+    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: PLUGIN, tenantId: t, home: null, carried: 'yes', deleted: false });
     expect(await app.forPlugin(PLUGIN).facetMoveStateLocal(s)).toEqual({ class: 'plugin', registration: null });
     expect(app.forPlugin(PLUGIN).scopeObjectIdLocal(s)).toBe(e.PLUGIN_SCOPE.idFromName(s).toString());
     expect(await app.forPlugin('bins@2').facetMoveStateLocal(s)).toEqual({ class: 'none', registration: null });
@@ -199,7 +202,7 @@ describe('a plugin inside its host app (#3535)', () => {
     const app = appHost(e.PLUGIN_SCOPE);
     const s = scopeId.parse(ulid());
     await expect(app.forPlugin(PLUGIN).exportScopeLocal(s)).rejects.toThrow(/no plugin is recorded/);
-    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: null, tenantId: null, carried: null, deleted: false });
+    expect(await app.forPlugin(PLUGIN).pluginStateLocal(s)).toEqual({ plugin: null, tenantId: null, home: null, carried: null, deleted: false });
     expect(() => appHost().forPlugin(PLUGIN)).toThrow(/needs the plugin scope class/);
   });
 
@@ -243,7 +246,14 @@ describe('a plugin inside its host app (#3535)', () => {
 
   it("holds the platform's calls to its signature where the script does", async () => {
     const { host, t, s, invoke } = await pluginScope(e.SIGNED_PLUGIN_SCOPE);
-    await expect(host.withPlatformProof(null).deleteScopeLocal(s, t)).rejects.toThrow(FOR_NOW);
+    const none = host.withPlatformProof(null);
+    const unsigned: Record<string, () => Promise<unknown>> = {
+      export: () => none.exportScopeLocal(s),
+      restore: () => none.restoreScopeLocal(s, [], { tenantId: t, roles: [] } as never),
+      'delete-scope': () => none.deleteScopeLocal(s, t),
+    };
+    expect(Object.keys(unsigned).map((r) => `/internal/plugins/${r}`).sort()).toEqual(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).filter((r) => r.startsWith('/internal/plugins/')).sort());
+    for (const [route, call] of Object.entries(unsigned)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     expect(await invoke('bins/exists', { binId: 'b1' })).toEqual({ exists: false });
     await host.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
     expect(await host.pluginStateLocal(s)).toMatchObject({ deleted: true });

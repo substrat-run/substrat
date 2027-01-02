@@ -6,9 +6,9 @@
     "declarationMap": false,
     "rootDir": ".",
     // The workerd suites (`vitest.supervised.config.ts`, `vitest.broker-facet.config.ts`, `vitest.supervised-broker.config.ts`,
-    // `vitest.plugin-releases.config.ts`): Workers types plus the pool's
+    // `vitest.plugin-releases.config.ts`, `vitest.plugin-inside.config.ts`): Workers types plus the pool's
     // `cloudflare:test` module, and no node — the suite runs inside workerd.
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["test/workerd", "test/workerd-broker", "test/workerd-supervised-broker", "test/workerd-plugin-releases"]
+  "include": ["test/workerd", "test/workerd-broker", "test/workerd-supervised-broker", "test/workerd-plugin-releases", "test/workerd-plugin-inside"]
 }

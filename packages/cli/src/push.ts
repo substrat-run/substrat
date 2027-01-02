@@ -1084,6 +1084,10 @@ export async function checkPermissionSurface(
     ...(drivers ? { drivers } : {}),
   });
   assertScopeTypesPushable(basename(resolve(dir)), { registry, modules, scopeStores: needs?.scopeStores });
+  // D-84: what a push would refuse of a plugin for inside its host, short of packaging it.
+  const { assertPluginInside, declaredPluginInside } = await import('./plugin-inside.js');
+  const inside = declaredPluginInside(dir);
+  if (inside) await assertPluginInside(dir, inside);
   // The envSpec drift check (#1206) runs here too, so `--check` in CI refuses the drift a push
   // would. The lockfile one (#2959) reads a snapshot, so `--check` collects it in the CLI
   // (`checkSourceSnapshot`). The duplicate-copy note is push-time chatter, not part of the check artifact.
@@ -2644,6 +2648,9 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   }
   // RFC §6.4: and the platform's own host as the main module only on a plane that says it uploads one.
   if (declaresPlatformHost(opts.dir)) await assertPlaneShipsPlatformHost(opts);
+  // D-84: and a plugin for inside its host only to a plane that judges what the release then carries.
+  const { assertPlaneTakesPluginInside, declaredPluginInside } = await import('./plugin-inside.js');
+  if (declaredPluginInside(opts.dir)) await assertPlaneTakesPluginInside(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = await snapshotToSend(opts);
   assertPnpmLockfile(snapshot);
@@ -2766,8 +2773,6 @@ export async function buildRelease(
     mainModule = PLATFORM_HOST_MODULE;
     console.log(formatPlatformHost(host));
   }
-  const concat = Buffer.concat(modules.map((m) => m.content));
-
   // Static files (#340), read from the build output the vertical declared. Collected AFTER
   // the wrangler build above, because the directory is that build's product. A vertical
   // declaring none collects nothing and its push is byte-for-byte what it was before.
@@ -2848,6 +2853,17 @@ export async function buildRelease(
   // because shipping a manifest the control plane would bounce helps nobody.
   const model = readDeclaredModel(opts.dir);
   console.log(formatDeclaredModel(model));
+  // D-84: a plugin that may run inside its host carries its packaged module and its facts, two Text modules its own
+  // script never imports. Here rather than beside the facets above, since the facts are read off the surface.
+  const { declaredPluginInside, pluginInsideModules } = await import('./plugin-inside.js');
+  const inside = declaredPluginInside(opts.dir);
+  if (inside) {
+    const packaged = await pluginInsideModules(opts.dir, inside, { slug: opts.slug, version: opts.version, model, registry });
+    modules.push(...packaged);
+    console.log(`packaged the plugin for inside its host app (${(packaged[0]!.content.byteLength / 1_048_576).toFixed(1)} MB), which its own script does not run`);
+  }
+  // Every module of the release is in `modules` by now.
+  const concat = Buffer.concat(modules.map((m) => m.content));
   // #1321: what each operation declares it returns, from the emitted openapi.json.
   // Never refuses the push — an observability surface must not cost a release.
   const outputSurface = readDeclaredOutputSurface(opts.dir);
