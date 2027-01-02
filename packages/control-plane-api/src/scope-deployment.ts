@@ -1,5 +1,5 @@
 import type { PlatformActorId, TenantId } from '@substrat-run/contracts';
-import { runningVersionOf, type ServingPointer } from '@substrat-run/kernel';
+import { runningVersionOf, type HostAdmin, type ServingPointer } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -73,6 +73,18 @@ export async function registeredSlugOf(
   const tenantSlug = await ladder.tenantSlugOf(actor, tenantId);
   const prefixed = tenantSlug ? `${tenantSlug}/${vertical}` : null;
   return prefixed && (await ladder.ownerOf(actor, prefixed)) !== undefined ? prefixed : vertical;
+}
+
+/**
+ * What {@link registeredSlugOf} reads, straight from the directory: for a caller with no ladder. The registry is read
+ * once, however many names are asked about. A failed read of a team is thrown, since it is no answer.
+ */
+export function appNamesIn(admin: Pick<HostAdmin, 'listVerticals' | 'getTenant'>): Pick<ScopeDeploymentLadder, 'ownerOf' | 'tenantSlugOf'> {
+  let apps: ReturnType<HostAdmin['listVerticals']> | undefined;
+  return {
+    ownerOf: async (actor, slug) => (await (apps ??= admin.listVerticals(actor))).find((v) => v.slug === slug)?.ownerTenant,
+    tenantSlugOf: async (actor, tenantId) => (await admin.getTenant(actor, tenantId))?.slug ?? null,
+  };
 }
 
 /**

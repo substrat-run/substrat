@@ -21,6 +21,7 @@ import { endFormBindings, type VerticalBundle } from './deploy.js';
 import { ownScripts } from './platform-entry.js';
 import type { ClientScope } from './platform-wire.js';
 import { SCOPE_STORAGE_BINDING, routeOfScope } from './scope-copy-cleanup.js';
+import { appNamesIn, registeredSlugOf } from './scope-deployment.js';
 import { SCRIPT_FORM_HOLD_MS, scopeFormRefusal as refusal, scriptFormHoldKey } from './script-form-hold.js';
 import type { ReadScriptBindingsFn } from './uncarried-state.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -96,17 +97,14 @@ const movedAt = (moveId: string): number => {
   }
 };
 
-/**
- * The scopes that name the app `<team>/<name>` as `<name>` alone (`registeredSlugOf`): that team's own, where no app is
- * registered under the bare name. A read of a team that fails is thrown, since its scopes may be among them.
- */
+/** The scopes that name the app `<team>/<name>` as `<name>` alone, and mean it ({@link registeredSlugOf}). */
 async function namedBare(admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string): Promise<ScriptHoldScope[]> {
-  const cut = slug.indexOf('/');
-  const name = slug.slice(cut + 1);
-  if (cut < 0 || (await admin.listVerticals(actor)).some((v) => v.slug === name)) return [];
+  if (!slug.includes('/')) return [];
+  const name = slug.slice(slug.indexOf('/') + 1);
   const named = (await admin.scriptHolds(actor, { refs: [ref], vertical: name, limit: END_FORM_ROWS_MAX })).scopes.filter((s) => s.vertical === name);
-  const teams = [...new Set(named.map((s) => s.tenantId))];
-  const own = new Set((await mapConcurrent(teams, ASKED_AT_ONCE, async (id) => ((await admin.getTenant(actor, id))?.slug === slug.slice(0, cut) ? [id] : []))).flat());
+  const names = appNamesIn(admin);
+  const own = new Set((await mapConcurrent([...new Set(named.map((s) => s.tenantId))], ASKED_AT_ONCE, async (id) =>
+    ((await registeredSlugOf(names, actor, id, name)) === slug ? [id] : []))).flat());
   return named.filter((s) => own.has(s.tenantId));
 }
 
