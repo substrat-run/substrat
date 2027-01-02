@@ -354,7 +354,8 @@ test('readersOf: what a suite reads by path with no declared edge selects that s
   assert.ok(readersOf(['apps/builder/src/chats.ts']).includes('@substrat-run/dashboard'));
   assert.ok(readersOf(['apps/control-plane/src/problem.ts']).includes('@substrat-run/dashboard'));
   assert.deepEqual(readersOf(['apps/builder/test/scope-studio.test.ts']), []);
-  assert.deepEqual(readersOf(['demos/notes/model.json']), ['@substrat-run/adapter-cloudflare']);
+  // Todo's suite packages Notes' release for inside it.
+  assert.deepEqual(readersOf(['demos/notes/model.json']), ['@substrat-run/adapter-cloudflare', '@substrat-run/demo-todo']);
 });
 test("readersOf: todo's model.json and PERMISSIONS.md select console-data, whose local suite reads them", () => {
   assert.deepEqual(readersOf(['demos/todo/model.json']), ['@substrat-run/adapter-cloudflare', '@substrat-run/console-data']);
