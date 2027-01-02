@@ -24,7 +24,7 @@ import {
 } from '../src/index.js';
 import { earlierMajorsQuestion } from '../src/earlier-major.js';
 import { LEFT_COPY_CALL_DEADLINE_MS } from '../src/left-copy.js';
-import { drainScopePlatformRequests, provisionSiblingHandler, provisionTenantHandler } from '../src/platform-drain.js';
+import { adoptServingForProvisioning, drainScopePlatformRequests, provisionSiblingHandler, provisionTenantHandler } from '../src/platform-drain.js';
 import { leftWithoutData, MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -2215,6 +2215,20 @@ describe('a move whose source changes after its copy was read', () => {
         await asItWas(w);
       });
 
+      it('also where it names its app without the team\'s prefix, and no script is recorded for it', async () => {
+        const w = await coming();
+        const bare = w.slug.split('/')[1]!;
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: bare });
+        hooks.scope = sid;
+        const ask = earlierMajorsQuestion({ admin: host.admin, actor: staff, resolveRef: async (ref) => w.at(ref) });
+        const go = async () => adoptServingForProvisioning(host, staff, await host.admin.getScopeRecord(staff, t, sid), { ask });
+        expect(await go()).toMatchObject({ id: sid });
+        w.fill(w.earlier, sid);
+        await expect(go()).rejects.toThrow(`its rows are in '${w.earlier}'`);
+        expect(await record(sid)).toEqual({ vertical: bare, servingRef: null, versionId: null });
+      });
+
       it.each(CASES.flatMap(([what, status]) => (['sibling', 'tenant'] as const).map((kind) => [kind, what, status] as const)))(
         'by the drain of a %s, with %s (%i): that intent alone stops, staff can read it, and the next one is done', async (kind, _, status) => {
           const w = await coming();
@@ -2315,6 +2329,44 @@ describe('a move whose source changes after its copy was read', () => {
         arrange(w);
         expect((await bind(w.sid, w.v2)).status).toBe(status);
         await asItWas(w);
+      });
+
+      it.each(['parent', 'child'])('is closed where it would part a %s from its family', async (role) => {
+        const w = await world({ status: 'active' });
+        const other = scopeId.parse(ulid());
+        if (role === 'parent') {
+          await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: w.slug, scopeType: 'record', parentScopeId: w.sid });
+          await host.admin.activateScope(staff, t, other);
+          await host.admin.setScopeServingRef(staff, t, other, w.current);
+        }
+        const one = role === 'parent' ? w.sid : other;
+        if (role === 'child') {
+          await host.provisionScope(staff, { tenantId: t, scopeId: one, vertical: w.slug, scopeType: 'record', parentScopeId: w.sid });
+          await host.admin.activateScope(staff, t, one);
+          await host.admin.setScopeServingRef(staff, t, one, null);
+          hooks.scope = one;
+        }
+        w.fill(w.earlier, one);
+        const res = await bind(one, w.v2);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(role === 'parent' ? `its child scopes along (1, the first ${other})` : `its parent ${w.sid} is not on that script`)]);
+        expect(await record(one)).toEqual({ vertical: w.slug, servingRef: null, versionId: null });
+      });
+
+      it('is closed for an install in use while people sign in by records the serving script alone has', async () => {
+        const w = await world({ status: 'active' });
+        w.fill(w.earlier);
+        signIn.fill(w.current, t, w.sid);
+        const res = await bind(w.sid, w.v2);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`2 logins of it are in '${w.current}' alone`)]);
+        await asItWas(w);
+        signIn.before = (ref, op) => { if (ref === w.current && op === 'read') throw new ControlPlaneError(503, 'not now'); };
+        expect((await bind(w.sid, w.v2)).status).toBe(503);
+        signIn.before = undefined;
+        await asItWas(w);
+        // The same people in both: nobody is left behind.
+        signIn.fill(w.earlier, t, w.sid);
+        expect((await bind(w.sid, w.v2)).status).toBe(200);
+        expect(await routed(w.sid)).toBe(w.earlier);
       });
 
       it('is open while the serving script holds only the mark of a copy whose data went there', async () => {

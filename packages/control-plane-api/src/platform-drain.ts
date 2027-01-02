@@ -106,7 +106,7 @@ import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { activateSeated, activationOf } from './activate-install.js';
-import { servingIfAny } from './scope-deployment.js';
+import { registeredSlugOf, servingIfAny } from './scope-deployment.js';
 import type { AskEarlierMajors } from './earlier-major.js';
 import { DataNotWhereServed } from './scope-move-seal.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
@@ -1284,7 +1284,16 @@ export async function adoptServingForProvisioning<S extends Scope | undefined>(
 ): Promise<S | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
   const serving = await servingIfAny(host.admin, actor, scope.vertical);
-  if (!serving) return scope;
+  if (!serving) {
+    // Named without the team's prefix (#417), it is seated in the same script all the same, and that is not recorded here.
+    const slug = ask ? await registeredSlugOf({
+      ownerOf: async (by, name) => (await host.admin.listVerticals(by)).find((v) => v.slug === name)?.ownerTenant,
+      tenantSlugOf: async (by, id) => (await host.admin.getTenant(by, id))?.slug ?? null,
+    }, actor, scope.tenantId, scope.vertical) : scope.vertical;
+    const registered = slug === scope.vertical ? null : await servingIfAny(host.admin, actor, slug);
+    if (registered) await ask?.(scope, slug, registered, registered.ref);
+    return scope;
+  }
   const toServing = !ranIn || ranIn.ref === serving.ref;
   if (toServing && (await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
   await ask?.(scope, scope.vertical, serving, serving.ref);

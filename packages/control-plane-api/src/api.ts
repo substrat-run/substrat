@@ -505,7 +505,7 @@ import { readUnboundInstalls } from './unbound-installs.js';
 import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
 import { askedOnceFor, asking, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, SPINE_PAYLOAD_TABLES, storeHoldsData, UNVERIFIED } from './scope-held.js';
-import { carriedAwayPhrase, earlierMajorsQuestion, sealedMarkOf as markOf, type AskEarlierMajors, type MoveWaits } from './earlier-major.js';
+import { carriedAwayPhrase, earlierMajorsQuestion, refuseLoginsLeft, sealedMarkOf as markOf, type AskEarlierMajors, type MoveWaits } from './earlier-major.js';
 import { activateInstall, activationOf, neverStartedRefusal, notBoundBecause } from './activate-install.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
@@ -8789,7 +8789,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * install's rows may be in an earlier major's script, which is asked first (`earlierMajorsQuestion`).
    *
    * Answers the script to record with the bind, if any: bound to `versionId`, the one an earlier major serves, an
-   * install whose rows are all in that major's script runs there, and not in the version's own.
+   * install whose rows are all in that major's script runs there, and not in the version's own. Refused where that would
+   * part it from its parent or a child, and for one in use, where people sign in by records the serving script alone has.
    */
   const refuseLeavingUnrecordedStore = async (
     c: ReqCtx, scope: Scope, to: string, { withinApp = false, versionId }: { withinApp?: boolean; versionId?: string } = {},
@@ -8801,7 +8802,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const serving = await servingIfAny(c.var.admin, c.get('actor'), slug);
       const major = versionId === undefined ? undefined : serving?.earlier?.find((m) => m.versionId === versionId);
       const holding = serving ? await earlierMajorsOf(c)(scope, slug, serving, major?.ref ?? to) : [];
-      if (major && holding.length === 1 && holding[0] === major.ref) return major.ref;
+      if (serving && major && holding.length === 1 && holding[0] === major.ref) {
+        await refuseSplitFamily(c, scope, major.ref);
+        if (scope.status !== 'provisioning') {
+          await refuseLoginsLeft({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef, retry: retryTransient }, { ...scope, vertical: slug }, serving.ref, major.ref);
+        }
+        return major.ref;
+      }
     }
     if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
       throw new ControlPlaneError(
@@ -8863,7 +8870,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     });
   };
 
-  /** Asked beside {@link refuseUncarriedState} by the two moves that take one scope alone, adopt and rebind. */
+  /** Asked beside {@link refuseUncarriedState} by the two moves that take one scope alone, adopt and rebind, and by a bind that puts one on record in an earlier major's script. */
   const refuseSplitFamily = async (c: ReqCtx, scope: Scope, to: string): Promise<void> => {
     const refusal = await familyRefusal(c.var.admin, c.get('actor'), scope, to);
     if (refusal) throw refusal;

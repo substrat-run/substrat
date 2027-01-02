@@ -4,6 +4,7 @@ import { CARRIED_AWAY_KEY, metaValueIn, type HostAdmin } from '@substrat-run/ker
 import { storeHoldsOwnRows } from './left-copy.js';
 import { CLASS_MOVE_MARK_PREFIX, listingOnce, noLongerThere } from './scope-copy-cleanup.js';
 import { DataNotWhereServed } from './scope-move-seal.js';
+import { loginsNotIn, scriptKeepsNoSignInStore, signInRecordsIn } from './sign-in-move.js';
 import { carriedAwayTo } from './scope-scripts.js';
 import { isRouteMiss, type VerticalClient } from './vertical-client.js';
 import type { ClientScope } from './platform-wire.js';
@@ -122,4 +123,33 @@ export function earlierMajorsQuestion(deps: EarlierMajorsDeps): AskEarlierMajors
     throw refused(409, `${astray.map(went).join(', and ')}. Moved to '${to}', the scope may be served without its data`,
       'a script of the app holds only the mark of a copy whose data went elsewhere');
   };
+}
+
+/**
+ * Asked before an install in use is put on record in `to`, an earlier major's script with all its rows: until now it
+ * resolved to `from`, the script its app is served from, so people may have signed in there since. Who signs in by the
+ * records there and not by those in `to` could not sign in afterwards, and no move is made here that takes them along.
+ */
+export async function refuseLoginsLeft(
+  deps: { admin: HostAdmin; actor: PlatformActorId; resolveRef?: EarlierMajorsDeps['resolveRef']; retry: <T>(fn: () => Promise<T>) => Promise<T> },
+  scope: Scope, from: string, to: string,
+): Promise<void> {
+  const refused = (status: 409 | 503, says: string, next: string) => new DataNotWhereServed(
+    status, scope.id, `scope ${scope.id} has its rows in '${to}', and ${says}. Nothing was changed. ${next}`, `${says}, so it is as it was`,
+  );
+  const read = async (ref: string) => {
+    try {
+      const holder = await deps.resolveRef?.(ref, scope);
+      if (!holder) throw new Error('no deployment resolves for it');
+      const held = await deps.retry(() => signInRecordsIn(holder, scope.tenantId, scope.id));
+      if (held || (await scriptKeepsNoSignInStore(deps.admin, deps.actor, scope, ref))) return held;
+    } catch (e) {
+      throw refused(503, `'${ref}' could not say who signs in to it (${e instanceof Error ? e.message : String(e)})`, 'Send this again');
+    }
+    throw refused(409, `'${ref}' does not say who signs in to it`, 'Platform staff have to look at it first');
+  };
+  const left = loginsNotIn(await read(from), await read(to));
+  if (left === 0) return;
+  throw refused(409, `${left === 1 ? 'one login' : `${left} logins`} of it ${left === 1 ? 'is' : 'are'} in '${from}' alone, where its app is served from: put on record in '${to}', nobody could sign in with ${left === 1 ? 'it' : 'them'}`,
+    'Platform staff have to look at it first');
 }

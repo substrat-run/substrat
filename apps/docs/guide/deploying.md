@@ -532,7 +532,8 @@ Where one earlier major's script has all the rows, the refusal names the way on:
 major serves (`substrat scope bind <scopeId> --version <versionId>`). The install is then on record in that
 script and runs there with its rows, and one that was still provisioning is activated next. It moves to the newest major
 later as any install on an earlier major does. With rows in more than one script, or a script that never can say,
-platform staff look first.
+platform staff look first. They do too where that bind would part an install from its parent or child scopes, and where
+an install in use has people who sign in by records that only the newest major's script holds.
 
 ### A rebind answers one review {#a-rebind-answers-one-review}
 
