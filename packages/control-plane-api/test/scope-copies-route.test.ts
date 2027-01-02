@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 
 /**
  * `GET /tenants/:t/scopes/:s/copies`: a scope's whole copy ledger (#1722, #3353), read by staff before
@@ -71,5 +71,60 @@ describe('a scope’s copy ledger, read by staff', () => {
     // Nor is the fleet's list of kept copies, to it or to a builder.
     const kept = async (h: Record<string, string>) => (await app.request('/scope-copies/kept', { headers: h })).status;
     expect([await kept(headers), await kept({ [SERVICE_TOKEN_HEADER]: token }), await kept({ 'x-test-builder': '1' })]).toEqual([200, 403, 403]);
+    const settled = async (h: Record<string, string>) => (await app.request('/scope-copies/settled-in-facets', { headers: h })).status;
+    expect([await settled(headers), await settled({ [SERVICE_TOKEN_HEADER]: token }), await settled({ 'x-test-builder': '1' })]).toEqual([200, 403, 403]);
+  });
+
+  it('lists the settled copies whose script has the rows in a facet, a page at a time, and changes none', async () => {
+    const mark = (to: string) => ({ rows: [[CARRIED_AWAY_KEY, JSON.stringify({ to, at: '2026-12-01T00:00:00.000Z' })]] });
+    /** By script: what it answers of the scope, and its store's mark. */
+    const scripts: Record<string, { state?: object; mark?: { rows: unknown[][] }; status?: number }> = {
+      held: { state: { class: 'supervised', registration: null, keptCopy: null } },
+      'not-reached': { state: { class: 'supervised', registration: null, keptCopy: null }, mark: mark('scope-class:supervised') },
+      'really-wiped': { state: { class: 'supervised', registration: null, keptCopy: null }, mark: mark('todo-new') },
+      'object-form': { state: { class: 'object', registration: null, keptCopy: null }, mark: mark('todo-new') },
+      'left-in-facet': { state: { class: 'object', registration: null, keptCopy: 'facet' } },
+      'too-old': { status: 501 },
+      'says-no-mark': { state: { class: 'object', registration: null } },
+      silent: { status: 502 },
+      'still-open': { state: { class: 'supervised', registration: null, keptCopy: null } },
+      'served-here': { state: { class: 'supervised', registration: null, keptCopy: null } },
+    };
+    const reader = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      resolveVerticalRef: async (ref) => ({
+        facetMoveState: async () => {
+          const at = scripts[ref]!;
+          if (at.status) throw new ControlPlaneError(at.status, 'no');
+          return at.state;
+        },
+        readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: scripts[ref]!.mark?.rows ?? [] }),
+      }) as unknown as VerticalClient,
+    });
+    const moved = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: moved, vertical: 'todo' });
+    await host.admin.setScopeServingRef(staff, t, moved, 'served-here');
+    for (const ref of Object.keys(scripts)) {
+      const id = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, moved, ref, id, { role: 'source' });
+      await host.admin.settleScopeScriptCopy(staff, t, moved, ref, id, 'done', { loadStamp: null, revision: null });
+    }
+    await host.admin.recordScopeScriptCopy(staff, t, moved, 'still-open', ulid(), { role: 'source' });
+    const before = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: moved });
+    const found: Record<string, string> = {};
+    let asked = 0;
+    let cursor: string | null = null;
+    do {
+      const res = await reader.request(`/scope-copies/settled-in-facets?limit=4${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { headers });
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { asked: number; copies: { scriptRef: string; rows: string }[]; nextCursor: string | null };
+      for (const row of body.copies) found[row.scriptRef] = row.rows;
+      asked += body.asked;
+      cursor = body.nextCursor;
+    } while (cursor);
+    expect(found).toEqual({ held: 'held', 'not-reached': 'not-reached', 'left-in-facet': 'held', 'too-old': 'unknown', 'says-no-mark': 'unknown', silent: 'unread' });
+    expect(asked).toBe(Object.keys(scripts).length);
+    expect(await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: moved })).toEqual(before);
   });
 });

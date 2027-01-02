@@ -4,7 +4,7 @@ import { CARRIED_AWAY_KEY, isLiveCopyState, metaValueIn, type HostAdmin, type Sc
 import { holdsToHandOut, NoAnswerInTime, withinMs } from './left-copy.js';
 import { unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { firstServedAt, OTHER_SCRIPT_DEADLINE_MS, sixAtOnce, type OwnScript, type ScriptsInParts } from './other-scripts.js';
-import { CLASS_MOVE_MARK_PREFIX, landedByLedger, listingOnce, mayPredateServing, noLongerThere, wipedByLedger, type ScopeCopyCleanup } from './scope-copy-cleanup.js';
+import { carriedAwayTo, CLASS_MOVE_MARK_PREFIX, landedByLedger, listingOnce, mayPredateServing, noLongerThere, wipedByLedger, type ScopeCopyCleanup } from './scope-copy-cleanup.js';
 import { isRouteMiss, isScopeNotHeld, type VerticalClient } from './vertical-client.js';
 
 type Retry = <T>(fn: () => Promise<T>) => Promise<T>;
@@ -30,16 +30,6 @@ export interface KnownCopies {
   own?: string;
   /** Takes of the versions' own scripts what one try asks, and says how many are left (`ScriptsInParts.left`). */
   part?: ScriptsInParts;
-}
-
-/** The `to` of a `carried_away` mark's stored value, or null where it names none. */
-export function carriedAwayTo(mark: string | null): string | null {
-  try {
-    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
-    return typeof to === 'string' ? to : null;
-  } catch {
-    return null;
-  }
 }
 
 /**

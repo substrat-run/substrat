@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { FACET_SCOPES_NEED_CLASS_REASON, PLATFORM_SWEEP_HOST_KEY, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -48,6 +48,8 @@ describe('a version without the supervisor class is refused while scopes live in
   const uploads: { ref: string; entry: string; meta: { main_module: string; migrations?: object; bindings: { class_name?: string }[] } }[] = [];
   /** What each scope's deployment answers. */
   const supervised = new Set<string>();
+  /** Of those, the ones whose facet was emptied since: the object names the class all the same. */
+  const emptied = new Set<string>();
   const registered = new Set<string>();
   const unreachable = new Set<string>();
   /** Scopes whose deployment answers that it holds nothing of them. */
@@ -58,6 +60,8 @@ describe('a version without the supervisor class is refused while scopes live in
   /** Scopes of a plugin inside its host app, whose answer has no such mark. */
   const plugins = new Set<string>();
   const asked: string[] = [];
+  /** By which script each was asked. */
+  const scriptsAsked: { ref: string; scope: string }[] = [];
   const moveCalls: string[] = [];
   /** Run when a move is registered, before the door reads what serves the scope again. */
   let onRegister: (() => Promise<void>) | null = null;
@@ -65,6 +69,9 @@ describe('a version without the supervisor class is refused while scopes live in
     databaseSize: async () => 1024,
     loadMarker: async () => 'unfenced',
     listScopeTables: async () => [],
+    readTombstoneTable: async (s: string) => ({
+      columns: ['key', 'value'], rows: emptied.has(s) ? [[CARRIED_AWAY_KEY, JSON.stringify({ to: 'another-script', at: '2026-12-26T00:00:00.000Z' })]] : [],
+    }),
     ...NO_SERVICE_ACCOUNTS,
     requestFacetMove: async (s: string) => {
       moveCalls.push(`request ${s}`);
@@ -103,7 +110,10 @@ describe('a version without the supervisor class is refused while scopes live in
       fetchVerticalModules: async (ref) => [
         { name: 'worker.js', content: new TextEncoder().encode(entries.get(ref) ?? ENTRY), contentType: 'application/javascript+module' },
       ],
-      resolveVerticalRef: async (ref) => marked(ref, deployment),
+      resolveVerticalRef: async (ref) => marked(ref, {
+        ...deployment,
+        facetMoveState: (s: ScopeId) => (scriptsAsked.push({ ref, scope: s }), deployment.facetMoveState(s)),
+      } as VerticalClient),
       resolveVerticalVersion: async (slug, id) => marked(`${slug} ${id}`, deployment),
       scopeFacetMoveApps: 'all',
       platformBaseDomains: ['global.substrat.run'],
@@ -221,6 +231,93 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(puts.length).toBe(putsBefore);
     expect(await prodOf(w.slug)).toBe(w.withClass.id);
     expect((await host.admin.verticalServing(staff, w.slug))?.versionId).toBe(w.withClass.id);
+  });
+
+  /** An install served from another script by now, with a copy on `ref` that the ledger has in `state`. */
+  const leftCopy = async (w: { slug: string; ref: string }, state: 'eligible' | 'retained' | 'kept' | 'done'): Promise<ScopeId> => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: w.slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, `${w.slug}-elsewhere`);
+    const move = ulid();
+    await host.admin.recordScopeScriptCopy(staff, t, s, w.ref, move, { role: 'source' });
+    await host.admin.settleScopeScriptCopy(staff, t, s, w.ref, move, state, { loadStamp: null, revision: null });
+    return s;
+  };
+
+  it.each([
+    ['is in a facet there', 'in', supervised, 'eligible', '1 old copy of installs that were moved to another script is still in a facet of this one'],
+    ['is kept for staff, marked in its facet', 'marked', keptInFacet, 'kept', '1 old copy of installs'],
+    ['does not say where it is', 'silent', unreachable, 'retained', 'could not be read'],
+  ] as const)('refuses a version without the class while the old copy of an install served elsewhere %s', async (_name, name, which, state, text) => {
+    const w = await world(`left-${name}`, 1);
+    const s = await leftCopy(w, state);
+    which.add(s);
+    scriptsAsked.length = 0;
+    const putsBefore = puts.length;
+    const res = await promote(w.slug, w.without.id);
+    const body = (await res.json()) as { error: string; reason?: string };
+    expect([res.status, body.reason]).toEqual([409, FACET_SCOPES_NEED_CLASS_REASON]);
+    expect(body.error).toContain(text);
+    expect(puts.length).toBe(putsBefore);
+    // At the script that is to be replaced, not where the install is served.
+    expect(new Set(scriptsAsked.filter((a) => a.scope === s).map((a) => a.ref))).toEqual(new Set([w.ref]));
+  });
+
+  it('names the old copies beside an install that lives there, so both are settled at once', async () => {
+    const w = await world('left-both', 1);
+    supervised.add(w.scopes[0]!);
+    supervised.add(await leftCopy(w, 'eligible'));
+    const { error } = (await (await promote(w.slug, w.without.id)).json()) as { error: string };
+    expect(error).toContain('1 install of this app lives in a facet');
+    expect(error).toContain('1 old copy of installs that were moved to another script is still in a facet of this one as well');
+  });
+
+  it('serves it where the old copies there are settled, in the object form, or gone', async () => {
+    const w = await world('left-none', 1);
+    supervised.add(await leftCopy(w, 'done'));
+    await leftCopy(w, 'eligible');
+    nowhere.add(await leftCopy(w, 'eligible'));
+    // Emptied, and its entry kept for the sign-in records the script still has.
+    const records = await leftCopy(w, 'retained');
+    supervised.add(records);
+    emptied.add(records);
+    // One that left from its object, with a move into the facet registered and never run: no later step drops that.
+    const left = await leftCopy(w, 'retained');
+    registered.add(left);
+    emptied.add(left);
+    const res = await promote(w.slug, w.without.id);
+    expect(res.status, await res.clone().text()).toBe(200);
+  });
+
+  it('reads the ledger after the installs: one that leaves the script between the two reads is counted', async () => {
+    const w = await world('leaves-between', 1);
+    const s = w.scopes[0]!;
+    // In its facet since the promote's first judgement. It leaves once the first of the last judgement's two reads is done,
+    // whichever that is, and nothing judges again after it.
+    let last = false;
+    const leaves = async () => {
+      if (!last) return;
+      last = false;
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, s, w.ref, move, { role: 'source' });
+      await host.admin.settleScopeScriptCopy(staff, t, s, w.ref, move, 'eligible', { loadStamp: null, revision: null });
+      await host.admin.setScopeServingRef(staff, t, s, `${w.slug}-elsewhere`);
+    };
+    const { listScopes, scriptHolds, promoteVersion } = host.admin;
+    const guards = (filter?: { status?: unknown }) => Array.isArray(filter?.status) && filter.status.includes('archiving');
+    const spies = [
+      vi.spyOn(host.admin, 'promoteVersion').mockImplementation(async (...a) => { await promoteVersion.apply(host.admin, a); last = !a[5]?.judgeOnly; if (last) supervised.add(s); }),
+      vi.spyOn(host.admin, 'listScopes').mockImplementation(async (...a) => { const out = await listScopes.apply(host.admin, a); if (guards(a[1])) await leaves(); return out; }),
+      vi.spyOn(host.admin, 'scriptHolds').mockImplementation(async (...a) => { const out = await scriptHolds.apply(host.admin, a); await leaves(); return out; }),
+    ];
+    try {
+      const res = await promote(w.slug, w.without.id);
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await res.text()).toMatch(/1 install of this app lives in a facet|1 old copy of installs/);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 
   it.each([

@@ -146,6 +146,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listOpsFailures: [(c) => c.listOpsFailures({ reference: 'r1' }), 'GET', '/ops-failures?reference=r1'],
   listStrandedCopies: [(c) => c.listStrandedCopies(), 'GET', '/scope-copies/stranded'],
   listKeptCopies: [(c) => c.listKeptCopies({ cursor: 'a:b', limit: 1 }), 'GET', '/scope-copies/kept?cursor=a%3Ab&limit=1'],
+  listSettledFacetCopies: [(c) => c.listSettledFacetCopies({ limit: 1 }), 'GET', '/scope-copies/settled-in-facets?limit=1'],
   listSweepRuns: [(c) => c.listSweepRuns({ kind: 'connection' as never, outcome: 'failed' }), 'GET', '/sweep-runs?kind=connection&outcome=failed'],
   listFailingSyncs: [(c) => c.listFailingSyncs({ tenantId: T as never }), 'GET', `/failing-syncs?tenantId=${T}`],
   listBuilderTurns: [(c) => c.listBuilderTurns({ troubled: true, redGate: 'model-emit' }), 'GET', '/builder-turns?troubled=true&redGate=model-emit'],

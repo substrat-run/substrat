@@ -855,6 +855,12 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string; kept: { keptAt: string } | null; scriptGone?: true }[];
     nextCursor: string | null;
   }> => this.call(`/scope-copies/kept${query({ ...q })}`);
+  // What each settled copy's script answers of its scope; paged as the list above.
+  listSettledFacetCopies = (q: { cursor?: string; limit?: number } = {}): Promise<{
+    asked: number;
+    copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string; rows: 'held' | 'not-reached' | 'unknown' | 'unread' }[];
+    nextCursor: string | null;
+  }> => this.call(`/scope-copies/settled-in-facets${query({ ...q })}`);
   // The fleet's sweep record (#1232) — connections polled, schedules fired or
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>

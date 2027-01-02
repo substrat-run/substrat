@@ -351,6 +351,7 @@ import {
   type NoticeVersionFacts,
   isExportBreakUnjudged,
   isLiveCopyState,
+  SIGN_IN_RECORDS_MOVE_ID,
   isPrimaryScope,
   STRANDED_COPY_STATE,
   seatedEntitlementsOf,
@@ -470,7 +471,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, carriedAwayTo, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, storeMark, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -503,7 +504,7 @@ import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type
 import { storeHoldsOwnRows, LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { readUnboundInstalls } from './unbound-installs.js';
 import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
-import { askedOnceFor, asking, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
+import { askedOnceFor, asking, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, SPINE_PAYLOAD_TABLES, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { activateInstall, activationOf, neverStartedRefusal, notBoundBecause } from './activate-install.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
@@ -3907,6 +3908,8 @@ export const KEPT_COPIES_PAGE = 100;
 const KEPT_COPIES_AT_ONCE = 10;
 /** How long that list waits for one store, ms. */
 export const KEPT_COPY_WAIT_MS = 5_000;
+/** The rows of each kind the serve guard reads of a script's old copies (`scriptHolds`); more, and it refuses as unread. */
+const FACET_COPIES_ROWS = 5_000;
 /**
  * One unresolved kept copy. `kept: null`: its store did not answer, so whether it is still kept is not known.
  * `scriptGone`: the script that held it no longer exists, so nothing will ever answer.
@@ -3921,6 +3924,11 @@ const keptCopiesQuery = z
     limit: z.coerce.number().int().min(1).max(KEPT_COPIES_PAGE).default(KEPT_COPIES_PAGE),
   })
   .strict();
+
+/** One settled ledger entry, and what its script answers of the scope (`/scope-copies/settled-in-facets`). */
+type SettledFacetCopy = {
+  tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string; rows: 'held' | 'not-reached' | 'unknown' | 'unread';
+};
 
 const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] = [
   { method: 'GET', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
@@ -11055,7 +11063,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return routeOf(c, now);
   };
 
-  /** Whether the scope's store in `holder` is a wiped copy: it holds the `carried_away` tombstone. */
+  /** Whether the scope's store in `holder` carries a `carried_away` mark, of whatever move: no live store does. Not proof of a wipe (`storeMark`). */
   const isCarriedAway = async (holder: VerticalClient, scope: Scope): Promise<boolean> => {
     const page = await holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 });
     return metaValueIn(page.rows, page.columns, CARRIED_AWAY_KEY) !== null;
@@ -11464,10 +11472,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return;
     }
     // The clean-up got there first: the source is already the tombstone.
-    if (await isCarriedAway(carried.source, scope)) {
+    const mark = await storeMark(carried.source, scope.id);
+    if (mark === 'wiped') {
       await wipedNow();
       return;
     }
+    // The copy is in its facet, which the version on that script does not reach. Its entry is eligible, so the clean-up asks
+    // again, and tells staff what it waits for.
+    if (mark === 'in-facet') return;
     // A rollback that restored into it since made it the live store again: it is no kept copy, and
     // a marker this refusal set while the rollback had not yet bound comes off.
     const route = await currentRoute(c, scope, versionId, carried);
@@ -11526,7 +11538,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // does not belong on it (#1722 r8).
       await releaseIfLive(c, scope, versionId, carried, carried.dest, carried.to);
       let sourceMarker = { loadStamp: carried.sourceStamp, revision: carried.sourceRevision };
-      if (await isCarriedAway(carried.dest, scope)) {
+      const landed = await storeMark(carried.dest, scope.id);
+      if (landed === 'in-facet') {
+        throw new ControlPlaneError(409, `scope ${scope.id}'s store in '${carried.to}' is in its facet, and the version on that script does not reach it; its source copy stays`);
+      }
+      if (landed === 'wiped') {
         // No size gate (#2450): the bind has landed on this store, so refusing the re-carry would
         // leave the scope serving a wiped copy. Its destination predates the fenced wipe (#1722),
         // and so the stage too: it takes the pages merged, the version-skew fallback. Its source
@@ -14370,6 +14386,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ copies, nextCursor: rows.length > page.length && last ? `${last.scopeId}:${last.scriptRef}` : null });
   });
 
+  // Per script, which settled (`done`) copies of a scope a version can still answer for, across the fleet.
+  // Read and never acted on. `held`: the facet answers, and has no tombstone. `not-reached`: the version on that script
+  // does not bind the supervisor class, so what its facet holds cannot be read. `unknown`: the version on that script is from
+  // before it could say which form holds the scope, which is not that no facet does. `unread`: no answer, or not in time.
+  // An entry is not asked where the scope is served from that script, and not listed where the script is gone, or where a
+  // later entry of the scope there is still open. Ids only; staff only; paged as the list above.
+  app.get('/scope-copies/settled-in-facets', async (c) => {
+    const actor = c.get('actor');
+    const { cursor, limit } = keptCopiesQuery.parse(c.req.query());
+    const rows = await c.var.admin.listScopeScriptCopies(actor, { state: 'done', limit: limit + 1, afterCopy: cursor ?? null });
+    const page = rows.slice(0, limit);
+    const asked = page.filter((row) => row.moveId !== SIGN_IN_RECORDS_MOVE_ID)
+      .filter((row, i, all) => row.scopeId !== all[i - 1]?.scopeId || row.scriptRef !== all[i - 1]?.scriptRef);
+    const { listScripts } = listingOnce({ listScripts: options.listNamespaceScripts });
+    const rowsAt = async (holder: VerticalClient, scopeId: ScopeId): Promise<SettledFacetCopy['rows'] | null> => {
+      const state = await holder.facetMoveState(scopeId);
+      if (state.class === 'none') return null;
+      if (state.class === 'object') return state.keptCopy === 'facet' ? 'held' : state.keptCopy === undefined ? 'unknown' : null;
+      const mark = await storeMark(holder, scopeId);
+      return mark === 'wiped' ? null : mark === 'in-facet' ? 'not-reached' : 'held';
+    };
+    const found = await mapConcurrent(asked, KEPT_COPIES_AT_ONCE, async ({ tenantId, scopeId, scriptRef, moveId }): Promise<SettledFacetCopy | null> => {
+      const at = { tenantId, scopeId, scriptRef, moveId };
+      const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+      if (scope && (await routeOf(c, scope)) === scriptRef) return null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const holder = await options.resolveVerticalRef?.(scriptRef, { tenantId, id: scopeId });
+        if (!holder) return { ...at, rows: 'unread' };
+        const held = await Promise.race([
+          rowsAt(holder, scopeId),
+          new Promise<never>((_, late) => { timer = setTimeout(() => late(new Error('no answer in time')), options.keptCopyWaitMs ?? KEPT_COPY_WAIT_MS); }),
+        ]);
+        if (held === null) return null;
+        const open = (await listAllScopeScriptCopies(c.var.admin, actor, tenantId, scopeId)).some((copy) => copy.scriptRef === scriptRef && isLiveCopyState(copy.state));
+        return open ? null : { ...at, rows: held };
+      } catch (e) {
+        if (await noLongerThere({ ...(listScripts ? { listScripts } : {}) }, scriptRef, e).catch(() => false)) return null;
+        return { ...at, rows: e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e)) ? 'unknown' : 'unread' };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    const last = page.at(-1);
+    return c.json({
+      asked: asked.length,
+      copies: found.filter((row) => row !== null),
+      nextCursor: rows.length > page.length && last ? `${last.scopeId}:${last.scriptRef}` : null,
+    });
+  });
+
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
   // tenant or builder allowlist), wherever a job can be (`storeMoveJobs`), whether or not the opt-in
   // still admits its tenant and app. It reads the job record
@@ -15513,8 +15580,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // A wiped store that is still named holds none of the scope's data and refuses the redaction, so it is not asked:
       // unless the scope is routed to it, a move is open to it, or its mark cannot be read. A move that begins after the
       // ledger was read adds an entry, which the fence refuses. This skips the scope's data alone; the sign-in rows have their own step.
+      // One whose rows went into its facet is asked: where the version there does not reach the facet, the script refuses.
       const open = copies.some((copy) => copy.scriptRef === ref && copy.state === 'pending');
-      if (ref !== currentRef && !open && (await isCarriedAway(script, scope).catch(() => false))) return;
+      if (ref !== currentRef && !open && (await storeMark(script, scope.id).catch(() => 'none')) === 'wiped') return;
       const redact = () => script.redactSubject(scopeId, subjectId);
       redactions.push(ref === currentRef ? await redact()
         : await redactingLeftCopy({ admin: c.var.admin, actor: c.get('actor') }, copies, ref, script, redact));
@@ -21611,6 +21679,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return { inFacets, unread };
   };
 
+  /**
+   * The old copies on `ref` of scopes served elsewhere by now: how many are in a facet there, each asked at that script and
+   * not where its scope is served. A version without the class could not reach them.
+   */
+  const facetCopiesAt = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    ref: string,
+    served: readonly Scope[],
+  ): Promise<{ copies: number; unread: number }> => {
+    const here = new Set<string>(served.map((s) => s.id));
+    const held = await admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: FACET_COPIES_ROWS }).catch(() => null);
+    if (!held) return { copies: 0, unread: 1 };
+    const left = new Map(held.copies
+      .filter((copy) => isLiveCopyState(copy.state) && copy.moveId !== SIGN_IN_RECORDS_MOVE_ID && !here.has(copy.scopeId))
+      .map((copy) => [copy.scopeId, copy]));
+    let copies = 0;
+    let unread = 0;
+    await mapConcurrent([...left.values()], FACET_MOVE_WAVE_CONCURRENCY, async ({ tenantId, scopeId }) => {
+      try {
+        const holder = await options.resolveVerticalRef?.(ref, { tenantId, id: scopeId });
+        const state = await holder?.facetMoveState(scopeId);
+        if (!holder || !state || (state.class === 'object' && state.keptCopy === undefined)) unread += 1;
+        // The mark is set before a move loads anything into the facet. A move's registration outlasts the scope's leaving, and says nothing of rows.
+        else if (state.keptCopy === 'facet') copies += 1;
+        // The object names the class that served the scope for good, so whether the facet was emptied is its own mark's to
+        // say: an entry may outlast that, for the sign-in records the script still has.
+        else if (state.class !== 'none' && state.class !== 'object' && (await storeMark(holder, scopeId)) !== 'wiped') copies += 1;
+      } catch {
+        unread += 1;
+      }
+    });
+    return { copies, unread };
+  };
+
   /** The refusal for a standing, or null when nothing is refused. */
   const facetClassRefusalFor = (standing: FacetScopesStanding): SubstratError | null => {
     const text = facetScopesWithoutClassRefusal(standing);
@@ -21623,7 +21727,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * An in-place serve onto `ref`, which has run `scriptClasses`, of a version declaring `targetClasses`:
-   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside.
+   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside, and over the
+   * old copies the ledger names there (`facetCopiesAt`).
    */
   const inPlaceFacetRefusal = async (
     admin: HostAdmin,
@@ -21637,7 +21742,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopes = (
       await admin.listScopes(actor, { vertical: slug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
     ).filter((s) => s.servingRef === ref);
-    return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
+    const standing = await facetStandingOf(admin, actor, scopes);
+    // The ledger is read after the scopes: one that leaves the script meanwhile is in one of the two, never in neither.
+    const left = await facetCopiesAt(admin, actor, slug, ref, scopes);
+    return facetClassRefusalFor({ inFacets: standing.inFacets, unread: standing.unread + left.unread, copies: left.copies });
   };
 
   /**
