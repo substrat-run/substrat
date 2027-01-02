@@ -78,18 +78,24 @@ refused, with nothing uploaded and the serving version unchanged, when this cont
 when the version carries no declared outbound hosts or predates them (the gate would then admit any
 host the platform does not deny), or when the release carries no facet exit. A routes facet in the same
 release reads the same switch. The variable is plain text, so it follows the setting at each upload and
-serve: naming an app takes effect at its next upload or serve, and taking it out takes effect only when
-its facets reload there, in practice on its next version; a facet already loaded keeps the exit it was
-loaded with until then. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
+serve, naming an app and taking it out alike: the isolate ids below differ with the switch, so a facet
+reloads under the new setting and never keeps the exit it was loaded with. Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`),
 with the gate as the platform packages it: with the switch on, a facet's call reaches the gate and
 never the script's own network, the gate's line names the pinned tenant as claimed where the facet
 wrote another, and an undeclared host and an address are refused at the gate with nothing sent; with
 the switch unset the facet has no network and the gate hears nothing.
 
-The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
+The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. While the egress gate
+is on, the id carries the scope's object as well, so each scope has an isolate of its own: an isolate
+has one exit, and the exit names one scope as the caller (D-91), so a preview, a fork and a child scope
+of the same tenant each call out as themselves. The routes facet's id carries the scope for the same
+reason. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
-from a tenant the platform names in a call it forwards: the tenant argument of `invoke`, which the
-platform resolved before the call; the tenant a move read from the source's own receipt, on the load's
+from a tenant the platform names in a call it forwards: the tenant a provision's projection writes the
+receipt for (`applyJudgedProjectionReply`, or a later `applyProjectionReply`), so a new scope is pinned
+before its first invocation and a call to the internet made inside that one already names its tenant at
+the egress gate; the tenant argument of `invoke`, which the platform resolved before the call and which
+pins a scope provisioned before a provision did; the tenant a move read from the source's own receipt, on the load's
 final step (`loadStagedStep`, forwarded like `invoke` by code in the script's own isolate), which the
 load held the copy to, so a scope that is idle when it moves is pinned before the route points at the
 facet; and the tenant the sweeper's
@@ -1498,7 +1504,7 @@ vocabulary in the model). A's parts:
 What it buys: the platform pins the tenant before any app code runs. Row 33's exit claim and the lake
 writer's tenant become the platform's, and the relay can admit apps the platform did not write. What
 stays: the Worker Loader's isolate boundary, the same one the facets rest on, and an app can still
-forge within its own tenant. What it costs: one isolate per (release, tenant, app) with traffic on its
+forge within its own tenant. What it costs: one isolate per (release, tenant, app), or per scope while the egress gate is on, with traffic on its
 own routes (declared operations go straight through the dispatcher), a cold start per tenant after
 eviction (not measured), and one hop inside the process per route call.
 

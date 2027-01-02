@@ -600,7 +600,9 @@ Numbered on merge. Each is written when its track starts, not before.
   scopes run in two shapes during the facet move.
 - **A beta dependency at the centre.** The whole data plane rests on facets and the Worker Loader. The
   fallback is today's shape, which keeps today's gaps.
-- **More loaded isolates.** One per (release, tenant, app), and per object in practice (D-70). Listed
+- **More loaded isolates.** One per (release, tenant, app), and per object in practice (D-70); one per
+  scope where the egress gate is on, measured in local workerd with a 2 MB bundle at about 17 MB and
+  0.1 s more at a scope's first call, for each scope awake. Not measured on the edge. Listed
   at $0.002 per loaded worker per day past the included 1,000 a month, active ones only; whether
   billed per id or per isolate is open.
 - **A weaker serialisation contract** under Track C. Code that relied on strict per-operation
