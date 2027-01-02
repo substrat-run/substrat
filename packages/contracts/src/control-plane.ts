@@ -1007,7 +1007,7 @@ export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   if (s.unreachedStoresUnread !== undefined) parts.push("whether a store kept for the tenant still holds the person is not known (unreachedStoresUnread)");
   if ((s.notDeclared ?? []).length > 0) {
     parts.push(`${[...new Set(s.notDeclared!.map((d) => `'${d.module}'`))].join(', ')} ${new Set(s.notDeclared!.map((d) => d.module)).size === 1 ? 'has' : 'have'} ` +
-      'records nothing was asked about and nothing declares: declare them (an engine\'s come with its next version), push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)');
+      'records nothing was asked about and nothing declares: declare them (a published module\'s come with its next version), push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)');
   }
   if ((s.notDeclaredUnread ?? []).length > 0) {
     parts.push(`an app version at ${count(s.notDeclaredUnread!.length, 'scope', 'scopes')} could not say which of its tables it does not erase or keeps: push the app and erase again (notDeclaredUnread)`);
