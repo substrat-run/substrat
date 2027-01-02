@@ -2954,7 +2954,7 @@ function PersonalData({ teamId, app, canRequest }: { teamId: string; app: AppRow
       setResult(collected);
       // One download started for the member; the page, and the package again, are buttons below.
       save(`${collected.stem}.json`, collected.json, 'application/json');
-      const receipt = r.receipt as { events?: number; records?: { rows: number }[]; unreachedEntities?: unknown[]; hookEntities?: unknown[]; undeclared?: string[]; undeclaredTables?: unknown[]; kept?: unknown[] };
+      const receipt = r.receipt as { events?: number; records?: { rows: number }[]; unreachedEntities?: unknown[]; hookEntities?: unknown[]; undeclared?: string[]; undeclaredTables?: unknown[]; kept?: { read?: boolean }[] };
       const rows = (receipt.records ?? []).reduce((n, x) => n + x.rows, 0);
       const unreached = (receipt.unreachedEntities?.length ?? 0) + (receipt.hookEntities?.length ?? 0);
       setNote(
@@ -2962,7 +2962,8 @@ function PersonalData({ teamId, app, canRequest }: { teamId: string; app: AppRow
           'download the HTML page for them below, and either file again if one did not arrive. ' +
           (unreached > 0 ? `${unreached} kinds of record this app keeps could not be searched by person; the package names them. ` : '') +
           (receipt.undeclared?.length ? `Nothing was searched in ${receipt.undeclared.join(', ')}, which does not say which of its records are a person's. ` : '') +
-          (receipt.undeclaredTables?.length || receipt.kept?.length ? 'Some tables were not searched either: the package names them, and why where the app says it. ' : '') +
+          (receipt.undeclaredTables?.length || receipt.kept?.some((k) => !k.read) ? 'Some tables were not searched either: the package names them, and why where the app says it. ' : '') +
+          (receipt.kept?.some((k) => k.read) ? 'Some records in the package stay when the person is erased: it names them, with the reason the app gives. ' : '') +
           'Review it before you send it: the platform masks other people it can recognize, and the rest is yours to check. The request is recorded in Audit under your name.',
       );
       setSubjectId('');

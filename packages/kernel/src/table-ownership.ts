@@ -28,7 +28,7 @@
  * means the erasure refuses that table — the conservative answer, never a guess.
  */
 import { isRuntimeTable, namesSpineTable, substratError, tokenizeSql, type SqlToken } from '@substrat-run/contracts';
-import { fenceMigration } from './migration-fence.js';
+import { fenceMigration, lower } from './migration-fence.js';
 import type { ScopedSql, SqlMigration } from './scope-host.js';
 import { executableSqlStatements, splitSqlStatements } from './sql-statements.js';
 
@@ -76,10 +76,11 @@ function moduleTableNames(sql: ScopedSql): Set<string> {
   );
 }
 
-/** A table name a statement names, lowercased; `main.` is the default schema, any other is not ours. */
+/** A table name a statement names, folded as SQLite folds it; `main.` is the default schema, any other is not ours. */
 function nameOf(token: SqlToken | undefined): string | undefined {
   if (!token) return undefined;
-  const parts = token.text.toLowerCase().split('.');
+  // The parts, not the text split: `"app.notes"` is one name with a dot in it.
+  const parts = (token.parts ?? [token.text]).map(lower);
   if (parts.length === 1) return parts[0];
   return parts.length === 2 && parts[0] === 'main' ? parts[1] : undefined;
 }
@@ -311,10 +312,11 @@ function backfillOwnershipFromJournal(
     'SELECT module_id, version FROM _substrat_migrations ORDER BY applied_at, rowid',
   );
   const model = new Map<string, string | null>();
+  // Keyed as the ledger's rows are: lowercased whole, non-ASCII letters too.
   const store: OwnerStore = {
-    get: (t) => model.get(t),
-    set: (t, o) => void model.set(t, o),
-    delete: (t) => void model.delete(t),
+    get: (t) => model.get(t.toLowerCase()),
+    set: (t, o) => void model.set(t.toLowerCase(), o),
+    delete: (t) => void model.delete(t.toLowerCase()),
   };
   for (const entry of journal) {
     const text = migrationSqlOf(entry.module_id, entry.version);
@@ -324,7 +326,7 @@ function backfillOwnershipFromJournal(
     }
     for (const st of tableStatements(text)) {
       if (st.kind === 'create') {
-        if (st.ifNotExists && model.has(st.table)) continue;
+        if (st.ifNotExists && store.get(st.table) !== undefined) continue;
         applyTableChange(store, { kind: 'create', table: st.table, owner: st.ifNotExists ? null : entry.module_id });
       } else {
         applyTableChange(store, st);

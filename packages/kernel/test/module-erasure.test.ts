@@ -136,6 +136,13 @@ describe('tablesCreatedBy (#2068)', () => {
     ]);
     expect([...owned].sort()).toEqual(['notes', 'scores']);
   });
+
+  it('keeps a quoted name with a dot whole, and two names that differ in a letter SQLite does not fold apart', () => {
+    const sql = 'CREATE TABLE "App.Notes" (id TEXT); CREATE TABLE "main"."kept" (id TEXT); CREATE TABLE "ä" (id TEXT); CREATE TABLE "Ä" (id TEXT);';
+    expect([...tablesCreatedBy([{ sql }])].sort()).toEqual(['app.notes', 'kept', 'Ä', 'ä']);
+    const declaration: SubjectErasureDeclaration = { tables: ['kept'], entities: [], holdsNoPeople: [{ entityType: 'a', table: 'kept', reason: 'r' }] };
+    expect(undeclaredTablesOf([moduleErasurePlan(registration(declaration, undefined, sql))!])).toMatchObject([{ tables: ['app.notes', 'Ä', 'ä'] }]);
+  });
 });
 
 describe('assertWithinErasureReach (#2068)', () => {

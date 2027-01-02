@@ -95,7 +95,7 @@ export interface ModuleErasurePlan {
    * at registration to be created by the module's own migrations. The hook's whole reach.
    */
   readonly ownTables: ReadonlySet<string>;
-  /** Every table the module's migrations leave it with, lowercased. */
+  /** Every table the module's migrations leave it with, folded as SQLite folds a name: `"ä"` and `"Ä"` are two. */
   readonly created: ReadonlySet<string>;
 }
 
@@ -124,7 +124,7 @@ export const declarationsOf = (plans: readonly ModuleErasurePlan[]): ModuleDecla
 const createdBy = new WeakMap<readonly { readonly sql: string }[], ReadonlySet<string>>();
 
 /**
- * The tables a module's own migration TEXT creates, lowercased — read at registration, where no
+ * The tables a module's own migration TEXT creates, in lower case (ASCII letters, as SQLite folds) — read at registration, where no
  * scope exists yet, as early feedback only: it can refuse a module whose erasure names a table it
  * plainly never creates, and it never grants anything. `CREATE TABLE IF NOT EXISTS` on another
  * module's table reads as a creation here and creates nothing in a scope, which is why the

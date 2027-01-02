@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
-import { erasuresCountedSince, storageOnRecordOf } from '../src/erasure-counts.js';
+import { erasureCountsOf, erasuresCountedSince, storageOnRecordOf } from '../src/erasure-counts.js';
 import { declaredStorageOf } from '../src/uncarried-state.js';
 import { heldVersion } from './held-manifest.js';
 
@@ -110,6 +110,10 @@ describe('staff reads of storage and of erasures', () => {
     expect(await storageOnRecordOf(noHistory, staff, app, { rows, complete: true }, 10)).toMatchObject({ versions: 3 });
     const installs = { ...(noHistory as object), listScopes: async () => [{ verticalVersionId: versions[3] }] } as never;
     expect(await storageOnRecordOf(installs, staff, app, none, 10)).toEqual({ versions: 1, notOnRecord: 1, complete: true });
+    // An install that names no version runs the served one; with none served, its version is not known.
+    const unnamed = { ...(noHistory as object), listScopes: async () => [{ verticalVersionId: null }] } as never;
+    expect(await storageOnRecordOf(unnamed, staff, app, none, 10)).toEqual({ versions: 0, notOnRecord: 0, complete: false });
+    expect(await storageOnRecordOf(unnamed, staff, { slug, servingVersionId: versions[1]! }, none, 10)).toEqual({ versions: 1, notOnRecord: 0, complete: true });
     // A team's app: an install of the team under the short name may be of it, and another team's is not.
     const of = (ownerTenant: typeof T) => storageOnRecordOf(host.admin, staff, { slug: 'acme/short', ownerTenant }, none, 10);
     await provision(T, 'short');
@@ -150,6 +154,11 @@ describe('staff reads of storage and of erasures', () => {
       { tenantId: U, vertical: 'docs', landed: 1, owed: 0 },
     ]));
     for (const id of [one, two, docs, docs2, crm]) expect(text).not.toContain(id);
+
+    // Owed rows past what was read may be anybody's, so a receipt is then not counted as landed.
+    const receipts = await host.admin.auditLog(staff, { tenantId: U, action: 'shredSubject' });
+    expect(erasureCountsOf(receipts, [], [], true)).toMatchObject([{ landed: 1, owed: 0 }]);
+    expect(erasureCountsOf(receipts, [], [], false)).toEqual([]);
 
     // A read that stopped at its cap says so.
     expect(await (await apiOf({ page: 2, pages: 1 }).request('/subject-erasures/counts', { headers: asStaff })).json()).toMatchObject({ complete: false });

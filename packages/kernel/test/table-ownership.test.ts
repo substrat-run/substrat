@@ -152,6 +152,15 @@ describe('the journal backfill (#2068)', () => {
     expect(s.refusedFor('b', ['made_at_runtime'])).toBe('precondition_failed');
   });
 
+  it('finds a table with a non-ASCII capital, or a dot in its name, under the key its row has', () => {
+    const s = scope();
+    s.migrate('a', '1', 'CREATE TABLE "Ärenden" (id TEXT); CREATE TABLE "app.notes" (id TEXT)');
+    const recorded = s.owners();
+    s.forget();
+    expect(s.refusedFor('a', ['Ärenden', 'app.notes'])).toBeUndefined();
+    expect(s.owners()).toEqual(recorded);
+  });
+
   it('a plain CREATE after an unavailable entry still proves its own creation', () => {
     const s = scope();
     s.migrate('gone', '1', 'CREATE TABLE theirs (id TEXT)');

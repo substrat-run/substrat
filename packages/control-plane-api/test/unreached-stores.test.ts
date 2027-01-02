@@ -159,8 +159,21 @@ describe("an erasure names the tenant's stores it does not reach (#37)", () => {
     ['other/notes', 'acme/notes', false],
     ['acme/tock', 'notes', false],
   ])('a store recorded under %s is one of %s: %s', async (recorded, asked, is) => {
-    const admin = { listTenantStores: async () => [{ tenantId: t, vertical: recorded, binding: 'DB', kind: 'relational' as const, ref: 'r', createdAt: '2027-01-01T00:00:00.000Z' }], listBlobStores: async () => [] };
+    const admin = { listVerticals: async () => [], listTenantStores: async () => [{ tenantId: t, vertical: recorded, binding: 'DB', kind: 'relational' as const, ref: 'r', createdAt: '2027-01-01T00:00:00.000Z' }], listBlobStores: async () => [] };
     expect((await unreachedStoresOf(admin, staff, t, [asked])).map((s) => s.vertical)).toEqual(is ? [recorded] : []);
+  });
+
+  it.each([
+    ['another owner', t, other, false],
+    ['the same owner', other, other, true],
+    ['no registered app', undefined, other, true],
+  ])('a store of other/notes is one of notes, where notes is registered by %s', async (_, bare, prefixed, is) => {
+    const admin = {
+      listVerticals: async () => [...(bare ? [{ slug: 'notes', ownerTenant: bare }] : []), { slug: 'other/notes', ownerTenant: prefixed }] as never,
+      listTenantStores: async () => [{ tenantId: t, vertical: 'other/notes', binding: 'DB', kind: 'relational' as const, ref: 'r', createdAt: '2027-01-01T00:00:00.000Z' }],
+      listBlobStores: async () => [],
+    };
+    expect(await unreachedStoresOf(admin, staff, t, ['notes'])).toHaveLength(is ? 1 : 0);
   });
 
   it.each([

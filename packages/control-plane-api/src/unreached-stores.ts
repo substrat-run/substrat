@@ -1,4 +1,4 @@
-import { ATTACHMENT_BLOB_BINDING, unreachedStore, type PlatformActorId, type TenantId, type UnreachedStore } from '@substrat-run/contracts';
+import { ATTACHMENT_BLOB_BINDING, bareSlug, unreachedStore, type PlatformActorId, type TenantId, type UnreachedStore, type Vertical } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { mapError } from './errors.js';
 
@@ -10,18 +10,21 @@ import { mapError } from './errors.js';
 const KEPT_FILES_REASON = "the files attached to the app's records are kept: an erasure deletes no file";
 const APP_STORE_REASON = 'an erasure does not reach a store the app keeps for the tenant, so the person may still be in it';
 
-/** A store of the ledger recorded under `vertical`'s registered name, or under its bare name on either side. */
-const isOf = (store: string, vertical: string): boolean => {
-  const bare = (slug: string) => slug.slice(slug.indexOf('/') + 1);
-  return store === vertical || ((!store.includes('/') || !vertical.includes('/')) && bare(store) === bare(vertical));
+/** Whether one of two names is the other without its team's prefix (#417): they may be of one app. */
+const aliased = (a: string, b: string): boolean => a.includes('/') !== b.includes('/') && bareSlug(a) === bareSlug(b);
+
+/** Whether two aliased names are registered as two apps of different owners. A name not registered is not known to be another app. */
+const twoApps = (registry: readonly Pick<Vertical, 'slug' | 'ownerTenant'>[], a: string, b: string): boolean => {
+  const [one, two] = [a, b].map((slug) => registry.find((v) => v.slug === slug));
+  return one !== undefined && two !== undefined && one.ownerTenant !== two.ownerTenant;
 };
 
 /**
  * The stores `tenantId` has for any of `verticals`, by app and binding: never an id, never what one holds. One read of
- * each ledger, however many apps are asked about.
+ * each ledger, however many apps are asked about, and one of the registry where a store is recorded under an app's other name.
  */
 export async function unreachedStoresOf(
-  admin: Pick<HostAdmin, 'listTenantStores' | 'listBlobStores'>,
+  admin: Pick<HostAdmin, 'listTenantStores' | 'listBlobStores' | 'listVerticals'>,
   actor: PlatformActorId,
   tenantId: TenantId,
   verticals: readonly (string | null | undefined)[],
@@ -29,9 +32,11 @@ export async function unreachedStoresOf(
   const apps = verticals.filter((v): v is string => Boolean(v));
   if (apps.length === 0) return [];
   const [databases, buckets] = await Promise.all([admin.listTenantStores(actor, { tenantId }), admin.listBlobStores(actor, { tenantId })]);
+  const held = [...databases, ...buckets];
+  const registry = held.some((s) => !apps.includes(s.vertical) && apps.some((v) => aliased(s.vertical, v))) ? await admin.listVerticals(actor) : [];
   const key = (s: { vertical: string; binding: string }) => `${s.vertical} ${s.binding}`;
-  return [...databases, ...buckets]
-    .filter((s) => apps.some((v) => isOf(s.vertical, v)))
+  return held
+    .filter((s) => apps.some((v) => s.vertical === v || (aliased(s.vertical, v) && !twoApps(registry, s.vertical, v))))
     .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
     .map(({ vertical, binding, kind }) => unreachedStore.parse({ vertical, binding, kind, reason: keepsAttachments({ binding, kind }) ? KEPT_FILES_REASON : APP_STORE_REASON }));
 }

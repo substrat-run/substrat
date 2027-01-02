@@ -572,8 +572,14 @@ export function classifyModel(baseText: string | null, headText: string | null):
   const out: Change[] = [];
   const base = parseJson(baseText, 'model.json (base)');
   const head = parseJson(headText, 'model.json');
-  if (presence('model', base, head, out)) return classification(out);
   const push = pusher('model', out);
+  if (presence('model', base, head, out)) {
+    // A model's first version can carry claims, and each is for the reader as a later one is.
+    if (base === null && head !== null) {
+      for (const [name, entity] of Object.entries(recordOf(head.entities))) classifyPeopleClaims(push, `entities.${name}`, {}, recordOf(entity));
+    }
+    return classification(out);
+  }
   const b = base!;
   const h = head!;
 

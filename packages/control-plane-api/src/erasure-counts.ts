@@ -28,16 +28,18 @@ const keyOf = (...parts: readonly string[]) => JSON.stringify(parts);
 /**
  * The erasures of people per team and app, counted from the receipts and the owed ledger and answered without
  * naming anybody: no subject id and no scope id leaves this function. A person is counted once per scope, however
- * often the erasure was asked, and as owed while the ledger holds them there.
+ * often the erasure was asked, and as owed while the ledger holds them there. Where the ledger was not read in full
+ * (`owedComplete`), nobody is counted as landed: each may be owed past what was read.
  */
 export function erasureCountsOf(
   receipts: readonly AdminLogEntry[],
   owed: readonly Pick<DueOwedErasure, 'tenantId' | 'scopeId' | 'subjectId'>[],
   scopes: readonly Pick<Scope, 'tenantId' | 'id' | 'vertical'>[],
+  owedComplete: boolean,
 ): ErasureCount[] {
   const appOf = new Map(scopes.map((s) => [keyOf(s.tenantId, s.id), s.vertical ?? null]));
   const people = new Map<string, { tenantId: string; scopeId: string; owed: boolean }>();
-  for (const row of receipts) {
+  for (const row of owedComplete ? receipts : []) {
     const subjectId = (row.after as { subjectId?: unknown } | null)?.subjectId;
     if (typeof subjectId !== 'string' || !row.tenantId || !row.scopeId) continue;
     people.set(keyOf(row.tenantId, row.scopeId, subjectId), { tenantId: row.tenantId, scopeId: row.scopeId, owed: false });
@@ -58,7 +60,7 @@ export function erasureCountsOf(
 export interface StorageOnRecord {
   readonly versions: number;
   readonly notOnRecord: number;
-  /** False when a read stopped at its cap, or an install may be of this app: there may be more of both. */
+  /** False when a read stopped at its cap, an install's version is not known, or an install may be of this app: there may be more of both. */
   readonly complete: boolean;
 }
 
@@ -78,7 +80,10 @@ export async function storageOnRecordOf(
   const used = new Set<string>();
   const add = (...ids: unknown[]) => { for (const id of ids) if (typeof id === 'string') used.add(id); };
   add(app.servingVersionId, ...(app.earlierMajors ?? []).map((major) => major.versionId));
-  for (const scope of await admin.listScopes(actor, { vertical: app.slug })) add(scope.verticalVersionId);
+  const installs = await admin.listScopes(actor, { vertical: app.slug });
+  for (const scope of installs) add(scope.verticalVersionId);
+  // An install that names no version runs the one the app serves, and with none served its version is not known.
+  const unknown = !app.servingVersionId && installs.some((scope) => !scope.verticalVersionId);
   for (const move of await admin.listStoredChannelHistory(actor, app.slug)) add(move.versionId, move.fromVersionId);
   for (const row of promotes.rows) add((row.after as { versionId?: unknown } | null)?.versionId);
   const short = app.slug.split('/')[1];
@@ -89,5 +94,5 @@ export async function storageOnRecordOf(
   await sixAtOnce(ids, async (id) => {
     if (declaredStorageOf(await admin.versionManifest(actor, app.slug, id)).kind !== 'storage') notOnRecord += 1;
   });
-  return { versions: ids.length, notOnRecord, complete: promotes.complete && !unsure && ids.length === used.size };
+  return { versions: ids.length, notOnRecord, complete: promotes.complete && !unknown && !unsure && ids.length === used.size };
 }

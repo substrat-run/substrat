@@ -1124,6 +1124,23 @@ describe("an erasure at the master erases each dependent's own data, after its d
       { module: '@test/c', tables: [], more: 0, entityTypes: ['remark'], scopeId: m },
     ]);
     expect(open.note).toMatch(/^This scope is done, but the erasure is not finished: '@test\/a', '@test\/c' have records nothing was asked about/);
+
+    // Other people's rows of copies push this one's off the first page, and then past what is read.
+    await post(m, subject);
+    again(fork, { undeclared: { ...nothing, tables } });
+    plantOthers(201, { action: 'eraseAtForks', tenant: tn, scope: m });
+    const far = await read(m, subject);
+    expect(far.state === 'done-here' && far.stillOwed.notDeclared).toEqual([line(fork)]);
+    const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(short.state === 'done-here' && short.stillOwed.recordUnread).toContain(`the rows of the copies of scope ${m}`);
+
+    // With this scope's own receipt lost, the receipts that are left still say what nothing declares.
+    again(depFork, { undeclared: { ...nothing, partly: true } });
+    const db = new Database(join(dir, '_directory.sqlite'));
+    db.prepare("DELETE FROM _substrat_admin_log WHERE action = 'shredSubject' AND scope_id = ?").run(m);
+    db.close();
+    const lost = await read(m, subject);
+    expect(lost.state === 'erased' && [lost.stillOwed.notDeclared, lost.stillOwed.notDeclaredUnread]).toEqual([[line(fork)], [depFork]]);
   });
 
   it("keeps a dependent line unconfirmed while its own data is not known to be erased, and not where its scope is gone", async () => {
