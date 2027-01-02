@@ -97,7 +97,7 @@ const bindings = [
 ] as VerticalBundle['bindings'];
 
 /** One script of the app, uploaded as the platform uploads it. */
-function script(aud: string, state: string = 'dual', { dir, declared = bindings }: { dir?: string; declared?: VerticalBundle['bindings'] } = {}) {
+function script(aud: string, state: string = 'dual', { dir, declared = bindings, carry = (source) => source }: { dir?: string; declared?: VerticalBundle['bindings']; carry?: (source: string) => string } = {}) {
   const uploaded = withPlatformEntry({
     entry: 'worker.js',
     modules: [{ name: 'worker.js', content: encoder.encode(app), contentType: 'application/javascript+module' }],
@@ -107,7 +107,7 @@ function script(aud: string, state: string = 'dual', { dir, declared = bindings 
   expect(uploaded.entry).toBe(PLATFORM_ENTRY_MODULE);
   const lines: string[] = [];
   const mf = new Miniflare({
-    modules: uploaded.modules.map((m) => ({ type: 'ESModule' as const, path: m.name, contents: new TextDecoder().decode(m.content) })),
+    modules: uploaded.modules.map((m) => ({ type: 'ESModule' as const, path: m.name, contents: ((text) => (m.name === PLATFORM_IDENTITY_MODULE ? carry(text) : text))(new TextDecoder().decode(m.content)) })),
     modulesRoot: '/',
     ...(dir ? { durableObjectsPersist: dir } : {}),
     compatibilityDate: RUNTIME_BASELINE,
@@ -354,6 +354,24 @@ describe('one scope’s identity rows, from one script to another', () => {
     expect((await b.call('append', { scopeId: SCOPE, erased: ['P-bob'] })).status).toBe(200);
     expect(await people()).toEqual([]);
     expect(await b.sql('SELECT principal FROM person_erased ORDER BY principal')).toEqual([{ principal: 'P-ann' }, { principal: 'P-bob' }]);
+  });
+
+  it('the store itself refuses a login of somebody marked, and nothing of the move is written, were the rows not filtered', async () => {
+    const filter = 'PERSON_TABLES.includes(name) ? rows.filter';
+    const a = script('a-unfiltered');
+    const b = script('b-unfiltered', 'dual', {
+      carry: (source) => {
+        expect(source.split(filter)).toHaveLength(2);
+        return source.replace(filter, 'name !== "identity" && PERSON_TABLES.includes(name) ? rows.filter');
+      },
+    });
+    await filled(a);
+    await a.sql('INSERT INTO identity (scope_id, sub, principal) VALUES (?, ?, ?)', SCOPE, 'sub|ann', 'P-ann');
+    await b.sql('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?)', SCOPE, 'P-ann');
+    const before = await read(b);
+    const put = await b.call('replace', carried((await read(a))['rows'], 'M1', { kind: 'digest', digest: before['digest'] }));
+    expect(put.status).toBeGreaterThanOrEqual(400);
+    expect(await read(b)).toEqual(before);
   });
 
   /** A seat nobody has claimed, with a claim link and the address it is reserved for. */

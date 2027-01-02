@@ -134,8 +134,11 @@ export interface PeopleDeps {
   store: PeopleStore;
   /** Map the master's role keys onto this vertical's own. A key it does not name maps to nothing. */
   roles(masterRoles: readonly string[]): readonly string[];
-  /** Bind the login to the principal in this scope's identity directory. Safe to repeat. */
-  bind(sub: string, principal: PrincipalId): Promise<void>;
+  /**
+   * Bind the login to the principal in this scope's identity directory. Safe to repeat. `false` where the directory
+   * refused it, because the person is erased in the scope: the admission then ends with nothing written.
+   */
+  bind(sub: string, principal: PrincipalId): Promise<void | boolean>;
   /** Assign and unassign this vertical's roles for the principal in this scope. Safe to repeat. */
   seat(principal: PrincipalId, change: { add: string[]; remove: string[] }): Promise<void>;
   /**
@@ -171,7 +174,7 @@ const answerOf = (copy: LoginCopy): PersonAnswer => {
  * next request asks again and repeats steps that are safe to repeat.
  *
  * A person the master erased here (K-63) is refused and nothing is written for them. That is
- * checked before the writes and again after them: an erasure that lands while this admission is
+ * checked before the writes, by the bind itself, and again after them: an erasure that lands while this admission is
  * writing is followed by the admission taking back what it wrote, roles included, so no erased
  * person's login, binding or seat outlives either order.
  */
@@ -204,7 +207,9 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
     const seated = await deps.store.seated(scopeId, principal);
     const add = wanted.filter((role) => !seated.includes(role));
     const remove = seated.filter((role) => !wanted.includes(role));
-    if (status === 'active') await deps.bind(login.sub, principal);
+    // The first write of an admission. Refused, the person was erased since the check above, and no role, profile or copy
+    // is written for them, so there is nothing to take back.
+    if (status === 'active' && (await deps.bind(login.sub, principal)) === false) return { admitted: false, reason: 'unknown' };
     if (add.length > 0 || remove.length > 0) {
       await deps.seat(principal, { add, remove });
       await deps.store.saveSeated(scopeId, principal, wanted);
@@ -415,6 +420,33 @@ export const PEOPLE_DDL: readonly string[] = [
     email TEXT, PRIMARY KEY (scope_id, principal))`,
 ];
 
+const ERASED_HERE = 'person-erased-here';
+
+const refuseErased = (name: string, when: string): string => `CREATE TRIGGER IF NOT EXISTS ${name} BEFORE ${when} ON identity
+  WHEN EXISTS (SELECT 1 FROM person_erased WHERE scope_id = NEW.scope_id AND principal = NEW.principal)
+  BEGIN SELECT RAISE(ABORT, '${ERASED_HERE}'); END`;
+
+/**
+ * No login is bound to a person erased in the scope, whatever writes the row, new or changed: an app's own statement, or
+ * one that says `OR IGNORE` or `OR REPLACE`. Run after {@link PEOPLE_DDL} and the owner seat's, whose tables it names, so it is in
+ * neither: a directory without `person_erased` runs the seat's alone. It judges each write; erasing removes the rows from before.
+ * A change of `sub` alone is not judged, so a row from before the mark could be given another login: nothing here does that.
+ */
+export const ERASED_LOGIN_DDL = [
+  refuseErased('identity_person_erased', 'INSERT'),
+  refuseErased('identity_person_erased_moved', 'UPDATE OF principal, scope_id'),
+];
+
+/** What `write` answers, or `refused` when {@link ERASED_LOGIN_DDL} stopped it. `write` binds the login before it writes anything else. */
+export function unlessErased<T>(write: () => T, refused: T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes(ERASED_HERE)) return refused;
+    throw error;
+  }
+}
+
 /**
  * The column {@link PEOPLE_DDL} cannot add to a `person_profile` made before the address (K-63): run
  * after it, on every start. Safe to repeat.
@@ -422,6 +454,11 @@ export const PEOPLE_DDL: readonly string[] = [
 export function migratePeople(sql: RegistrySql): void {
   const columns = [...sql.exec('PRAGMA table_info(person_profile)')].map((r) => r.name as string);
   if (!columns.includes('email')) sql.exec('ALTER TABLE person_profile ADD COLUMN email TEXT');
+}
+
+/** `PeopleStore.markErased`, for a caller that writes more in the same transaction. */
+export function writeErased(sql: RegistrySql, scopeId: string, principal: string): void {
+  sql.exec('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?) ON CONFLICT DO NOTHING', scopeId, principal);
 }
 
 /** A {@link PeopleStore} over the directory's own SQL seam. The caller runs {@link PEOPLE_DDL} first. */
@@ -504,7 +541,7 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
       return removed;
     },
     async markErased(scopeId, principal) {
-      sql.exec('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?) ON CONFLICT DO NOTHING', scopeId, principal);
+      writeErased(sql, scopeId, principal);
     },
     async isErased(scopeId, principal) {
       return [...sql.exec('SELECT 1 AS erased FROM person_erased WHERE scope_id = ? AND principal = ?', scopeId, principal)].length > 0;

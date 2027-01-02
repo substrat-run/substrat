@@ -154,7 +154,8 @@ export function recordOwnerSeat(
  * it first, which on an install with open sign-up need not be the person who asked for it, and
  * the asker who did not open it in time was locked out until a claim link. When the parent binds
  * nobody to `owner`, the seat is left pending with its window already CLOSED, so only a claim
- * link takes it. First write wins, as in `recordOwnerSeat`.
+ * link takes it. First write wins, as in `recordOwnerSeat`. `bind: false` leaves it pending the same way
+ * without asking the parent: `principal` was erased in this scope, so no login is bound to them.
  */
 export function recordSiblingOwnerSeat(
   sql: RegistrySql,
@@ -162,15 +163,18 @@ export function recordSiblingOwnerSeat(
   principal: string,
   parentScopeId: string,
   now: number,
+  bind = true,
 ): void {
   if (ownerOfRecord(sql, scopeId) !== null) return;
   sql.exec('INSERT INTO owner_of_record (scope_id, principal) VALUES (?, ?)', scopeId, principal);
-  sql.exec(
-    'INSERT OR IGNORE INTO identity (scope_id, sub, principal) SELECT ?, sub, principal FROM identity WHERE scope_id = ? AND principal = ?',
-    scopeId,
-    parentScopeId,
-    principal,
-  );
+  if (bind) {
+    sql.exec(
+      'INSERT OR IGNORE INTO identity (scope_id, sub, principal) SELECT ?, sub, principal FROM identity WHERE scope_id = ? AND principal = ?',
+      scopeId,
+      parentScopeId,
+      principal,
+    );
+  }
   const bound = [...sql.exec('SELECT 1 FROM identity WHERE scope_id = ? AND principal = ? LIMIT 1', scopeId, principal)];
   if (bound.length === 0) {
     sql.exec('INSERT INTO pending_owner (scope_id, principal, claim_until) VALUES (?, ?, ?)', scopeId, principal, now);
@@ -422,6 +426,18 @@ function bindSeat(sql: RegistrySql, scopeId: string, sub: string, principal: str
   // The reservation is spent: the address goes, and the row stays to say the seat was reserved.
   sql.exec('UPDATE owner_address SET email = NULL WHERE scope_id = ?', scopeId);
   return principal;
+}
+
+/**
+ * Close the seat an erased person had not claimed: the pending row goes, with the claim link and the address it was
+ * reserved for, so no sign-in can become them. The owner of record stays, an id, and the seat reads as claimed, so a
+ * new owner comes by the ordinary hand-over. A seat waiting for anybody else is left alone.
+ */
+export function closeErasedSeat(sql: RegistrySql, scopeId: string, principal: string): void {
+  if (pendingRow(sql, scopeId)?.principal !== principal) return;
+  sql.exec('DELETE FROM pending_owner WHERE scope_id = ?', scopeId);
+  sql.exec('DELETE FROM owner_claim_capability WHERE scope_id = ?', scopeId);
+  sql.exec('UPDATE owner_address SET email = NULL WHERE scope_id = ?', scopeId);
 }
 
 /** The scope's claim link (#1686), while it lives. */

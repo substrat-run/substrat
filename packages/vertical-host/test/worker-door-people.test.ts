@@ -160,7 +160,7 @@ function directoryOf(refresh: { sub: string; refreshToken: string } | null = { s
     resolvePrincipal: vi.fn(async () => ada),
     openInviteFor: async () => null,
     setPendingOwner: vi.fn(),
-    bindPersona: vi.fn(async () => {}),
+    bindPersona: vi.fn(async () => true),
     personLogin: async (_s: string, sub: string) => logins.get(sub) ?? null,
     savePersonLogin: async (_s: string, sub: string, copy: unknown) => void logins.set(sub, copy),
     personCallLogin: async (_s: string, install: string, sub: string) => callLogins.get(`${install}/${sub}`) ?? null,
@@ -249,6 +249,17 @@ describe('a dependent signs a person in through its master (#3161)', () => {
     expect(directory.bindPersona).toHaveBeenCalledWith(node.scopeId, 'ada-sub', ada);
     expect(host.assignScopeRole).toHaveBeenCalledWith(node.scopeId, ada, 'editor', 'person');
     expect(directory.resolvePrincipal).not.toHaveBeenCalled();
+  });
+
+  it('lets nobody in and seats nothing where the directory refuses the login of someone erased meanwhile', async () => {
+    subject = signedIn();
+    const { door, directory, host } = dependent();
+    directory.bindPersona.mockResolvedValueOnce(false);
+    const res = await signIn(door);
+    expect(res.status).toBe(403);
+    expect(host.assignScopeRole).not.toHaveBeenCalled();
+    expect(host.getScope).not.toHaveBeenCalled();
+    expect(await directory.personLogin(node.scopeId, 'ada-sub')).toBeNull();
   });
 
   it('a role the master takes away is unseated here at the next answer', async () => {
