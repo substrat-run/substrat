@@ -111,7 +111,7 @@ export interface SweepNetReport {
   missedScopes?: ScopeId[];
 }
 
-/** K-69: the switch's two values. Anything else, or unset, is off: every pass visits every scope. */
+/** K-69: the switch's two net values. Any other, or unset, is off: every pass visits every scope (`retired` is `SWEEPER_RETIRED_KEY`'s). */
 export type SweepNetMode = 'on' | 'compare';
 /** K-69: the binding the switch is read from, on the script the sweeper runs in. Nothing binds it yet. */
 export const SWEEP_NET_BINDING = 'SUBSTRAT_SWEEP_NET';
@@ -186,6 +186,14 @@ export const sweepNetOf = (env: unknown): SweepNetMode | null => {
   const value = (env as Record<string, unknown> | null | undefined)?.[SWEEP_NET_BINDING];
   return value === 'on' || value === 'compare' ? value : null;
 };
+
+/**
+ * K-69: where a script's own scope class registers the rule that says its sweeper is retired (`sweeperRetired`,
+ * `scope-self-visit.ts`), a function of the script's env. Registered by that class and not known here: the
+ * platform supplies a sweeper newer than the app, which must not stand down before scopes that cannot visit
+ * themselves.
+ */
+export const SWEEPER_RETIRED_KEY = 'substrat.sweeper-retired';
 
 /**
  * #3540: what a scope's purge alarm is told by `runScopePurges`. `held` means nothing could run for a
@@ -595,6 +603,9 @@ export function defineScopeSweeperDO<Env>(
 
     /** The loop: one pass, then re-arm. Never throws (see the class doc). */
     async alarm(): Promise<void> {
+      // K-69: retired, it runs nothing and sets no next alarm. The roster stays, so a reconcile under the switch
+      // turned back starts it again. One that drives an app's jobs keeps its passes: no scope does that for itself.
+      if (!config.runJobs && (globalThis as unknown as Record<symbol, ((env: unknown) => boolean) | undefined>)[Symbol.for(SWEEPER_RETIRED_KEY)]?.(this.env)) return;
       await this.#run();
     }
 
@@ -1150,6 +1161,8 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export interface ScopeAlarmWork {
   readonly retries?: boolean;
   readonly freshness?: boolean;
+  /** K-69: with no sweeper bound, the scope's visit to itself (`scope-self-visit.ts`), made by its supervisor. Alone. */
+  readonly visit?: boolean;
 }
 
 export async function runScopeDueWork(

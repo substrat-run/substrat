@@ -49,6 +49,12 @@ describe('migration failure is recorded in the directory', () => {
     await expect(host.getScope(alice, t, s)).rejects.toThrow(/scope fails closed/);
   });
 
+  it('has the install that failed on record, once, whoever repeats it', async () => {
+    await expect(host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu' })).rejects.toThrow(/scope fails closed/);
+    const created = await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'provisionScope' });
+    expect(created).toMatchObject([{ actor: staff, after: { jurisdiction: 'eu' } }]);
+  });
+
   it('records which module@version failed, and why', async () => {
     await expect(host.getScope(alice, t, s)).rejects.toThrow();
     const record = await host.admin.getScopeRecord(staff, t, s);

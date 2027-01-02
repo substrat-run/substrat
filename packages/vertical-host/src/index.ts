@@ -542,6 +542,8 @@ export interface VerticalScopeHost {
       sourceScopeId?: ScopeId;
       exact?: boolean;
       loadStamp?: string;
+      /** The move the load is for: the store stays shut until it is opened by that name (`MoveAwaits`). */
+      awaits?: string;
       expect?: LoadMarker;
       markCopy?: ScopeLineage;
       /** #5260: the platform carries the attachment text after the load (`takeAttachmentTextLocal`). */
@@ -606,7 +608,7 @@ export interface VerticalScopeHost {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: ScopeLineage },
+    opts?: { expectRevision?: string | null; expectAwaits?: string; notAfter?: string; protectIfChanged?: boolean; markCopy?: ScopeLineage },
   ): Promise<boolean>;
   /** #1722: clear the marker of a kept copy that is the live store after all, at the revision read.
    *  #2005: `markCopy`, the directory's classification when the scope is not primary. */
@@ -1470,6 +1472,10 @@ const wipeCarriedBody = z.object({
   expectRevision: z.string().min(1).nullable().optional(),
   /** The scope does not route here: a copy changed in any way since the export is kept. */
   protectIfChanged: z.boolean().optional(),
+  /** The move whose load is to go: only while the store still awaits it (`MoveAwaits`). */
+  expectAwaits: z.string().min(1).optional(),
+  /** The store refuses a wipe that reaches it later than this, and writes nothing. */
+  notAfter: z.string().datetime().optional(),
   /** The script the data went to, and when, for the tombstone. */
   carriedTo: z.string().min(1),
   at: z.string().min(1),
@@ -1501,8 +1507,10 @@ const restoreFields = z.object({
   exact: z.boolean().optional(),
   /** #1722: the stamp a carry leaves on the copy it lands, so a later wipe of it can be fenced. */
   loadStamp: z.string().min(1).optional(),
+  /** The move the load is for: the store stays shut until it is opened by that name (`MoveAwaits`). */
+  awaits: z.string().min(1).optional(),
   /** #1722: the marker the carry read from this store; the load is refused if the store moved since. */
-  expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable() }).optional(),
+  expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable(), awaits: z.string().min(1).nullable().optional() }).optional(),
   /** #2005: the platform directory's classification of this scope, sent when it is not primary,
    *  so the restore marks it a copy in its own storage (and refuses if it classifies a primary).
    *  Absent from a platform that predates it: nothing is marked. */
@@ -2503,6 +2511,7 @@ export function mountPlatformSurface<Env extends object>(
       sourceScopeId: body.sourceScopeId,
       exact: body.exact,
       loadStamp: body.loadStamp,
+      ...(body.awaits ? { awaits: body.awaits } : {}),
       expect: body.expect,
       markCopy: body.markCopy,
       tenantId: body.tenantId,
@@ -2647,6 +2656,7 @@ export function mountPlatformSurface<Env extends object>(
       sourceScopeId: body.sourceScopeId,
       exact: body.exact,
       loadStamp: body.loadStamp,
+      ...(body.awaits ? { awaits: body.awaits } : {}),
       expect: body.expect,
       markCopy: body.markCopy,
       tenantId: body.tenantId,
@@ -2797,6 +2807,8 @@ export function mountPlatformSurface<Env extends object>(
         {
           ...(body.expectRevision !== undefined ? { expectRevision: body.expectRevision } : {}),
           ...(body.protectIfChanged !== undefined ? { protectIfChanged: body.protectIfChanged } : {}),
+          ...(body.expectAwaits !== undefined ? { expectAwaits: body.expectAwaits } : {}),
+          ...(body.notAfter !== undefined ? { notAfter: body.notAfter } : {}),
           ...(body.markCopy ? { markCopy: body.markCopy } : {}),
         },
       ),
@@ -4675,6 +4687,8 @@ export function mountPlatformSurface<Env extends object>(
     });
     if (!seated?.peerCapped) throw new HTTPException(500, { message: 'the host seated the environment without applying its peer cap' });
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+    // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
+    await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
     return c.json({
       tenantId: body.tenantId,
       scopeId: body.scopeId,

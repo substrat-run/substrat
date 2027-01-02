@@ -17,6 +17,34 @@ export class ScopeFacet extends Base {
   /** Drawn when this object is constructed: a new value means the facet was evicted or restarted. */
   readonly instance = crypto.randomUUID();
 
+  constructor(ctx: DurableObjectState, env: never) {
+    super(ctx, env);
+    // The tripwire of `unarmed-calls.test.ts`: every write made while the call making it has not armed the alarm.
+    const scope = ctx.id.toString();
+    const note = (write: string) => UNARMED_WRITES.set(scope, [...(UNARMED_WRITES.get(scope) ?? []), write]);
+    const unarmed = () => (this as unknown as { unarmedCall: boolean }).unarmedCall;
+    const sql = ctx.storage.sql as unknown as { exec: (q: string, ...b: unknown[]) => { rowsWritten: number } };
+    const exec = sql.exec.bind(sql);
+    sql.exec = (q, ...b) => {
+      const cursor = exec(q, ...b);
+      if (unarmed() && cursor.rowsWritten > 0) note(q);
+      return cursor;
+    };
+    const storage = ctx.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const method of ['put', 'delete'] as const) {
+      const original = storage[method]!.bind(ctx.storage);
+      storage[method] = (...a: unknown[]) => {
+        if (unarmed()) note(`${method} ${String(a[0])}`);
+        return original(...a);
+      };
+    }
+  }
+
+  /** The tripwire's finds for this scope, over every start of its facet. */
+  async fixtureUnarmedWrites(): Promise<string[]> {
+    return UNARMED_WRITES.get(this.ctx.id.toString()) ?? [];
+  }
+
   async fixtureInstance(): Promise<string> {
     return this.instance;
   }
@@ -76,3 +104,6 @@ export class ScopeFacet extends Base {
 
 /** Each instance's tally (`fixtureTally`), in this isolate. */
 const TALLIES = new Map<string, Record<string, number>>();
+
+/** Each scope's unarmed writes (`fixtureUnarmedWrites`), in this isolate. */
+const UNARMED_WRITES = new Map<string, string[]>();

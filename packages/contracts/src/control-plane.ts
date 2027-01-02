@@ -706,6 +706,12 @@ export const subjectShredReceipt = z.object({
    */
   notReached: z.array(dependentNotReached).optional(),
   /**
+   * The app's other scripts that could have held a store of the scope and are gone from the platform, with whatever they
+   * held: nothing was left there to erase. Answered by the call that found it, and not kept with the stored receipt.
+   * Absent when there is none.
+   */
+  scriptsGone: z.array(z.string().min(1)).optional(),
+  /**
    * What the erasure left in the scope (`erasureRemainder`): files on the records it reached, files
    * uploaded under the person's id, and the free-text columns a blank keeps. Absent: not counted, as
    * on a receipt from an app deployed before the count existed, never read as nothing left.

@@ -238,8 +238,8 @@ describe('K-69 tenant due work', () => {
       DISPATCH: {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
-            // An app that keeps no sign-in records: both scripts of the move are asked.
-            if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
+            // An app that keeps no sign-in records, built before a store could be shut for a move: both scripts of the move are asked.
+            if (['/internal/identity-carry/read', '/internal/move-seal', '/internal/load-marker'].includes(new URL(url).pathname)) return new Response(null, { status: 404 });
             expect(ref).toBe('copy-source');
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
@@ -326,9 +326,9 @@ describe('K-69 tenant due work', () => {
       DISPATCH: {
         get: (ref: string) => ({
           fetch: async (url: string, init: RequestInit) => {
+            // Scripts that do not say what sign-in records they hold, built before a store could be shut for a move. Both are asked.
+            if (['/internal/identity-carry/read', '/internal/move-seal', '/internal/load-marker'].includes(new URL(url).pathname)) return new Response(null, { status: 404 });
             expect(ref).toBe('copy-destination');
-            // A script that does not say what sign-in records it holds.
-            if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
             wipes.push(JSON.parse(String(init.body)));
             return Response.json({ wiped: true });

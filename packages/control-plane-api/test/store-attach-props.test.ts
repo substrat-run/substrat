@@ -31,6 +31,9 @@ import {
 import { provisionSiblingScope } from '../src/platform-drain.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 type Binding = { type: string; name: string; [k: string]: unknown };
 
@@ -116,7 +119,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
         ];
       },
       resolveVertical: async () => fakeVertical,
-      resolveVerticalRef: async () => fakeVertical,
+      resolveVerticalRef: async (ref) => marked(ref, fakeVertical),
       patchScriptBindings: patcher,
       ...over,
     });
@@ -408,7 +411,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const before = uploads.length;
     const result = await provisionSiblingScope(
       { host, actor: staff, resolveVerticalForScope: async () => fakeVertical, patchScriptBindings: patcher },
-      { tenantId: t, parentScopeId: parent, scopeId: scopeId.parse(ulid()), slug: 'second', name: 'Second', owner },
+      { tenantId: t, parentScopeId: parent, scopeId: scopeId.parse(ulid()), slug: 'second', name: 'Second', owner, asker: { kind: 'pass' } },
     ).catch((e: Error) => ({ ok: false, error: e.message }));
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('naming no app') });
     expect(settingsWrites).toEqual([]);
