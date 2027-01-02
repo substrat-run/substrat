@@ -130,6 +130,8 @@ export interface VerticalBundle {
    * the version declares: the facet guards and the migration read those.
    */
   keepSupervisorClass?: true;
+  /** The same for the sweeper's class (`SweeperDO`), on a script that has run one: its alarm does nothing there. */
+  keepSweeperClass?: true;
   /**
    * Carry a supervised scope's facet (#3466): `platformScopeFacetDecision` read from the bundle. The
    * platform entry hands the facet's Text module to the supervisor, and the upload binds the Worker

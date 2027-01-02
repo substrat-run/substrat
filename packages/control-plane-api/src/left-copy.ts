@@ -67,12 +67,35 @@ export function holdsOwnRows(tables: readonly TableCount[], virtual?: ReadonlySe
   return tables.some((t) => t.rows > 0 && !namesSpineTable(t.name) && !behindAnIndex(t.name.toLowerCase()));
 }
 
+const VIRTUAL_TABLES = "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'";
+
+/** Whether a store in which {@link holdsOwnRows} finds none has rows in tables named as those behind a text index. Its schema says whether they are. */
+const namesLeaveOpen = (tables: readonly TableCount[]): boolean => tables.some((t) => t.rows > 0 && !namesSpineTable(t.name));
+
+/** The names of a store's virtual tables, as {@link holdsOwnRows} takes them. */
+async function virtualTablesIn(holder: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId, retry: Retry): Promise<ReadonlySet<string>> {
+  const { columns, rows } = await retry(() => holder.queryScope(scopeId, { sql: VIRTUAL_TABLES }));
+  const name = columns.indexOf('name');
+  return new Set(rows.map((row) => String(row[name]).toLowerCase()));
+}
+
+/**
+ * {@link holdsOwnRows} of what `holder` holds of the scope, asked now. Where the only rows are in tables named as those
+ * behind a text index, the store's schema says whether they are. A store that answers that it does not hold it has none;
+ * any other failure is thrown.
+ */
+export const storeHoldsOwnRows = async (holder: Pick<VerticalClient, 'listScopeTables' | 'queryScope'>, scope: Scope, retry: Retry): Promise<boolean> => {
+  const tables = await countsIn(holder, scope, retry);
+  if (holdsOwnRows(tables)) return true;
+  return namesLeaveOpen(tables) && holdsOwnRows(tables, await virtualTablesIn(holder, scope.id, retry));
+};
+
 /**
  * Whether a store holds anything an export or a person's own data would lack without it: rows of the app's own, its
  * events, or a row of `SPINE_PAYLOAD_TABLES`. Not `holdsData`: a store that only came up has migrations and grants.
  */
-export const holdsWhatIsHandedOut = (tables: readonly TableCount[]): boolean =>
-  holdsOwnRows(tables) || tables.some((t) => t.rows > 0 && (t.name === '_substrat_outbox' || SPINE_PAYLOAD_TABLES.has(t.name)));
+const holdsWhatIsHandedOut = (tables: readonly TableCount[], virtual?: ReadonlySet<string>): boolean =>
+  holdsOwnRows(tables, virtual) || tables.some((t) => t.rows > 0 && (t.name === '_substrat_outbox' || SPINE_PAYLOAD_TABLES.has(t.name)));
 
 export const REQUESTS_TABLE = '_substrat_platform_requests';
 /** The kinds only the platform writes, for itself: a wake's ask for a reconcile, and a report of schedules. An app is refused both. */
@@ -98,7 +121,7 @@ export async function holdsRequestsOfTheApp(holder: Pick<VerticalClient, 'readSc
  * Whether `holder` holds anything of the scope that an export of another script would lack. One that answers that it does
  * not hold the scope holds nothing. Any other failure to answer is thrown, never read as nothing.
  */
-export async function holdsToHandOut(holder: Pick<VerticalClient, 'listScopeTables' | 'readScopeTable'>, scopeId: ScopeId, retry: Retry): Promise<boolean> {
+export async function holdsToHandOut(holder: Pick<VerticalClient, 'listScopeTables' | 'readScopeTable' | 'queryScope'>, scopeId: ScopeId, retry: Retry): Promise<boolean> {
   let counts: TableCount[];
   try {
     counts = (await retry(() => holder.listScopeTables(scopeId))).map((table) => ({ name: table.name, rows: table.rowCount }));
@@ -106,7 +129,9 @@ export async function holdsToHandOut(holder: Pick<VerticalClient, 'listScopeTabl
     if (isScopeNotHeld(e, scopeId)) return false;
     throw e;
   }
-  if (holdsWhatIsHandedOut(counts.filter((table) => table.name !== REQUESTS_TABLE))) return true;
+  const others = counts.filter((table) => table.name !== REQUESTS_TABLE);
+  if (holdsWhatIsHandedOut(others)) return true;
+  if (namesLeaveOpen(others) && holdsWhatIsHandedOut(others, await virtualTablesIn(holder, scopeId, retry))) return true;
   // Read only where nothing else is there: a store that only woke may have the platform's own rows in it.
   return counts.some((table) => table.name === REQUESTS_TABLE && table.rows > 0) && holdsRequestsOfTheApp(holder, scopeId, retry);
 }
@@ -121,22 +146,6 @@ export async function withinMs<T>(ms: number, ask: () => Promise<T>): Promise<T>
   const late = new Promise<never>((_, reject) => void (timer = setTimeout(() => reject(new NoAnswerInTime(`no answer within ${ms} ms`)), ms)));
   return Promise.race([ask(), late]).finally(() => clearTimeout(timer));
 }
-
-const VIRTUAL_TABLES = "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'";
-
-/**
- * {@link holdsOwnRows} of what `holder` holds of the scope, asked now. Where the only rows are in tables named as those
- * behind a text index, the store's schema says whether they are. A store that answers that it does not hold it has none;
- * any other failure is thrown.
- */
-export const storeHoldsOwnRows = async (holder: Pick<VerticalClient, 'listScopeTables' | 'queryScope'>, scope: Scope, retry: Retry): Promise<boolean> => {
-  const tables = await countsIn(holder, scope, retry);
-  if (holdsOwnRows(tables)) return true;
-  if (!tables.some((t) => t.rows > 0 && !namesSpineTable(t.name))) return false;
-  const { columns, rows } = await retry(() => holder.queryScope(scope.id, { sql: VIRTUAL_TABLES }));
-  const name = columns.indexOf('name');
-  return holdsOwnRows(tables, new Set(rows.map((row) => String(row[name]).toLowerCase())));
-};
 
 type Copies = Awaited<ReturnType<typeof listAllScopeScriptCopies>>;
 
