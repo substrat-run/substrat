@@ -37,7 +37,7 @@ import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReads
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
 import { checkRelayCaller, webhookSourceKey, legacyWithholdOf, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
-import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
+import { writeAppRefusedLine, writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { appConnectorOAuthOn, connectorOAuthClientIn, connectorOAuthClientsOf, connectorOAuthResponse } from './connector-oauth.js';
@@ -5440,13 +5440,42 @@ async function upCallRefusal(
   const values = deploymentValuesFor(c.env, routed);
   const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
   if ('refusal' in admission) return admission.refusal;
-  const line = writeUpCallLine(c.req.raw, route, admission, named, values);
+  afterAnswer(c, writeUpCallLine(c.req.raw, route, admission, named, values));
+  return undefined;
+}
+
+/** Let a line be written after the answer. */
+function afterAnswer(c: Context<{ Bindings: Env }>, line: Promise<void>): void {
   try {
     c.executionCtx.waitUntil(line);
   } catch {
     // Served with no execution context (a test calling the handler directly): the line settles alone.
   }
-  return undefined;
+}
+
+/**
+ * The check of a route only a proven caller opens (K-58 step 7): the platform attaches the proof to a
+ * dispatched app's call, and no credential stands in for it. Answers the refusal, or `undefined` to go
+ * on. The route still holds the scope it names to `relayCallerFor`.
+ */
+function provenCallRefusal(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute): Response | undefined {
+  const values = deploymentValuesFor(c.env);
+  const caller = relayCallerOf(c.req.raw);
+  if (caller) {
+    afterAnswer(c, writeUpCallLine(c.req.raw, route, { admitted: 'proof', caller }, named, values));
+    return undefined;
+  }
+  afterAnswer(c, writeAppRefusedLine(c.req.raw, c.env, route, named, values, 'unproven'));
+  return refuse('forbidden', "this call is made only on the proven caller the platform's egress attaches, and none was proved: make it from the app's worker while it serves a request, not from inside a Durable Object");
+}
+
+/**
+ * The answer of a retired route (K-58 step 7): a 410 that says what an app does instead, whoever calls and
+ * whatever it presents. Nothing in the body is acted on. A version still calling it is named in the log.
+ */
+function retiredRelayAnswer(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute, instead: string): Response {
+  afterAnswer(c, writeAppRefusedLine(c.req.raw, c.env, route, named, deploymentValuesFor(c.env), 'retired'));
+  return refuseStatus(410, `${route} is retired: ${instead}`);
 }
 
 /**
@@ -5458,12 +5487,7 @@ async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: 
   // The matched route's own name, never the request's text: what `RELAY_REQUIRE_CALLER` names.
   const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env), route);
   if (verdict.ok) return verdict;
-  const line = writeRelayRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env));
-  try {
-    c.executionCtx.waitUntil(line);
-  } catch {
-    // Served with no execution context (a test calling the handler directly): the line settles alone.
-  }
+  afterAnswer(c, writeRelayRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env)));
   return verdict;
 }
 
@@ -10388,6 +10412,9 @@ export default {
     // and the up-call and relay-refused lines: the setting is judged on the matched route.
     const relayRoute = <R extends RelayRoute>(route: R, handler: (c: Context<{ Bindings: Env }>, route: R) => Response | Promise<Response>) =>
       app.post(route, (c) => handler(c, route));
+    // A route that is retired, in the place its handler had: `instead` tells the app's author what to do.
+    const retiredRelay = (route: RelayRoute, instead: string) =>
+      relayRoute(route, async (c) => retiredRelayAnswer(c, scopeNamedBy(await c.req.json().catch(() => ({}))), route, instead));
 
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
     // carried `x-substrat-platform-request`, the router — the one hop that already knows the

@@ -34,11 +34,13 @@
  * check refuses (`checkRelayCaller`), `unproven` (`RELAY_REQUIRE_CALLER` on for its path) or `other-scope` (a
  * proven caller naming a scope it does not serve). It names the app the gateway proved, if any, and
  * the script serving the named scope, which for an unproven refusal is the app the call claimed to
- * be for: the one to look at when the switch refuses something it should not.
+ * be for: the one to look at when the switch refuses something it should not. A call to a route that is
+ * retired writes one too (`retired`), so an app still calling it is named. That line, and the one for a
+ * route only a proof opens, is written for an app's call alone (`writeAppRefusedLine`).
  */
 import type { WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
-import { relayCallerOf, type DeploymentScript, type DeploymentValues, type PlatformCallAdmission } from './relay-caller.js';
+import { platformCallAdmissionFor, relayCallerOf, type DeploymentScript, type DeploymentValues, type PlatformCallAdmission } from './relay-caller.js';
 
 /** The family a route path belongs to, from the table the uploader reads route text with. */
 const FAMILY_OF: ReadonlyMap<string, WireUpCall> = new Map(
@@ -62,12 +64,12 @@ export interface UpCallLine {
   readonly deploymentRef: string | null;
 }
 
-/** One refusal of the caller check, as written. */
+/** One refused call, as written. */
 export interface RelayRefusedLine {
   readonly substrat: 'relay-refused';
   readonly family: WireUpCall | null;
   readonly path: string;
-  readonly reason: 'unproven' | 'other-scope';
+  readonly reason: 'unproven' | 'other-scope' | 'retired';
   readonly origin: 'public' | 'binding';
   /** The app the gateway proved made the call, or `null` for an unproven one. */
   readonly caller: string | null;
@@ -151,6 +153,8 @@ export async function relayRefusedLineOf(
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
   nowMs: number = Date.now(),
+  /** Why, where the route knows better than the caller says. */
+  reason?: RelayRefusedLine['reason'],
 ): Promise<RelayRefusedLine> {
   const url = new URL(request.url);
   const caller = relayCallerOf(request);
@@ -159,7 +163,7 @@ export async function relayRefusedLineOf(
     substrat: 'relay-refused',
     family: upCallFamilyOf(route),
     path: route,
-    reason: caller ? 'other-scope' : 'unproven',
+    reason: reason ?? (caller ? 'other-scope' : 'unproven'),
     origin: originOf(url),
     caller: caller?.vertical ?? null,
     vertical: script?.vertical ?? null,
@@ -174,10 +178,34 @@ export async function writeRelayRefusedLine(
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
   log: (line: string) => void = console.log,
+  reason?: RelayRefusedLine['reason'],
 ): Promise<void> {
   try {
-    log(JSON.stringify(await relayRefusedLineOf(request, route, named, values)));
+    log(JSON.stringify(await relayRefusedLineOf(request, route, named, values, undefined, reason)));
   } catch {
     // An unreadable URL cannot reach a route; nothing to count.
   }
+}
+
+/**
+ * The line for a call refused before anything was checked: one to a retired route, or one with no proof
+ * to a route only a proof opens. Written only for an app's call, which is one the gateway proved or that
+ * still presents a credential the platform gave it. The credential names the caller here and opens
+ * nothing. Anyone else writes no line and costs the directory no read, as at every other route.
+ */
+export async function writeAppRefusedLine(
+  request: Request,
+  env: { PLATFORM_SECRET?: string },
+  route: string,
+  named: { tenantId: string; scopeId: string },
+  values: DeploymentValues,
+  reason: RelayRefusedLine['reason'],
+  log?: (line: string) => void,
+): Promise<void> {
+  try {
+    if ('refusal' in (await platformCallAdmissionFor(request, env, { proofSuffices: true }, named, values))) return;
+  } catch {
+    return; // Counting must not fail what it counts.
+  }
+  await writeRelayRefusedLine(request, route, named, values, log, reason);
 }

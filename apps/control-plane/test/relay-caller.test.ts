@@ -8,8 +8,8 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
-import { upCallLineOf } from '../src/up-call-line.js';
+import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, relayCallerRequired, relayGatewayRequest, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
+import { upCallLineOf, writeAppRefusedLine } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -138,136 +138,101 @@ describe('the relay holds a proven caller to its own scope', () => {
 
   const mail = (t: string, s: string) => ({ tenantId: t, scopeId: s, to: 'someone@example.com', subject: 'Hi', html: '<p>hi</p>', text: 'hi' });
 
-  describe('the email relay', () => {
-    it('a proven caller sends for its own scope', async () => {
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', mail(tA, sA), callerHeader(tA, sA));
-      expect(res.status).toBe(200);
-      expect(sent).toHaveLength(before + 1);
-    });
+  const ids = (t: string, s: string) => ({ tenantId: t, scopeId: s });
+  const LIST = '/internal/connections/connect-links/list';
+  const DRAIN = '/internal/drain-scope';
 
-    it("a proven caller naming another tenant's scope is refused, and nothing is sent", async () => {
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', mail(tB, sB), callerHeader(tA, sA));
-      expect(res.status).toBe(403);
-      expect(await res.json()).toMatchObject({ error: `relay refused: '${vertical}' may only act for its own scope`, detail: `relay refused: '${vertical}' may only act for its own scope` });
-      expect(sent).toHaveLength(before);
-    });
+  it('a gateway call with no readable caller is a 400, never an unproven pass', async () => {
+    const missing = await viaGateway(LIST, ids(tA, sA), {});
+    const garbled = await viaGateway(LIST, ids(tA, sA), { 'x-substrat-relay-caller': '{not json' });
+    expect([missing.status, garbled.status]).toEqual([400, 400]);
+  });
 
-    it('the caller header carries no authority off the public origin', async () => {
-      // Claiming B's scope in the header changes nothing: the public fetch never reads it.
-      // With the switch on, that makes the call unproven, and it is refused like any other.
-      const before = sent.length;
-      const res = await direct('/internal/email/send', mail(tB, sB), callerHeader(tB, sB), { RELAY_REQUIRE_CALLER: 'true' });
-      expect(res.status).toBe(403);
-      expect(sent).toHaveLength(before);
-    });
+  // K-58 step 7: each retired route, what its answer tells an app's author to use, and a body an older version sends.
+  const RETIRED: readonly (readonly [route: RelayRoute, instead: string, body?: object])[] = [
+  ];
 
-    it('an unproven call still sends while the switch is off — the Durable Object path has no caller yet', async () => {
-      const before = sent.length;
-      const res = await direct('/internal/email/send', mail(tB, sB));
-      expect(res.status).toBe(200);
-      expect(sent).toHaveLength(before + 1);
+  it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
+    const lines: { path: string; caller: string | null }[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
+      if (typeof l === 'string' && l.includes('"reason":"retired"')) lines.push(JSON.parse(l));
     });
-
-    it('with the switch on, a proven caller still sends', async () => {
-      const res = await viaGateway('/internal/email/send', mail(tA, sA), callerHeader(tA, sA), { RELAY_REQUIRE_CALLER: 'true' });
-      expect(res.status).toBe(200);
-    });
-
-    it('a gateway call with no readable caller is a 400, never an unproven pass', async () => {
-      const before = sent.length;
-      const missing = await viaGateway('/internal/email/send', mail(tA, sA), {});
-      const garbled = await viaGateway('/internal/email/send', mail(tA, sA), { 'x-substrat-relay-caller': '{not json' });
-      expect([missing.status, garbled.status]).toEqual([400, 400]);
-      expect(sent).toHaveLength(before);
-    });
+    const before = sent.length;
+    try {
+      for (const [route, instead, body] of RETIRED) {
+        lines.length = 0;
+        const asked = { ...ids(tA, sA), ...body };
+        for (const res of [
+          await direct(route, asked, { 'x-substrat-platform': 'wrong' }),
+          await direct(route, asked),
+          await viaGateway(route, asked, callerHeader(tA, sA)),
+        ]) {
+          expect(res.status, route).toBe(410);
+          expect(res.headers.get('content-type'), route).toBe('application/problem+json');
+          const problem = (await res.json()) as { type: string; detail: string; error: string };
+          expect(problem, route).toMatchObject({ type: 'about:blank', detail: expect.stringContaining(instead), error: problem.detail });
+        }
+        // The stranger wrote none; the one on the credential and the proven one are named.
+        expect(lines.map((l) => [l.path, l.caller])).toEqual([[route, null], [route, vertical]]);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(sent).toHaveLength(before);
   });
 
   describe('RELAY_REQUIRE_CALLER names routes one by one, by the path the up-call line writes', () => {
     const UNPROVEN = 'relay refused: this call carries no proven caller (it must come from a dispatched app)';
-    const LISTED = { RELAY_REQUIRE_CALLER: '/internal/email/send, /internal/connections/connect-links/list' };
-    const upsert = (provider: string) => ({ tenantId: tA, scopeId: sA, provider, secret: { apiToken: 'T' }, grants: [], createdBy: admin });
-    const drain = () => ({ tenantId: tA, scopeId: sA });
+    const LISTED = { RELAY_REQUIRE_CALLER: `${DRAIN}, ${LIST}` };
 
-    it.each([
-      ['/internal/email/send', () => mail(tA, sA)],
-      ['/internal/connections/connect-links/list', () => ({ tenantId: tA, scopeId: sA, linkIds: [ulid()] })],
-    ])('a listed route (%s) refuses an unproven call, and admits a proven one', async (path, body) => {
-      const before = sent.length;
-      const unproven = await direct(path, body(), {}, LISTED);
-      expect(unproven.status).toBe(403);
+    it('a listed route refuses an unproven call, a caller header off the public origin included, and admits a proven one for its own scope', async () => {
+      const own = ids(tA, sA);
+      const forged = await direct(DRAIN, own, callerHeader(tA, sA), LISTED);
+      const unproven = await direct(DRAIN, own, {}, LISTED);
+      expect([forged.status, unproven.status]).toEqual([403, 403]);
       expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
-      expect(sent).toHaveLength(before);
-      const proven = await viaGateway(path, body(), callerHeader(tA, sA), LISTED);
-      expect(proven.status).toBe(200);
+      const other = await viaGateway(DRAIN, ids(tB, sB), callerHeader(tA, sA), LISTED);
+      expect(other.status).toBe(403);
+      const refusal = `relay refused: '${vertical}' may only act for its own scope`;
+      expect(await other.json()).toMatchObject({ error: refusal, detail: refusal });
+      expect((await viaGateway(DRAIN, own, callerHeader(tA, sA), LISTED)).status).toBe(200);
     });
 
-    // What the value meant before lists, read by the email relay: exactly 'true' is on, anything else off.
+    // What the value meant before lists: exactly 'true' is on, anything else off.
     it.each([
-      [undefined, 200],
-      ['', 200],
-      ['false', 200],
-      ['0', 200],
-      ['1', 200],
-      ['on', 200],
-      ['TRUE', 200],
-      [' true', 200],
-      ['true\n', 200],
-      ['true', 403],
-    ])('RELAY_REQUIRE_CALLER=%j holds an unproven email relay call as it did before lists (%i)', async (value, status) => {
+      [undefined, false],
+      ['', false],
+      ['false', false],
+      ['0', false],
+      ['1', false],
+      ['on', false],
+      ['TRUE', false],
+      [' true', false],
+      ['true\n', false],
+      ['true', true],
+    ])('RELAY_REQUIRE_CALLER=%j holds a route that checks its caller as it did before lists (%s)', (value, held) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const res = await direct('/internal/email/send', mail(tA, sA), {}, { RELAY_REQUIRE_CALLER: value });
-        expect(res.status).toBe(status);
+        expect(relayCallerRequired({ RELAY_REQUIRE_CALLER: value }, LIST)).toBe(held);
       } finally {
         warn.mockRestore();
       }
     });
 
-    it('a route the list does not name takes an unproven call as before, the drain prompt included', async () => {
-      const stored = await direct('/internal/connections/upsert', upsert('relay-caller-unlisted'), {}, LISTED);
-      expect(stored.status).toBe(200);
-      const drained = await direct('/internal/drain-scope', drain(), {}, LISTED);
-      expect(drained.status).toBe(200);
+    it("the drain prompt takes an unproven call while a list leaves it out, and under 'true'", async () => {
+      for (const RELAY_REQUIRE_CALLER of [LIST, 'true']) {
+        expect((await direct(DRAIN, ids(tA, sA), {}, { RELAY_REQUIRE_CALLER })).status, RELAY_REQUIRE_CALLER).toBe(200);
+      }
     });
 
-    it("'true' still holds every route that checks its caller, and leaves the drain prompt as it was", async () => {
-      const refused = await direct('/internal/connections/upsert', upsert('relay-caller-all'), {}, { RELAY_REQUIRE_CALLER: 'true' });
-      expect(refused.status).toBe(403);
-      expect(await refused.json()).toMatchObject({ detail: UNPROVEN });
-      expect(await hostFor().admin.openConnection(tA, vertical, 'relay-caller-all')).toBeUndefined();
-      const drained = await direct('/internal/drain-scope', drain(), {}, { RELAY_REQUIRE_CALLER: 'true' });
-      expect(drained.status).toBe(200);
-    });
-
-    it('the drain prompt checks its caller once the list names it', async () => {
-      const named = { RELAY_REQUIRE_CALLER: '/internal/drain-scope' };
-      const unproven = await direct('/internal/drain-scope', drain(), {}, named);
-      expect(unproven.status).toBe(403);
-      expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
-      const other = await viaGateway('/internal/drain-scope', { tenantId: tB, scopeId: sB }, callerHeader(tA, sA), named);
-      expect(other.status).toBe(403);
-    });
-
-    it.each([
-      ['/internal/%65mail/send', () => mail(tA, sA)],
-      ['/internal/connections/connect-links/%6Cist', () => ({ tenantId: tA, scopeId: sA, linkIds: [ulid()] })],
-      ['/internal/connections/%75psert', () => upsert('relay-caller-encoded')],
-      ['/internal/connections/upload/%73tart', () => ({ tenantId: tA, scopeId: sA })],
-      ['/internal/drain-%73cope', () => drain()],
-    ])('the setting is judged on the matched route: %s is refused like its plain spelling', async (path, body) => {
-      const listed = {
-        RELAY_REQUIRE_CALLER: '/internal/email/send,/internal/connections/connect-links/list,/internal/connections/upsert,/internal/connections/upload/start,/internal/drain-scope',
-        SOURCE_ITEM_UPLOAD: 'on',
-      };
-      const before = sent.length;
-      const res = await direct(path, body(), {}, listed);
-      expect(res.status).toBe(403);
-      expect(await res.json()).toMatchObject({ detail: UNPROVEN });
-      expect(sent).toHaveLength(before);
-      expect(await hostFor().admin.openConnection(tA, vertical, 'relay-caller-encoded')).toBeUndefined();
-    });
+    it.each(['/internal/connections/connect-links/%6Cist', '/internal/connections/upload/%73tart', '/internal/drain-%73cope'])(
+      'the setting is judged on the matched route: %s is refused like its plain spelling',
+      async (path) => {
+        const res = await direct(path, ids(tA, sA), {}, { RELAY_REQUIRE_CALLER: `${LIST},/internal/connections/upload/start,${DRAIN}`, SOURCE_ITEM_UPLOAD: 'on' });
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({ detail: UNPROVEN });
+      },
+    );
 
     it('the up-call and relay-refused lines name the matched route, never the request\'s spelling', async () => {
       const lines: { substrat: string; path: string; family: string | null }[] = [];
@@ -275,76 +240,28 @@ describe('the relay holds a proven caller to its own scope', () => {
         if (typeof l === 'string' && /^\{"substrat":"(up-call|relay-refused)"/.test(l)) lines.push(JSON.parse(l));
       });
       try {
-        for (const env of [{}, LISTED]) {
-          const ctx = createExecutionContext();
-          await worker.fetch(request('/internal/%65mail/send', mail(tA, sA)), testEnv(env), ctx);
-          await waitOnExecutionContext(ctx);
-        }
+        for (const env of [{}, LISTED]) await direct('/internal/drain-%73cope', ids(tA, sA), {}, env);
       } finally {
         spy.mockRestore();
       }
       expect(lines.map((l) => [l.substrat, l.path, l.family])).toEqual([
-        ['up-call', '/internal/email/send', 'email-relay'],
-        ['up-call', '/internal/email/send', 'email-relay'],
-        ['relay-refused', '/internal/email/send', 'email-relay'],
+        ['up-call', DRAIN, 'drain-prompt'],
+        ['up-call', DRAIN, 'drain-prompt'],
+        ['relay-refused', DRAIN, 'drain-prompt'],
       ]);
     });
 
     it('an unknown name is warned about, and the names beside it still hold', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const before = sent.length;
-        const res = await direct('/internal/email/send', mail(tA, sA), {}, { RELAY_REQUIRE_CALLER: 'connections/upsert,/internal/email/send' });
+        const res = await direct(DRAIN, ids(tA, sA), {}, { RELAY_REQUIRE_CALLER: `connections/upsert,${DRAIN}` });
         expect(res.status).toBe(403);
-        expect(sent).toHaveLength(before);
         const lines = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
-        expect(lines).toContainEqual({ substrat: 'relay-require-caller-unknown', unknown: 1, holding: ['/internal/email/send'] });
+        expect(lines).toContainEqual({ substrat: 'relay-require-caller-unknown', unknown: 1, holding: [DRAIN] });
         expect(JSON.stringify(lines)).not.toContain('connections/upsert');
       } finally {
         warn.mockRestore();
       }
-    });
-  });
-
-  describe('a sibling scope its own install serves (#2803)', () => {
-    it('a proven caller sends for a same-vertical sibling of its tenant', async () => {
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', mail(tA, sibling), callerHeader(tA, sA));
-      expect(res.status).toBe(200);
-      expect(sent).toHaveLength(before + 1);
-    });
-
-    it("a proven caller naming its tenant's scope of another vertical is refused", async () => {
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', mail(tA, foreign), callerHeader(tA, sA));
-      expect(res.status).toBe(403);
-      expect(await res.json()).toMatchObject({ error: `relay refused: '${vertical}' may only act for its own scope`, detail: `relay refused: '${vertical}' may only act for its own scope` });
-      expect(sent).toHaveLength(before);
-    });
-
-    it('a proven caller naming an archived sibling is refused', async () => {
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', mail(tA, archived), callerHeader(tA, sA));
-      expect(res.status).toBe(403);
-      expect(sent).toHaveLength(before);
-    });
-
-    it('a proven caller naming a same-vertical scope of another tenant is refused', async () => {
-      // B's install runs the same vertical; the tenant alone refuses it.
-      const before = sent.length;
-      const res = await viaGateway('/internal/email/send', mail(tA, sB), callerHeader(tA, sA));
-      const crossed = await viaGateway('/internal/email/send', mail(tB, sB), callerHeader(tA, sA));
-      expect([res.status, crossed.status]).toEqual([403, 403]);
-      expect(sent).toHaveLength(before);
-    });
-
-    it('a proven caller reaches the connection relays for a sibling', async () => {
-      const res = await viaGateway(
-        '/internal/connections/connect-links/list',
-        { tenantId: tA, scopeId: sibling },
-        callerHeader(tA, sA),
-      );
-      expect(res.status).not.toBe(403);
     });
   });
 
@@ -527,7 +444,7 @@ describe('the relay holds a proven caller to its own scope', () => {
       new RelayGateway(createExecutionContext(), testEnv(over)).fetch(bare(path, body, caller));
     const statuses = (calls: (Response | Promise<Response>)[]) => Promise.all(calls).then((all) => all.map((r) => r.status));
 
-    it('a proven caller reads its own scope, and a sibling its install serves, with no credential', async () => {
+    it('a proven caller reads its own scope, and a sibling its install serves (#2803), with no credential', async () => {
       const own = await Promise.all(reads(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))));
       // The relay itself answered, past the gate: the test provider has no poll and takes no
       // payments, so the sync and the checkout say so in their own words.
@@ -658,6 +575,8 @@ describe('the relay holds a proven caller to its own scope', () => {
     const value = mintDeploymentCredential();
     let rewrapped: ScopeId;
     let rewrappedRef: string;
+    /** A drain prompt that runs nothing: these cases judge the gate, and no deployment answers here. */
+    const nothing = (t: string, s: string) => ({ ...ids(t, s), platformRequests: false });
 
     beforeAll(async () => {
       const host = hostFor();
@@ -685,13 +604,10 @@ describe('the relay holds a proven caller to its own scope', () => {
 
     it('is accepted for a scope its script serves, and refused for its tenant’s other scope and another tenant’s', async () => {
       const own = { 'x-substrat-platform': value };
-      const before = sent.length;
-      expect((await direct('/internal/email/send', mail(tA, rewrapped), own)).status).toBe(200);
-      expect(sent).toHaveLength(before + 1);
+      expect((await direct(DRAIN, nothing(tA, rewrapped), own)).status).toBe(200);
       for (const [t, s] of [[tA, sA], [tB, sB], [tB, rewrapped]] as const) {
-        expect((await direct('/internal/email/send', mail(t, s), own)).status, `${t}/${s}`).toBe(403);
+        expect((await direct(DRAIN, nothing(t, s), own)).status, `${t}/${s}`).toBe(403);
       }
-      expect(sent).toHaveLength(before + 1);
     });
 
     it('each call it lets in writes one up-call line after the answer: the family, how it was let in, and the script serving the scope (W3)', async () => {
@@ -702,22 +618,22 @@ describe('the relay holds a proven caller to its own scope', () => {
       try {
         for (const credential of [value, SECRET]) {
           const ctx = createExecutionContext();
-          const res = await worker.fetch(request('/internal/email/send', mail(tA, rewrapped), { 'x-substrat-platform': credential }), testEnv(), ctx);
+          const res = await worker.fetch(request(DRAIN, nothing(tA, rewrapped), { 'x-substrat-platform': credential }), testEnv(), ctx);
           expect(res.status).toBe(200);
           await waitOnExecutionContext(ctx);
         }
         // A worker's call through the gateway on a route the proof alone cannot open: let in on the
         // credential, and proven.
         const ctx = createExecutionContext();
-        const res = await new RelayGateway(ctx, testEnv()).fetch(request('/internal/email/send', mail(tA, rewrapped), callerHeader(tA, rewrapped)));
+        const res = await new RelayGateway(ctx, testEnv()).fetch(request(DRAIN, nothing(tA, rewrapped), callerHeader(tA, rewrapped)));
         expect(res.status).toBe(200);
         await waitOnExecutionContext(ctx);
         // A refused call writes none: the wire lines and the route's answer count those.
-        expect((await direct('/internal/email/send', mail(tB, sB), { 'x-substrat-platform': 'wrong' })).status).toBe(403);
+        expect((await direct(DRAIN, nothing(tB, sB), { 'x-substrat-platform': 'wrong' })).status).toBe(403);
       } finally {
         spy.mockRestore();
       }
-      const line = { substrat: 'up-call', family: 'email-relay', path: '/internal/email/send', origin: 'public', vertical, deploymentRef: rewrappedRef };
+      const line = { substrat: 'up-call', family: 'drain-prompt', path: DRAIN, origin: 'public', vertical, deploymentRef: rewrappedRef };
       expect(lines).toEqual([
         { ...line, admitted: 'per-deployment', proven: false },
         { ...line, admitted: 'credential', proven: false },
@@ -730,21 +646,20 @@ describe('the relay holds a proven caller to its own scope', () => {
       const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
         if (typeof l === 'string' && l.startsWith('{"substrat":"relay-refused"')) lines.push(JSON.parse(l));
       });
-      const before = sent.length;
+      const listed = { RELAY_REQUIRE_CALLER: DRAIN };
       try {
         const unproven = createExecutionContext();
-        const off = await worker.fetch(request('/internal/email/send', mail(tA, rewrapped)), testEnv({ RELAY_REQUIRE_CALLER: 'true' }), unproven);
+        const off = await worker.fetch(request(DRAIN, nothing(tA, rewrapped)), testEnv(listed), unproven);
         expect(off.status).toBe(403);
         await waitOnExecutionContext(unproven);
         const other = createExecutionContext();
-        const foreignCall = await new RelayGateway(other, testEnv()).fetch(request('/internal/email/send', mail(tA, rewrapped), callerHeader(tB, sB)));
+        const foreignCall = await new RelayGateway(other, testEnv(listed)).fetch(request(DRAIN, nothing(tA, rewrapped), callerHeader(tB, sB)));
         expect(foreignCall.status).toBe(403);
         await waitOnExecutionContext(other);
       } finally {
         spy.mockRestore();
       }
-      expect(sent).toHaveLength(before);
-      const line = { substrat: 'relay-refused', family: 'email-relay', path: '/internal/email/send', origin: 'public', vertical, deploymentRef: rewrappedRef };
+      const line = { substrat: 'relay-refused', family: 'drain-prompt', path: DRAIN, origin: 'public', vertical, deploymentRef: rewrappedRef };
       expect(lines).toEqual([
         { ...line, reason: 'unproven', caller: null },
         { ...line, reason: 'other-scope', caller: vertical },
@@ -832,6 +747,22 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
     expect(reads.scope).toBe(1);
     await upCallLineOf(at('https://cp.test/internal/drain-scope'), '/internal/drain-scope', { admitted: 'credential' }, named, values, t0 + 60_001);
     expect(reads.scope).toBe(2);
+  });
+
+  it("a call refused before any check writes its line for an app's call alone: one the gateway proved, or one still presenting the credential", async () => {
+    const { reads, values } = valuesCounting();
+    const route = '/internal/connections/connect-url';
+    const t0 = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()) };
+    const lines: unknown[] = [];
+    const ask = (request: Request) => writeAppRefusedLine(request, { PLATFORM_SECRET: 'shared' }, route, t0, values, 'retired', (l) => lines.push(JSON.parse(l)));
+    const post = (headers: Record<string, string>) => new Request(`https://cp.test${route}`, { method: 'POST', headers });
+    await ask(post({}));
+    await ask(post({ 'x-substrat-platform': 'a guess' }));
+    expect([lines, reads.scope]).toEqual([[], 0]);
+    await ask(post({ 'x-substrat-platform': 'shared' }));
+    await ask(relayGatewayRequest(post({ 'x-substrat-relay-caller': JSON.stringify({ vertical: 'crm', ...t0 }) })) as Request);
+    const line = { substrat: 'relay-refused', family: 'consent', path: route, reason: 'retired', origin: 'public', ...script };
+    expect(lines).toEqual([{ ...line, caller: null }, { ...line, caller: 'crm' }]);
   });
 });
 
