@@ -29,9 +29,12 @@ export const invitesEntities = defineEntities({
       expires_at: z.string(),
       settled_at: z.string().nullable(),
     }),
-    // The hash IS the erasure handle: destroying it is what unlinks an
-    // invitation from the person it was sent to.
+    // Destroying the hash is what unlinks an invitation from the address it was
+    // sent to. An accepted one names who accepted it, and nothing reads the hash
+    // after that. Until then the row names nobody: only the address leads to it,
+    // and an erasure is asked for by id.
     erasable: ['identifier_hash'],
+    erasure: { subjects: ['accepted_by'] },
   },
 });
 

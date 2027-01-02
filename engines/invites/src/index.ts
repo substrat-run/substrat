@@ -19,6 +19,7 @@ import {
   type ListPage,
   type OrgId,
   type Page,
+  subjectErasureOf,
 } from '@substrat-run/contracts';
 
 /**
@@ -43,7 +44,7 @@ const conflict = (reason: InvitesConflictReason, message: string) => substratErr
 // entity-type constants its relation edges name, and the row schema to declare
 // an operation's output against without retyping this engine's shape.
 export { invitation, invitesEntities, invitationRow } from './entities.js';
-import { invitation, invitationRow } from './entities.js';
+import { invitation, invitationRow, invitesEntities } from './entities.js';
 // The declared operation surface (#865): what each operation checks and takes,
 // readable by the conformance kit and by a composing vertical's routes.
 export { invitesOperations, INVITES_PERMISSIONS } from './operations.js';
@@ -104,7 +105,7 @@ export const invitesManifest = moduleManifest.parse({
   id: '@substrat-run/engine-invites',
   // Versions the manifest SHAPE, not the package (#976): bumped only when this
   // declaration changes, and read by `src/model.ts`, which carries it into `model.json`.
-  version: '0.0.1',
+  version: '0.0.2',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'invites:send', description: 'Invite someone to an organization' },
@@ -117,6 +118,8 @@ export const invitesManifest = moduleManifest.parse({
   },
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   attachmentTargets: [],
+  // What a subject erasure reaches here (K-46), derived from the entities.
+  erasure: subjectErasureOf(invitesEntities),
   entitlementKey: 'invites',
   ui: {
     routes: [

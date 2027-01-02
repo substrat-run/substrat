@@ -31,6 +31,10 @@ produce one hash everywhere, so anyone holding the table could correlate a perso
 across tenants — reintroducing exactly what per-tenant identity pools exist to prevent.
 Identifiers are normalised before hashing, so `A@b.com` and `a@b.com ` are one person.
 
+**A subject erasure** blanks the hash on every invitation the person accepted. That somebody
+joined, in which role and when, stays. An invitation nobody has accepted names no person, so
+an erasure by id does not find it.
+
 ## Invariants
 
 **Re-inviting is indistinguishable from inviting.** Sending to someone who already has

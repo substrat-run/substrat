@@ -1,5 +1,5 @@
 {
-  "version": "0.0.1",
+  "version": "0.0.2",
   "entities": {
     "invitation": {
       "table": "invites_invitation",
@@ -67,7 +67,13 @@
       },
       "erasable": [
         "identifier_hash"
-      ]
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "accepted_by"
+        ]
+      }
     }
   }
 }
