@@ -12,14 +12,15 @@
  *   the scope or the connection, the typed host and the sealed candidate the router set, none of them the
  *   code's word. Held here too, where code cannot get round it: how long a provider may take to answer,
  *   that a connection answered from a recording sends nothing, and that no header of the platform's leaves but
- *   the reference to a credential.
+ *   the reference to a credential and, on the platform's own host, its word that the gate must judge the request.
  *
- * A target acts only while its call runs: once the code has answered, every call on it is refused and a
+ * A target acts only while its call runs: once the code has answered, or has taken too long to, every call on it is refused and a
  * request still open is ended, so a target the code kept acts for nobody.
  *
  * Node-loadable: nothing here imports `cloudflare:workers`.
  */
-import { attachmentRecord, CREDENTIAL_REF_HEADER, substratError, type ConnectorCallRequest, type PlatformHostConnector, type TenantId } from '@substrat-run/contracts';
+import { attachmentRecord, CREDENTIAL_REF_HEADER, substratError, type ConnectorCallRequest, type ConnectorCallResponse, type PlatformHostConnector, type TenantId } from '@substrat-run/contracts';
+import { EGRESS_MUST_GATE_HEADER } from '@substrat-run/contracts/egress-gate';
 import { globalFetch, type ConnectorRequestInit, type ConnectorResponse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
 import { readConnectorCall, type ConnectorCallDeps, type ConnectorCallRun } from './connectors.js';
 import { refusalOf, type RoutesAnswer } from './routes-wire.js';
@@ -55,16 +56,29 @@ export interface ConnectorFacetDeps {
   /**
    * The isolate of one connection's code: two connections of a tenant share none, so code serving one never
    * holds what a call of the other was handed. `null` for a typed credential's trial, which names no tenant
-   * and no connection: an isolate no other call is ever given.
+   * and no connection: an isolate no other call is ever given. Two calls of ONE connection may share one, in
+   * two scopes too, so code may act with the other call's target while that call runs: the same tenant's
+   * connection, which reaches both scopes already.
    */
   readonly isolateFor: (of: ConnectorIsolateOf | null) => ConnectorFacetHandle;
   /** The target as RPC carries it: the adapter's `connectorFacetTarget`, made for each call. */
   readonly target: (calls: ConnectorFacetTarget) => ConnectorFacetTarget;
   /** The script's own `fetch`, which a hosted dispatch sends through the egress worker. */
   readonly fetch?: FetchLike;
+  /**
+   * Says on every request that the gate must judge it (`EGRESS_MUST_GATE_HEADER`): the platform's own host sets
+   * it, so a release whose record is missing sends nothing once the gate is on. A generated entry does not: its
+   * script is the app's upload, and the fence judges its connectors as any script's.
+   */
+  readonly mustGate?: boolean;
   /** How long a provider may take to answer one request, as a connector's in the app's own script. */
   readonly timeoutMs?: number;
+  /** How long the code may take for the whole call: {@link CONNECTOR_CALL_MS}. */
+  readonly callMs?: number;
 }
+
+/** The longest one connector call may run: what the control plane waits for an answer it will still take. */
+export const CONNECTOR_CALL_MS = 14 * 60_000;
 
 const ENDED = 'the connector call this was handed to has ended, so it acts for nobody';
 
@@ -161,13 +175,18 @@ export function facetConnectorCalls(deps: ConnectorFacetDeps): ConnectorCallRun 
     const ended = new AbortController();
     let open = true;
     let begun = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const fetch = deps.fetch ?? globalFetch;
+      const out: FetchLike = deps.mustGate
+        ? (input, init) => fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), [EGRESS_MUST_GATE_HEADER]: '1' } } as ConnectorRequestInit)
+        : fetch;
       const recorded = 'connection' in request ? request.connection.recorded : undefined;
       const network: FetchLike = recorded
         ? async () => {
             throw substratError('forbidden', 'this connection is answered from a recording, so nothing of it is sent');
           }
-        : answeredWithin(deps.fetch ?? globalFetch, deps.timeoutMs ?? 30_000);
+        : answeredWithin(out, deps.timeoutMs ?? 30_000);
       const target = deps.target(
         connectorFacetTargetOf(request, host, {
           open: () => open,
@@ -177,7 +196,12 @@ export function facetConnectorCalls(deps: ConnectorFacetDeps): ConnectorCallRun 
         }),
       );
       const isolate = deps.isolateFor('connection' in request ? { tenantId: request.connection.tenantId as TenantId, connectionId: request.connection.id } : null);
-      const answer = await isolate.call(target, request);
+      const callMs = deps.callMs ?? CONNECTOR_CALL_MS;
+      // Code that never answers would hold this request, and its target open, for as long as it likes.
+      const late = new Promise<ConnectorCallResponse>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, refused: false, error: `the connector did not answer within ${callMs / 1000} seconds, so its call was ended`, uses: [] }), callMs);
+      });
+      const answer = await Promise.race([isolate.call(target, request), late]);
       // "Nothing landed" is the platform's leave to run the sweep again elsewhere: never on the code's word alone.
       if (begun && typeof answer === 'object' && answer !== null && 'nothingLanded' in answer) {
         const { nothingLanded: _, ...rest } = answer;
@@ -185,6 +209,7 @@ export function facetConnectorCalls(deps: ConnectorFacetDeps): ConnectorCallRun 
       }
       return answer;
     } finally {
+      clearTimeout(timer);
       open = false;
       ended.abort();
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PlatformActorId } from '@substrat-run/contracts';
 import { verticalConnectorDepsFor } from '../src/vertical-connectors.js';
 
@@ -31,8 +31,15 @@ describe("a connector's call into a release on the platform's host", () => {
 
   it.each<[string, () => unknown]>([
     ['the record is of another app', () => ({ verticalSlug: 'other', digest })],
-    ['the directory cannot be read', () => { throw new Error('away'); }],
-  ])('is not made when %s', async (_, record) => {
-    expect(await sentFor(record)).toEqual({ sent: [], failed: expect.any(String) });
+    ['it cannot be read', () => { throw new Error('away'); }],
+  ])('carries no mark, and says so in the log, when %s: the host itself asks for the gate', async (_, record) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await sentFor(record)).toEqual({ sent: [target], failed: null });
+    expect(log.mock.calls[0]![0]).toContain('connector-host-record-unusable');
+    log.mockRestore();
+  });
+
+  it("is not made when the team's list cannot be read", async () => {
+    expect(await sentFor(() => ({ verticalSlug: 'acme', digest }), () => { throw new Error('away'); })).toEqual({ sent: [], failed: 'away' });
   });
 });

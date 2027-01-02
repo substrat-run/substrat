@@ -132,7 +132,7 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
-import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
+import { EGRESS_MUST_GATE_HEADER, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { CREDENTIAL_ANSWER_WITHHELD, inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
@@ -1580,6 +1580,8 @@ async function trustedGatedCall(
 
 const fence = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    // What the platform's host says to this worker alone (D-91); `gateConnectorCall` has read it.
+    if (request.headers.has(EGRESS_MUST_GATE_HEADER)) (request = new Request(request)).headers.delete(EGRESS_MUST_GATE_HEADER);
     const hostname = new URL(request.url).hostname;
     // #3476: `null` unless injection is switched on AND the request names a credential, so with the
     // switch off nothing below reads the header and every path is the one it always was.

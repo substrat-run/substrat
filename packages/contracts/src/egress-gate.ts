@@ -128,6 +128,15 @@ export function judgeEgress(
  */
 export const EGRESS_CALLER_HEADER = 'x-substrat-egress-caller';
 
+/**
+ * What the platform's host puts on each request it makes for an app's own connector code (D-91): "this must be
+ * gated". The control plane's record of which host a release runs is written beside the upload and may be missing,
+ * so the host says it too, and the egress worker sends such a request only with that record of a build it trusts.
+ * The code can neither set it nor take it off. An app's own script that writes it is refused, and gains nothing.
+ * Removed from every call before anything is sent.
+ */
+export const EGRESS_MUST_GATE_HEADER = 'x-substrat-egress-must-gate';
+
 /** The caller header's value for a pinned tenant and scope, or null when either is not pinned yet. */
 export function egressCallerHeaderValue(tenant: unknown, scope: unknown): string | null {
   if (typeof tenant !== 'string' || tenant === '' || typeof scope !== 'string' || scope === '') return null;

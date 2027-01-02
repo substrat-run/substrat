@@ -3,6 +3,7 @@ import type { Env, OutboundPolicy } from '../src/worker.js';
 
 vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }));
 const { gateConnectorCall } = await import('../src/connector-gate.js');
+const { default: fence } = await import('../src/worker.js');
 
 /**
  * The gate in front of an app's own connector code (D-91), for a release on the platform's host: which calls it
@@ -14,12 +15,13 @@ const release = { digest: DIGEST, egressPolicy: null };
 
 function setup(over: Partial<OutboundPolicy> = {}, env: Partial<Env> = {}, builds: unknown[] = [build]) {
   const sent: string[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (r: Request) => (sent.push(r.url), new Response('ok'))));
+  const headers: Headers[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (r: Request) => (sent.push(r.url), headers.push(r.headers), new Response('ok'))));
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const policy: OutboundPolicy = { slug: 'acme', tenant: 'T1', hosts: ['api.crm.example'], scope: 'S1', primary: true, hostRelease: release, ...over };
   const e = { PLATFORM_BASE_DOMAINS: 'substrat.run', SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net', GATED_FENCE: 'on', OUTBOUND_POLICY: policy, ...env } as unknown as Env;
-  return { sent, ask: (url: string) => gateConnectorCall(new Request(url), e, undefined, { builds: builds as never }) };
+  return { sent, headers, env: e, ask: (url: string, headers: Record<string, string> = {}) => gateConnectorCall(new Request(url, { headers }), e, undefined, { builds: builds as never }) };
 }
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -30,12 +32,12 @@ describe("the gate on a connector's call", () => {
   it.each<[string, Parameters<typeof setup>]>([
     ["a dispatch the router did not mark: an app's own script, or no connector call", [{ hostRelease: undefined }]],
     ['the switch off', [{}, { GATED_FENCE: 'off' } as never]],
-    ['a build this deployment has no row for', [{}, {}, []]],
   ])('leaves to the fence alone %s', (_, args) => {
     expect(setup(...args).ask('https://api.crm.example/')).toBeNull();
   });
 
   it.each<[string, Parameters<typeof setup>, string, string | undefined]>([
+    ['a build this deployment has no row for', [{}, {}, []], 'https://api.crm.example/', undefined],
     ['a mark without its policy', [{ hostRelease: { digest: release.digest } as never }], 'https://api.crm.example/', 'tenant-policy-unavailable'],
     ['a revoked build', [{}, {}, [{ ...build, state: 'revoked', revoked: { on: '2027-01-01', reason: 'a hole' } }]], 'https://api.crm.example/', undefined],
     ['a list that could not be read', [{ hostRelease: { ...release, egressPolicy: 'unreadable' } }], 'https://api.crm.example/', 'tenant-policy-unavailable'],
@@ -52,6 +54,19 @@ describe("the gate on a connector's call", () => {
     const body = (await res.json()) as { verdict?: string; host: string };
     expect([body.verdict, body.host]).toEqual([verdict, new URL(url).hostname]);
     expect(s.sent).toEqual([]);
+  });
+
+  it("refuses what the platform's host says must be gated and has no record for, while the gate is on, and never passes the word on", async () => {
+    const must = { 'x-substrat-egress-must-gate': '1' };
+    const none = setup({ hostRelease: undefined });
+    const refused = (await none.ask('https://api.crm.example/', must))!;
+    expect([refused.status, refused.headers.get('x-substrat-egress'), none.sent]).toEqual([403, 'refused', []]);
+    expect(setup({ hostRelease: undefined }, { GATED_FENCE: 'off' } as never).ask('https://api.crm.example/', must)).toBeNull();
+    for (const ask of [(r: Request, s: ReturnType<typeof setup>) => s.ask(r.url, must)!, (r: Request, s: ReturnType<typeof setup>) => fence.fetch(r, s.env)]) {
+      const s = setup();
+      expect((await ask(new Request('https://api.crm.example/', { headers: must }), s)).status).toBe(200);
+      expect(s.headers[0]!.has('x-substrat-egress-must-gate')).toBe(false);
+    }
   });
 
   it('sends to a declared host, and to the address this connection named, which the team can still refuse', async () => {

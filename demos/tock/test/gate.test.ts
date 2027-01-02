@@ -494,6 +494,21 @@ describe("the app's own connector code, run by the platform for its connection",
     expect(reached).toEqual([]);
   });
 
+  it("is not sent while the platform has no record of the host its release runs on", async () => {
+    const res = await post('https://console.test/__unmarked', { actor: STAFF, slug: SLUG }, {});
+    const rows = (await res.json()) as object[];
+    expect(rows.length).toBeGreaterThan(0);
+    try {
+      expect(await plane(`/tenants/${one.t}/connections/${one.c}/verify`, {})).toMatchObject({ ok: false, error: expect.stringContaining('no record of the host') });
+      expect((await swept(one, { tries: [orders()] })).lines[0]).toBe('403 forbidden');
+      expect(sent).toEqual([]);
+    } finally {
+      const back = await post('https://console.test/__seat', rows.map((r) => ['admin', 'recordWireAuth', STAFF, { ...r, recordedAt: new Date().toISOString() }]), {});
+      expect(back.status, await back.text()).toBe(200);
+    }
+    expect((await swept(one, { tries: [orders()] })).lines[0]).toBe(SENT);
+  });
+
   it("shares no memory with another connection's, of the same tenant and scope", async () => {
     const at = await installed();
     await swept(at, {});

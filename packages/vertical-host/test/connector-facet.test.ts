@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { substratError } from '@substrat-run/contracts';
 import { ConnectorRefusal, ConnectorWaitsForPerson, type ConnectorResponse, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { connectorFacetCalls, defineConnectors, runConnectorCall, type ConnectorDefinition } from '../src/connectors.js';
-import { facetConnectorCalls, type ConnectorFacetTarget } from '../src/connector-facet.js';
+import { CONNECTOR_CALL_MS, facetConnectorCalls, type ConnectorFacetDeps, type ConnectorFacetTarget } from '../src/connector-facet.js';
 
 const [CONN, TENANT, SCOPE, OTHER] = ['01JZ0000000000000000CNX001', '01JZ0000000000000000TEN001', '01JZ0000000000000000SCP001', '01JZ0000000000000000SCP002'];
 const P = 'acme.docbox';
@@ -20,7 +20,7 @@ const EVENT = { id: '01JZ0000000000000000EVT001', type: 'docs.sent', schemaVersi
 const DISPATCH = { role: 'dispatch', provider: P, connection, scopeId: SCOPE, binding, event: EVENT, state: [] };
 
 /** One call through both sides; `direct` is code that reaches past its context, straight for the target. */
-function joined(code: Partial<ConnectorDefinition>, direct?: (target: ConnectorFacetTarget) => Promise<unknown>, timeoutMs?: number) {
+function joined(code: Partial<ConnectorDefinition>, direct?: (target: ConnectorFacetTarget) => Promise<unknown>, limits: Pick<ConnectorFacetDeps, 'timeoutMs' | 'callMs' | 'mustGate'> = {}) {
   const host = {
     connectorInvokeLocal: vi.fn(async (): Promise<unknown> => ({ ok: 1 })),
     connectorAttachmentUploadLocal: vi.fn(async () => null),
@@ -30,7 +30,7 @@ function joined(code: Partial<ConnectorDefinition>, direct?: (target: ConnectorF
   const ok = async () => ({ ok: true });
   const connectors = defineConnectors({ [P]: { label: 'D', description: 'D', fields: [], probeCandidate: ok, probe: ok, ...code } });
   const isolateFor = vi.fn(() => (direct ? { call: (t: ConnectorFacetTarget) => direct(t) } : connectorFacetCalls(connectors)));
-  const run = facetConnectorCalls({ isolateFor, target: (t) => t, fetch: fetch as never, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+  const run = facetConnectorCalls({ isolateFor, target: (t) => t, fetch: fetch as never, ...limits });
   return { host, fetch, isolateFor, call: (request: unknown) => run(request, { host: host as never, allowed: PATH as never }) };
 }
 
@@ -88,9 +88,28 @@ describe("an app's own connector code, in its own isolate (D-91)", () => {
     const recorded = joined({}, send);
     await recorded.call({ ...SWEEP, connection: { ...connection, recorded: { exchanges: [] } } });
     expect(recorded.fetch).not.toHaveBeenCalled();
-    const slow = joined({}, send, 20);
+    const slow = joined({}, send, { timeoutMs: 20 });
     slow.fetch.mockImplementation((_url, init) => new Promise((_resolve, reject) => (init!.signal as AbortSignal).addEventListener('abort', () => reject((init!.signal as AbortSignal).reason as Error))));
     expect(await slow.call(SWEEP)).toMatchObject({ ok: false });
+  });
+
+  it('ends a call the code never answers, and lets its target act for nobody', async () => {
+    expect(CONNECTOR_CALL_MS).toBe(840_000);
+    let kept!: ConnectorFacetTarget;
+    const at = joined({}, (t) => ((kept = t), new Promise(() => {})), { callMs: 20 });
+    expect(await at.call(SWEEP)).toEqual({ ok: false, refused: false, error: expect.stringContaining('did not answer'), uses: [] });
+    expect(await kept.invoke('docs/land', {})).toMatchObject({ ok: false });
+  });
+
+  it("says on each request that the gate must judge it, where the host is the platform's, whatever the code wrote", async () => {
+    const send = (t: ConnectorFacetTarget) => t.send({ url: 'https://a.example/', init: { headers: { 'X-Substrat-Egress-Must-Gate': '', accept: 'a/b' } } });
+    const headers = async (mustGate: boolean) => {
+      const at = joined({}, send, { mustGate });
+      await at.call(SWEEP);
+      return (at.fetch.mock.calls[0]![1] as unknown as { headers: object }).headers;
+    };
+    expect(await headers(true)).toEqual({ accept: 'a/b', 'x-substrat-egress-must-gate': '1' });
+    expect(await headers(false)).toEqual({ accept: 'a/b' });
   });
 
   it('takes no word that nothing landed from code that reached its scope', async () => {

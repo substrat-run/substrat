@@ -362,7 +362,7 @@ entrypoint). The app's source does not change.
 - A request is made by the script, inside the router's dispatch, with four options of a `fetch` (method,
   headers, body, redirect) and no `x-substrat-` header but the reference to a credential. So the egress worker
   judges it under the policy the router set, as it always did. The script ends one no provider answers in 30
-  seconds, sends nothing for a connection answered from a recording, and drops a sweep's word that nothing
+  seconds, ends a call the code has not answered in 14 minutes (what the control plane waits), sends nothing for a connection answered from a recording, and drops a sweep's word that nothing
   landed once the sweep has reached its scope.
 - The target ends with the call: a request still open is ended, and one the code kept is refused.
 - The one change an app can meet: a connector that calls the global `fetch` rather than `ctx.fetch` has no
@@ -374,8 +374,15 @@ or neither, and the router carries it on the policy. Where
 `GATED_FENCE=on`, the egress worker runs each of the connector's requests through the gate before the fence
 (`apps/vertical-egress/src/connector-gate.ts`): the platform's deny list, the version's hosts with the address this
 one connection names, then the team's list. So such a connector cannot call the platform's own domains, which one
-in an app's own script can. A revoked build and a list that cannot be read
-refuse the request; where the directory cannot be asked, the call itself is not made. A call into any other script carries no `hostRelease` and is judged by the fence alone, as before.
+in an app's own script can. A build that is revoked or not known and a list that cannot be read refuse the
+request; where the directory cannot give the team's list, the call itself is not made.
+
+The record behind `hostRelease` is written beside an upload and may be missing: a write that failed, an upload
+that is running, or a row that cannot be read. So the platform's host says itself, on each request it makes for a
+connector, that the gate must judge it (`x-substrat-egress-must-gate`, which the code can neither set nor take
+off). With the gate on, such a request without a record is refused, and the platform tries the call again. The
+egress worker removes the header from every call. A call into any other script, a generated entry's included,
+carries neither and is judged by the fence alone, as before.
 
 **Authentication** is the platform surface's own: both paths sit behind `mountPlatformSurface`'s
 platform-secret gate, and `wireEndpoint` admits the router as a signer on exactly these two paths and

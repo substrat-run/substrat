@@ -33,8 +33,12 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * D-91: what the egress worker needs to run a connector's call through its gate, when the script it goes to
  * runs on the platform's host by the directory's own record (written by the uploader from what it sent).
  * Undefined for a script of the app's own, so its calls carry nothing new. The build is not judged here: the
- * egress worker does, against its own table. Asked of the directory the call's target was just resolved
- * from; a read that fails fails the call, which is then made again like any other that did not complete.
+ * egress worker does, against its own table.
+ *
+ * Undefined, and logged, for a record that cannot be read or names another app: every app's connectors pass here,
+ * and one in an app's own script needs no mark. It opens nothing. The platform's host marks its own requests
+ * (`EGRESS_MUST_GATE_HEADER`), and the egress worker sends none of them without this. A build that IS known comes
+ * with the team's list or not at all: a list that cannot be read fails the call, which is made again.
  */
 async function hostReleaseOf(
   env: { CONTROL_PLANE?: DurableObjectNamespace },
@@ -43,9 +47,15 @@ async function hostReleaseOf(
   target: VerticalConnectorTarget,
 ): Promise<ConnectorHostRelease | undefined> {
   if (!env.CONTROL_PLANE) throw new Error('this control plane has no CONTROL_PLANE binding');
-  const record = await createDeploymentHostReader(env.CONTROL_PLANE)(target.deploymentRef);
+  let record: Awaited<ReturnType<ReturnType<typeof createDeploymentHostReader>>>;
+  try {
+    record = await createDeploymentHostReader(env.CONTROL_PLANE)(target.deploymentRef);
+    if (record && record.verticalSlug !== target.slug) throw new Error('it is of another app');
+  } catch (error) {
+    console.error(JSON.stringify({ substrat: 'connector-host-record-unusable', vertical: target.slug, deploymentRef: target.deploymentRef, error: error instanceof Error ? error.message : 'error' }));
+    return undefined;
+  }
   if (!record || record.digest === null) return undefined;
-  if (record.verticalSlug !== target.slug) throw new Error(`the directory records ${target.deploymentRef} for another app than '${target.slug}'`);
   return { digest: record.digest, egressPolicy: egressPolicyAnswerOf(await host.admin.egressPolicyOf!(actor, target.tenantId as TenantId, target.slug)) };
 }
 

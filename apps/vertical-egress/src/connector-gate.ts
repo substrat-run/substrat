@@ -1,6 +1,6 @@
 import { platformHostBuildState } from '@substrat-run/contracts';
 import { gateEgress } from '@substrat-run/adapter-cloudflare/egress-gate';
-import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
+import { EGRESS_MUST_GATE_HEADER, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { GATED_FENCE_VAR } from './gated-caller.js';
 import fence, { byCode, outboundRefused, problemResponse, refusedMark, type Env, type GatedTrust } from './worker.js';
 
@@ -11,18 +11,24 @@ import fence, { byCode, outboundRefused, problemResponse, refusedMark, type Env,
  * entrypoint. It is judged as a facet's call is (the platform's deny list, the version's hosts, the team's own
  * list), and the fence then judges it under that same policy, where a credential is put in.
  *
+ * The host says so itself on each request (`EGRESS_MUST_GATE_HEADER`), since the control plane's record of it may
+ * be missing: never written, or withdrawn while an upload runs. Such a request, and one whose build this
+ * deployment's table has no row for, is refused and may be tried again.
+ *
  * Null for every other call, which the fence judges alone as before: no connector call, a script of the app's
- * own, a build this deployment's table has no row for, or the fence's switch off.
+ * own, or the fence's switch off.
  */
 export function gateConnectorCall(request: Request, env: Env, ctx?: ExecutionContext, trust?: GatedTrust): Promise<Response> | null {
   const policy = env.OUTBOUND_POLICY;
   const release = policy?.hostRelease;
-  if (!policy || release === undefined || env[GATED_FENCE_VAR] !== 'on') return null;
+  const must = request.headers.has(EGRESS_MUST_GATE_HEADER);
+  if (env[GATED_FENCE_VAR] !== 'on' || (!must && release === undefined)) return null;
   const host = new URL(request.url).hostname;
-  const refuse = (detail: string) => Promise.resolve(outboundRefused(env, 'refused', host, policy.slug, `${detail} (D-91)`));
+  const refuse = (detail: string) => Promise.resolve(outboundRefused(env, 'refused', host, policy?.slug ?? null, `${detail} (D-91)`));
+  if (!policy || release === undefined) return refuse("the platform has no record of the host this release runs on, so nothing it asks for is sent; it may be tried again, and a new push writes the record");
   const state = platformHostBuildState(release.digest, trust?.builds);
   if (state === 'revoked') return refuse('this release runs on a platform host build the platform has revoked, so nothing it asks for is sent; it runs again once pushed on a trusted build');
-  if (state !== 'trusted') return null;
+  if (state !== 'trusted') return refuse('this release runs on a platform host build this deployment does not know, so nothing it asks for is sent');
   return gated(request, { ...policy, slug: policy.slug ?? '' }, release.egressPolicy, env, ctx);
 }
 
