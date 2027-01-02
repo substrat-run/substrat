@@ -411,7 +411,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const before = uploads.length;
     const result = await provisionSiblingScope(
       { host, actor: staff, resolveVerticalForScope: async () => fakeVertical, patchScriptBindings: patcher },
-      { tenantId: t, parentScopeId: parent, scopeId: scopeId.parse(ulid()), slug: 'second', name: 'Second', owner },
+      { tenantId: t, parentScopeId: parent, scopeId: scopeId.parse(ulid()), slug: 'second', name: 'Second', owner, asker: { kind: 'pass' } },
     ).catch((e: Error) => ({ ok: false, error: e.message }));
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('naming no app') });
     expect(settingsWrites).toEqual([]);
