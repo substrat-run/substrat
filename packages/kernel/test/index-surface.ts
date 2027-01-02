@@ -147,6 +147,8 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_MOVE_LIVE_PREDICATE',
   // #2450: a copy longer than one lease renews it, in the SQL both adapters' directories run.
   'COPY_MOVE_RENEW_SQL',
+  // The ledger refuses a second move of an install while one is open: both adapters judge it in the write that records one.
+  'COPY_OPEN_MOVES_SQL',
   'COPY_ORIGIN_DDL',
   'COPY_RESTORE_FENCE_LAPSED',
   // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
@@ -325,6 +327,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_STEP_RECORD_SQL',
   'JOB_THEN_JOINED',
   'JOB_THEN_PAYLOAD_INVALID',
+  // #5796: how many platform addresses a team's archived apps keep.
+  'KEPT_ADDRESS_LIMIT',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
@@ -1266,6 +1270,8 @@ export const INDEX_VALUE_EXPORTS = [
   'handoffQueries',
   // An archived app's kept platform address: one rule both adapters' directories judge by.
   'heldHostnameSql',
+  // #5796: a team's limit on those addresses, judged by both adapters inside the archive.
+  'heldHostnamesToRelease',
   // #3360: the keys a person could pass a check for, one helper so both adapters answer `heldPermissions` alike.
   'heldKeysOf',
   'heldPurgePass',
@@ -1377,6 +1383,12 @@ export const INDEX_VALUE_EXPORTS = [
   'judgeMoveSeal',
   'judgeReadAnswers',
   'judgedBindingsOf',
+  // What became of the requests a restore in place brings back: written after the load (keep), read before it (kept). Both adapters.
+  'keepIntentOutcomes',
+  // #5796: what a team keeps, and the admin row of an address its limit released; both adapters.
+  'keptAddressesIn',
+  'keptIntentOutcomes',
+  'keptLimitRelease',
   'kernelJobFor',
   'keysStillNeeded',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
@@ -1543,6 +1555,8 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
+  // Until when the other open move stands, for the refusal (`COPY_OPEN_MOVES_SQL`).
+  'otherMoveUntil',
   // #3540: the scope alarm's prune beside the pass's: what it deleted (answered once), its answer, hour, lap and summaries.
   'outboxAlarmPruned',
   'outboxPruneAlarmAnswer',

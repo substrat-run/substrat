@@ -28,6 +28,7 @@ import { deployedEntryOf, entryWarnings, type ENTRY_KEYS } from '@substrat-run/b
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
+import { assertHandWrittenScopes, HAND_WRITTEN_SCOPES, handWrittenVerdict } from './hand-written-entry.js';
 import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, resolveFromApp, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
@@ -1131,7 +1132,8 @@ export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): str
  *
  * A project that declares no `substrat.entry` is not judged at all, and returns undefined: its
  * hand-written entry is still a supported shape while apps laid before the template moved keep
- * theirs, so the refusal of a hand-written entry is not made here.
+ * theirs, so the refusal of a hand-written entry is not made here. One that opts in to both scope forms
+ * (`substrat.handWrittenEntry`) is held to what it says ({@link assertHandWrittenScopes}).
  *
  * Resolves to the line to print when the entry is current; throws an `Error` naming the remedy
  * otherwise, including when the check itself cannot run (no model-emit pinned, a declaration the
@@ -1144,6 +1146,7 @@ export async function assertGeneratedEntryCurrent(
   warn: (message: string) => void = console.error,
 ): Promise<string | undefined> {
   const dir = resolve(dirArg);
+  assertHandWrittenScopes(dir, verb);
   if (declaredEntry(dir) === undefined) return undefined;
   entryDeclarationWarnings(dir).forEach((w) => warn(w));
   const refused = (why: string) =>
@@ -1176,10 +1179,10 @@ export async function assertGeneratedEntryCurrent(
  * (scope-facets.md §7). `substrat push` asks it (`assertPlaneShipsScopeFacets`); `--check` and the
  * platform build, which cannot ask, refuse.
  */
-export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): string | null {
+export function supervisedScopesRefusal(decl: EntryDeclaration | undefined, key = 'substrat.entry.scopes'): string | null {
   if (decl?.scopes === undefined || !SUPERVISED_SCOPES.has(decl.scopes)) return null;
   return (
-    `substrat.entry.scopes is "${decl.scopes}": ` +
+    `${key} is "${decl.scopes}": ` +
     'the app\'s scope code ships as a facet the supervisor loads through ' +
     'the SCOPE_LOADER binding, which a control plane uploads only behind a switch it is deployed with, off by ' +
     'default (scope-facets.md §7). Nothing here can tell that this platform ships it, and without it the release ' +
@@ -1211,12 +1214,14 @@ export function assertScopesDeployable(dirArg: string): void {
         'Otherwise remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
     );
   }
-  const why = supervisedScopesRefusal(decl);
+  // The same opt-in of an entry written by hand, whose source `assertGeneratedEntryCurrent` has judged by now.
+  const byHand = decl === undefined && declaresSupervisedScopes(dirArg);
+  const why = byHand ? supervisedScopesRefusal({ scopes: 'new-supervised' }, HAND_WRITTEN_SCOPES) : supervisedScopesRefusal(decl);
   if (!why) return;
   throw new Error(
     `substrat push --check refused: ${why}\n` +
       '  `substrat push` asks the control plane and uploads the facet when it ships one. ' +
-      'Otherwise remove substrat.entry.scopes, run `substrat entry`, commit the result, then push again.',
+      `Otherwise remove ${byHand ? 'substrat.handWrittenEntry' : 'substrat.entry.scopes, run `substrat entry`'}, commit the result, then push again.`,
   );
 }
 
@@ -1299,7 +1304,8 @@ export interface EntryVerdict {
  * **Build release** is refused alike, whichever CLI or none checked it first.
  *
  * Undefined for a project that declares no `substrat.entry`: an app laid before the template moved
- * keeps its hand-written entry, and nothing here refuses one. A declared entry the revision does not
+ * keeps its hand-written entry, and nothing here refuses one, unless it opts in to both scope forms
+ * (`substrat.handWrittenEntry`, {@link handWrittenVerdict}). A declared entry the revision does not
  * carry is refused by name, before anything is imported. A declared entry that cannot be re-emitted
  * (no model-emit pinned, a declaration its modules do not bear out) is refused too, since nobody can
  * say what it should hold. Never throws `CannotRun`.
@@ -1310,6 +1316,8 @@ export async function entryVerdict(
   options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean; readonly platformSettings?: Readonly<Record<string, string>> } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
+  const byHand = handWrittenVerdict(dir, options);
+  if (byHand) return byHand;
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
   // A platform whose build service and control plane are not set alike (`platformSettings`, said by the builder, one

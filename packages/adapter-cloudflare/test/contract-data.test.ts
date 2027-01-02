@@ -2990,10 +2990,10 @@ describe('#2314 — the orphan sweep on a CP-less deployment', () => {
     expect((await sweep(s)).keys).toEqual([orphan]);
   });
 
-  it('a copy a carry wiped is refused', async () => {
+  it.each(['{}', 'null', 'not json'])('a copy a carry wiped is refused, whatever its mark says: %s', async (mark) => {
     const s = await newScope();
     const orphan = plant(s);
-    await raw(s, (sql) => sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES ('carried_away', '{}')`));
+    await raw(s, (sql) => sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES ('carried_away', ?)`, mark));
     // The marker is read on wake.
     await restartNow(env.SCOPE, s);
     await expect(sweep(s)).rejects.toThrow(/a copy a carry wiped/);

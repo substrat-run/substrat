@@ -296,10 +296,16 @@ import {
   facetMoveRequested,
   facetMoveState,
   facetMoveWithdrawn,
+  switchHolds,
+  type SwitchHolds,
   facetRolledBack,
   type FacetMoveRequested,
   type FacetMoveStateWire,
   type FacetMoveWithdrawn,
+  facetRollbackRequested,
+  facetRollbackWithdrawn,
+  type FacetRollbackRequested,
+  type FacetRollbackWithdrawn,
   signedPlatformProofOf,
   signedRelayProofOf,
   supervisorSignedRelayOn,
@@ -438,6 +444,9 @@ export interface VerticalScopeHost {
      *  their bound markers, tombstones every other, and seats each bound contract's offered keys.
      *  Absent leaves the markers as they are. A host built before it ignores the field and answers none. */
     contractBindings?: readonly z.infer<typeof contractBindingTo>[];
+    /** The caller's word that the scope exists: the host refuses (`conflict`) where it holds nothing of it,
+     *  rather than provision it empty. A host built before it ignores the field and provisions. */
+    existing?: boolean;
   }): Promise<void | {
     /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137, what a
      *  reconcile tells the `onProvision` hook). A host built before it answers none. */
@@ -526,6 +535,8 @@ export interface VerticalScopeHost {
       sourceScopeId?: ScopeId;
       exact?: boolean;
       loadStamp?: string;
+      /** The move the load is for: the store stays shut until it is opened by that name (`MoveAwaits`). */
+      awaits?: string;
       expect?: LoadMarker;
       markCopy?: ScopeLineage;
       /** #5260: the platform carries the attachment text after the load (`takeAttachmentTextLocal`). */
@@ -590,7 +601,7 @@ export interface VerticalScopeHost {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: ScopeLineage },
+    opts?: { expectRevision?: string | null; expectAwaits?: string; notAfter?: string; protectIfChanged?: boolean; markCopy?: ScopeLineage },
   ): Promise<boolean>;
   /** #1722: clear the marker of a kept copy that is the live store after all, at the revision read.
    *  #2005: `markCopy`, the directory's classification when the scope is not primary. */
@@ -792,7 +803,12 @@ export interface VerticalScopeHost {
   requestFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveRequested>;
   facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
+  /** Every rewind hold of this deployment (#1819), which the platform reads before the class behind `SCOPE` changes. OPTIONAL as those are. */
+  switchHoldsLocal?(): Promise<SwitchHolds>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
+  /** The same rollback registered for the scope's own wakes to run, for a scope too large for one call, and withdrawn. */
+  requestFacetRollbackLocal?(scopeId: ScopeId): Promise<FacetRollbackRequested>;
+  withdrawFacetRollbackLocal?(scopeId: ScopeId): Promise<FacetRollbackWithdrawn>;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
    * `databaseSizeLocal` is: a host built before it satisfies this interface without it, and the
@@ -1041,7 +1057,7 @@ export interface VerticalScopeHost {
     input?: unknown,
     options?: InvokeOptions,
     /**
-     * #3466: the router's envelope of the call, handed on unread while
+     * #3466: the envelope of the call, its sender's (the router, or the control plane on a queued one), handed on unread while
      * `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on, for a supervised scope's supervisor to verify.
      */
     signedPeer?: SignedRelayProof,
@@ -1263,6 +1279,8 @@ const provisionBody = z.object({
    * bound markers as they are; an empty list tombstones every one.
    */
   contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
+  /** The caller's word that the scope exists already: answered 409 where this deployment holds nothing of it. */
+  existing: z.literal(true).optional(),
 });
 /** The parsed provision body handed to `onProvision`. */
 export type ProvisionBody = z.infer<typeof provisionBody>;
@@ -1323,6 +1341,8 @@ const reconcileBody = z.object({
    * unless the scope is an environment's (`environment`).
    */
   ownerless: z.literal('seat').optional(),
+  /** As on provision: 409 rather than an empty scope where this deployment holds nothing of it. */
+  existing: z.literal(true).optional(),
   /**
    * D-83: the platform read this scope as a named environment's, given connections of its own. Beside
    * production, such a scope runs on a script whose owner record nobody wrote, so with `ownerless` a
@@ -1441,6 +1461,10 @@ const wipeCarriedBody = z.object({
   expectRevision: z.string().min(1).nullable().optional(),
   /** The scope does not route here: a copy changed in any way since the export is kept. */
   protectIfChanged: z.boolean().optional(),
+  /** The move whose load is to go: only while the store still awaits it (`MoveAwaits`). */
+  expectAwaits: z.string().min(1).optional(),
+  /** The store refuses a wipe that reaches it later than this, and writes nothing. */
+  notAfter: z.string().datetime().optional(),
   /** The script the data went to, and when, for the tombstone. */
   carriedTo: z.string().min(1),
   at: z.string().min(1),
@@ -1472,8 +1496,10 @@ const restoreFields = z.object({
   exact: z.boolean().optional(),
   /** #1722: the stamp a carry leaves on the copy it lands, so a later wipe of it can be fenced. */
   loadStamp: z.string().min(1).optional(),
+  /** The move the load is for: the store stays shut until it is opened by that name (`MoveAwaits`). */
+  awaits: z.string().min(1).optional(),
   /** #1722: the marker the carry read from this store; the load is refused if the store moved since. */
-  expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable() }).optional(),
+  expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable(), awaits: z.string().min(1).nullable().optional() }).optional(),
   /** #2005: the platform directory's classification of this scope, sent when it is not primary,
    *  so the restore marks it a copy in its own storage (and refuses if it classifies a primary).
    *  Absent from a platform that predates it: nothing is marked. */
@@ -2446,6 +2472,7 @@ export function mountPlatformSurface<Env extends object>(
       sourceScopeId: body.sourceScopeId,
       exact: body.exact,
       loadStamp: body.loadStamp,
+      ...(body.awaits ? { awaits: body.awaits } : {}),
       expect: body.expect,
       markCopy: body.markCopy,
       tenantId: body.tenantId,
@@ -2590,6 +2617,7 @@ export function mountPlatformSurface<Env extends object>(
       sourceScopeId: body.sourceScopeId,
       exact: body.exact,
       loadStamp: body.loadStamp,
+      ...(body.awaits ? { awaits: body.awaits } : {}),
       expect: body.expect,
       markCopy: body.markCopy,
       tenantId: body.tenantId,
@@ -2740,6 +2768,8 @@ export function mountPlatformSurface<Env extends object>(
         {
           ...(body.expectRevision !== undefined ? { expectRevision: body.expectRevision } : {}),
           ...(body.protectIfChanged !== undefined ? { protectIfChanged: body.protectIfChanged } : {}),
+          ...(body.expectAwaits !== undefined ? { expectAwaits: body.expectAwaits } : {}),
+          ...(body.notAfter !== undefined ? { notAfter: body.notAfter } : {}),
           ...(body.markCopy ? { markCopy: body.markCopy } : {}),
         },
       ),
@@ -3115,9 +3145,11 @@ export function mountPlatformSurface<Env extends object>(
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, as the
   // platform runs it on a deployed app. A registration is run by the scope's own wake (K-69), where the
   // uploader set the move switch beside the supervisor class; a withdrawal stops one before its seal; a
-  // rollback runs here and now. Each answers the scope's own word, parsed by the shared vocabulary.
+  // rollback runs here and now, or, registered for the scope's own wakes, over as many as it needs. The
+  // registered one has paths of its own, never a flag on `/internal/facet-rollback`: a deployment built
+  // before it would ignore the flag and roll the scope back in the call. Each answers the scope's own word, parsed by the shared vocabulary.
   // Behind the one gate above, as every route here is.
-  const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal'>(
+  const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal' | 'requestFacetRollbackLocal' | 'withdrawFacetRollbackLocal'>(
     env: Env,
     method: K,
   ): NonNullable<VerticalScopeHost[K]> | null => {
@@ -3140,6 +3172,15 @@ export function mountPlatformSurface<Env extends object>(
     // The staff read: with the route's last move by the scope's own wake, which no admin log entry records.
     return c.json(facetMoveAnswer(facetMoveState, await read(scope, { wakeRoute: true })));
   });
+  // The rewind holds (#1819), which live in the class behind `SCOPE`: 501 where a host cannot read them, and
+  // a failed read is an error, so neither is ever taken for no hold.
+  app.get('/internal/switch-holds', async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.switchHoldsLocal) return refuseStatus(c, 501, 'this deployment cannot read its rewind holds (scope-facets.md §7). Redeploy it');
+    const read = switchHolds.safeParse(await host.switchHoldsLocal());
+    if (!read.success) throw substratError('internal', 'the deployment answered its rewind holds with an unexpected shape');
+    return c.json(read.data);
+  });
   app.post('/internal/facet-move', async (c) => {
     const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
     const request = facetMoveHost(c.env, 'requestFacetMoveLocal');
@@ -3158,6 +3199,18 @@ export function mountPlatformSurface<Env extends object>(
     if (!rollback) return refuseStatus(c, 501, noFacetMoves);
     const out = await rollback(body.scopeId, { tenantId: body.tenantId });
     return c.json(facetMoveAnswer(facetRolledBack, { class: out.class, attempt: out.attempt, pages: out.pages, batches: out.batches }));
+  });
+  app.post('/internal/facet-rollback/request', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
+    const request = facetMoveHost(c.env, 'requestFacetRollbackLocal');
+    if (!request) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetRollbackRequested, await request(body.scopeId)));
+  });
+  app.post('/internal/facet-rollback/withdraw', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
+    const withdraw = facetMoveHost(c.env, 'withdrawFacetRollbackLocal');
+    if (!withdraw) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetRollbackWithdrawn, await withdraw(body.scopeId)));
   });
 
   // #2501: what one scope's attachment rows sum to, for the storage gauge. Metadata only, like the
@@ -4065,7 +4118,7 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/vertical-invoke', async (c) => {
-    // #3466 (broker RFC §6.2): with the switch on, the door also hands the router's two wire headers
+    // #3466 (broker RFC §6.2): with the switch on, the door also hands the sender's two wire headers
     // and the exact body on, for a supervised scope's supervisor to verify itself before the call
     // reaches its facet. The door refuses nothing on it: a scope served as an object ignores it, and
     // a supervisor refuses a call that carries none. Off, the body is read exactly as before.
@@ -4402,6 +4455,7 @@ export function mountPlatformSurface<Env extends object>(
       ...(body.scopeType === undefined ? {} : { scopeType: body.scopeType }),
       ...(body.childOf === undefined ? {} : { parentScopeId: body.childOf }),
       ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+      ...(body.existing ? { existing: true } : {}),
     });
     const hooked = await deps.onProvision?.(c.env, body);
     // #3202: a manager provisioned this tenant for one person's address, and only the hook can say
@@ -4565,6 +4619,7 @@ export function mountPlatformSurface<Env extends object>(
       // #2071: from the platform's body — the reviewed registry — never from this vertical's code.
       entityGrants: body.entityGrants,
       ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+      ...(body.existing ? { existing: true } : {}),
     });
     /**
      * The VERTICAL's half of a provision runs here too — and it did not, which made this

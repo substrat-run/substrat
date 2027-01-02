@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, principalId, scopeId, tenantId, ULID_PATTERN, type ScopeId } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, principalId, QUEUED_PEER_CALL_TARGET, scopeId, SUPERVISOR_SIGNED_PEER_VAR, tenantId, ULID_PATTERN, type ScopeId, type SignedRelayProof } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import {
@@ -14,6 +14,8 @@ import {
   WIRE_STREAM_CALLS,
   WIRE_STREAM_MARKER_TAG,
   wireDigest,
+  verifyWireEnvelope,
+  wireVerificationKeys,
   wireVerifiedCallerOf,
   type WireClaims,
   type WireVerificationLine,
@@ -356,7 +358,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, { table: 't' }], 'listScopeTables', 'readScopeTable', 'readTombstoneTable', 'queryScope', 'listDenials', 'summarizeDenials',
       'listCapabilities', 'exportScope', 'exportScopeStamped', 'estimateScopeCopy', 'loadMarker', 'keptCopy', 'eventCause',
       'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow', 'operationSeries', 'entityHistory', 'appliedMigrations', 'databaseSize',
-      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks', 'facetMoveState', 'requestFacetMove', 'withdrawFacetMove'),
+      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks', 'facetMoveState', 'requestFacetMove', 'withdrawFacetMove', 'requestFacetRollback', 'withdrawFacetRollback'),
     ...each([S, X], 'redactSubject', 'readSubject', 'discardStagedScope', 'endScopeCapture', 'rewindScope'),
     ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
@@ -387,6 +389,7 @@ describe('every call a client makes, resolved for a scope', () => {
     takeOutboxPruneHandOff: [S, { versionId: X, leaseMs: 5 }, at, 5],
     redrainEvents: [S, at],
     rollbackScopeFromFacet: [T, S],
+    switchHolds: [],
     sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
     sourceReadSettle: [{ scopeId: S, readId: X, outcome: 'issued', linkExpiresAt: at, size: 1 }],
     sourceUploadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsu_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, sessionId: Y, step: 'status' }],
@@ -775,6 +778,8 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         facetMoveStateLocal: async (s: string) => (calls.push(`state ${s}`), { class: 'object', registration: null }),
         withdrawFacetMoveLocal: async (s: string) => (calls.push(`withdraw ${s}`), { withdrawn: true, class: 'object' }),
         rollbackScopeFromFacetLocal: async (s: string) => (calls.push(`rollback ${s}`), { class: 'object', attempt: 1, pages: 3, batches: 1 }),
+        requestFacetRollbackLocal: async (s: string) => (calls.push(`request rollback ${s}`), { registered: registration(s) }),
+        withdrawFacetRollbackLocal: async (s: string) => (calls.push(`withdraw rollback ${s}`), { withdrawn: true }),
         importEventsLocal: async (_t: string, s: string) => (calls.push(`import ${s}`), { delivered: 0, deadLettered: 0, duplicates: 0, withheld: 0, cursor: null, stale: false, paused: null }),
       } as unknown as VerticalScopeHost;
       const app = new Hono<{ Bindings: Env }>();
@@ -797,6 +802,8 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       await c.withdrawFacetMove(S);
       await c.requestFacetMove(S);
       await c.rollbackScopeFromFacet(T, S);
+      await c.requestFacetRollback(S);
+      await c.withdrawFacetRollback(S);
       await c.importEvents({ tenantId: T, scopeId: S, batch } as never);
     };
 
@@ -804,7 +811,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       const d = door(state);
       const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S }), platformSecret: SECRET });
       await wave(client);
-      expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `import ${S}`]);
+      expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `request rollback ${S}`, `withdraw rollback ${S}`, `import ${S}`]);
     });
 
     it('a call that carries the shared value alone is refused at each of them, and reaches no host', async () => {
@@ -815,6 +822,8 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         () => client.requestFacetMove(S),
         () => client.withdrawFacetMove(S),
         () => client.rollbackScopeFromFacet(T, S),
+        () => client.requestFacetRollback(S),
+        () => client.withdrawFacetRollback(S),
         () => client.importEvents({ tenantId: T, scopeId: S, batch } as never),
       ]) {
         expect(await call().then(() => 200, (e: unknown) => (e as ControlPlaneError).status), String(call)).toBe(403);
@@ -1074,8 +1083,10 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     const caller = { vertical: 'acme/board-room', scope: scopeId.parse('01JZ0000000000000000SCP009') };
     function door() {
       const options: unknown[] = [];
+      const proofs: unknown[] = [];
       const host = {
         verticalInvokeLocal: async (...args: unknown[]) => {
+          proofs.push(args[6]);
           const opts = args[5] as { queued?: true; onProcessStarted?: (r: { job: string; runId: string }) => void } | undefined;
           options.push(opts);
           if (opts?.queued) opts.onProcessStarted?.({ job: run.job, runId: run.id });
@@ -1085,7 +1096,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       } as unknown as VerticalScopeHost;
       const app = new Hono<{ Bindings: Env }>();
       mountPlatformSurface<Env>(app, { platformSecret: (e) => e['CALL_SECRET'], hostFor: () => host, roles: [], ownerRoleKey: 'admin' });
-      const env = deploymentEnv('signed-only');
+      const env = { ...deploymentEnv('signed-only'), [SUPERVISOR_SIGNED_PEER_VAR]: 'on' };
       const lines: WireVerificationLine[] = [];
       const gate = withWireGate<Env>({ fetch: (request: Request, e: Env) => app.fetch(request, e) } as GatedWorker<Env>, {
         routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e['ROUTER_SECRET'] }),
@@ -1095,7 +1106,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         nonceCache: () => ({ claim: () => true }),
       });
       const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
-      return { fetch, options, lines };
+      return { fetch, options, proofs, lines };
     }
 
     it.each(['1', '2'] as const)('version %s: the process starts and the client is told its run', async (version) => {
@@ -1107,6 +1118,24 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       expect(d.lines).toEqual([expect.objectContaining({ state: 'signed-only', outcome: 'signed-accepted' })]);
       expect(d.options.at(-1)).toMatchObject({ queued: true });
       expect(told).toEqual([run]);
+    });
+
+    it('the door hands a scope supervisor the very call it admits: signed for the queued target, the tenant and the scope, over the exact body (#3466)', async () => {
+      const d = door();
+      const client = new VerticalClient({ fetch: signed(d.fetch), platformSecret: SECRET });
+      await client.verticalInvoke({ caller, tenantId: T, scopeId: S, operation: 'proc/rename', idempotencyKey: 'intent-1' });
+      const proof = d.proofs.at(-1) as SignedRelayProof;
+      // What `admitSignedPeer` (adapter-cloudflare) asks the same verifier for.
+      const now = Math.floor(Date.now() / 1000);
+      const verdict = await verifyWireEnvelope({
+        headers: new Headers({ [WIRE_ENVELOPE_HEADER]: proof.envelope, [WIRE_SIGNATURE_HEADER]: proof.signature }),
+        keys: await wireVerificationKeys({ platform: active.publicKey }),
+        expected: { iss: 'platform', kind: 'call', aud: AUD, method: 'POST', target: QUEUED_PEER_CALL_TARGET, body: proof.body, tenantId: T, scopeId: S, replay: { claim: () => true } },
+        nowSeconds: now,
+        clockSeconds: () => now,
+      });
+      expect(verdict).toMatchObject({ ok: true, claims: { iss: 'platform', actor: 'platform', vertical: null, callerApp: null } });
+      expect(JSON.parse(proof.body)).toEqual({ caller, tenantId: T, scopeId: S, operation: 'proc/rename', idempotencyKey: 'intent-1' });
     });
 
     it('the mark sent as a header alone, beside a valid envelope, is stripped: no queued option, no process', async () => {

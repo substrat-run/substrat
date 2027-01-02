@@ -93,6 +93,8 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { withoutRecipient } from './email-intent.js';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
+import { routeOfScope } from './scope-copy-cleanup.js';
+import { hasBeenOn } from './scope-move-seal.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
@@ -321,6 +323,11 @@ export interface PlatformDrainReport {
    * kick that was lost). Young or old, they are the pass's, as before check mode. Absent when none.
    */
   unwoken?: number;
+  /**
+   * #3540, with `PlatformDrainOptions.unwokenPast`: of `unwoken`, those requested before it, and when the
+   * oldest was. Absent when none were.
+   */
+  unwokenPast?: { count: number; oldestAt: string };
   /**
    * #3461: intents older than the hold that the scope's own wake had been told of, and that were
    * still pending: the wake missed them, so the pass ran them. What check mode is watching for.
@@ -561,6 +568,8 @@ export interface PlatformDrainOptions {
    * {@link PLATFORM_REQUEST_HOLD_CEILING} is never held.
    */
   scopeWokeAt?: () => Promise<string | null>;
+  /** #3540: count the `unwoken` intents requested before this ISO instant apart (`unwokenPast`). */
+  unwokenPast?: string;
   /**
    * The handler for a kind `handlers` has no entry for (a vertical-defined provider's
    * `connector:<namespace>.<name>`). Asked only when the record has none; absent, or answering
@@ -1103,7 +1112,7 @@ export async function drainScopePlatformRequests(
       // holds; only the first round is counted, since a later one lists the same rows again.
       const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
-        ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
+        ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore, opts?.unwokenPast)
         : null;
       const heldDue = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
       // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
@@ -1131,6 +1140,11 @@ export async function drainScopePlatformRequests(
         if (hold.leftToBroker > 0) report.leftToBroker = (report.leftToBroker ?? 0) + hold.leftToBroker;
         if (hold.brokerOverdue > 0) report.brokerOverdue = (report.brokerOverdue ?? 0) + hold.brokerOverdue;
         if (hold.unwoken) report.unwoken = (report.unwoken ?? 0) + hold.unwoken;
+        if (hold.unwokenPast.length > 0) {
+          const oldestAt = hold.unwokenPast.reduce((a, b) => (b < a ? b : a));
+          const before = report.unwokenPast;
+          report.unwokenPast = { count: (before?.count ?? 0) + hold.unwokenPast.length, oldestAt: before && before.oldestAt < oldestAt ? before.oldestAt : oldestAt };
+        }
         if (hold.overdue) report.overdue = (report.overdue ?? 0) + hold.overdue;
         if (hold.crowded) report.crowded = (report.crowded ?? 0) + hold.crowded;
       }
@@ -1182,9 +1196,10 @@ async function holdOf(
   scopeWokeAt: PlatformDrainOptions['scopeWokeAt'],
   issuerMailAfter?: string,
   brokerOverdueBefore?: string,
+  unwokenPast?: string,
 ) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
-  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, overdue: 0, crowded: 0 };
+  const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, unwokenPast: [] as string[], overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
   // A reader that fails counts as "never asked" for K-69 only.
   const heldByBroker = (e: PlatformRequest) =>
@@ -1203,7 +1218,10 @@ async function holdOf(
         if (brokerOverdueBefore !== undefined && e.requestedAt < brokerOverdueBefore) out.brokerOverdue++;
       }
     } else if (holdFrom !== undefined) {
-      if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) out.unwoken++;
+      if (wokeAt !== undefined && (wokeAt === null || e.requestedAt > wokeAt)) {
+        out.unwoken++;
+        if (unwokenPast !== undefined && e.requestedAt < unwokenPast) out.unwokenPast.push(e.requestedAt);
+      }
       else if (e.requestedAt < holdFrom) out.overdue++;
       else if (crowded) out.crowded++;
       else {
@@ -1227,6 +1245,11 @@ function issuerMailOwned(intent: PlatformRequest, after: string | undefined): bo
   return after !== undefined && intent.kind === SEND_EMAIL_KIND && intent.id > after;
 }
 
+/** Why a scope is not set up where its app is served: an earlier move took its data there. No retry changes that; staff do. */
+const needsItsData = (scopeId: ScopeId): string =>
+  `an earlier move of scope ${scopeId} took its data to the script its app is served from, or from there, so it is not set up there without it. ` +
+  'Nothing was changed. Ask platform staff to move it there with its data, and then ask again';
+
 /**
  * Align a still-provisioning scope with its vertical's serving script (#570). A scope
  * born without `servingRef` while its vertical serves in place (#286) — a directory
@@ -1239,7 +1262,8 @@ function issuerMailOwned(intent: PlatformRequest, after: string | undefined): bo
  *
  * Deliberately bounded to `status === 'provisioning'`: such a scope has never activated,
  * so its DO holds only re-derivable provisioning state (role/entitlement projections) and
- * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data.
+ * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data. One that a move was to take there
+ * with its data has some: it stays as it is, and its setting up ends with what this answers then, `needsItsData`.
  *
  * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
  * request stays pending, and the next pass asks again.
@@ -1248,10 +1272,11 @@ async function adoptServingForProvisioning(
   host: ScopeHost,
   actor: PlatformActorId,
   scope: Scope | undefined,
-): Promise<Scope | undefined> {
+): Promise<Scope | undefined | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
   const serving = await servingIfAny(host.admin, actor, scope.vertical);
   if (!serving) return scope;
+  if ((await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
   await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);
   await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, serving.versionId);
   return { ...scope, servingRef: serving.ref, verticalVersionId: serving.versionId };
@@ -1269,9 +1294,11 @@ async function placeBesideParent(
   actor: PlatformActorId,
   scope: Scope | undefined,
   parent: Scope,
-): Promise<Scope | undefined> {
+): Promise<Scope | undefined | string> {
   if (!scope || scope.status !== 'provisioning') return scope;
   const ref = parent.servingRef ?? null;
+  const [from, to] = await Promise.all([scope, parent].map((s) => routeOfScope({ admin: host.admin, actor }, s)));
+  if (to && from !== to && (await hasBeenOn(host.admin, actor, scope, to))) return needsItsData(scope.id);
   if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
   const version = parent.verticalVersionId;
   if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
@@ -1432,6 +1459,7 @@ async function provisionScopeBeside(
   const created = child
     ? await placeBesideParent(host, actor, born, parent)
     : await adoptServingForProvisioning(host, actor, born);
+  if (typeof created === 'string') return { ok: false, status: 409, error: created };
   const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
   if (!vertical) {
     return { ok: false, status: 501, error: `no deployment is bound for app '${parent.vertical}'` };
@@ -2409,6 +2437,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         actor,
         await admin.getScopeRecord(actor, tenantId, scopeId),
       );
+      if (typeof created === 'string') return { status: 'failed', result: { tenantId, scopeId }, error: created };
       const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
       if (!vertical) {
         return {

@@ -1,7 +1,7 @@
 /**
  * K-58 step 6 (#3374): the control plane's half of a script's drain ask over a binding that names its
- * app (contracts' `scope-prompts.ts`): what the `ScopePrompts` entrypoint admits, and the setting that
- * gives scripts the binding.
+ * app (contracts' `scope-prompts.ts`): what the `ScopePrompts` entrypoint admits, and the uploader option
+ * that gives every script the binding.
  */
 import { scopeId, scopePromptsProps, tenantId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
@@ -24,7 +24,9 @@ export interface ScopePromptDeps {
 /**
  * The line the door writes when a binding names no app: its props are absent, which an upload never
  * leaves them, so the script's bindings were written without them since (a settings write cannot carry
- * them). Every drain ask from that script is refused until it is pushed again.
+ * them). Every drain ask from that script is refused until it is pushed again. `app` is the app to push:
+ * the one the directory has the named scope on record as, since the binding cannot say. It is null where
+ * `record` is not `read`: `none` (no such scope in that tenant), `unreadable`, or `not-asked` (no valid ids).
  */
 export const SCOPE_PROMPT_NO_APP = 'scope-prompts refused a drain ask: its binding names no app (no props); push the script again';
 
@@ -38,13 +40,28 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
   const props = scopePromptsProps.safeParse(deps.props);
   const body: unknown = await request.json().catch(() => null);
   if (!props.success) {
-    // One line, so a binding that lost its props is seen: the scope it was asked for, never anything else.
+    // One line, so a binding that lost its props is seen: the scope it was asked for and that scope's app, never
+    // anything else. The record is read for the line alone, on this refusal alone: it never changes the answer.
     const ids = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
     const t = tenantId.safeParse(ids.tenantId);
     const s = scopeId.safeParse(ids.scopeId);
+    let app: string | null = null;
+    let record: 'read' | 'none' | 'unreadable' | 'not-asked' = 'not-asked';
+    if (t.success && s.success) {
+      try {
+        const rec = await deps.record(t.data, s.data);
+        const own = rec !== undefined && rec.id === s.data && rec.tenantId === t.data;
+        record = own ? 'read' : 'none';
+        if (own) app = rec.vertical ?? null;
+      } catch {
+        record = 'unreadable';
+      }
+    }
     console.warn(
       JSON.stringify({
         message: SCOPE_PROMPT_NO_APP,
+        app,
+        record,
         tenantId: t.success ? t.data : null,
         scopeId: s.success ? s.data : null,
       }),
@@ -78,18 +95,30 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
 }
 
 /**
- * The uploader's option, given only when the setting names a service the way a Worker is named. Blank
- * is unset; a malformed name binds nothing and says so once.
+ * The uploader's option: the door to this Worker. `SCOPE_PROMPTS_WORKER` is its name, which an
+ * environment's wrangler.jsonc states (a name, not a switch); `SCOPE_PROMPTS_SERVICE`, the secret it
+ * replaces, is read only where the var is absent, so an environment that has not stated its line yet
+ * keeps what it had. A name that is missing or not a Worker service name binds nothing and says so once;
+ * every script then asks with the shared credential, as one whose kernel does not read the door always does.
  */
-export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_SERVICE?: string }): { scopePrompts?: { service: string } } {
-  const service = env.SCOPE_PROMPTS_SERVICE?.trim();
-  if (!service) return {};
-  if (/^[a-z0-9][a-z0-9-]*$/.test(service)) return { scopePrompts: { service } };
+export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_WORKER?: string; SCOPE_PROMPTS_SERVICE?: string }): { scopePrompts?: { service: string } } {
+  const fromOldSecret = env.SCOPE_PROMPTS_WORKER === undefined && env.SCOPE_PROMPTS_SERVICE !== undefined;
+  const service = (env.SCOPE_PROMPTS_WORKER ?? env.SCOPE_PROMPTS_SERVICE)?.trim();
+  if (service && /^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    // Never silent: which source named the door, once an isolate, so the log says what an environment that
+    // has not stated its line binds. The value is a Worker's name, not a credential.
+    if (fromOldSecret && !oldSecretLogged) {
+      oldSecretLogged = true;
+      console.warn(JSON.stringify({ substrat: 'scope-prompts-door', source: 'SCOPE_PROMPTS_SERVICE', service }));
+    }
+    return { scopePrompts: { service } };
+  }
   if (!refusalLogged) {
     refusalLogged = true;
-    console.warn('No pushed script is given the drain door: SCOPE_PROMPTS_SERVICE is not a Worker service name.');
+    console.warn('No pushed script is given the drain door: SCOPE_PROMPTS_WORKER does not name this Worker.');
   }
   return {};
 }
 
 let refusalLogged = false;
+let oldSecretLogged = false;

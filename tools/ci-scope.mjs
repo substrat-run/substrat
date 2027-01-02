@@ -268,11 +268,8 @@ export function lockfileScope(baseText, headText) {
 
 // ── Shards ──────────────────────────────────────────────────────────────────
 //
-// Mean seconds per unit from the last three complete CI runs on main (2026-10-27, runs
-// 40468656804, 40468899951, 40469400866): vitest's Duration, summed over a package's
-// configs before averaging. A unit missing here gets DEFAULT_WEIGHT and still lands in a shard;
-// a stale weight costs balance, never coverage. The parts are pinned to different shards so they
-// never queue behind one another.
+// Units are spread by measured seconds (WEIGHTS). A unit missing there gets DEFAULT_WEIGHT and still
+// lands in a shard; a stale weight costs balance, never coverage.
 //
 // A unit is a package's `test` script, or — for a package listed in PARTS — one of the
 // scripts that together make up its `test`. adapter-cloudflare's suite is one workerd
@@ -290,6 +287,9 @@ export const PARTS = {
     'test:contract-hosts', 'test:contract-switch', 'test:contract-data',
     'test:rest-1', 'test:rest-2', 'test:rest-3', 'test:rest-4', 'test:extras',
   ],
+  // One workerd in series too. vitest's `--shard` halves it, and each half passes without the other.
+  // The idle day counts everything every object does and keeps a run of its own.
+  'apps/control-plane': ['test:rest-1', 'test:rest-2', 'test:idle-day'],
 };
 
 // The heaviest parts get a shard each, so two of them never queue behind one another; the
@@ -302,32 +302,35 @@ export const PINNED = {
   'packages/adapter-cloudflare#test:rest-3': 5,
 };
 
-// Seconds per unit that it adds to its shard, from main's run 51870386292 and, for the adapter-cloudflare parts, PR #5325's run 51877292780 (2026-12-26). A shard runs
-// its whole packages side by side (`pnpm -r`) and then each part alone, so a part weighs its vitest
-// Duration plus ~10 s for its process and workerd, and a whole package 0.5 of its Duration (`pnpm -r` runs two at a time), the
-// overlap measured over the six shards of #5325's run. apps/control-plane is the exception: one package long enough
-// to set the length of that side-by-side phase, so it weighs its whole Duration (435 s in #5325's run).
+// Seconds per unit that it adds to its shard: the median of three whole runs of main on 2027-01-01
+// (53118114313, 53122238326, 53127115605). Three, because one runner is up to twice as fast as the
+// next: the same part took 321 s in one of them and 616 s in another. A shard runs its whole packages
+// side by side (`pnpm -r`, two at a time) and then each part alone, so a whole package weighs half its
+// vitest Duration, and a part all of it plus 8 s for its process and workerd.
+// apps/control-plane ran whole in those runs: 1108 s, halved, and its idle day beside it.
 export const WEIGHTS = {
-  'packages/adapter-cloudflare#test:contract-hosts': 477, 'packages/adapter-cloudflare#test:contract-switch': 423,
-  'packages/adapter-cloudflare#test:contract-data': 303, 'packages/adapter-cloudflare#test:rest-1': 615,
-  'packages/adapter-cloudflare#test:rest-2': 437, 'packages/adapter-cloudflare#test:rest-3': 416,
-  'packages/adapter-cloudflare#test:rest-4': 349, 'packages/adapter-cloudflare#test:extras': 229,
-  'apps/control-plane': 435, 'apps/dashboard': 113, 'packages/control-plane-api': 108, 'demos/auth-server': 140,
-  'demos/ticket0': 92, 'packages/adapter-sqlite': 91, 'apps/builder': 51, 'packages/cli': 51,
-  'demos/todo': 52, 'packages/kernel': 40, 'packages/attachment-extractors': 31, 'packages/builder-workspace': 29,
-  'packages/vertical-host': 27, 'apps/dashboard/web': 23, 'demos/manyfold': 21, 'packages/template-check': 21,
-  'packages/contracts': 20, 'apps/vertical-egress': 17, 'demos/tock': 17, 'connectors/microsoft365': 14,
-  'connectors/fortnox': 14, 'connectors/scrive': 14, 'engines/protocol': 12, 'connectors/woocommerce': 11,
-  'apps/console': 11, 'apps/router': 9, 'connectors/mail-in': 9, 'engines/notifications': 9,
-  'engines/invoicing': 9, 'connectors/stripe': 8, 'engines/metering': 8, 'engines/booking': 8,
-  'engines/absence': 8, 'demos/notes': 8, 'packages/vertical-auth': 7, 'packages/platform-host': 7,
-  'apps/tcp-bridge': 7, 'packages/elements': 6, 'connectors/bolagsverket': 6, 'engines/assistant': 6,
-  'connectors/planima': 5, 'packages/model-emit': 5, 'engines/workorder': 4, 'engines/invites': 4,
-  'connectors/ics': 3, 'connectors/shopify': 3, 'demos/start': 3, 'packages/builder-generator': 3,
-  'packages/app-client': 3, 'packages/dev-issuer': 3, 'apps/billing': 2, 'packages/contract-tests': 2,
-  'packages/control-plane-client': 2, 'packages/model-providers': 2, 'apps/social-relay': 2,
-  'packages/oidc-rp': 2, 'packages/console-data': 2, 'apps/docs': 1, 'packages/model-view': 1,
-  'apps/builder/web': 1, 'packages/imap-server': 1,
+  'packages/adapter-cloudflare#test:rest-2': 880, 'packages/adapter-cloudflare#test:rest-1': 777,
+  'packages/adapter-cloudflare#test:rest-3': 773, 'packages/adapter-cloudflare#test:extras': 737,
+  'packages/adapter-cloudflare#test:contract-hosts': 575, 'apps/control-plane#test:rest-1': 562,
+  'apps/control-plane#test:rest-2': 562, 'packages/adapter-cloudflare#test:rest-4': 496,
+  'packages/adapter-cloudflare#test:contract-switch': 431, 'packages/adapter-cloudflare#test:contract-data': 370,
+  'demos/auth-server': 242, 'packages/control-plane-api': 201, 'demos/ticket0': 144, 'apps/dashboard': 141,
+  'apps/builder': 101, 'packages/adapter-sqlite': 94, 'packages/cli': 92, 'apps/control-plane#test:idle-day': 46,
+  'packages/vertical-host': 44, 'packages/kernel': 43, 'apps/dashboard/web': 39, 'demos/manyfold': 38,
+  'demos/todo': 38, 'packages/builder-workspace': 24, 'apps/tcp-bridge': 22, 'apps/vertical-egress': 22,
+  'packages/attachment-extractors': 22, 'demos/tock': 21, 'packages/contracts': 21, 'engines/notifications': 18,
+  'apps/router': 16, 'packages/template-check': 15, 'apps/console': 14, 'connectors/microsoft365': 13,
+  'connectors/scrive': 13, 'connectors/stripe': 13, 'connectors/woocommerce': 13, 'engines/invites': 11,
+  'connectors/fortnox': 10, 'demos/notes': 10, 'engines/protocol': 10, 'connectors/mail-in': 8,
+  'packages/elements': 8, 'connectors/bolagsverket': 7, 'connectors/planima': 7, 'engines/assistant': 7,
+  'engines/invoicing': 7, 'packages/platform-host': 7, 'engines/metering': 6, 'engines/workorder': 6,
+  'packages/contract-tests': 6, 'connectors/shopify': 5, 'engines/absence': 5, 'engines/booking': 5,
+  'packages/dev-issuer': 5, 'packages/vertical-auth': 5, 'demos/start': 4, 'apps/billing': 3, 'connectors/ics': 3,
+  'packages/builder-generator': 3, 'packages/imap-server': 3, 'packages/model-emit': 3, 'packages/ui': 3,
+  'apps/docs': 2, 'apps/social-relay': 2, 'packages/app-client': 2, 'packages/model-providers': 2,
+  'packages/model-view': 2, 'apps/builder/web': 1, 'demos/ticket0/app': 1, 'demos/todo/app': 1,
+  'packages/adapter-email': 1, 'packages/boundary-lint': 1, 'packages/console-data': 1,
+  'packages/control-plane-client': 1, 'packages/oidc-rp': 1, 'packages/psl': 1,
 };
 export const DEFAULT_WEIGHT = 3;
 
@@ -431,6 +434,12 @@ export const BUILD_READS = [
     packages: ['@substrat-run/adapter-cloudflare', '@substrat-run/platform-host'],
     suite: 'packages/control-plane-api/test/kernel-scope-bundle.test.ts',
   },
+  // The facet-move fixture's suite signs in at the dev issuer's built entry (#3466).
+  {
+    reader: '@substrat-run/adapter-cloudflare',
+    packages: ['@substrat-run/dev-issuer'],
+    suite: 'packages/adapter-cloudflare/facet-move-fixture/harness.ts',
+  },
 ];
 
 /**
@@ -468,6 +477,12 @@ export function enclosingNames(names, all) {
  * a script under tools/ needs no entry: a change there already runs everything.
  */
 export const READS = [
+  // Notes' module as a plugin's facet, built from its source by path: Notes depends on Todo, so the edge cannot be declared (#3535).
+  {
+    reader: '@substrat-run/demo-todo',
+    paths: /^demos\/notes\/(?:src|spec)\//,
+    suite: 'demos/todo/test/workerd-plugin-releases/plugin-releases.test.ts',
+  },
   { reader: '@substrat-run/console', paths: /^engines\/[^/]+\/src\/index\.ts$/, suite: 'apps/console/test/skus.test.ts' },
   // The engine keys contracts publishes, held to what every engine declares on disk.
   {
@@ -544,6 +559,12 @@ export const READS = [
     reader: '@substrat-run/adapter-cloudflare',
     paths: /^demos\/(todo|notes)\/(package|model)\.json$/,
     suite: 'packages/adapter-cloudflare/test/peer-parity-todo-notes.test.ts',
+  },
+  // The facet-move fixture, built as a push builds it and walked through its runbook in workerd (#3466).
+  {
+    reader: '@substrat-run/adapter-cloudflare',
+    paths: /^examples\/facet-move\/(public\/|spec\/|src\/|(model|package|tsconfig)\.json$|pick-version\.mjs$|PERMISSIONS\.md$)/,
+    suite: 'packages/adapter-cloudflare/facet-move-fixture/walk.test.ts',
   },
   // Holds the scope DO to one write-counted SQL handle; the adapter's own suite runs in
   // workerd and cannot read a source file. The kernel does not depend on the adapter.

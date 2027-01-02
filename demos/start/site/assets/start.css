@@ -72,6 +72,8 @@
 .intro h3{font-size:clamp(26px,2.6vw,34px)}
 .intro p{margin-top:10px;color:var(--ink-2)}
 .intro + .ask{padding-top:18px}
+.intro.unread{padding-bottom:28px}
+.intro.unread .btn,.lead-msg .btn{margin-top:18px}
 
 .draft{padding:24px 20px}
 .draft-top{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:6px}

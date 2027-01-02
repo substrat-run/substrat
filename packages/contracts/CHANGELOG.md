@@ -1,5 +1,34 @@
 # @substrat-run/contracts
 
+## 0.300.0
+
+### Minor Changes
+
+- 181b19d: Staff can ask for a rollback of a scope out of its facet that the scope's own wakes run, for a scope too large for one call, see how far it has come, and withdraw it, each in the admin log. An app version built before this is refused and not asked.
+- 61000f8: Staff read, per app, whether the versions in use run their scopes and their broker in facets, and how many scopes are on each (`GET /facet-usage`).
+- 340787a: A control plane opens supervised scopes, and apart from them supervised brokers, for the apps it names (`scopeFacetApps` and `brokerFacetApps` replace `scopeFacets`), and never refuses an app the facet it already runs.
+- e775f4e: An app whose worker entry is written by hand can ship both scope forms with `substrat.handWrittenEntry: { "scopes": "new-supervised" }`. `substrat push` and `substrat serve` refuse it unless the entry and the built worker carry both, and `supervisedScopesFrom(env)` gives a host the second class. An app that does not declare it pushes what it did.
+- c7faa4d: `KEPT_ADDRESSES_ENTITLEMENT` (`kept-addresses`): the platform entitlement whose quota raises how many addresses of archived apps one team keeps.
+- 88ac57c: An app that ships both scope forms also starts where `SCOPE` binds the supervisor class alone, says there which scopes its facets hold, leaves a moved scope's old object asleep, refuses to provision a scope afresh that the caller says exists, and lets the platform read its rewind holds. Until the platform makes that change itself, a push or upload that binds `SCOPE` to `SupervisedScopeDO` is refused, and so is a push that carries `SupervisedScopeDO` without binding it as `SCOPE_SUPERVISED`.
+
+### Patch Changes
+
+- ac93a15: The built package holds one instance of each schema expression it repeats, so a worker that loads it starts with less memory. An app that calls `.register()` on a field of a contracts schema would now mark an instance other schemas share, so it should register a schema of its own instead.
+- 6c4c9eb: The binding record's `years` is described for every Fortnox ledger landing, not only the whole-file one.
+- e8c3de6: `dependentNotReached` is described for a link that cannot be read, too. No shape changes.
+
+## 0.299.0
+
+### Minor Changes
+
+- 4355319: A new sweep run kind, `connector-limit`: a notice that a connection's scheduled syncs stopped at a daily limit.
+- 0e8cacf: A promote's review and its answer (`warnings`) say when only one of the served and the incoming version keeps sign-in in `IdentityDO`, and what that means for the installs already there. It is a warning, and the promote goes on.
+- d4ebb3a: A tenant's own egress policy per app: `HostAdmin.setEgressPolicy` and `egressPolicyOf`, audited and stored on the tenant's row, `GET` and `PUT /tenants/:tenantId/verticals/:slug/egress-policy`, and the policy on the directory's answer about a gated caller. Deleting an app removes every tenant's policy for it. It narrows the hosts an app declares, and holds only calls that leave through the egress gate.
+
+### Patch Changes
+
+- 768d4c5: A sweep run of a kind this build does not know reads as `unknown`, as an unknown outcome does.
+
 ## 0.298.0
 
 ### Minor Changes

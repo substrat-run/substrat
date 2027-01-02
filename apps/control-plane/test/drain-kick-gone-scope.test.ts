@@ -11,7 +11,7 @@ import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/
 import { ulid } from '@substrat-run/kernel';
 import { HELD_SCOPE_REST_MS, PLATFORM_DRAIN_KICK_WINDOW_MS } from '../src/constants.js';
 import { BROKER_KICK } from '../src/delivery-broker-switch.js';
-import { LAKE_BACKLOG_KICK, SCOPE_WAKE_KICK } from '../src/scope-wake.js';
+import { LAKE_BACKLOG_KICK, RETURNED_KICK, SCOPE_WAKE_KICK } from '../src/scope-wake.js';
 import { PlatformDrainKickDO, hostFor } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -123,7 +123,7 @@ it.each([
   for (const state of [LOOPING, RETURNING]) {
     const after = await runDue(s, state, undefined, false);
     expect(asked).toEqual([]);
-    expect(after.state).toMatchObject({ dirty: true, wants: state === LOOPING ? ['intents'] : expect.arrayContaining(['intents', BROKER_KICK]) });
+    expect(after.state).toMatchObject({ dirty: true, wants: state === LOOPING ? ['intents', RETURNED_KICK] : expect.arrayContaining(['intents', BROKER_KICK, RETURNED_KICK]) });
     expect(after.state).not.toHaveProperty('failures');
     expect(after.state).not.toHaveProperty('later');
     expect(after.alarm! - after.now).toBeGreaterThan(HELD_SCOPE_REST_MS - 60_000);
@@ -139,7 +139,7 @@ it.each([
   await hostFor(bindings() as never).admin[bringBack](staff, t, s);
   await runInDurableObject(stub, async (_i, ctx) => {
     const kicked = await ctx.storage.get<Record<string, unknown>>('state');
-    expect(kicked).toMatchObject({ dirty: true, wants: [BROKER_KICK, 'intents'] });
+    expect(kicked).toMatchObject({ dirty: true, wants: [BROKER_KICK, 'intents', RETURNED_KICK] });
     expect(await ctx.storage.getAlarm()).toBeLessThanOrEqual(Date.now() + PLATFORM_DRAIN_KICK_WINDOW_MS);
     await ctx.storage.put('state', { ...kicked, lastStartedAt: 1 });
     asked.length = 0;

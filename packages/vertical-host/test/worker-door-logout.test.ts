@@ -5,7 +5,8 @@
  */
 import { Hono } from 'hono';
 import { expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { principalId, scopeId, SCOPE_MOVED_REASON, substratError, tenantId } from '@substrat-run/contracts';
+import { SCOPE_MOVED_HEADER } from '@substrat-run/contracts/wire-headers';
 import { ulid } from '@substrat-run/kernel';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
@@ -25,7 +26,7 @@ async function cookieFrom(isid: string): Promise<string> {
   return `sb_session=${body}.${b64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(body))))}`;
 }
 
-function served() {
+function served(asked: () => Promise<void> = async () => {}) {
   const directory = {
     authWiring: vi.fn(async (_scope: string, session?: { issuerSid?: string }) => ({
       config: { 'substrat:auth': JSON.stringify({ mode: 'oidc', issuer: ISSUER, clientId: 'app' }) },
@@ -39,7 +40,7 @@ function served() {
   const door = workerDoor<object>({
     directory: () => directory as never,
     nodeFor: () => node,
-    hostFor: () => ({ getScope: async () => ({}), grantSelfShapesLocal: async () => [] }) as never,
+    hostFor: () => ({ refuseUnlessServed: asked, getScope: async () => ({}), grantSelfShapesLocal: async () => [] }) as never,
     envSpec: [],
   });
   const app = new Hono<{ Bindings: object }>();
@@ -63,4 +64,11 @@ it('serves the address the issuer posts to', async () => {
   const res = await app.request('/api/auth/backchannel-logout', { method: 'POST', body: new URLSearchParams({ other: 'field' }) }, {});
   expect([res.status, res.headers.get('cache-control')]).toEqual([400, 'no-store']);
   expect(directory.recordLogout).not.toHaveBeenCalled();
+});
+
+it('sends the issuer on, with nothing recorded or read, where the scope is no longer served', async () => {
+  const { app, directory } = served(async () => { throw substratError('conflict', 'moved', { reason: SCOPE_MOVED_REASON }); });
+  const res = await app.request('/api/auth/backchannel-logout', { method: 'POST', body: new URLSearchParams({ logout_token: 'x' }) }, {});
+  expect([res.status, res.headers.get(SCOPE_MOVED_HEADER)]).toEqual([409, node.scopeId]);
+  expect([directory.authWiring.mock.calls, directory.recordLogout.mock.calls]).toEqual([[], []]);
 });

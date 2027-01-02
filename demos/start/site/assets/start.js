@@ -51,6 +51,9 @@
       claimed: 'Utkastet är sparat på ett konto.',
       claimedLink: 'Öppna det',
       error: 'Något gick fel. Försök igen om en stund; det ni skrev finns kvar.',
+      unread: 'Vi når inte samtalet just nu. Har ni redan börjat finns det ni skrev kvar. Försök igen om en stund.',
+      unreadDraft: 'Vi kan inte visa utkastet just nu. Försök igen om en stund.',
+      retry: 'Försök igen',
       gone: 'Länken gäller inte längre.',
       notSignedIn: 'Logga in för att se ert sparade utkast.',
       login: 'Logga in',
@@ -92,6 +95,9 @@
       claimed: 'This draft is saved to an account.',
       claimedLink: 'Open it',
       error: 'Something went wrong. Try again in a moment; what you wrote is still here.',
+      unread: "We can't reach the conversation right now. If you have already started, what you wrote is still saved. Try again in a moment.",
+      unreadDraft: "We can't show the draft right now. Try again in a moment.",
+      retry: 'Try again',
       gone: 'This link is no longer valid.',
       notSignedIn: 'Sign in to see your saved draft.',
       login: 'Sign in',
@@ -120,7 +126,25 @@
       err.status = res.status;
       throw err;
     }
+    if (data === null) throw new Error('the answer is not JSON');
     return data;
+  }
+
+  /**
+   * Whether the cookie opens no dialog: the scope says so, or the key is malformed and never will.
+   * A hostname that is not serving is a 404 too, and says nothing about the dialog.
+   */
+  const noDialog = (e) => e.status === 400 || (e.status === 404 && e.message === 'dialog not found');
+
+  /** A read that failed for now: the text, and a button that runs `again`. */
+  function tryAgain(text, again) {
+    const go = el('button', 'btn btn-primary', T.retry);
+    go.type = 'button';
+    go.addEventListener('click', () => {
+      go.disabled = true;
+      again();
+    });
+    return [el('p', null, text), go];
   }
 
   // ── The draft, read-only or editable ─────────────────────────────────────
@@ -240,6 +264,7 @@
     let state = null; // { dialog, turer, utkast }
     let busy = false;
     let refocus = false; // after a send, the next field gets the focus back
+    let unsure = null; // the answer whose send failed: it may be stored all the same
     let carry = ''; // what was typed while a reply was pending, for the field render() builds next
 
     function fail(e) {
@@ -250,6 +275,30 @@
     function setBusy(b) {
       busy = b;
       root.querySelectorAll('[data-send]').forEach((x) => (x.disabled = b));
+    }
+
+    /**
+     * Sends an answer to a dialog that holds `known` of the visitor's. The server stores an answer
+     * before the reply is written, so a send that failed may be stored: the next one reads the dialog
+     * first, and sends nothing when it is. What was added meanwhile goes back in the field.
+     */
+    async function answer(text, known) {
+      if (unsure !== null) {
+        const now = await api('GET', '/api/start/dialog');
+        const sent = unsure;
+        unsure = null;
+        // By its text: another tab may have added a turn while this answer was not stored.
+        if (now.turer.filter((t) => t.sida === 'besokare').slice(known).some((t) => t.text === sent)) {
+          carry = text.startsWith(sent) ? text.slice(sent.length).trim() : text;
+          return now;
+        }
+      }
+      try {
+        return await api('POST', '/api/start/dialog/svar', { text });
+      } catch (e) {
+        unsure = text;
+        throw e;
+      }
     }
 
     /**
@@ -303,6 +352,7 @@
       const h = sec.querySelector('template[data-intro]');
       box.append(h.content.cloneNode(true));
       let ts;
+      let started = false; // the dialog exists, and only its first answer is left to send
       const c = composer({
         label: box.querySelector('h3')?.textContent || T.start,
         button: T.start,
@@ -312,16 +362,25 @@
           err.textContent = '';
           setBusy(true);
           try {
-            try {
-              await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
-            } finally {
-              // The token is spent whether the check passed or not: a retry needs a fresh one.
-              ts.reset();
+            // Each start replaces the cookie, so a retry after a failed answer starts no second dialog.
+            if (!started) {
+              try {
+                await api('POST', '/api/start/dialog', { sprak: LANG, turnstile: ts.token() });
+                started = true;
+              } finally {
+                // The token is spent whether the check passed or not: a retry needs a fresh one.
+                ts.reset();
+              }
             }
-            state = await api('POST', '/api/start/dialog/svar', { text });
+            state = await answer(text, 0);
             refocus = true;
             render();
           } catch (e) {
+            if (started && noDialog(e)) {
+              // Forgotten in another tab: the next try starts anew.
+              started = false;
+              unsure = null;
+            }
             fail(e);
           } finally {
             setBusy(false);
@@ -378,11 +437,11 @@
             fit();
             reveal(true);
             try {
-              state = await api('POST', '/api/start/dialog/svar', { text });
+              state = await answer(text, turer.filter((t) => t.sida === 'besokare').length);
               refocus = true;
               // The field stays open while the reply is pending; render() builds a new one, so
               // anything typed meanwhile moves into it.
-              carry = ta.value;
+              carry = [carry, ta.value].filter((x) => x.trim()).join('\n\n');
               render();
             } catch (e) {
               // What they wrote goes back in the field, so nothing is lost, ahead of anything they
@@ -471,7 +530,7 @@
           blank();
         } catch (e) {
           // Already gone (another tab forgot it, or it expired): what the visitor asked for holds.
-          if (e.status === 404) blank();
+          if (noDialog(e)) blank();
           else fail(e);
         } finally {
           yes.disabled = false;
@@ -485,6 +544,7 @@
       // layout was taller, so without the scroll the page would land somewhere below it.
       function blank() {
         state = null;
+        unsure = null;
         card.replaceChildren();
         intro();
         const note = el('p', 'forgot-note', T.forgotten);
@@ -536,12 +596,27 @@
       card.append(bar, share);
     }
 
-    api('GET', '/api/start/dialog')
-      .then((s) => {
-        state = s;
-        render();
-      })
-      .catch(intro);
+    /**
+     * The start view only when the cookie opens no dialog. Any other failure may hide one, and starting a new dialog
+     * replaces the cookie that is the only way back to it, so the page offers the read again and
+     * nothing to write in.
+     */
+    async function load(retried) {
+      try {
+        state = await api('GET', '/api/start/dialog');
+      } catch (e) {
+        if (noDialog(e)) return intro();
+        console.error(e);
+        root.dataset.state = 'intro';
+        const box = el('div', 'intro unread');
+        box.append(...tryAgain(T.unread, () => load(true)));
+        chat.replaceChildren(box);
+        if (retried) box.querySelector('button').focus({ preventScroll: true });
+        return;
+      }
+      render();
+    }
+    load(false);
   }
 
   // ── Turnstile, when the page names a site key ───────────────────────────
@@ -585,33 +660,43 @@
 
   // ── The pages a link opens ───────────────────────────────────────────────
 
-  async function shared(card, lead) {
-    const delnyckel = location.hash.slice(1);
-    try {
-      if (!delnyckel) throw Object.assign(new Error('no key'), { status: 404 });
-      draftCard(card, await api('POST', '/api/start/delat', { delnyckel }), null);
-    } catch (e) {
-      lead.replaceChildren(el('p', null, T.gone));
-      card.hidden = true;
-    }
+  /** What no retry changes: the link is cut short, is another person's draft, or names nothing. */
+  const GONE = [400, 403, 404];
+
+  /** Shows the draft `read` answers, or says why not: gone, not signed in, or try again. */
+  async function linked(card, lead, read) {
+    const words = [...lead.childNodes];
+    const load = async () => {
+      let utkast;
+      try {
+        if (!location.hash.slice(1)) throw Object.assign(new Error('no key in the link'), { status: 404 });
+        utkast = await read(location.hash.slice(1));
+      } catch (e) {
+        card.hidden = true;
+        if (e.status === 401) {
+          const p = el('p', null, `${T.notSignedIn} `);
+          const a = el('a', null, T.login);
+          a.href = `/api/auth/login?returnTo=${encodeURIComponent(location.pathname + location.hash)}`;
+          p.append(a);
+          lead.replaceChildren(p);
+        } else if (GONE.includes(e.status)) lead.replaceChildren(el('p', null, T.gone));
+        else {
+          console.error(e);
+          lead.replaceChildren(...tryAgain(T.unreadDraft, load));
+        }
+        return;
+      }
+      lead.replaceChildren(...words);
+      card.hidden = false;
+      draftCard(card, utkast, null);
+    };
+    await load();
   }
 
-  async function saved(card, lead) {
-    const id = location.hash.slice(1);
-    try {
-      if (!id) throw Object.assign(new Error('no id'), { status: 404 });
-      draftCard(card, await api('GET', `/api/start/utkast/${encodeURIComponent(id)}`), null);
-    } catch (e) {
-      card.hidden = true;
-      if (e.status === 401) {
-        const p = el('p', null, `${T.notSignedIn} `);
-        const a = el('a', null, T.login);
-        a.href = `/api/auth/login?returnTo=${encodeURIComponent(location.pathname + location.hash)}`;
-        p.append(a);
-        lead.replaceChildren(p);
-      } else lead.replaceChildren(el('p', null, T.gone));
-    }
-  }
+  const READS = {
+    shared: (delnyckel) => api('POST', '/api/start/delat', { delnyckel }),
+    saved: (id) => api('GET', `/api/start/utkast/${encodeURIComponent(id)}`),
+  };
 
   const root = document.querySelector('.dlg');
   if (root) dialog(root);
@@ -621,7 +706,6 @@
     document.querySelectorAll('.lang a').forEach((a) => (a.href = a.getAttribute('href') + location.hash));
     const card = page.querySelector('.draft');
     const lead = page.querySelector('.lead-msg');
-    if (page.dataset.page === 'shared') shared(card, lead);
-    if (page.dataset.page === 'saved') saved(card, lead);
+    linked(card, lead, READS[page.dataset.page]);
   }
 })();

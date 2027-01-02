@@ -395,6 +395,52 @@ over every site, which is what retirement is judged on) and the named tenants. T
 answers 501 on a control plane with no index. It is a read: retiring the reserve is a person's call
 on it.
 
+**A lost wake, per app (#3540).** While `INTENT_DRAIN_NET` selects an app, in `compare` or `on`, every pass
+logs an `intent-net-unwoken` line (`intent-net-unwoken.ts`): for each such app, how many scopes' requests it
+judged, how many requests are more than five minutes old and no wake of their scope ever asked about, and the
+first ten of those scopes. The comparison's `missed` does not show them, since the pass runs such a request
+long before the hour `missed` starts at. `young` counts the ones not yet five minutes old: most are seconds
+from their wake, but one lost that late is run by the same pass, so only zero in both is clean. A pass that
+found some also adds to the evidence above, under `intent-net-unwoken`: the counts, and the tenants. The scope
+ids are on the line alone. Two things to know when reading it: a wake record that cannot be read counts as
+never asked, so such a pass can name a scope whose wake was fine, and only the first page of a scope's queue
+is judged, so for a long one `requests` is a floor. A scope that is archived, or whose tenant is suspended, is
+not judged and not in `read`. Under `on` the pass reads only the listed scopes and the day's visits, so a zero
+covers an app once each of its live scopes was visited.
+
+**What the intent drain's net costs a day (#3540).** The same table keeps, under the source
+`intent-drain-net-day`, two counts per UTC day for the apps `INTENT_DRAIN_NET` names, read at the same
+route (`scope-due-day.ts`). Each has a daily limit, an option of `defineTenantDueIndexDO` with a default
+of 10 000:
+
+- `calls`: one per scope the pass asks for its intents on the net's account, which is the overdue rows
+  and the daily canary. A pass reserves every row it read and a whole canary batch before it asks any,
+  and corrects that to what it asked at its end, on the day it began. A pass that is killed therefore
+  counts too much, never too little. It may begin while the day is under the limit, so a day ends at most
+  one pass's reservation over it, overlapping passes included. At the limit, or when the day cannot be
+  read or recorded, the pass walks every scope. Counted too are the calls only the net makes: those the
+  pass makes to scopes' drain objects after its walk, in `compare` as well, to correct, clear or note a
+  row. They are reserved as a batch just before they are made, and at the limit none is made and the rows
+  stand (`correctionsHeld`). Not counted is what the walk without the net would have called for as well,
+  since that work costs the same either way: what a drain does once it has asked its scope (running and
+  settling its intents), and a drain after the scope's schedules.
+- `indexWrites`: one per note or clear that changed a scope's row, added in that row's own transaction,
+  whichever object sent it. It is never over its limit: past it both are refused and no row changes.
+
+While a limit holds, a pass that would leave scopes walks every one of them instead, which costs what a day
+without the net costs, and the two counts stand still. `limitWalks` counts those passes, whichever limit it
+was, so a day at a limit reads as how many passes the net was off.
+
+A refused clear only has its scope asked again. A refused note leaves a scope with work that no row
+lists, so from the first one the index is **incomplete**: every pass walks every scope (`fellBack:
+incomplete`), also after the day has turned. The mark is a row of the same table, so a restart of the
+object does not lift it. Only a whole walk does: it claims the mark before it starts, has every active
+scope of the named apps with work pending noted again, and ends the mark if no note was refused and no
+other walk began meanwhile. A scope whose intents that walk could not tell is noted as due since ever, so
+the next passes ask it, each ask a call in the count, until it answers, also when its version changes meanwhile; with more than 50 of those the passes go on walking. Each walk
+of an incomplete index logs what it did as `renoted`. With the setting unset nothing is counted, and the
+clears of what it left behind go on uncounted.
+
 **Copy cleanup is every tenant's alarm's (K-69, #3540).** A copy-ledger write in the directory hands the
 tenant's copies to its due-work object, and the alarm wipes each eligible source and claims each expired
 move. The pass sweeps no copies: it only checks that each tenant with a copy due within the horizon has

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reconcileOwnedByTenant } from '@substrat-run/adapter-cloudflare';
+import { facetUploadOptions } from '../src/facet-settings.js';
 import { DUE_KINDS, dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf, type DueWorkEnv } from '../src/switches-in-force.js';
 
 const bound = { TENANT_DUE_WORK: {}, DISPATCH: {}, PLATFORM_SECRET: 's', CF_API_TOKEN: 't', CF_SAAS_ZONE_ID: 'z' };
@@ -78,6 +79,27 @@ describe('the switches the target document waits on', () => {
     expect(JSON.stringify(on)).not.toMatch(/secret-app|2020/);
   });
 
+  it('names the apps the two facet settings open, since they are opened one at a time', () => {
+    const facets = (env: Parameters<typeof switchesInForce>[0]) => switchesInForce(env).filter((s) => s.setting === 'SCOPE_FACETS' || s.setting === 'BROKER_FACETS');
+    expect(facets({ SCOPE_FACETS: 'acme/todo,acme/desk' })).toEqual([
+      { setting: 'SCOPE_FACETS', state: 'selected', apps: 2, opens: ['acme/desk', 'acme/todo'] },
+      { setting: 'BROKER_FACETS', state: 'off' },
+    ]);
+    expect(facets({ SCOPE_FACETS: 'on', BROKER_FACETS: 'on ' })).toEqual([
+      { setting: 'SCOPE_FACETS', state: 'selected', apps: 'all' },
+      { setting: 'BROKER_FACETS', state: 'unrecognised' },
+    ]);
+  });
+
+  it('opens each facet from its own setting alone, and logs one it cannot read once', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(facetUploadOptions({ SCOPE_FACETS: 'on' })).toEqual({ scopeFacetApps: 'all', brokerFacetApps: undefined });
+    expect(facetUploadOptions({ BROKER_FACETS: 'acme/todo' })).toEqual({ scopeFacetApps: undefined, brokerFacetApps: new Set(['acme/todo']) });
+    expect(warn).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) expect(facetUploadOptions({ SCOPE_FACETS: 'Acme Todo' }).scopeFacetApps).toBeUndefined();
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/^No app is opened by SCOPE_FACETS: expected/)]]);
+  });
+
   it('says an `on` held as compare, and a mistyped value as unrecognised', () => {
     expect(switchesInForce({ LAKE_PASS_NET: 'on:acme/x' })[4]).toMatchObject({ state: 'selected', mode: 'compare', held: expect.stringContaining('held as compare') });
     expect(waitedDeploysOf('Refuse')).toEqual({ state: 'unrecognised' });
@@ -88,19 +110,19 @@ describe('the switches the target document waits on', () => {
 });
 
 describe('the signed calls a scope supervisor verifies (#3466)', () => {
-  it('counts the apps the relay and the platform settings name, and says one is held where no upload is given it', () => {
+  it('counts the apps each setting names, and says one is held where no upload is given it', () => {
     const rows = switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'acme/secret-app', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'on' });
     expect(rows.filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))).toEqual([
       { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', state: 'selected', apps: 1 },
-      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: .*does not admit the peer call/) },
+      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringMatching(/^for each new upload: WIRE_SIGN is not on/) },
       { setting: 'SUPERVISOR_SIGNED_PLATFORM_APPS', state: 'unrecognised' },
     ]);
     const states = (env: Parameters<typeof switchesInForce>[0]) =>
-      switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'all', ...env })
-        .filter((s) => s.setting === 'SUPERVISOR_SIGNED_RELAY_APPS' || s.setting === 'SUPERVISOR_SIGNED_PLATFORM_APPS')
+      switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'all', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'all', ...env })
+        .filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))
         .map((s) => s.state);
-    expect(states({ WIRE_SIGN: 'on' })).toEqual(['selected', 'selected']);
-    expect(states({ ENVIRONMENT_BROKER_RELAY: 'on' })).toEqual(['held', 'held']);
+    expect(states({ WIRE_SIGN: 'on' })).toEqual(['selected', 'selected', 'selected']);
+    expect(states({ ENVIRONMENT_BROKER_RELAY: 'on' })).toEqual(['held', 'held', 'held']);
   });
 });
 

@@ -11026,6 +11026,43 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "stateUsage": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "limit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "keys",
+                                    "bytes"
+                                  ]
+                                },
+                                "percent": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "owner": {
+                                  "type": "string",
+                                  "enum": [
+                                    "connection",
+                                    "app"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "limit",
+                                "percent",
+                                "owner"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -11040,7 +11077,8 @@
                         "lastErrorAt",
                         "createdAt",
                         "lapsed",
-                        "waitsFor"
+                        "waitsFor",
+                        "stateUsage"
                       ],
                       "additionalProperties": false
                     },
@@ -13610,6 +13648,43 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "stateUsage": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "limit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "keys",
+                                    "bytes"
+                                  ]
+                                },
+                                "percent": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "owner": {
+                                  "type": "string",
+                                  "enum": [
+                                    "connection",
+                                    "app"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "limit",
+                                "percent",
+                                "owner"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -13624,7 +13699,8 @@
                         "lastErrorAt",
                         "createdAt",
                         "lapsed",
-                        "waitsFor"
+                        "waitsFor",
+                        "stateUsage"
                       ],
                       "additionalProperties": false
                     },
@@ -14232,6 +14308,43 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "stateUsage": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "limit": {
+                                            "type": "string",
+                                            "enum": [
+                                              "keys",
+                                              "bytes"
+                                            ]
+                                          },
+                                          "percent": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "owner": {
+                                            "type": "string",
+                                            "enum": [
+                                              "connection",
+                                              "app"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "limit",
+                                          "percent",
+                                          "owner"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -14246,7 +14359,8 @@
                                   "lastErrorAt",
                                   "createdAt",
                                   "lapsed",
-                                  "waitsFor"
+                                  "waitsFor",
+                                  "stateUsage"
                                 ],
                                 "additionalProperties": false
                               },
@@ -14407,6 +14521,43 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "stateUsage": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "limit": {
+                                          "type": "string",
+                                          "enum": [
+                                            "keys",
+                                            "bytes"
+                                          ]
+                                        },
+                                        "percent": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "owner": {
+                                          "type": "string",
+                                          "enum": [
+                                            "connection",
+                                            "app"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "limit",
+                                        "percent",
+                                        "owner"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -14421,7 +14572,8 @@
                                 "lastErrorAt",
                                 "createdAt",
                                 "lapsed",
-                                "waitsFor"
+                                "waitsFor",
+                                "stateUsage"
                               ],
                               "additionalProperties": false
                             }
@@ -18289,6 +18441,91 @@
                     "disclosure",
                     "explanation",
                     "budget"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/teams/{teamId}/domains/kept/limit": {
+      "get": {
+        "operationId": "dashboard-get-kept-address-limit",
+        "summary": "How many addresses this team keeps and its limit, and which of them archiving the named apps would release",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "archiving",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}(,[0-9A-HJKMNP-TV-Z]{26})*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "kept": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "kept",
+                    "limit",
+                    "releases"
                   ],
                   "additionalProperties": false
                 }
@@ -25354,6 +25591,43 @@
                               }
                             ]
                           },
+                          "stateUsage": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "limit": {
+                                    "type": "string",
+                                    "enum": [
+                                      "keys",
+                                      "bytes"
+                                    ]
+                                  },
+                                  "percent": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "owner": {
+                                    "type": "string",
+                                    "enum": [
+                                      "connection",
+                                      "app"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "limit",
+                                  "percent",
+                                  "owner"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "provider": {
                             "type": "string"
                           },
@@ -25374,6 +25648,7 @@
                           "createdAt",
                           "lapsed",
                           "waitsFor",
+                          "stateUsage",
                           "provider",
                           "providerName"
                         ],
@@ -28522,6 +28797,43 @@
                                     }
                                   ]
                                 },
+                                "stateUsage": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "limit": {
+                                          "type": "string",
+                                          "enum": [
+                                            "keys",
+                                            "bytes"
+                                          ]
+                                        },
+                                        "percent": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "owner": {
+                                          "type": "string",
+                                          "enum": [
+                                            "connection",
+                                            "app"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "limit",
+                                        "percent",
+                                        "owner"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "vertical": {
                                   "type": "string"
                                 },
@@ -28614,6 +28926,7 @@
                                 "createdAt",
                                 "lapsed",
                                 "waitsFor",
+                                "stateUsage",
                                 "vertical",
                                 "apps",
                                 "sweepRuns"
@@ -34482,6 +34795,12 @@
                     "dataLeft": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "releasedAddresses": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -35741,6 +36060,12 @@
                       ]
                     },
                     "dataLeft": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "releasedAddresses": {
                       "type": "array",
                       "items": {
                         "type": "string"
@@ -39631,6 +39956,43 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "stateUsage": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "limit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "keys",
+                                    "bytes"
+                                  ]
+                                },
+                                "percent": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "owner": {
+                                  "type": "string",
+                                  "enum": [
+                                    "connection",
+                                    "app"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "limit",
+                                "percent",
+                                "owner"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -39645,7 +40007,8 @@
                         "lastErrorAt",
                         "createdAt",
                         "lapsed",
-                        "waitsFor"
+                        "waitsFor",
+                        "stateUsage"
                       ],
                       "additionalProperties": false
                     }
@@ -40000,6 +40363,43 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "stateUsage": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "limit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "keys",
+                                    "bytes"
+                                  ]
+                                },
+                                "percent": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "owner": {
+                                  "type": "string",
+                                  "enum": [
+                                    "connection",
+                                    "app"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "limit",
+                                "percent",
+                                "owner"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -40014,7 +40414,8 @@
                         "lastErrorAt",
                         "createdAt",
                         "lapsed",
-                        "waitsFor"
+                        "waitsFor",
+                        "stateUsage"
                       ],
                       "additionalProperties": false
                     }

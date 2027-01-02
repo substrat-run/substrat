@@ -304,6 +304,7 @@ import {
   studioRemovalKeptAudit,
   deliveryRedriveAudit,
   builderSenderErasureAudit,
+  FACET_MOVE_ADMIN_ACTIONS,
   facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
@@ -1409,6 +1410,9 @@ import {
   declaredRolesRefusal,
   releaseScopeHostnames,
   heldHostnameSql,
+  heldHostnamesToRelease,
+  keptAddressesIn,
+  keptLimitRelease,
   hostnameHoldLapsed,
   hostnameIsHeld,
   type HostnameUnbindOutcome,
@@ -1524,7 +1528,7 @@ import {
 import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type RedeemedUploadLink, type UploadLinkRedeemInput, type UploadTarget } from '@substrat-run/kernel';
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, COPY_OPEN_MOVES_SQL, otherMoveUntil, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
   SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, COPY_SIGN_IN_RECORDS_INSERT_SQL, SIGN_IN_RECORDS_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -1543,7 +1547,7 @@ import {
 } from '@substrat-run/kernel';
 import { afterScopeReturns, type AfterScopeReturns } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
-import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, HELD_SUBJECT_KEY_TOMBSTONES_SQL, HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL, HELD_OWED_ERASURES_SQL, HELD_DEPENDENT_ERASURES_SQL, HELD_SCOPE_EPOCHS_SQL, reapplyKeyTombstones, type HeldKeyTombstones, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
+import { isCopyLoad, keepIntentOutcomes, keptIntentOutcomes, LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, HELD_SUBJECT_KEY_TOMBSTONES_SQL, HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL, HELD_OWED_ERASURES_SQL, HELD_DEPENDENT_ERASURES_SQL, HELD_SCOPE_EPOCHS_SQL, reapplyKeyTombstones, type HeldKeyTombstones, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
 import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, tracedSql } from './trace.js';
@@ -1908,8 +1912,8 @@ export interface SqliteScopeHostOptions {
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
   /**
-   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
-   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`, and for each
+   * active scope of a tenant `setTenantStatus` makes active again. Bounded (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
    * with it, so what waited while the scope was held runs at once; absent, nothing runs.
    */
   afterScopeReturns?: AfterScopeReturns;
@@ -6241,6 +6245,8 @@ export class SqliteScopeHost implements ScopeHost {
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before anything is dropped, unless a person said so.
       let schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects, dump.servingObjects), dump.acceptSchemaLoss, { copy: dump.copy === true });
+      // What became of the intents the dump brings back as waiting, read before the drops take it.
+      const outcomes = isCopyLoad(scopeId, dump.scopeId) ? [] : keptIntentOutcomes(switchSqlOf(db), loadable.find((t) => t.name.toLowerCase() === '_substrat_platform_requests'));
       // Views first: a view left over a table the load does not bring back would fail every
       // later ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
       for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = 'view'`).all() as { name: string }[]) {
@@ -6319,6 +6325,7 @@ export class SqliteScopeHost implements ScopeHost {
       // #1686: nothing the source queued runs in a copy; a return leaves it all queued. BEFORE
       // the extraction queue below, which is this scope's own work, not the source's.
       settleCopiedWork(switchSql, scopeId, dump.scopeId, this.clock());
+      keepIntentOutcomes(switchSql, outcomes, { now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId });
       reconcileAttachmentText(spineSql(db), ulid, this.clock());
       // Re-point scope-level grants at the scope they now live in. They are written as
       // `object = scope:<scopeId>`, so a fork, a restore into a different scope, or #286's
@@ -13886,6 +13893,11 @@ export class SqliteScopeHost implements ScopeHost {
         ));
         return outcome;
       },
+      keptAddresses: async (actor, tenantId, opts) => {
+        const answer = keptAddressesIn(switchSqlOf(this.directory), tenantId, opts?.archiving ?? [], this.clock());
+        this.recordAccess(actor, 'keptAddresses', { tenantId, scopeId: opts?.archiving?.length === 1 ? opts.archiving[0]! : null }, null, answer.kept);
+        return answer;
+      },
       listHostnames: async (actor, filter) => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -15051,6 +15063,12 @@ export class SqliteScopeHost implements ScopeHost {
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
+        // No await from here to the insert, so no other move is recorded in between.
+        if (opts?.unlessMoving) {
+          const open = this.directory.prepare(COPY_OPEN_MOVES_SQL).all(tenantId, scopeId, new Date().toISOString()) as { move_id: string; lease_until: string }[];
+          const movingUntil = otherMoveUntil(open, [...opts.unlessMoving, moveId]);
+          if (movingUntil !== null) return { movingUntil };
+        }
         const result = this.directory.prepare(
           `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
            SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
@@ -15058,11 +15076,12 @@ export class SqliteScopeHost implements ScopeHost {
            ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
         ).run(scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
           new Date(Date.now() + (opts?.leaseMs ?? SCOPE_COPY_LEASE_MS)).toISOString(), tenantId, scopeId);
-        if (result.changes > 0) return;
+        if (result.changes > 0) return undefined;
         const scope = this.directory.prepare('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
           .get(tenantId, scopeId) as { reap_claimed_at: string | null } | undefined;
         if (!scope) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         if (scope.reap_claimed_at !== null) throw substratError('precondition_failed', `scope ${scopeId} is being reaped`);
+        return undefined;
       },
       backfillScopeScriptCopy: async (actor, tenantId, scopeId, scriptRef, opts) => {
         if (!scriptRef) throw substratError('conflict', 'a backfilled copy must name a real script');
@@ -16186,6 +16205,13 @@ export class SqliteScopeHost implements ScopeHost {
           { status: before!.status },
           { status },
         ));
+        if (status === 'active' && before!.status !== 'active') {
+          await afterScopeReturns(
+            this.onScopeReturned,
+            () => scopeRows({ tenantId, status: 'active' }).map((s) => ({ tenantId, scopeId: s.scope_id as ScopeId })),
+            this,
+          );
+        }
       },
       setTenantName: async (actor: PlatformActorId, tenantId: TenantId, name: string) => {
         // A no-op rename is not audited — nothing changed. #2528: judged, and `before` read, in the
@@ -16865,7 +16891,7 @@ export class SqliteScopeHost implements ScopeHost {
         // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
         // directory transaction, each with its own audit row naming the parent; a refused parent
         // archives none of them. A child already archived stays as it is.
-        this.directory.transaction(() => {
+        const released = this.directory.transaction(() => {
           const children = this.childScopesOf(tenantId, scopeId, archivable);
           // #4401: in this transaction, so no bind lands between the judgement and the write.
           const unjudged = opts?.judgedBindings
@@ -16876,9 +16902,22 @@ export class SqliteScopeHost implements ScopeHost {
             transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
           }
           transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
+          // #5796: in this transaction, so two archives cannot pass the team's limit together.
+          const over = heldHostnamesToRelease(switchSqlOf(this.directory), tenantId, [scopeId, ...children], this.clock());
+          for (const row of over.rows) {
+            this.directory.prepare('DELETE FROM hostnames WHERE hostname = ?').run(row.hostname);
+            this.recordAdmin(
+              actor, 'unbindHostname',
+              { tenantId, scopeId: row.scope_id as ScopeId, vertical: row.vertical_slug },
+              { hostname: row.hostname, status: row.status },
+              keptLimitRelease(over.limit, scopeId),
+            );
+          }
+          return over.rows.map((row) => row.hostname);
         })();
         // D-83 with D-89: an archived install is bound no more, nor are the environments bound from it.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+        return { released };
       },
       unarchiveScope: async (actor, tenantId, scopeId, opts) => {
         await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
@@ -18350,7 +18389,7 @@ export class SqliteScopeHost implements ScopeHost {
       /** Track B: one staff move on a scope's place, written after the scope's own answer. */
       recordFacetMove: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
-        this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+        this.recordAdmin(actor, FACET_MOVE_ADMIN_ACTIONS[action], { tenantId, scopeId }, null, after);
       },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {

@@ -20,7 +20,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { KEPT_ADDRESS_LIMIT, ulid } from '@substrat-run/kernel';
 import { ControlPlaneError, TenantNarrowedControlPlane } from '../src/authority.js';
 import {
   BoundScopeError,
@@ -326,6 +326,23 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect(await host.admin.listHostnames(staff, { tenantId: A })).toEqual([]);
       // The whole point: the count the refusal named is now zero, so the vertical can go.
       await expect(planeFor(A).deleteVertical('acme/courses')).resolves.toMatchObject({ deleted: true });
+    });
+
+    it('says which kept addresses the team’s limit made it release, the longest archived first (#5796)', async () => {
+      const ids = await threeInstalls();
+      const db = (host as unknown as { directory: { transaction(fn: () => void): () => void; prepare(sql: string): { run(...p: unknown[]): unknown } } }).directory;
+      db.transaction(() => {
+        for (let i = 0; i < KEPT_ADDRESS_LIMIT; i++) {
+          const [scope, at] = [ulid(), new Date(Date.UTC(2026, 0, 1 + i)).toISOString()];
+          db.prepare(`INSERT INTO scopes (scope_id, tenant_id, jurisdiction, status, created_at, archived_at) VALUES (?, ?, 'eu', 'archived', ?, ?)`).run(scope, A, at, at);
+          db.prepare(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`).run(`old-${i}.substrat.run`, A, scope, at);
+        }
+      })();
+      const named = (await host.admin.listHostnames(staff, { tenantId: A })).length;
+      expect(named).toBeGreaterThan(0);
+      const { releases } = await planeFor(A).keptAddresses(ids.map((id) => scopeId.parse(id)));
+      expect(releases).toEqual(Array.from({ length: named }, (_, i) => `old-${i}.substrat.run`));
+      expect((await retireBoundScopes(planeFor(A), { vertical: 'acme/courses', scopeIds: ids, confirm: '3' })).releasedAddresses).toEqual(releases);
     });
 
     it('counts distinct scopes — naming one twice is not how you reach the typed number', async () => {

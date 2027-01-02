@@ -39,7 +39,7 @@ import {
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
 import { SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, QUEUED_PEER_CALL_TARGET, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest, switchHolds, type SwitchHolds } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -1123,6 +1123,9 @@ function settledMailOf(answer: { settledMail?: unknown }): { settledMail?: Settl
   const parsed = settledMailAnswer.safeParse(answer.settledMail);
   return parsed.success ? { settledMail: parsed.data } : {};
 }
+
+/** What a write into a store is fenced on, of its marker. What else a marker says is not sent: the store holds a signed call to the fields it knows. */
+const fenceOf = ({ loadStamp, revision }: LoadMarker) => ({ loadStamp, revision });
 
 export class VerticalClient {
   constructor(private readonly options: VerticalClientOptions) {}
@@ -2882,6 +2885,8 @@ export class VerticalClient {
       sourceScopeId?: ScopeId;
       exact?: boolean;
       loadStamp?: string;
+      /** The move the load is for: the store takes no call until it is opened by that name (`MoveAwaits`). */
+      awaits?: string;
       expect?: LoadMarker;
       markCopy?: ScopeLineage;
       /** #1722: the copy move's lease, carried to the store; a load after `notAfter` is refused. */
@@ -2944,7 +2949,8 @@ export class VerticalClient {
         ...(opts?.sourceScopeId ? { sourceScopeId: opts.sourceScopeId } : {}),
         ...(opts?.exact ? { exact: true } : {}),
         ...(opts?.loadStamp ? { loadStamp: opts.loadStamp } : {}),
-        ...(opts?.expect ? { expect: opts.expect } : {}),
+        ...(opts?.awaits ? { awaits: opts.awaits } : {}),
+        ...(opts?.expect ? { expect: { ...fenceOf(opts.expect), ...(opts.expect.awaits !== undefined ? { awaits: opts.expect.awaits } : {}) } } : {}),
         ...(opts?.markCopy ? { markCopy: opts.markCopy } : {}),
         ...(opts?.fence ? { fence: opts.fence } : {}),
         ...(opts?.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
@@ -3082,7 +3088,7 @@ export class VerticalClient {
   ): Promise<{ taken: number; queued: number; marker: LoadMarker } | 'changed' | 'predates'> {
     const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('attachment-text', FENCED, () =>
-        this.postRaw('/internal/attachment-text', { scopeId, rows, first: opts.first, last: opts.last, ...(opts.expect ? { expect: opts.expect } : {}) }, signal)));
+        this.postRaw('/internal/attachment-text', { scopeId, rows, first: opts.first, last: opts.last, ...(opts.expect ? { expect: fenceOf(opts.expect) } : {}) }, signal)));
     if (answer === PREDATES) return 'predates';
     const taken = attachmentTextTaken.safeParse(answer);
     if (!taken.success) throw new ControlPlaneError(502, 'attachment-text: the app answered something that is not a take');
@@ -3190,6 +3196,10 @@ export class VerticalClient {
     expectRevision?: string | null;
     /** The caller read that the scope does not route here: a copy changed since is kept. */
     protectIfChanged?: boolean;
+    /** The move whose load is to go: only while the store still awaits it, so never one that was served. */
+    expectAwaits?: string;
+    /** ISO: a wipe that reaches the store later than this is refused, with nothing written. Only for a store that says since when it is shut: an older one does not know it. */
+    notAfter?: string;
     carriedTo: string;
     at: string;
     /** #2005: the directory's classification, sent when the scope is not primary, so a copy
@@ -3241,21 +3251,25 @@ export class VerticalClient {
    * the store's write revision. `'unfenced'` on `wipeCarriedCopy`'s terms: only the
    * deployment's own answer that it predates the route; everything else is a failure.
    */
-  async loadMarker(scopeId: ScopeId): Promise<LoadMarker | 'unfenced'> {
+  async loadMarker(scopeId: ScopeId, opts: { deadlineMs?: number } = {}): Promise<LoadMarker | 'unfenced'> {
     const verb = 'load-marker';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const answer = await this.routeAnswer(verb, FENCED, () =>
+    const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/load-marker?scopeId=${encodeURIComponent(scopeId)}`, {
         headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        ...(signal ? { signal } : {}),
       }),
-    );
+    ));
     if (answer === PREDATES) return 'unfenced';
-    const { loadStamp, revision } = (answer ?? {}) as { loadStamp?: unknown; revision?: unknown };
+    const { loadStamp, revision, awaits, shutSince } = (answer ?? {}) as { loadStamp?: unknown; revision?: unknown; awaits?: unknown; shutSince?: unknown };
     const field = (v: unknown) => v === null || (typeof v === 'string' && v.length > 0);
     if (!field(loadStamp) || !field(revision)) {
       throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
-    return { loadStamp: loadStamp as string | null, revision: revision as string | null };
+    return {
+      loadStamp: loadStamp as string | null, revision: revision as string | null, ...(field(awaits) ? { awaits: awaits as string | null } : {}),
+      ...(shutSince === null || typeof shutSince === 'number' ? { shutSince } : {}),
+    };
   }
 
   /**
@@ -3264,8 +3278,10 @@ export class VerticalClient {
    */
   async moveSeal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer | 'unfenced'> {
     const verb = 'move-seal';
+    const sent = call.act === 'seal' ? { ...call, expect: fenceOf(call.expect) }
+      : call.act === 'hold' ? { ...call, expect: { loadStamp: call.expect.loadStamp } } : call;
     const ask = (signal?: AbortSignal) =>
-      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }, signal));
+      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...sent }, signal));
     // What lets a store go follows a route that is already decided, so it never holds up the answer to the move for long.
     const answer = call.act === 'seal' || call.act === 'hold' ? await ask() : await withDeadline(verb, MOVE_SEAL_CALL_DEADLINE_MS, ask);
     if (answer === PREDATES) return 'unfenced';
@@ -3439,7 +3455,7 @@ export class VerticalClient {
   ): Promise<{ cleared: boolean }> {
     return this.postInternal<{ cleared: boolean }>(
       '/internal/clear-copy-mark',
-      { scopeId, lineage, ...(opts.expect ? { expect: opts.expect } : {}) },
+      { scopeId, lineage, ...(opts.expect ? { expect: fenceOf(opts.expect) } : {}) },
       'clear-copy-mark',
     );
   }
@@ -3864,10 +3880,10 @@ export class VerticalClient {
   /**
    * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
    * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
-   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
+   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the calls
    * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
-   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
-   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * progress page for ever: the state read, the requests and the withdrawals by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback in the call, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
    * changed the scope.
    */
   async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
@@ -3876,6 +3892,11 @@ export class VerticalClient {
       facetMoveState,
       await this.getInternalWithin<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`, 'facet-move state', AUDITED_CALL_DEADLINE_MS),
     );
+  }
+
+  /** Every rewind hold the deployment keeps (#1819). Throws where it cannot say, so a caller never reads that as none. */
+  async switchHolds(): Promise<SwitchHolds> {
+    return this.facetMoveAnswer('switch holds', switchHolds, await this.getInternalWithin<unknown>('/internal/switch-holds', 'switch holds', AUDITED_CALL_DEADLINE_MS));
   }
 
   /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */
@@ -3906,6 +3927,27 @@ export class VerticalClient {
       'facet rollback',
       facetRolledBack,
       await this.postInternal<unknown>('/internal/facet-rollback', { tenantId, scopeId }, 'facet rollback', deadlineMs),
+    );
+  }
+
+  /**
+   * Register a rollback the moved scope's own wakes run, for one too large for the call above. Idempotent. On a
+   * path of its own, so a deployment built before it answers 404 and is never taken to have registered one.
+   */
+  async requestFacetRollback(scopeId: ScopeId): Promise<FacetRollbackRequested> {
+    return this.facetMoveAnswer(
+      'facet rollback request',
+      facetRollbackRequested,
+      await this.postInternal<unknown>('/internal/facet-rollback/request', { scopeId }, 'facet rollback request', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Withdraw a rollback by the scope's own wakes, under way included, before the facet's seal. Idempotent. */
+  async withdrawFacetRollback(scopeId: ScopeId): Promise<FacetRollbackWithdrawn> {
+    return this.facetMoveAnswer(
+      'facet rollback withdraw',
+      facetRollbackWithdrawn,
+      await this.postInternal<unknown>('/internal/facet-rollback/withdraw', { scopeId }, 'facet rollback withdraw', AUDITED_CALL_DEADLINE_MS),
     );
   }
 
@@ -4083,7 +4125,7 @@ export class VerticalClient {
     onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
     const answer = await this.postInternal<unknown>(
-      `/internal/vertical-invoke?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`,
+      QUEUED_PEER_CALL_TARGET,
       {
         caller: input.caller,
         tenantId: input.tenantId,

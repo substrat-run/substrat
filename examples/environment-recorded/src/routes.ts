@@ -1,75 +1,36 @@
 /**
- * The fixture's own route (#3523): the one call only the worker can make, because it needs a PROVEN
- * caller, which a call from inside a Durable Object is not.
+ * The fixture's own route (#3523): where the browser is sent to store this scope's own WooCommerce connection.
  *
- * `POST /api/fixture/connect` stores this scope's own WooCommerce connection with an invented key for
- * an invented store (`https://shop.invalid`), binds it to this scope, and keeps its id for the requests
- * the scope makes. Press it while the environment holds a recording for `woocommerce` (README step 6): the platform then
- * stores the key unchecked and asks the store nothing. With none it would ask the store which account the key
- * is for, and `shop.invalid` cannot answer. Nothing here is a real account, and no value is typed in.
+ * `POST /api/fixture/connect` writes a `connect-credential` request in the scope (`fixture/request-connect`)
+ * and answers the address of the platform's own form for it. The page sends the browser there, where the
+ * person types the invented key for the invented store (`https://shop.invalid`, README step 6), and the
+ * platform stores the connection and sends the browser back (K-58 step 6, #3374 decision (b)). Do it while
+ * the environment holds a recording for `woocommerce`: the platform then stores the key unchecked and asks
+ * the store nothing. With none it would ask the store which account the key is for, and `shop.invalid`
+ * cannot answer. The bind is the module's `POST /api/connection/bind`, a `connection-bind` intent.
  *
- * Both up-calls (`/internal/connections/upsert`, `/internal/connections/bind`) carry the platform
- * credential the deployment is handed, and answer the control plane's status and body as they came. This
- * is a test fixture, not a pattern to copy.
+ * There is no up-call and no platform credential here: the address is a plain string built from the
+ * request's id (`connectCredentialUrl`). This is a test fixture, not a pattern to copy.
  *
  * Written against the `Env` and `EntryRoutes` the generated entry exports, so this file is compiled
  * with the entry (`tsconfig.worker.json`).
  */
-import type { Context, Hono } from 'hono';
+import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
-import { globalFetch } from '@substrat-run/kernel';
+import { connectCredentialUrl } from '@substrat-run/contracts';
 import type { EntryRoutes, Env } from './worker.generated.js';
 
 /** `CONTROL_PLANE_URL` is injected into every pushed vertical; the generated `Env` does not name it. */
 type FixtureEnv = Env & { CONTROL_PLANE_URL?: string };
 
-/** An invented store: `.invalid` never resolves, so nothing can answer for it but a recording. */
-const STORE = 'shop.invalid';
-const SECRET = { storeUrl: `https://${STORE}`, consumerKey: 'ck_invented', consumerSecret: 'cs_invented' };
-
 export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: EntryRoutes): void {
-  async function authorized(c: Context<{ Bindings: Env }>) {
-    const scope = await stub(c);
-    const { principal } = await scope.invoke<{ principal: string }>('fixture/authorize-relay', {});
+  app.post('/api/fixture/connect', async (c) => {
     const env = c.env as FixtureEnv;
     if (!env.CONTROL_PLANE_URL) throw new HTTPException(503, { message: 'no CONTROL_PLANE_URL: this fixture runs only where the platform pushed it' });
-    return { scope, principal, node: nodeFor(c.req.raw, c.env), cp: { url: env.CONTROL_PLANE_URL.replace(/\/+$/, ''), secret: env.PLATFORM_SECRET } };
-  }
-
-  async function post(cp: { url: string; secret?: string }, path: string, body: unknown): Promise<{ status: number; body: unknown }> {
-    const res = await globalFetch(`${cp.url}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(cp.secret ? { [PLATFORM_SECRET_HEADER]: cp.secret } : {}) },
-      body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    let parsed: unknown = text;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      /* the platform's own words, as they came */
-    }
-    return { status: res.status, body: parsed };
-  }
-
-  app.post('/api/fixture/connect', async (c) => {
-    const { scope, principal, node, cp } = await authorized(c);
-    const made = await post(cp, '/internal/connections/upsert', {
-      tenantId: node.tenantId,
-      scopeId: node.scopeId,
-      provider: 'woocommerce',
-      label: 'environment-recorded fixture',
-      secret: SECRET,
-      externalAccountRef: STORE,
-      createdBy: principal,
-      owner: 'scope',
-    });
-    const connectionId = (made.body as { connectionId?: unknown } | null)?.connectionId;
-    if (made.status !== 200 || typeof connectionId !== 'string') return c.json({ step: 'store', ...made }, made.status as 400);
-    const bound = await post(cp, '/internal/connections/bind', { tenantId: node.tenantId, scopeId: node.scopeId, connectionId, boundBy: principal });
-    if (bound.status !== 200) return c.json({ step: 'bind', connectionId, ...bound }, bound.status as 400);
-    await scope.invoke('fixture/remember-connection', { connectionId });
-    return c.json({ step: 'done', connectionId, store: made.body, bind: bound.body });
+    const scope = await stub(c);
+    // The permission check is the operation's first line; the browser comes back to this page.
+    const { requestId } = await scope.invoke<{ requestId: string }>('fixture/request-connect', { returnUrl: new URL('/', c.req.url).toString() });
+    const node = nodeFor(c.req.raw, c.env);
+    return c.json({ step: 'form', url: connectCredentialUrl(env.CONTROL_PLANE_URL, { tenantId: node.tenantId, scopeId: node.scopeId, requestId }) });
   });
 }

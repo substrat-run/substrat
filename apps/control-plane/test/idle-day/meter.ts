@@ -12,6 +12,14 @@
  * The shared `rows-written.ts` (adapter-cloudflare's tests) tells objects apart by the tables they hold;
  * this one by class, and it counts key-value reads and alarms too.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/** The object whose code is running, so a method it calls on itself is told from a call made to it. */
+const inside = new AsyncLocalStorage<DurableObjectState>();
+
+/** The objects whose constructor is done, of the classes that say so: the ones calls are counted for. */
+export const built = new WeakSet<DurableObjectState>();
+
 const statementOf = (query: string): string => query.replace(/\s+/g, ' ').trim();
 export interface Tally {
   read: number;
@@ -38,6 +46,8 @@ type AnyFn = (this: unknown, ...args: unknown[]) => unknown;
 export class Meter {
   readonly objects = new Map<string, Tally>();
   readonly calls = new Map<string, number>();
+  /** Calls made to one of the app's own objects from outside it, its alarm among them: what Cloudflare bills as requests. */
+  readonly requests = new Map<string, number>();
   /** `owner statement` → rows, for naming what a number that moved is made of. */
   readonly statements = new Map<string, { read: number; written: number }>();
   /** Every object that has touched its storage and may still be in memory, with when it last did. */
@@ -58,6 +68,15 @@ export class Meter {
     let t = this.objects.get(owner);
     if (!t) this.objects.set(owner, (t = { read: 0, written: 0, alarms: 0, wakes: 0 }));
     return t;
+  }
+
+  /** Forget what was counted, not what is set or loaded. */
+  clear(): void {
+    for (const counted of [this.objects, this.calls, this.requests, this.statements]) counted.clear();
+  }
+
+  #request(owner: string): void {
+    if (this.counting) this.requests.set(owner, (this.requests.get(owner) ?? 0) + 1);
   }
 
   call(name: string): void {
@@ -154,7 +173,7 @@ export class Meter {
   }
 
   /** Note whose storage a call runs on, on every method of `cls` below the runtime's `base`. */
-  patchClass(cls: { prototype: object }, label: (constructor: unknown) => string, base: object): void {
+  patchClass(cls: { prototype: object }, label: (constructor: unknown, id: DurableObjectId) => string, base: object): void {
     const meter = this;
     for (let proto: object | null = cls.prototype; proto && proto !== base; proto = Object.getPrototypeOf(proto) as object | null) {
       if (this.#patched.has(proto)) continue;
@@ -165,14 +184,41 @@ export class Meter {
         this.#replace(proto, name, (original) => function (this: unknown, ...args) {
           const ctx = (this as { ctx?: DurableObjectState }).ctx;
           if (ctx?.storage) {
-            const who = { owner: label((this as object).constructor), id: ctx.id };
-            for (const target of [ctx.storage, ctx.storage.sql, ctx.storage.kv]) meter.#owners.set(target, who);
-            if (meter.counting) meter.#woken.set(`${who.owner} ${who.id}`, who.owner);
+            const owner = label((this as object).constructor, ctx.id);
+            meter.own(ctx, owner);
+            if (meter.counting) meter.#woken.set(`${owner} ${ctx.id}`, owner);
+            if (built.has(ctx) && inside.getStore() !== ctx) {
+              meter.#request(owner);
+              return inside.run(ctx, () => original.apply(this, args));
+            }
           }
           return original.apply(this, args);
         });
       }
     }
+  }
+
+  /** The object behind `ctx` did what the next operations say: for a storage no wrapped method names. */
+  own(ctx: DurableObjectState, owner: string): void {
+    for (const target of [ctx.storage, ctx.storage.sql, ctx.storage.kv]) this.#owners.set(target, { owner, id: ctx.id });
+  }
+
+  /** What another isolate's meter counted for `owner` during one call, which is a wake in itself. */
+  add(owner: string, id: DurableObjectId, statements: Iterable<[string, { read: number; written: number }]>): void {
+    if (!this.counting) return;
+    this.#woken.set(`${owner} ${id}`, owner);
+    this.#request(owner);
+    for (const [statement, { read, written }] of statements) this.#count(owner, statement, read, written);
+  }
+
+  #count(owner: string, statement: string, read: number, written: number): void {
+    const t = this.tally(owner);
+    t.read += read;
+    t.written += written;
+    const key = `${owner}: ${statement}`;
+    const s = this.statements.get(key) ?? this.statements.set(key, { read: 0, written: 0 }).get(key)!;
+    s.read += read;
+    s.written += written;
   }
 
   /** An alarm is about to be run: the runtime clears it before the handler, which may set the next. */
@@ -199,15 +245,7 @@ export class Meter {
       this.live.set(`${owner} ${id}`, { owner, id, at: Date.now() });
       if (!this.counting) continue;
       this.#woken.set(`${owner} ${id}`, owner);
-      const rowsRead = read + (cursor?.rowsRead ?? 0);
-      const rowsWritten = written + (cursor?.rowsWritten ?? 0);
-      const t = this.tally(owner);
-      t.read += rowsRead;
-      t.written += rowsWritten;
-      const key = `${owner}: ${statement}`;
-      const s = this.statements.get(key) ?? this.statements.set(key, { read: 0, written: 0 }).get(key)!;
-      s.read += rowsRead;
-      s.written += rowsWritten;
+      this.#count(owner, statement, read + (cursor?.rowsRead ?? 0), written + (cursor?.rowsWritten ?? 0));
     }
   }
 

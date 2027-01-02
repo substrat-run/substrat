@@ -7,5 +7,5 @@
     "rootDir": ".",
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src", "trial-backend/src"]
+  "include": ["src", "trial-backend/src", "test/host-*.test.ts"]
 }

@@ -2,8 +2,8 @@
  * What exists in the environment-effects fixture, declared once.
  *
  * One entity (a mail this scope queued) and three operations: queue a mail, read back what the
- * platform made of every mail this scope asked for, and the permission check the fixture's own
- * routes (`src/routes.ts`) make before they relay anything. The generated worker entry mounts each
+ * platform made of every mail this scope asked for, and ask the platform's form to store the loopback
+ * mail connection (`src/routes.ts` sends the browser there). The generated worker entry mounts each
  * at the `http` it declares, under `/api`.
  */
 import { defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
@@ -67,11 +67,11 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
     http: { method: 'GET', path: '/mail-requests' },
   },
 
-  'fixture/authorize-relay': {
-    summary: 'The check the fixture routes make before they store a connection or relay a mail',
+  'fixture/request-connect': {
+    summary: "Ask the platform's form to store a loopback mail connection: this scope's own, or the tenant's",
     permission: 'fixture:connect',
-    input: z.object({}),
-    output: z.object({ principal: z.string() }),
+    input: z.object({ owner: z.enum(['scope', 'tenant']).optional(), returnUrl: z.string().url().optional() }),
+    output: z.object({ requestId: z.string() }),
   },
 });
 
