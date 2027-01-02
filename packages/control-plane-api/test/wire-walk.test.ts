@@ -1019,6 +1019,64 @@ describe('the fleet walk', () => {
     expect(latest?.after).toMatchObject({ confirm: true, apply: true, updated: [behind] });
   });
 
+  it('a script whose door reads without its props says what differs, and an applied pass records what it carries', async () => {
+    const v = await vertical(appWith(fleet()), await tenantOf('walk-door'));
+    const [serving, lost, held] = v.scripts as [string, string, string];
+    const door: ScriptBinding = { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'cp', entrypoint: SCOPE_PROMPTS_ENTRYPOINT };
+    for (const s of v.scripts) scripts.get(s)!.push(door);
+    // One lost its state behind its record; one is held by an earlier pass.
+    scripts.set(lost, scripts.get(lost)!.filter((b) => b.name !== WIRE_STATE_VAR));
+    const before = await recordsOf(v.slug);
+    const walkHold = { reason: 'verify' as const, bindings: ['SCOPE'], at: new Date().toISOString() };
+    await host.admin.recordWireAuth!(person, { ...before[held]!, record: { ...before[held]!.record, walkHold } });
+    // Every script matches but for the one that lost its state: confirmed, door or not.
+    expect((await walkAll(appWith(fleet()), { confirm: true, limit: 10 })).map((s) => s.action)).toEqual(['unchanged', 'failed', 'held']);
+
+    // A third router key is listed: no walk can bring it.
+    const added = (await generateScopeStoreKeyPair()).publicKey;
+    routerKeys = `${routerKeys},${added}`;
+    const gives = { state: 'dual', audience: serving, routerKids: [...kids.router, await scopeStoreKeyId(added)], platformKids: kids.platform };
+    const carries = { ...gives, routerKids: kids.router };
+    calls.length = 0;
+    const [dry] = await walkAll(appWith(fleet()), { confirm: true, limit: 10 });
+    expect(dry).toMatchObject({ action: 'failed', reason: 'props-unread', changes: [WIRE_ROUTER_KEYS_VAR], differs: { carries, gives, recorded: false } });
+    expect((await recordsOf(v.slug))[serving]).toEqual(before[serving]);
+
+    const applied = await walkAll(appWith(fleet()), { confirm: true, apply: true, limit: 10, release: [held] });
+    expect(applied.map((s) => [s.reason, s.differs?.recorded, s.differs?.carries === null])).toEqual([
+      ['props-unread', true, false],
+      ['props-unread', false, true],
+      ['props-unread', false, false],
+    ]);
+    expect(calls.filter((c) => c.kind === 'write')).toEqual([]);
+    const after = await recordsOf(v.slug);
+    expect(after[serving]).toEqual({ ...before[serving]!, recordedAt: after[serving]!.recordedAt });
+    expect(after[serving]!.recordedAt > before[serving]!.recordedAt).toBe(true);
+    expect(after[lost]).toEqual(before[lost]);
+    expect(after[held]!.record.walkHold).toEqual(walkHold);
+    const said = (await failuresOf(v.slug)).map((f) => f.message).join('\n');
+    expect(said).toContain(`it carries router keys ${kids.router.join(' ')}, would be given ${gives.routerKids.join(' ')};`);
+    expect(said).toContain('its wire settings are missing or cannot be read');
+    expect(said).not.toContain(added);
+
+    // The readiness report: confirmed, and out of date, which are two different things to act on.
+    const res = await appWith(fleet()).request('/wire-auth/readiness', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: '{}' });
+    const report = (await res.json()) as { scripts: { deploymentRef: string; confirmed: boolean }[]; blockers: { signedOnly: { deploymentRef?: string; reason: string }[] } };
+    expect(report.scripts.find((s) => s.deploymentRef === serving)?.confirmed).toBe(true);
+    expect(report.scripts.find((s) => s.deploymentRef === lost)?.confirmed).toBe(false);
+    expect(report.blockers.signedOnly.filter((b) => b.deploymentRef === serving).map((b) => b.reason)).toContainEqual(expect.stringMatching(/does not carry the key lists/));
+  });
+
+  it('a script whose settings differ behind a current record says so', async () => {
+    const v = await vertical(appWith(fleet()), await tenantOf('walk-door-behind'));
+    const script = v.scripts[0]!;
+    const door: ScriptBinding = { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'cp', entrypoint: SCOPE_PROMPTS_ENTRYPOINT };
+    scripts.set(script, [...scripts.get(script)!.map((b) => (b.name === WIRE_ROUTER_KEYS_VAR ? { ...b, text: routerKeys.split(',')[1] } : b)), door]);
+    await walkAll(appWith(fleet()), { confirm: true, apply: true, limit: 10 });
+    expect((await recordsOf(v.slug))[script]!.record.routerKids).toEqual([kids.router[1]]);
+    expect((await failuresOf(v.slug)).map((f) => f.message).join()).toContain('though its record said it was current');
+  });
+
   it('a dry run files no failure and releases nothing; it only reports', async () => {
     const tenant = await tenantOf('walk-dry');
     const v = await vertical(appWith(off()), tenant);

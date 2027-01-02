@@ -35,8 +35,9 @@ import {
   SCOPE_PROMPTS_ENTRYPOINT,
   SUPERVISOR_RELAY_BINDING,
   SUPERVISOR_RELAY_ENTRYPOINT,
+  type WireAuthRecord,
 } from '@substrat-run/contracts';
-import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR, wireUploadSettings } from '@substrat-run/contracts/wire-signing';
 import { SCOPE_WORK_VERTICAL_BINDING } from '@substrat-run/kernel';
 
 /** The settings the walk owns, and no other: the four K-58 gives. */
@@ -144,7 +145,29 @@ export type WireSettingsOutcome =
    * entrypoint) their upload gave them (`propsUnread`): nothing was written, since the write would send
    * them back so. A script whose settings already match is `unchanged` instead: nothing would be written.
    */
-  | { readonly outcome: 'props-unread'; readonly bindings: readonly string[] };
+  | {
+      readonly outcome: 'props-unread';
+      readonly bindings: readonly string[];
+      /** The owned settings that differ from what is wanted, by name. */
+      readonly changes: readonly string[];
+      /** What they say as read, or null where they do not read as settings an upload gives. */
+      readonly carried: WireSettingsCarried | null;
+    };
+
+/** The owned settings a script carries, in a record's terms: public key ids, never a key. */
+export type WireSettingsCarried = Pick<WireAuthRecord, 'state' | 'audience' | 'routerKids' | 'platformKids'>;
+
+/** Read them off a script's bindings, or null where one is missing, is no plain text or does not load. */
+async function carriedBy(bindings: readonly ScriptBinding[]): Promise<WireSettingsCarried | null> {
+  const [routerKeys, platformKeys, audience, state] = WIRE_SETTING_NAMES.map((name) => plainText(bindings, name));
+  if (routerKeys === undefined || platformKeys === undefined || audience === undefined || (state !== 'dual' && state !== 'signed-only')) return null;
+  try {
+    const { routerKids, platformKids } = await wireUploadSettings({ routerKeys, platformKeys, audience, state });
+    return { state, audience, routerKids, platformKids };
+  } catch {
+    return null;
+  }
+}
 
 /** One differing name after a write: the binding types expected under it, and those read. Never a value. */
 export interface WireBindingTypes {
@@ -271,7 +294,7 @@ export async function applyWireSettings(
   if (changes.length === 0) return { outcome: 'unchanged' };
   // Only where something would be written: a current script is current, whatever the read cannot show.
   const unread = propsUnread(current);
-  if (unread.length > 0) return { outcome: 'props-unread', bindings: unread };
+  if (unread.length > 0) return { outcome: 'props-unread', bindings: unread, changes, carried: await carriedBy(current) };
   if (!opts.apply) return { outcome: 'would-change', changes };
 
   for (let attempt = 1; ; attempt++) {
@@ -286,7 +309,7 @@ export async function applyWireSettings(
     changes = wireSettingsChanges(current, wanted);
     if (changes.length === 0) return { outcome: 'unchanged' };
     const unreadNow = propsUnread(current);
-    if (unreadNow.length > 0) return { outcome: 'props-unread', bindings: unreadNow };
+    if (unreadNow.length > 0) return { outcome: 'props-unread', bindings: unreadNow, changes, carried: await carriedBy(current) };
   }
 
   const body = bodyOf(current, wanted);

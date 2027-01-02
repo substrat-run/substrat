@@ -255,13 +255,13 @@ describe('applyWireSettings: the service bindings an upload gives with props', (
     for (const [binding, name] of [[noProps, SCOPE_PROMPTS_BINDING], [bare, SCOPE_PROMPTS_BINDING], [other, 'SUBSTRAT_SOMETHING_NEW']] as const) {
       for (const apply of [false, true]) {
         const fake = fakeApi([...others(), binding]);
-        expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply, identity: ID })).toEqual({ outcome: 'props-unread', bindings: [name] });
+        expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply, identity: ID })).toEqual({ outcome: 'props-unread', bindings: [name], changes: wanted.map((w) => w.name), carried: null });
         expect(fake.calls.filter((c) => c.kind === 'write')).toEqual([]);
       }
     }
     // Read so between the two reads: caught before the write.
     const between = fakeApi([...others(), door], { beforeRead: (n, state) => (n === 2 ? [...others(), noProps] : state) });
-    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'props-unread', bindings: [SCOPE_PROMPTS_BINDING] });
+    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'props-unread', bindings: [SCOPE_PROMPTS_BINDING] });
     expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
     // A script whose settings already match is current: nothing would be written, so nothing is refused.
     const current = fakeApi([...others(), noProps, ...asBindings(wanted)]);

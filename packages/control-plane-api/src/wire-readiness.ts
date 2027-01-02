@@ -465,7 +465,7 @@ export const WIRE_READINESS_REASONS = {
   unverified: 'the fleet walk found it with no record and could not verify it, so what it carries is unknown',
   noEntry: 'it was uploaded without the platform entry, so it verifies nothing: it is ready once pushed again',
   noLists: 'it was given no key lists, so it is legacy-only',
-  stale: 'it does not carry the key lists, audience and state the control plane gives now: walk the fleet',
+  stale: 'it does not carry the key lists, audience and state the control plane gives now: walk the fleet, or upload it again if the walk fails it as props-unread',
   noRouterStandby: 'its router key list holds no standby key beside the key in use',
   noPlatformStandby: 'its platform key list holds no standby key beside the key in use',
   unconfirmed: 'its record was written before the last confirming walk began, so it is not trusted as current',
