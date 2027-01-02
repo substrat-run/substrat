@@ -350,6 +350,56 @@ describe("a child scope follows an environment's preview onto the environment's 
     expect(deleted).toContain(`${script} ${record}`);
   });
 
+  it.each(['before its row is there', 'while it is seated', 'behind the rule, while it is seated'])('is made beside its parent, where that one is moved %s', async (when) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const name = `born-${ulid().toLowerCase()}`;
+    const [v1, v2] = [await push('1.0.0', [], name), await push('1.1.0', [], name)];
+    const slug = v1.verticalSlug;
+    const parent = await born(v1);
+    const record = scopeId.parse(ulid());
+    const seatedIn: string[] = [];
+    const move = () => host.admin.bindScopeVersion(staff, t, parent, v2.id);
+    const refusals: unknown[] = [];
+    let moving = true;
+    const make = () => provisionChildScope(
+      {
+        host: new Proxy(host, { get: (o, k) => {
+          const held = Reflect.get(o, k, o) as unknown;
+          if (k !== 'provisionScope') return typeof held === 'function' ? held.bind(o) : held;
+          return async (...args: Parameters<SqliteScopeHost['provisionScope']>) => {
+            if (moving && when === 'before its row is there') await move();
+            return o.provisionScope(...args);
+          };
+        } }),
+        actor: staff,
+        resolveVerticalForScope: async (s) => {
+          seatedIn.push(s.servingRef ?? (await archiveOf(slug, s.verticalVersionId!)));
+          if (moving && when === 'while it is seated') await move().catch((e: Error) => refusals.push(e.message));
+          // A mover from before the rule, which looks at no child.
+          if (moving && when.startsWith('behind')) {
+            (host as unknown as { directory: { prepare(q: string): { run(...a: string[]): unknown } } }).directory.prepare('UPDATE scopes SET vertical_version_id = ? WHERE scope_id = ?').run(v2.id, parent);
+          }
+          return deployment(seatedIn.at(-1)!);
+        },
+      },
+      { tenantId: t, parentScopeId: parent, scopeId: record, slug: `r-${record.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record', asker: { kind: 'pass' } },
+    );
+    const [one, two] = [await archiveOf(slug, v1.id), await archiveOf(slug, v2.id)];
+    const made = () => host.admin.getScopeRecord(staff, t, record);
+    if (when.startsWith('behind')) {
+      await expect(make()).rejects.toThrow();
+      expect(await made()).toMatchObject({ status: 'provisioning', verticalVersionId: v1.id });
+      moving = false; // the request is run again
+    }
+    expect(await make()).toEqual({ ok: true, scopeId: record });
+    expect(await made()).toMatchObject({ status: 'active', verticalVersionId: when === 'while it is seated' ? v1.id : v2.id });
+    expect((await host.admin.getScopeRecord(staff, t, parent))!.verticalVersionId).toBe((await made())!.verticalVersionId);
+    expect([seatedIn, refusals]).toEqual([
+      when === 'while it is seated' ? [one] : when.startsWith('behind') ? [one, two] : [two],
+      when === 'while it is seated' ? [expect.stringContaining(`the child ${record} of scope ${parent} is still being set up`)] : [],
+    ]);
+  });
+
   it('refuses a first serve while the preview, or the child that follows it, holds state the move does not carry, before anything is uploaded', async () => {
     const uploads: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {

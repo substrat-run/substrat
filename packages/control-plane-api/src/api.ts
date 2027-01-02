@@ -10867,7 +10867,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       } catch (e) {
         throw new ControlPlaneError(
           mapError(e).status,
-          `scope ${scope.id} runs version ${versionId} now, and its child ${child.id} was not moved with it: ${e instanceof Error ? e.message : String(e)}. ` +
+          `scope ${scope.id} runs version ${versionId} now, and its child ${child.id} was not moved with it: ${(e instanceof Error ? e.message : String(e)).replace(/\.$/, '')}. ` +
             `${moved.length > 0 ? `Moved with it: ${moved.map((m) => m.scopeId).join(', ')}. ` : ''}Send this again to move the rest`,
           undefined, { cause: e },
         );

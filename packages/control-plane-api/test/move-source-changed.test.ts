@@ -285,6 +285,18 @@ describe('a move whose source changes after its copy was read', () => {
     );
     return { sid: child ?? parent, go: () => post(`/tenants/${t}/scopes/${parent}/adopt-major`, { major: 2 }) };
   };
+  /** A parent and its children on their version's own script, and the bind that takes them to the next version's. */
+  const boundFamily = async (children = 1) => {
+    const { slug, v1, v2, more: [v3] } = await pushed(['1.2.0']);
+    const parent = await scopeOn(slug, v1);
+    const own: ScopeId[] = [];
+    for (let i = 0; i < children; i++) own.push(await scopeOn(slug, v1, { scopeType: 'record', parentScopeId: parent }));
+    return { slug, parent, children: own, v1, v2, v3: v3!, bind: (versionId = v2) => post(`/tenants/${t}/scopes/${parent}/version`, { versionId }) };
+  };
+  const boundChild = async (): Promise<Move> => {
+    const w = await boundFamily();
+    return { sid: w.children[0]!, go: () => w.bind() };
+  };
   const PATHS: [name: string, make: () => Promise<Move>][] = [
     ['adopt-serving of one install', async () => {
       const { sid } = await legacy();
@@ -375,6 +387,122 @@ describe('a move whose source changes after its copy was read', () => {
     };
   };
 
+  // K-64: a parent and its children run on one script, and a bind onto a version with its own script moves them together.
+  describe('a bind takes the children along', () => {
+    const versionOf = async (sid: ScopeId) => (await record(sid)).versionId;
+    const sent = async (res: Response | Promise<Response>) => {
+      const r = await res;
+      return { status: r.status, body: (await r.json()) as { detail?: string; movedChildren?: { scopeId: string; tables?: number; familyNotJudged?: true }[]; familyNotJudged?: true } };
+    };
+
+    it('each with its rows, and the answer names them', async () => {
+      const w = await boundFamily(2);
+      const from = await routed(w.parent);
+      const gone = await scopeOn(w.slug, w.v1, { scopeType: 'record', parentScopeId: w.parent });
+      await host.admin.archiveScope(staff, t, gone);
+      for (const sid of w.children) write(from, sid, sid);
+      const { status, body } = await sent(w.bind());
+      expect([status, body.movedChildren, body.familyNotJudged]).toEqual([200, expect.arrayContaining(w.children.map((scopeId) => ({ scopeId, tables: 1 }))), undefined]);
+      const to = await refOf(w.slug, w.v2);
+      for (const sid of [w.parent, ...w.children]) expect([await routed(sid), await versionOf(sid)]).toEqual([to, w.v2]);
+      for (const sid of w.children) expect(storeOf(to, sid).ids).toEqual(['first', sid]);
+      expect(await versionOf(gone)).toBe(w.v1);
+    });
+
+    it.each(['suspended', 'provisioning'])('and moves nobody beside a child that is %s, until it is archived', async (status) => {
+      const w = await boundFamily();
+      let held = w.children[0]!;
+      if (status === 'suspended') await host.admin.suspendScope(staff, t, held);
+      else {
+        held = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: held, vertical: w.slug, scopeType: 'record', parentScopeId: w.parent });
+        await besideParent(host, staff, t, held);
+      }
+      const to = await refOf(w.slug, w.v2);
+      const refused = await sent(w.bind());
+      expect(refused.status).toBe(409);
+      expect(refused.body.detail).toMatch(new RegExp(`child ${held} .*is ${status}.*Make it active, or archive it, then ask again\\. Nothing was moved`));
+      for (const sid of [w.parent, ...w.children]) expect([await versionOf(sid), storeOf(to, sid).ids]).toEqual([w.v1, []]);
+      await host.admin.archiveScope(staff, t, held);
+      expect((await sent(w.bind())).status).toBe(200);
+      expect(await versionOf(w.parent)).toBe(w.v2);
+    });
+
+    it('and moves nobody while one is too large to move, or its script does not answer', async () => {
+      const w = await boundFamily();
+      const child = w.children[0]!;
+      const over = (size: () => number) => createControlPlaneApi({
+        ...options,
+        resolveVerticalRef: async (ref: string) => ({ ...deployment(ref), databaseSize: async (sid: string) => (sid === child ? size() : 1024) }) as unknown as VerticalClient,
+        resolveVerticalVersion: async (slug: string, versionId: string) => ({ ...deployment(await refOf(slug, versionId)), databaseSize: async (sid: string) => (sid === child ? size() : 1024) }) as unknown as VerticalClient,
+      });
+      for (const [size, status] of [[() => 2 ** 50, 413], [() => { throw new ControlPlaneError(503, 'no answer'); }, 503]] as const) {
+        const res = await over(size).request(`/tenants/${t}/scopes/${w.parent}/version`, { method: 'POST', headers, body: JSON.stringify({ versionId: w.v2 }) });
+        expect(res.status, await res.clone().text()).toBe(status);
+        expect([await versionOf(w.parent), await versionOf(child), storeOf(await refOf(w.slug, w.v2), w.parent).ids]).toEqual([w.v1, w.v1, []]);
+      }
+    });
+
+    it.each(['the same version', 'a later one'])('and one that failed is named, and goes with %s when it is asked for', async (next) => {
+      const w = await boundFamily(2);
+      const [from, two] = [await routed(w.parent), await refOf(w.slug, w.v2)];
+      const order = [...w.children].sort();
+      hooks.scope = order[1]!;
+      hooks.beforeLoad = () => { throw new ControlPlaneError(503, 'no answer'); };
+      const cut = await sent(w.bind());
+      expect(cut.status).toBe(503);
+      expect(cut.body.detail).toMatch(new RegExp(`scope ${w.parent} runs version ${w.v2} now, and its child ${order[1]} was not moved.*Moved with it: ${order[0]}\\. Send this again`));
+      expect([await routed(w.parent), await routed(order[0]!), await routed(order[1]!)]).toEqual([two, two, from]);
+      delete hooks.beforeLoad;
+      // It is in use meanwhile, and is not taken along while it is suspended.
+      write(from, order[1]!, 'late');
+      await host.admin.suspendScope(staff, t, order[1]!);
+      for (const versionId of [w.v2, w.v3]) expect(await sent(w.bind(versionId))).toMatchObject({ status: 409, body: { detail: expect.stringContaining(`child ${order[1]} of scope ${w.parent} is suspended`) } });
+      await host.admin.unsuspendScope(staff, t, order[1]!);
+      const versionId = next === 'the same version' ? w.v2 : w.v3;
+      const moved = next === 'the same version' ? [order[1]!] : order;
+      expect(await sent(w.bind(versionId))).toMatchObject({ status: 200, body: { movedChildren: moved.map((scopeId) => ({ scopeId })) } });
+      for (const sid of [w.parent, ...order]) expect(await versionOf(sid)).toBe(versionId);
+      expect(storeOf(await refOf(w.slug, versionId), order[1]!).ids).toEqual(['first', 'late']);
+    });
+
+    it('and not one that was made, or changed, while its parent was copied', async () => {
+      const w = await boundFamily();
+      const late = scopeId.parse(ulid());
+      hooks.scope = w.parent;
+      let made: Promise<unknown> | undefined;
+      hooks.asked = () => { made ??= host.provisionScope(staff, { tenantId: t, scopeId: late, vertical: w.slug, scopeType: 'record', parentScopeId: w.parent }); };
+      const res = await sent(w.bind());
+      await made;
+      expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(`child ${late} of scope ${w.parent} is still being set up`)]);
+      for (const sid of [w.parent, ...w.children]) expect(await versionOf(sid)).toBe(w.v1);
+    });
+
+    it('a child asked for alone goes to where its parent is, and nowhere else', async () => {
+      const w = await boundFamily();
+      const child = w.children[0]!;
+      const bind = (versionId: string) => sent(post(`/tenants/${t}/scopes/${child}/version`, { versionId }));
+      expect(await bind(w.v2)).toMatchObject({ status: 409, body: { detail: expect.stringContaining('Bind the parent, and its children go with it') } });
+      hooks.scope = child;
+      hooks.beforeLoad = () => { throw new ControlPlaneError(503, 'no answer'); };
+      expect((await sent(w.bind())).status).toBe(503);
+      delete hooks.beforeLoad;
+      expect((await bind(w.v2)).status).toBe(200);
+      expect(await routed(child)).toBe(await routed(w.parent));
+    });
+
+    it('a directory from before the rule judges nothing, and the answer says so', async () => {
+      const w = await boundFamily();
+      const real = host.admin.bindScopeVersion.bind(host.admin);
+      const older = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (...args) => { await real(...args); return { family: 'not_judged' }; });
+      const { status, body } = await sent(w.bind());
+      const between = await sent((await major('install')).go());
+      older.mockRestore();
+      expect([status, body.familyNotJudged, body.movedChildren]).toEqual([200, true, [{ scopeId: w.children[0], tables: 1, familyNotJudged: true }]]);
+      expect([between.status, between.body.familyNotJudged]).toEqual([200, true]);
+    });
+  });
+
   // A load replaces what its target holds. Data of the scope that no move on record left there is not this move's to
   // replace: which of the two is right is for staff.
   describe('a target that holds data no move accounts for', () => {
@@ -386,6 +514,7 @@ describe('a move whose source changes after its copy was read', () => {
     const MOVES: typeof PATHS = [
       ...PATHS,
       ["a bind onto a version's own script", () => bound()],
+      ["a bind onto a version's own script, its child", boundChild],
       ["a preview's bind onto a version's own script", () => bound({ kind: 'preview', slug: `branch-${ulid().toLowerCase()}` })],
     ];
     const heldBy = (sid: ScopeId) => [...stores].filter(([key]) => key.endsWith(` ${sid}`)).map(([, s]) => s.ids).filter((ids) => ids.length > 0).sort();
@@ -978,7 +1107,10 @@ describe('a move whose source changes after its copy was read', () => {
       if (pinned) await host.admin.setScopeServingRef(staff, t, sid, await refOf(slug, v1));
       return { sid, to: v2, go: () => post(`/tenants/${t}/scopes/${sid}/version`, { versionId: v2 }) };
     };
-    const MOVES: typeof PATHS = [...PATHS, ['a bind onto a version with its own script', () => bindTo(false)], ['a bind that clears a pin too', () => bindTo(true)]];
+    const MOVES: typeof PATHS = [
+      ...PATHS, ['a bind onto a version with its own script', () => bindTo(false)], ['a bind onto a version with its own script, its child', boundChild],
+      ['a bind that clears a pin too', () => bindTo(true)],
+    ];
     const deliver = (sid: ScopeId) => post(`/tenants/${t}/scopes/${sid}/configure`, { entries: [{ key: 'GREETING', value: 'hi' }] });
     const TWO = [['a move', () => major('install')], ['a carry', () => bindTo(false)]] as const;
     /** The install a move of several left, or the refusal of a move alone. */
@@ -1854,7 +1986,7 @@ describe('a move whose source changes after its copy was read', () => {
     });
   });
 
-  describe.each(PATHS)('%s', (_name, make) => {
+  describe.each([...PATHS, ["a bind onto a version's own script, its child", boundChild] as const])('%s', (_name, make) => {
     it.each([
       ['a write before the load', 'beforeLoad', (from: string, sid: ScopeId) => write(from, sid, 'late'), ['first', 'late']],
       ['a write after the load', 'afterLoad', (from: string, sid: ScopeId) => write(from, sid, 'late'), ['first', 'late']],
@@ -1872,7 +2004,9 @@ describe('a move whose source changes after its copy was read', () => {
       expect(to).not.toBe(from);
       expect(storeOf(to, sid).ids).toEqual(served);
     });
+  });
 
+  describe.each(PATHS)('%s', (_name, make) => {
     it('a source written to after every copy is refused, serves as it was, and moves once it is quiet', async () => {
       const { sid, go } = await make();
       const from = await routed(sid);
