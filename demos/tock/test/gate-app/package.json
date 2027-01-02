@@ -18,6 +18,7 @@
       "routes": "src/routes.ts",
       "connectors": true,
       "scopes": "supervised",
+      "broker": "supervised",
       "routesFacet": true,
       "platformHost": true
     },

@@ -16,6 +16,7 @@
       "ownerRole": "operator",
       "routes": "src/routes.ts",
       "scopes": "supervised",
+      "broker": "supervised",
       "routesFacet": true,
       "platformHost": true
     },

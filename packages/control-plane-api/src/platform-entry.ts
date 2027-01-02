@@ -865,6 +865,14 @@ export async function platformHostDecision(
   for (const [module, what] of [[PLATFORM_SCOPE_FACET_MODULE, 'scopes'], [PLATFORM_ROUTES_FACET_MODULE, 'routes']] as const) {
     if (!bundle.modules.some((m) => m.name === module)) return refuse(`its ${what} do not run in their facet, and the host serves only an app whose do`);
   }
+  // The host registers a broker only where its data says so, while its own file always carries the key the platform
+  // supplies its broker class by (`platformBrokerDecision`): undeclared, that class would have nothing behind it.
+  if ((parsed as { broker?: unknown }).broker !== true || !bundle.modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE)) {
+    return refuse(
+      'an app has to declare its delivery broker there, and this release does not. Set substrat.entry.broker to "supervised", ' +
+        'run `substrat entry`, and push again. Nothing was moved or changed',
+    );
+  }
   const digest = await sha256Hex(host.content);
   return { supply: true, digest, state: platformHostBuildState(digest, builds) };
 }

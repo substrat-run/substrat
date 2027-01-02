@@ -144,7 +144,9 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
   });
 
   // RFC §6.4 (scope-facets.md §9): the platform's own host as the release's entry, the app's data beside it.
-  const pushHost = (app: typeof on, extra?: string) => {
+  // The platform's own host carries the broker's two keys whatever an app declares.
+  const ROUTED_WITH_BROKER = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")]; globalThis[Symbol.for("${PLATFORM_BROKER_FACET_KEY}")]; ${ROUTED}`;
+  const pushHost = (app: typeof on, { extra, data = { broker: true }, brokerFacet = true }: { extra?: string; data?: object; brokerFacet?: boolean } = {}) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version: '0.1.0',
@@ -155,10 +157,11 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
       digests: { manifest: 'm', permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
     }));
-    fd.set(PLATFORM_HOST_MODULE, new Blob([ROUTED], { type: 'application/javascript+module' }), PLATFORM_HOST_MODULE);
-    fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
+    fd.set(PLATFORM_HOST_MODULE, new Blob([ROUTED_WITH_BROKER], { type: 'application/javascript+module' }), PLATFORM_HOST_MODULE);
+    fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, ...data })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
     fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
     fd.set(PLATFORM_ROUTES_FACET_MODULE, new Blob(['export default {}'], { type: 'text/plain' }), PLATFORM_ROUTES_FACET_MODULE);
+    if (brokerFacet) fd.set(PLATFORM_BROKER_FACET_MODULE, new Blob(['export class BrokerFacet {}'], { type: 'text/plain' }), PLATFORM_BROKER_FACET_MODULE);
     if (extra) fd.set(extra, new Blob(['export const app = 1'], { type: 'application/javascript+module' }), extra);
     return app.request(`/verticals/desk-${ulid().toLowerCase()}/deploy`, { method: 'POST', headers: auth, body: fd });
   };
@@ -169,9 +172,15 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     expect(off_.status).toBe(422);
     expect(await off_.text()).toMatch(/does not upload one yet: remove substrat\.entry\.platformHost/);
     expect(off_.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).not.toContain(PLATFORM_FEATURE_PLATFORM_HOST);
-    const added = await pushHost(hostOn, 'app.js');
+    const added = await pushHost(hostOn, { extra: 'app.js' });
     expect(added.status).toBe(422);
     expect(await added.text()).toMatch(/script of its own beside the host \(app\.js\)/);
+    // Its data and its modules have to say the same: a broker, and the facet it runs in.
+    for (const undeclared of [{ data: {} }, { brokerFacet: false }, { data: {}, brokerFacet: false }]) {
+      const refused = await pushHost(hostOn, undeclared);
+      expect(refused.status).toBe(422);
+      expect(await refused.text()).toMatch(/has to declare its delivery broker.*substrat\.entry\.broker to \\"supervised\\"/);
+    }
     expect(deployVertical.mock.calls.length).toBe(calls);
 
     const taken = await pushHost(hostOn);

@@ -1,11 +1,11 @@
 /**
  * Tock on the platform's own host, as the uploader ships it (RFC §6.4, scope-facets.md §9).
  *
- * Tock declares `scopes: "supervised"`, `routesFacet` and `platformHost`, so a push of it runs none of its
+ * Tock declares `scopes: "supervised"`, `broker: "supervised"`, `routesFacet` and `platformHost`, so a push of it runs none of its
  * code in the script. This suite does not build a copy another way. It takes the release the CLI's
  * `buildRelease` makes, the one `substrat push` and the platform build upload, reads it back as the push
  * route does, and asks control-plane-api's decisions what the push route asks: the sweeper, the scope
- * facet, the routes facet and the host. Then `withPlatformEntry` wraps it as the uploader does, and it runs
+ * facet, the broker and its facet, the routes facet and the host. Then `withPlatformEntry` wraps it as the uploader does, and it runs
  * in workerd through Miniflare, with the bindings an upload gives a script and the switches the uploader
  * would act on.
  *
@@ -20,12 +20,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Miniflare } from 'miniflare';
-import { principalId, scopeId, tenantId, platformHostBuildState, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_FACET_MODULE } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { principalId, scopeId, tenantId, platformHostBuildState, PLATFORM_BROKER_BINDING, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_FACET_MODULE } from '@substrat-run/contracts';
+import { brokerName, ulid } from '@substrat-run/kernel';
 import { createDevIssuer } from '@substrat-run/dev-issuer';
 import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
 import {
   platformBrokerDecision,
+  platformBrokerFacetDecision,
   platformHostDecision,
   platformRoutesFacetDecision,
   platformScopeFacetDecision,
@@ -96,15 +97,17 @@ async function decided(manifest: Manifest, modules: Module[]) {
   const sweeper = platformSweeperDecision(manifest as never, bundle as never);
   const broker = platformBrokerDecision(manifest as never, bundle as never);
   const facet = platformScopeFacetDecision(manifest as never, bundle as never);
+  const brokerFacet = platformBrokerFacetDecision(bundle as never, broker, facet as never);
   const routes = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags ?? [] } as never, facet as never);
   const host = await platformHostDecision(bundle as never);
-  for (const [what, d] of Object.entries({ sweeper, facet, routes, host })) {
+  for (const [what, d] of Object.entries({ sweeper, facet, brokerFacet, routes, host })) {
     if ('refuse' in d) throw new Error(`the push route would refuse Tock's release (${what}): ${d.refuse}`);
   }
-  return { sweeper, broker, facet, routes, host } as {
+  return { sweeper, broker, facet, brokerFacet, routes, host } as {
     sweeper: { supply: boolean };
     broker: { supply: boolean };
     facet: { supply: boolean };
+    brokerFacet: { supply: boolean };
     routes: { supply: boolean };
     host: { supply: boolean; digest?: string; state?: string };
   };
@@ -127,6 +130,7 @@ async function uploaded(
     supplySweeper: d.sweeper.supply,
     supplyBroker: d.broker.supply,
     supplyScopeFacet: d.facet.supply,
+    supplyBrokerFacet: d.brokerFacet.supply,
     supplyRoutesFacet: d.routes.supply,
   });
   const bindings = (bundle.bindings ?? []) as unknown as { type: string; name: string; class_name?: string; text?: string }[];
@@ -249,7 +253,7 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     const d = await decided(release.manifest, release.modules);
     expect(release.manifest.entry).toBe(PLATFORM_HOST_MODULE);
     expect(release.modules.map((m) => m.name)).toContain(PLATFORM_ROUTES_FACET_MODULE);
-    expect(d).toMatchObject({ facet: { supply: true }, routes: { supply: true }, host: { supply: true } });
+    expect(d).toMatchObject({ facet: { supply: true }, broker: { supply: true }, brokerFacet: { supply: true }, routes: { supply: true }, host: { supply: true } });
     // The state is the build list's to say: 'unknown' on main between releases, 'trusted' once the Version PR
     // records this build's digest. Hold the digest and that the state is what the list says of it, not a value.
     expect(d.host.digest).toMatch(/^[0-9a-f]{64}$/);
@@ -259,6 +263,19 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     // Measured as it ships, the host beside its data: what Cloudflare's startup limit judges. The number is
     // `lint:worker-startup`'s to hold to a budget; here, that the build measures it at all.
     expect(release.startupHeapMB).toBeGreaterThan(1);
+  });
+
+  it("keeps the team's messages in its delivery broker, which runs in its facet on the host", async () => {
+    const at = await provisioned();
+    const brokers = await mf.getDurableObjectNamespace(PLATFORM_BROKER_BINDING);
+    const broker = brokers.get(brokers.idFromName(brokerName(at.t, 'tock'))) as unknown as {
+      handOff(messages: object[], options: object): Promise<{ acked: string[] }>;
+      marks(t: string, s: string): Promise<{ intent: string | null }>;
+    };
+    const id = ulid();
+    const handed = await broker.handOff([{ id, kind: 'intent', tenantId: at.t, scopeId: at.s, type: 'test.nothing', body: '{}', committedAt: new Date().toISOString() }], { mode: 'live' });
+    expect([...handed.acked]).toEqual([id]);
+    expect((await broker.marks(at.t, at.s)).intent).toBe(id);
   });
 
   it("answers one of Tock's own routes from its routes facet, refusing nobody signed in", async () => {

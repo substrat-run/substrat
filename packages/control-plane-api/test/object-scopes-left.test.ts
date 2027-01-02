@@ -104,13 +104,13 @@ describe('a version that runs every scope in a facet is refused while scopes are
     })));
     fd.set('tenant', 'left');
     const main = form === 'host' ? PLATFORM_HOST_MODULE : 'worker.js';
-    const text = form === 'object' ? OK : form === 'brokerFacet' ? WITH_BROKER_FACET : form === 'host' || form === 'broker' ? WITH_BROKER : WITH_FACET;
+    const text = form === 'object' ? OK : form === 'brokerFacet' || form === 'host' ? WITH_BROKER_FACET : form === 'broker' ? WITH_BROKER : WITH_FACET;
     fd.set(main, new Blob([text], { type: 'application/javascript+module' }), main);
     if (form === 'host') {
-      fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
+      fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, broker: true })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
       fd.set(PLATFORM_ROUTES_FACET_MODULE, new Blob(['export default {}'], { type: 'text/plain' }), PLATFORM_ROUTES_FACET_MODULE);
     }
-    if (form === 'brokerFacet') fd.set(PLATFORM_BROKER_FACET_MODULE, new Blob(['export class BrokerFacet {}'], { type: 'text/plain' }), PLATFORM_BROKER_FACET_MODULE);
+    if (form === 'brokerFacet' || form === 'host') fd.set(PLATFORM_BROKER_FACET_MODULE, new Blob(['export class BrokerFacet {}'], { type: 'text/plain' }), PLATFORM_BROKER_FACET_MODULE);
     if (form !== 'object') fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);

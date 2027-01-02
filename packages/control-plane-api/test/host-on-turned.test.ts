@@ -125,7 +125,7 @@ describe('the platform\'s host on a script turned to the end form', () => {
       [PLATFORM_SCOPE_FACET_MODULE]: { text: 'export class ScopeFacet {}', type: 'text/plain' },
       [PLATFORM_BROKER_FACET_MODULE]: { text: 'export class BrokerFacet {}', type: 'text/plain' },
       ...(onHost ? {
-        [PLATFORM_HOST_DATA_MODULE]: { text: JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION }), type: 'text/plain' },
+        [PLATFORM_HOST_DATA_MODULE]: { text: JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, broker: true }), type: 'text/plain' },
         [PLATFORM_ROUTES_FACET_MODULE]: { text: 'export default {}', type: 'text/plain' },
       } : {}),
     };

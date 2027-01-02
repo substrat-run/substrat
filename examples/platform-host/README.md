@@ -1,7 +1,8 @@
 # platform-host fixture
 
 A **test fixture**, not an example to copy. It is an app whose script runs none of its code (RFC §6.4,
-scope-facets.md §9): its scopes run in a facet (`substrat.entry.scopes: "supervised"`), its routes run in
+scope-facets.md §9): its scopes run in a facet (`substrat.entry.scopes: "supervised"`), its delivery broker in
+another (`substrat.entry.broker: "supervised"`), its routes run in
 their facet (`substrat.entry.routesFacet`), and the script's main module is the platform's own host
 (`substrat.entry.platformHost`), published prebuilt and trusted only by the digest of its bytes. It exists
 so a person can push it to TEST under an owned slug and see the app's own route answer from its facet on a
@@ -22,10 +23,10 @@ pnpm typecheck
 pnpm run push      # renders the entry, then `substrat push` to the plane you are logged in to
 ```
 
-`substrat push` asks the control plane for the `scope-facet`, `routes-facet` and `platform-host` features
-and refuses unless it lists each; those are the control plane's `SCOPE_FACETS`, `ROUTES_FACETS` and
-`PLATFORM_HOST`. A push sends the source and the platform builds it, so the builder needs the same three
-switches, or it refuses the build. `substrat push --check` refuses by itself, since nothing offline can say a plane takes
+`substrat push` asks the control plane for the `scope-facet`, `broker-facet`, `routes-facet` and `platform-host`
+features and refuses unless it lists each; those are the control plane's `SCOPE_FACETS`, `BROKER_FACETS`,
+`ROUTES_FACETS` and `PLATFORM_HOST`. A push sends the source and the platform builds it, so the builder needs
+the same switches but `BROKER_FACETS`, which it has none of, or it refuses the build. `substrat push --check` refuses by itself, since nothing offline can say a plane takes
 them. Never push to production.
 
 ## What to look at

@@ -2024,14 +2024,17 @@ exactly as the rendered entry does, and Todo's world is seated and built through
 
 **The host as the main module.** It is published prebuilt (`dist/platform-host.js`, one deterministic module), and
 the platform knows a build only by the sha256 of those bytes, `trusted` or `revoked`, in contracts'
-`PLATFORM_HOST_BUILDS`. An app opts in with `substrat.entry.platformHost: true`, beside `scopes: "supervised"` and
-`routesFacet`: `substrat push` then ships, in place of its worker build, the host the app pins
+`PLATFORM_HOST_BUILDS`. An app opts in with `substrat.entry.platformHost: true`, beside `scopes: "supervised"`,
+`broker: "supervised"` and `routesFacet`: `substrat push` then ships, in place of its worker build, the host the app pins
 (`substrat-platform-host.js`) and the app's data (`substrat-platform-host-data.txt`, a Text module, made by the
-pinned model-emit from the declaration `substrat entry` renders), beside the two facets, and only to a plane that
+pinned model-emit from the declaration `substrat entry` renders), beside the three facets, and only to a plane that
 lists `platform-host`. The uploader takes such a release behind its own switch (`PLATFORM_HOST=on`, set in no
 environment): `platformHostDecision` refuses one whose entry is not the host, that carries any script of its own
-beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, and
-names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
+beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, or that does not declare its
+delivery broker, and names the build by its digest and what this deployment's table says of it. The broker is asked for
+twice, in the host's data and as the broker facet's module, so neither says what the other does not: the host registers a
+broker only where its data declares one, while its file always carries the key the platform supplies its broker class by, and
+that class with nothing registered behind it would answer no message. Read from the bundle, so every later
 upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
 `PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
 switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
@@ -2096,13 +2099,13 @@ Held in local workerd over one app all the way, its broker with what waited in i
 (`packages/adapter-cloudflare/facet-move-fixture/onto-host.test.ts`),
 and through the routes in `packages/control-plane-api/test/host-on-turned.test.ts`. No app has taken this way yet.
 
-**An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
+**An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `broker: "supervised"`, `routesFacet` and `platformHost`,
 so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the
 facet's `RoutesEnv`, which holds the two handles and nothing else. Tock has no deploy workflow and is pushed nowhere,
 so the declaration changes no deployed app. `demos/tock/test/hosted.test.ts` holds it as the uploader ships it:
-the release the CLI's `buildRelease` makes, the push route's five decisions over it, `withPlatformEntry`, and
+the release the CLI's `buildRelease` makes, the push route's six decisions over it, `withPlatformEntry`, and
 workerd through Miniflare with the bindings an upload gives, including the attachment bucket the platform binds per
-installed tenant. In it, Tock's routes answer from their facet, a person signs in through the real round trip
+installed tenant. In it, Tock's delivery broker takes a message in its facet, its routes answer from theirs, a person signs in through the real round trip
 at the dev issuer and claims the owner seat reserved for their address, and a chunked upload streams through the
 host and the facet to Tock's route, which opens a run whose hash is the hash of the bytes sent. A session from one
 install is refused at another. A routes facet that fails to load gets the platform's `500` problem document,
@@ -2161,7 +2164,7 @@ workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, t
 
 - An app on the host, pushed: the fixture above.
 - The switches, all off today: `ROUTES_FACETS` and `PLATFORM_HOST` on the control plane, beside its
-  `SCOPE_FACETS`, which must open the app, and the same on the builder, since `substrat push` sends the source and the
+  `SCOPE_FACETS` and `BROKER_FACETS`, which must both open the app, and the same on the builder, since `substrat push` sends the source and the
   builder builds it. The control plane names the switches that are on with every request to the
   builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
   what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,

@@ -49,7 +49,7 @@ const ONE = ulid();
 const RATE = 30;
 const [PLANE, ROUTER, EGRESS] = ['substrat-control-plane-test', 'substrat-router-test', 'substrat-vertical-egress-test'] as const;
 /** What the control plane is switched on with, beside TEST's own settings. */
-const PLANE_SWITCHES = { SCOPE_FACETS: SLUG, ROUTES_FACETS: 'on', PLATFORM_HOST: 'on', FACET_EGRESS_APPS: SLUG, EGRESS_GATE_SERVICE: EGRESS, CREDENTIAL_RESOLVER: 'on', GATED_FENCE: 'on' };
+const PLANE_SWITCHES = { SCOPE_FACETS: SLUG, BROKER_FACETS: SLUG, ROUTES_FACETS: 'on', PLATFORM_HOST: 'on', FACET_EGRESS_APPS: SLUG, EGRESS_GATE_SERVICE: EGRESS, CREDENTIAL_RESOLVER: 'on', GATED_FENCE: 'on' };
 const EGRESS_SWITCHES = { GATED_FENCE: 'on', CREDENTIAL_INJECTION: 'on' };
 
 type Worker = Extract<MiniflareOptions, { workers: unknown[] }>['workers'][number];
