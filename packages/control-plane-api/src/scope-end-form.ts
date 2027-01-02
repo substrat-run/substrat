@@ -365,6 +365,8 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     };
     const now = await formNowOf(deps, ref);
     const empty = form && now === 'object' && (form.state === 'returning' || left.length > 0) ? await emptyOnes(deps, slug, ref, form) : undefined;
+    // A retry from `turning` writes no state before it is `supervised`, so one more found there would stand in memory
+    // alone until then. None can be: nothing begins on a script while it has that state.
     if (empty) left = [...new Set([...left, ...empty])];
     // Read off the script and never off the record: an upload whose answer was lost may have landed.
     if (now === 'object') {

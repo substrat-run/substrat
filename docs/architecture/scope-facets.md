@@ -990,6 +990,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
     are and goes on when asked with that number (`born`). A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
   - the state goes with a deleted script, whose name may be used again;
+  - **owed before the first app is turned:** a way to clear a copy named in `left`, without which an erasure of its
+    scope stays owed with no end, and a real turn and way back in TEST with a scope begun in between;
   - **before the first app is turned**, every control plane that can upload to it has to run this code, and none
     may be rolled back below it while a script has a state: an older one keeps the record and does not follow
     it, so its next upload would bind the object form again.
