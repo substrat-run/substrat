@@ -16721,10 +16721,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const bound = lineAt !== undefined && lineAt < start!.at ? lineAt : start!.at;
         const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, bound, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) }, start!.known && doors.complete);
         if (own.at !== undefined) finished.push(own.at);
-        if (own.receipt) judged.push(judgedOf(d.scopeId, own.receipt));
+        // An app deleted since holds nothing more, whatever its receipt named: nobody could push it to declare it.
+        const leftNothing = await scopeLeftNothing(c, tenantId, d.scopeId);
+        if (own.receipt && !leftNothing) judged.push(judgedOf(d.scopeId, own.receipt));
         judged.push(...(await forksJudged(((await keptForksOf(c, tenantId, d.scopeId, subjectId))?.after as { forks?: ForkErasure[] } | undefined)?.forks ?? [])));
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
-        if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);
+        if (!own.ownData && !leftNothing) unknownOwn.push(d);
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
       const scopeRead = c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
