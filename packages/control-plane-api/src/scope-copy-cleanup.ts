@@ -153,11 +153,27 @@ export async function routeOfScope(
   return (await versionOf(scope.verticalVersionId, scope.vertical))?.deploymentRef ?? null;
 }
 
-/** Whether the scope's store in this script holds the tombstone a wipe leaves: proof it was wiped. */
-export async function hasCarriedAwayTombstone(holder: VerticalClient, scopeId: ScopeId): Promise<boolean> {
+/**
+ * What the mark on the scope's store in this script says. `wiped`: its data went to another script, which is the proof
+ * that a wipe ran. `in-facet`: a move between the scope's two forms wrote it, so the rows are, or were, in the other
+ * form of the same script: a version that binds the supervisor class answers for the facet, and one that does not
+ * answers for the object. It is no proof of a wipe.
+ */
+export async function storeMark(holder: Pick<VerticalClient, 'readTombstoneTable'>, scopeId: ScopeId): Promise<'none' | 'wiped' | 'in-facet'> {
   const meta = await holder.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 });
-  const key = meta.columns.indexOf('key');
-  return key >= 0 && meta.rows.some((r) => r[key] === CARRIED_AWAY_KEY);
+  const mark = metaValueIn(meta.rows, meta.columns, CARRIED_AWAY_KEY);
+  if (mark === null) return 'none';
+  return carriedAwayTo(mark)?.startsWith(CLASS_MOVE_MARK_PREFIX) ? 'in-facet' : 'wiped';
+}
+
+/** The `to` of a `carried_away` mark's stored value, or null where it names none. */
+export function carriedAwayTo(mark: string | null): string | null {
+  try {
+    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
+    return typeof to === 'string' ? to : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -171,13 +187,7 @@ export async function storeCarriedAwayTo(holder: VerticalClient, scopeId: ScopeI
   // A client assembled from part of one has no such read, as `sealedMarkOf` allows for.
   if (typeof holder.readTombstoneTable !== 'function') return null;
   const meta = await holder.readTombstoneTable(scopeId, { table: '_substrat_meta', limit: 100, offset: 0 });
-  const mark = metaValueIn(meta.rows, meta.columns, CARRIED_AWAY_KEY);
-  try {
-    const to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
-    return typeof to === 'string' ? to : null;
-  } catch {
-    return null;
-  }
+  return carriedAwayTo(metaValueIn(meta.rows, meta.columns, CARRIED_AWAY_KEY));
 }
 
 /** How often a release is tried: a wipe refused in between writes on the mark, which refuses the release that read before it. */
@@ -415,6 +425,9 @@ const KEPT_SOURCE = {
     'that move. If it does not, nothing is to be done. If it does, the data has to be brought over by hand: do not remove the app or the script before that',
   'load-not-known': (copy: ScopeScriptCopy) => `the script '${copy.scriptRef}', which scope ${copy.scopeId} left with move ${copy.moveId}, holds a load of the scope ` +
     'by a move the platform has no record of, and is shut until that move says it is served. Nothing there was changed or removed, and someone has to look at it',
+  'copy-in-facet': (copy: ScopeScriptCopy) => `scope ${copy.scopeId}'s old copy in '${copy.scriptRef}', which it left with move ${copy.moveId}, is in its facet there, and the ` +
+    'version on that script does not bind the supervisor class (SupervisedScopeDO), so nothing reaches it. It waits, and is asked again at each clean-up. An erasure or a removal of ' +
+    'the scope is refused meanwhile. Serve a version that declares substrat.entry.scopes: "new-supervised" on that script: the copy is then removed by itself',
 };
 
 /**
@@ -427,7 +440,7 @@ async function recordKeptSource({ admin, actor }: ScopeCopyCleanup, copy: ScopeS
   // Another row of the move says that its copy holds something, but for those that say it is not known (`follow`,
   // `tellOfSilentSource`). None says that the scope runs without its records, or that only these are left.
   const told = (stage: string | null | undefined) =>
-    stage === why || (why === 'source-copy-kept' && stage !== 'sign-in-unread' && stage !== 'sign-in-not-compared' && stage !== 'load-not-known' && stage !== ENDINGS_NOT_TAKEN);
+    stage === why || (why === 'source-copy-kept' && stage !== 'sign-in-unread' && stage !== 'sign-in-not-compared' && stage !== 'load-not-known' && stage !== 'copy-in-facet' && stage !== ENDINGS_NOT_TAKEN);
   if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => told(f.stage))) return;
   await admin.recordOpsFailure({
     ...row,
@@ -708,7 +721,16 @@ async function retryEligibleCopy(
   const shutSince = at === 'unfenced' || cannotShut ? undefined : at.shutSince;
   const settled = shutSince === null ? Infinity : Math.max(copy.leaseUntil === null ? 0 : Date.parse(copy.leaseUntil), shutSince ?? 0) + STALE_ROUTE_MS;
   const mayChange = async () => left.state !== 'none' || (isPrimaryScope(scope) && (await wentThereSince(input, copy)));
-  if (sweptAt.getTime() < settled && (await mayChange())) return 'skipped';
+  /** Still eligible, the one state that is asked again: a `kept` copy waits for a person, and this one only for a version. */
+  const waitsInFacet = async (): Promise<'skipped'> => {
+    await recordKeptSource(input, copy, 'copy-in-facet');
+    await input.admin.touchScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId);
+    return 'skipped';
+  };
+  if (sweptAt.getTime() < settled && (await mayChange())) {
+    // The emptied object of a scope in its facet may never say that it is shut, so what it waits for is said here too.
+    return shutSince === null && (await storeMark(holder, copy.scopeId)) === 'in-facet' ? waitsInFacet() : 'skipped';
+  }
   // The scope was served from here again since, and moved on: what is here is for the entry of the move that took it on.
   if (later) {
     await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
@@ -738,7 +760,9 @@ async function retryEligibleCopy(
   if (!result.wiped) {
     // An earlier wipe may have committed and only the ledger receipt failed. Its tombstone is
     // proof of deletion, whereas a changed store with no tombstone must be kept for review.
-    const alreadyWiped = await hasCarriedAwayTombstone(holder, copy.scopeId);
+    const mark = await storeMark(holder, copy.scopeId);
+    if (mark === 'in-facet') return waitsInFacet();
+    const alreadyWiped = mark === 'wiped';
     // The scope may have been moved back here since the route was read above: then this is its live store, and
     // the mark the refusal left on it comes off.
     if (!alreadyWiped && (await routeOf(input, copy.tenantId, copy.scopeId)) === copy.scriptRef) {

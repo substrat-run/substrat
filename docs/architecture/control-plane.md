@@ -825,8 +825,9 @@ reads (#2544), a table page or a console statement for a scope the deployment do
 never an empty answer, and on Cloudflare the one call into the scope's object is refused inside it, with nothing stored. The
 carry is the exception: it reads `_substrat_meta` of a wiped copy to find the `carried_away`
 tombstone, so that copy answers by design. The two forms are separate by name at every layer
-(`readScopeTable` guarded, `readTombstoneTable` not), and only the carry's `isCarriedAway` and the
-copy cleanup's `hasCarriedAwayTombstone` call the second (a test holds the list).
+(`readScopeTable` guarded, `readTombstoneTable` not), and only the readers of that mark call the second
+(a test holds the list). Of them `storeMark` alone says that a copy was wiped: a mark that names a script
+is proof of it, and one that names a class (`scope-class:…`, a move into or out of a facet) is not.
 
 On the wire, the guard is opt-in for now. Apps deploy independently of the control plane, so
 flipping the default in one step would break an older control plane's carry reads against a newer

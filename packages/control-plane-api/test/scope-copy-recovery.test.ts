@@ -133,6 +133,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       },
       deleteScope: async (input: { scopeId: string }) => {
         if (noDeleteVerb.has(ref)) throw new ControlPlaneError(501, `${ref} does not implement POST /internal/delete-scope`);
+        // As the scope DO does: rows in a facet that its version does not reach refuse the deletion.
+        if (dumpMetaValue(storeOf(ref, input.scopeId).tables, CARRIED_AWAY_KEY)?.includes('scope-class:')) throw new ControlPlaneError(409, 'the running version does not bind the supervisor class');
         const left = wipedAs.get(ref);
         if (left) storesOf(ref).set(input.scopeId, { tables: left, loadStamp: null, revision: null });
         else storesOf(ref).delete(input.scopeId);
@@ -657,6 +659,97 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(await ledgerByRef(sid)).toEqual({ [from]: 'done', [SERVING]: 'done' });
     // This runner wiped nothing, so its receipt does not say `done`.
     expect(heard).toEqual([[from, 'foundWiped']]);
+  });
+
+  /** What a script answers of a scope in its facet, where its version does not bind the supervisor class: the emptied object. */
+  const emptiedObject = (): Store =>
+    ({ tables: carriedAwayDump({ to: 'scope-class:supervised', at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
+  const waitingRows = async (sid: ScopeId) =>
+    (await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'copy-in-facet').map((f) => f.message);
+
+  it('a copy in a facet its script does not reach waits: asked again each pass, told to staff once, asked by an erasure, and wiped once the class is bound', async () => {
+    await servingOnce();
+    const sid = await install();
+    const from = refOf.get(versions.v1)!;
+    const inFacet = storeOf(from, sid);
+    expect((await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })).status).toBe(200);
+    storesOf(from).set(sid, emptiedObject());
+    const heard: string[] = [];
+    const sweep = () => sweepScopeScriptCopies(cleanup(), { onCopy: (copy, outcome) => { if (copy.scopeId === sid) heard.push(outcome); } });
+    await sweep();
+    await sweep();
+    expect(await ledgerByRef(sid)).toEqual({ [from]: 'eligible', [SERVING]: 'done' });
+    const told = await waitingRows(sid);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('does not bind the supervisor class');
+
+    redacted.length = 0;
+    await expectOwed(await shred(sid, ulid()), 409);
+    expect(redacted).toContain(`${from} ${sid}`);
+
+    // A version with the class is served there: the script answers for the facet again.
+    storesOf(from).set(sid, inFacet);
+    await sweep();
+    expect(await ledgerByRef(sid)).toEqual({ [from]: 'done', [SERVING]: 'done' });
+    expect(wiped(from, sid)).toBe(true);
+    expect(heard).toEqual(['skipped', 'skipped', 'done']);
+  });
+
+  it('a removal is refused while such a copy stands, and takes it once the class is bound', async () => {
+    await servingOnce();
+    const sid = await install();
+    const from = refOf.get(versions.v1)!;
+    const inFacet = storeOf(from, sid);
+    expect((await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })).status).toBe(200);
+    storesOf(from).set(sid, emptiedObject());
+    await sweepScopeScriptCopies(cleanup());
+    await expect(reapScopeScriptCopies(cleanup(), t, sid)).rejects.toThrow('does not bind the supervisor class');
+    expect((await ledgerByRef(sid))[from]).toBe('eligible');
+    storesOf(from).set(sid, inFacet);
+    expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: false });
+    expect(storesOf(from).has(sid)).toBe(false);
+  });
+
+  it('one whose store never says that it is shut is told to staff too, before any wipe is tried', async () => {
+    await servingOnce();
+    const sid = await install();
+    const from = refOf.get(versions.v1)!;
+    expect((await app.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: asStaff })).status).toBe(200);
+    storesOf(from).set(sid, emptiedObject());
+    // A later move went there, so the clean-up waits for a store that says since when it is shut.
+    const later = ulid();
+    await host.admin.recordScopeScriptCopy(staff, t, sid, from, later, { role: 'destination' });
+    await host.admin.settleScopeScriptCopy(staff, t, sid, from, later, 'done');
+    const wipes = vi.fn();
+    const resolveRef = async (ref: string) => ref !== from ? deployment(ref) : ({
+      ...deployment(ref),
+      moveSeal: async () => ({ refused: 'changed' }),
+      loadMarker: async () => ({ loadStamp: storeOf(from, sid).loadStamp, revision: null, awaits: null, shutSince: null }),
+      wipeCarriedCopy: wipes,
+    }) as unknown as VerticalClient;
+    await retryScopeScriptCopies({ ...cleanup(), resolveRef }, 100, t, undefined, sid);
+    expect(wipes).not.toHaveBeenCalled();
+    expect(await waitingRows(sid)).toHaveLength(1);
+    expect((await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).find((c) => c.scriptRef === from && c.role === 'source')?.state).toBe('eligible');
+  });
+
+  it('a carry whose source is in a facet its script does not reach leaves the entry for the clean-up', async () => {
+    const sid = await fresh('source-in-facet');
+    const from = refOf.get(versions.v1)!;
+    hooks.marker = async (ref, s) => { if (ref === from && s === sid && (await onV2(sid))) storesOf(from).set(sid, emptiedObject()); };
+    expect((await push('source-in-facet', 'v2')).status).toBe(200);
+    expect(await ledgerOf(sid)).toEqual({ v1: 'eligible', v2: 'done' });
+  });
+
+  it('a carry whose destination is in a facet its script does not reach keeps its source, and loads nothing over it', async () => {
+    const sid = await fresh('dest-in-facet');
+    const [from, to] = [refOf.get(versions.v1)!, refOf.get(versions.v2)!];
+    const emptied = emptiedObject();
+    hooks.read = async (ref, s) => { if (ref === to && s === sid && (await onV2(sid))) storesOf(to).set(sid, emptied); };
+    await push('dest-in-facet', 'v2');
+    expect(storeOf(to, sid)).toEqual(emptied);
+    expect(storeOf(from, sid).tables).toEqual(notes('kept'));
+    expect((await ledgerOf(sid)).v1).not.toBe('done');
   });
 
   it('a preview fork whose bind failed is still reaped from the script it was restored into', async () => {

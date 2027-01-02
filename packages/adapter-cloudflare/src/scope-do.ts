@@ -2236,6 +2236,36 @@ const STAGED_LOAD_KEY = 'substrat:staged-load';
 const MOVE_SEAL_KEY = `${STAGED_LOAD_KEY}:move-seal`;
 /** The move whose load this store holds and is not served from yet (`MoveAwaits`), kept and read as the seal is. */
 const MOVE_AWAITS_KEY = `${STAGED_LOAD_KEY}:move-awaits`;
+/** What `wipeCarried` is told beside the marker it expects. */
+interface WipeCarriedOptions {
+  /** The move whose load this is to remove: only while the store still awaits it, so never once it was served. */
+  expectAwaits?: string;
+  /** When the caller's hold on the scope's route may end (ISO), by this store's clock: later than that nothing is wiped or marked. */
+  notAfter?: string;
+  /** The write revision the carry's export read; absent from a platform that read none. */
+  expectRevision?: string | null;
+  /** D-83 (Track B): whether the store was marked a copy when the move's check read it. A mark
+   *  moves no revision, so without this a mark since the check would seal a target left unmarked. */
+  expectMarkedCopy?: boolean;
+  /** D-88 (Track B): the lifecycle the move's check read (`lifecycleKey`). A delivery moves no
+   *  revision, so without this one since the check would seal a target left on the older lifecycle. */
+  expectLifecycle?: string | null;
+  /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
+   *  attempt's tombstone is refused with nothing written, not kept as a copy. */
+  transitionFence?: number;
+  /** The caller read that the scope does not route here (Codex #2008 r8): a copy that changed
+   *  in ANY way since the export, a load included, holds something the scope's live store may
+   *  not, so it is kept rather than left an unmarked orphan. */
+  protectIfChanged?: boolean;
+  /** The directory says this scope is not primary (#2005, Codex #2008 r10): the store is a
+   *  copy whatever its own marker says, which a copy made before the marker does not carry. */
+  markCopy?: boolean;
+  /** Track B: drop any stage held here too (a move's copy staged and not loaded), once the tombstone
+   *  is in: a stage holds the scope's rows. Under a transition token, a superseded run's later page
+   *  is refused, so none opens one after. */
+  dropStage?: boolean;
+}
+
 /** Since when the store answers every call as moved (`LoadMarker.shutSince`). Kept over a load and a wipe, so beside the two above and not in them. */
 const SHUT_SINCE_KEY = `${STAGED_LOAD_KEY}:shut-since`;
 /** When a store that awaits its move asks the control plane to open it: first this long after its load, then twice as long each time. */
@@ -18129,6 +18159,35 @@ function scopeClass(
       scopeId: ScopeId,
       expectLoadStamp: string | null,
       carriedAway: CarriedAway,
+      opts: WipeCarriedOptions = {},
+    ): Promise<boolean> {
+      const { transitionFence } = opts;
+      // A carry's wipe takes what a move left of the scope in the facet first, as an erasure and a deletion do, so the
+      // caller's entry ends only once nothing of the scope is left in either form. (A class move's own wipe has a fence.)
+      if (runtime === 'object' && transitionFence === undefined) {
+        // The scope was served from the facet, and no class is bound that reaches it: nothing is written over this object's
+        // class mark, which is what the caller reads next.
+        if (!this.env.SCOPE_SUPERVISED && (await this.scopeClassHere()) === 'supervised') return false;
+        let release: () => Promise<void>;
+        try {
+          release = await this.reachFacetCopies('a wipe');
+        } catch (e) {
+          throw toRpcError(e);
+        }
+        try {
+          return await this.wipeCarriedHere(scopeId, expectLoadStamp, carriedAway, opts);
+        } finally {
+          await release();
+        }
+      }
+      return this.wipeCarriedHere(scopeId, expectLoadStamp, carriedAway, opts);
+    }
+
+    /** `wipeCarried` of this store alone, once nothing of the scope is left in the facet. */
+    private async wipeCarriedHere(
+      scopeId: ScopeId,
+      expectLoadStamp: string | null,
+      carriedAway: CarriedAway,
       {
         expectRevision,
         expectMarkedCopy,
@@ -18139,34 +18198,7 @@ function scopeClass(
         markCopy,
         transitionFence,
         dropStage,
-      }: {
-        /** The move whose load this is to remove: only while the store still awaits it, so never once it was served. */
-        expectAwaits?: string;
-        /** When the caller's hold on the scope's route may end (ISO), by this store's clock: later than that nothing is wiped or marked. */
-        notAfter?: string;
-        /** The write revision the carry's export read; absent from a platform that read none. */
-        expectRevision?: string | null;
-        /** D-83 (Track B): whether the store was marked a copy when the move's check read it. A mark
-         *  moves no revision, so without this a mark since the check would seal a target left unmarked. */
-        expectMarkedCopy?: boolean;
-        /** D-88 (Track B): the lifecycle the move's check read (`lifecycleKey`). A delivery moves no
-         *  revision, so without this one since the check would seal a target left on the older lifecycle. */
-        expectLifecycle?: string | null;
-        /** A scope class move's fencing token (`ImportDumpOptions.transitionFence`): a superseded
-         *  attempt's tombstone is refused with nothing written, not kept as a copy. */
-        transitionFence?: number;
-        /** The caller read that the scope does not route here (Codex #2008 r8): a copy that changed
-         *  in ANY way since the export, a load included, holds something the scope's live store may
-         *  not, so it is kept rather than left an unmarked orphan. */
-        protectIfChanged?: boolean;
-        /** The directory says this scope is not primary (#2005, Codex #2008 r10): the store is a
-         *  copy whatever its own marker says, which a copy made before the marker does not carry. */
-        markCopy?: boolean;
-        /** Track B: drop any stage held here too (a move's copy staged and not loaded), once the tombstone
-         *  is in: a stage holds the scope's rows. Under a transition token, a superseded run's later page
-         *  is refused, so none opens one after. */
-        dropStage?: boolean;
-      } = {},
+      }: WipeCarriedOptions,
     ): Promise<boolean> {
       // A store marked now stays one: the copy-origin row goes on the tombstone (the wipe), or
       // on the copy kept (a refusal), and never counts as a data write (`bookkeeping`).

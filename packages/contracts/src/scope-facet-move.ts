@@ -317,10 +317,14 @@ export type FacetMoveProgress = z.infer<typeof facetMoveProgress>;
  */
 export const FACET_SCOPES_NEED_CLASS_REASON = 'facet_scopes_need_class';
 
-/** What the refusal counts: scopes in (or moving into or out of) a facet, and scopes whose standing could not be read. */
+/**
+ * What the refusal counts: scopes in (or moving into or out of) a facet, scopes whose standing could not be read, and
+ * `copies`: old copies of scopes served elsewhere by now that are still in a facet of the script.
+ */
 export interface FacetScopesStanding {
   inFacets: number;
   unread: number;
+  copies?: number;
 }
 
 const installs = (n: number) => `${n} install${n === 1 ? '' : 's'}`;
@@ -330,8 +334,21 @@ const installs = (n: number) => `${n} install${n === 1 ? '' : 's'}`;
  * refused. The wording names no app and no tenant: a confined caller may be told the counts only.
  */
 export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): string | null {
-  const { inFacets, unread } = standing;
-  if (inFacets <= 0 && unread <= 0) return null;
+  const { inFacets, unread, copies = 0 } = standing;
+  if (inFacets <= 0 && unread <= 0) {
+    if (copies <= 0) return null;
+    const one = copies === 1;
+    return (
+      `A version without the class cannot reach what is kept in facets (the class is SupervisedScopeDO): ${copies} old ${one ? 'copy' : 'copies'} of installs that were moved to another script ` +
+      `${one ? 'is' : 'are'} still in a facet of this one, and could not be removed any more. Nothing was moved or changed. ` +
+      `Push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it; ` +
+      `the platform removes ${one ? 'the copy' : 'the copies'} by itself, or platform staff settle ${one ? 'it' : 'them'} where one was kept.`
+    );
+  }
+  // Said beside the other reasons as well, so that nobody settles those and then meets this one.
+  const left = copies > 0
+    ? ` ${copies} old ${copies === 1 ? 'copy' : 'copies'} of installs that were moved to another script ${copies === 1 ? 'is' : 'are'} still in a facet of this one as well, and must be removed first.`
+    : '';
   const lead = 'A version without the class cannot serve scopes that live in facets (the class is SupervisedScopeDO)';
   if (inFacets > 0) {
     const one = inFacets === 1;
@@ -339,12 +356,12 @@ export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): s
       `${lead}: ${installs(inFacets)} of this app ${one ? 'lives' : 'live'} in a facet or ${one ? 'is' : 'are'} moving into or out of one` +
       (unread > 0 ? `, and where ${installs(unread)} more ${unread === 1 ? 'stands' : 'stand'} could not be read` : '') +
       `. Nothing was moved or changed. Push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it; ` +
-      `moving ${one ? 'it' : 'them'} back out of ${one ? 'its facet' : 'their facets'} is done by platform staff.`
+      `moving ${one ? 'it' : 'them'} back out of ${one ? 'its facet' : 'their facets'} is done by platform staff.${left}`
     );
   }
   return (
     `${lead}, and whether ${installs(unread)} of this app ${unread === 1 ? 'lives' : 'live'} in one could not be read: ` +
     `the platform could not tell where ${unread === 1 ? 'it stands' : 'they stand'}, so it refuses rather than guess. Nothing was moved or changed. ` +
-    'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it.'
+    'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it.' + left
   );
 }
