@@ -41,7 +41,7 @@
  * until staff put it back, open it again or cancel (`shut` and the calls after it; `broker-door.ts`).
  */
 import type { BrokerMoveCall } from '@substrat-run/contracts';
-import { BROKER_MOVING, BROKER_SHUT, ulid, type BrokerErasureTarget } from '@substrat-run/kernel';
+import { BROKER_MOVING, BROKER_SHUT, ulid, type BrokerCountDay, type BrokerErasureTarget } from '@substrat-run/kernel';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { facetLeaves, readyRows, scopesNamed, type BrokerReopening, type BrokerScopeRef, type BrokerShutReport } from './broker-door.js';
 import { BROKER_FACET, brokerRpcMethods } from './broker-facet-seam.js';
@@ -600,7 +600,7 @@ export class MovableBroker {
       case 'put-back': return this.putBack();
       case 'undo': return this.undoPutBack(call.bookmark);
       case 'cancel': return this.cancelShut(call.erasures);
-      case 'open': return this.openAgain({ erasures: call.erasures, counters: call.counters });
+      case 'open': return this.openAgain({ erasures: call.erasures, counters: call.counters, ...(call.counts ? { counts: call.counts as BrokerCountDay[] } : {}) });
     }
   }
 

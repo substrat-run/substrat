@@ -59,6 +59,8 @@ describe('a broker that opens shut (step B, slice 3)', () => {
 
     const report = await brokerOf(t).shut();
     expect(report).toMatchObject({ erased: [erasure], taken: [late.id] });
+    const lateCounts = report.counts.filter((c) => c.scopeId === late.scopeId);
+    expect(lateCounts).toContainEqual(expect.objectContaining({ outcome: 'received', n: 1 }));
     const next = { ...erasure, subjectId: ulid() };
     const refused = async () => {
       for (const ask of [() => brokerOf(t).eraseSubject(next), () => brokerOf(t).marks(t, done.scopeId), () => brokerOf(t).handOff([late], { mode: 'live' })]) {
@@ -90,7 +92,7 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     expect(await brokerOf(t).scopesHeld()).toEqual(expect.arrayContaining([done, waiting].map((m) => ({ tenantId: t, scopeId: m.scopeId }))));
 
     const counters = [{ name: 'broker_delivery_events', seq: 70 }];
-    await brokerOf(t).openAgain({ erasures: [...report.erased, next], counters });
+    await brokerOf(t).openAgain({ erasures: [...report.erased, next], counters, counts: report.counts });
     expect(await until(() => brokerOf(t).moveState(), (s) => s.shut === null)).toMatchObject({ form: 'object', moving: null, last: { to: 'object', result: 'put back' } });
     expect(await bodies(t)).not.toContain(SECRET);
     expect(await numbering(t)).toBe(70);
@@ -99,6 +101,8 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     // What was waiting at the switch goes out by itself, and what the facet took since is not here.
     expect(await until(async () => drains.includes(waiting.scopeId), Boolean)).toBe(true);
     expect((await brokerOf(t).marks(t, late.scopeId)).intent).toBeUndefined();
+    // Not its message, but that it was counted.
+    expect((await brokerOf(t).counts()).filter((c) => c.scopeId === late.scopeId).map(({ outcome, n }) => ({ outcome, n }))).toEqual(lateCounts.map(({ outcome, n }) => ({ outcome, n })));
   });
 
   it.each(['put back', 'moved back'] as const)('%s, what waited at the switch and was delivered since is acted on once', async (way) => {

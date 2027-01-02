@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { brokerName, ulid } from '@substrat-run/kernel';
 import {
+  BROKER_COUNTS_KEPT,
   BROKER_MOVE_MOST,
   BROKER_MOVE_USUAL,
   brokerMoveAudit,
@@ -12,6 +13,7 @@ import {
   platformActorId,
   scopeId,
   tenantId,
+  type BrokerCountRef,
   type BrokerErasureRef,
   type BrokerMoveCall,
   type BrokerMoveStanding,
@@ -40,6 +42,8 @@ class FakeBroker {
   counters = [{ name: 'broker_deliveries', seq: 41 }];
   erased: BrokerErasureRef[] = [];
   scopes: { tenantId: string; scopeId: string }[] = [];
+  /** None: a broker built before it said them. */
+  counts: BrokerCountRef[] | undefined;
   /** Per call, once: throws before the broker takes it, or after. */
   lose: Partial<Record<BrokerMoveCall['do'], 'before' | 'after'>> = {};
   onRecovery: (() => void) | undefined;
@@ -72,7 +76,7 @@ class FakeBroker {
       case 'shut':
         if (state.form !== 'facet') throw this.#refuse('this broker is not a facet');
         this.state = { ...state, shut: { why: 'it is being put back', since: Date.now(), next: 'put back, or cancel' } };
-        return { bookmark: 'before-the-switch', undo: 'as-shut', counters: this.counters, erased: this.erased, taken: ['m1', 'm2'] };
+        return { bookmark: 'before-the-switch', undo: 'as-shut', counters: this.counters, erased: this.erased, taken: ['m1', 'm2'], ...(this.counts ? { counts: this.counts } : {}) };
       case 'put-back':
         if (!shutFacet) throw this.#refuse('this broker is not shut to be put back');
         this.state = { form: 'object', moving: null, last: null, shut: { why: 'a move into the facet stopped at its switch', since: Date.now(), next: 'open again' } };
@@ -344,6 +348,33 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect((await rows(w)).find((r) => r.step === 'put-back' && r.outcome === 'asked')).toMatchObject({ accepted: ACCEPTED });
     });
 
+    it('goes on with the higher daily counts of all that shut read, and says what it cannot carry', async () => {
+      const day = (scope: string, n: number, shipped: number, on = '2027-01-10'): BrokerCountRef =>
+        ({ day: on, tenantId: 'x', scopeId: scope, channel: 'event', receiver: '', outcome: 'received', n, shipped });
+      const opened = (w: World) => w.broker.calls.at(-1) as Extract<BrokerMoveCall, { do: 'open' }>;
+      const w = await world();
+      w.broker.asFacet().counts = [day('a', 5, 3), day('b', 1, 1)];
+      await ok(w, '/shut');
+      w.broker.counts = [day('a', 4, 4)];
+      expect((await ok(w, '/shut')).notes.join(' ')).not.toMatch(/daily counts/);
+      await ok(w, '/put-back', ACCEPTED);
+      await ok(w, '/open');
+      expect(opened(w).counts).toEqual([day('a', 5, 4), day('b', 1, 1)]);
+
+      // An older broker is given no word it would refuse.
+      const old = await world();
+      expect((await putBack(old)).notes.join(' ')).toMatch(/The daily counts since the move are not carried over/);
+      await ok(old, '/open');
+      expect(opened(old)).not.toHaveProperty('counts');
+
+      const many = await world();
+      many.broker.counts = [day('old', 1, 1, '2027-01-08'), ...Array.from({ length: BROKER_COUNTS_KEPT }, (_, i) => day(`s${i}`, 1, 1))];
+      expect((await putBack(many)).notes.join(' ')).toMatch(/1 of the daily counts since the move are not carried over/);
+      await ok(many, '/open');
+      expect(opened(many).counts).toHaveLength(BROKER_COUNTS_KEPT);
+      expect(opened(many).counts!.some((c) => c.scopeId === 'old')).toBe(false);
+    });
+
     it('is a facet again after cancel, as if nothing was asked', async () => {
       const w = await world();
       w.broker.asFacet();
@@ -411,6 +442,13 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       half.broker.asFacet();
       const res = await app.request(path(half), { headers: asStaff });
       expect([res.status, await res.text(), half.broker.done()]).toEqual([409, expect.stringMatching(/Nothing was asked/), []]);
+      // Shut, as that says, reads it anew, and cancel runs every erasure in it before it answers.
+      const erased = ulid();
+      await host.admin.shredSubject(staff, half.t, half.s, erased);
+      expect(await ok(half, '/shut')).toMatchObject({ shut: { next: 'put back, or cancel' }, held: 'shut' });
+      expect(await ok(half, '/cancel')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+      expect(half.broker.calls.at(-1)).toMatchObject({ do: 'cancel', erasures: [{ subjectId: erased }] });
+      expect(await free(half)).toBe(true);
     });
 
     it('opens on cancel whatever failed inside shut', async () => {

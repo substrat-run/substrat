@@ -1414,7 +1414,7 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 
 | Step | What it does |
 |---|---|
-| `shut` | shuts the facet, then reads its numbering, its erased people and the messages it took since the switch and still holds |
+| `shut` | shuts the facet, then reads its numbering, its daily counts, its erased people and the messages it took since the switch and still holds |
 | `put-back` | recovers the object to the bookmark of the switch; it comes back shut. Refused unless the call says `{ losesTaken: <the number shut read> }` |
 | `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
 | `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
@@ -1447,9 +1447,11 @@ hold again), and staff see an issue that says since when. A `shut` taking the ho
 wait for each other (`brokerShutLockKey`). An object also opens shut, with no call made, on the mark of a move that stopped at its
 switch; `open` opens that one too. **Not shown on a deployed object**: what a recovery of the object does to
 the facet's own rows, so nothing should rely on `undo`. Messages the facet took since the switch are listed
-and not put back. The daily counts go on from those of the switch: what the facet counted since and had not
-sent to the lake is lost, and on a day it had sent more, what the object counts is not seen there until it
-passes that number. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
+and not put back. The facet's daily counts from the day of the switch on are read by `shut`, kept in its
+row (a thousand at most, the newest days first) and carried over by `open`, the higher number of each. A broker
+built before that says none: its counts go on from those of the switch, what the facet had not sent to the lake
+is lost, and on a day it had sent more, new counts are not seen there until they pass that number. Nothing
+bills or limits by these counts today. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
 `packages/control-plane-api/test/broker-move-door.test.ts`.
 
 **A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its
