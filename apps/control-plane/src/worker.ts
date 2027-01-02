@@ -303,6 +303,7 @@ import {
   readSignalsApps,
   executorFirstDueApps,
   sweepNetApps,
+  scopeEndFormApps,
   scopeFacetMoveApps,
   SUPERVISOR_SIGNED_PATH_NAMES,
   SUPERVISOR_SIGNED_PATHS,
@@ -2835,6 +2836,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
   SCOPE_FACET_MOVE_APPS?: string;
   /**
+   * Track B (scope-facets.md §7): the apps whose scripts staff may turn so that `SCOPE` names the supervisor
+   * class, once every scope on one is in a facet. `all` or registry app IDs. Unset: none. Reading where a script
+   * stands and taking one back never ask it. No wrangler config sets it.
+   */
+  SCOPE_END_FORM_APPS?: string;
+  /**
    * §8 of the target architecture (D-91): `all`, or exact registry app IDs, comma-separated, whose
    * scope facets reach the network through the egress gate (`SUBSTRAT_FACET_EGRESS=gate` on their
    * scripts). Such an app's upload of a supervised release is refused unless the gate is bound with the
@@ -3328,6 +3335,18 @@ function scopeFacetMoveUploadOptions(env: Env): { scopeFacetMoveApps?: ReadonlyS
     console.warn(`No pushed app moves a scope into a facet. SCOPE_FACET_MOVE_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { scopeFacetMoveApps: selection.apps } : {};
+}
+
+let scopeEndFormRefusalLogged = false;
+
+/** Track B: the apps whose scripts staff may turn to the end form; a refused setting names none, once logged. */
+function scopeEndFormOptions(env: Env): { scopeEndFormApps?: ReadonlySet<string> | 'all' } {
+  const selection = scopeEndFormApps(env.SCOPE_END_FORM_APPS);
+  if (selection.state === 'refused' && !scopeEndFormRefusalLogged) {
+    scopeEndFormRefusalLogged = true;
+    console.warn(`No script is turned to the end form. SCOPE_END_FORM_APPS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { scopeEndFormApps: selection.apps } : {};
 }
 
 let facetEgressRefusalLogged = false;
@@ -8741,6 +8760,8 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),
+    ...scopeEndFormOptions(env),
+    readScriptBindings: readScriptBindingsFor(env),
     ...gatedFenceOptions(env),
     ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
     ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),

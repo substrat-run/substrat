@@ -93,6 +93,8 @@ import {
   type VerticalTraceSampling,
   deploymentWireAuth,
   type DeploymentWireAuth,
+  scriptScopeFormStep,
+  type ScriptScopeForm,
   verticalChannel,
   verticalVersion,
   connection,
@@ -876,7 +878,7 @@ import {
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
-import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
+import { type setScriptScopeFormIn, assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, refuseStrayStoreCells, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
 import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
@@ -961,7 +963,7 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
-  FACET_LEFT_REFUSAL,
+  facetNotServedHere,
   type FacetRollbackFence,
   type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
@@ -1522,6 +1524,8 @@ export interface ControlPlaneStub {
   readMigrationsExtracted(id: string): Promise<{ verticalSlug: string; digest: string | null } | undefined>;
   recordMigrationsExtracted(id: string, digest: string, audit: AdminEntry): Promise<void>;
   recordWireAuth(row: DeploymentWireAuth, audit: AdminEntry): Promise<boolean>;
+  scriptScopeForm(deploymentRef: string): Promise<ScriptScopeForm | null>;
+  setScriptScopeForm(step: Parameters<typeof setScriptScopeFormIn>[1], audit: AdminEntry): Promise<ReturnType<typeof setScriptScopeFormIn>>;
   recordWireWalk(audit: AdminEntry): Promise<void>;
   wireDownChannel(): Promise<WireDownChannelRecord | null>;
   outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
@@ -5125,7 +5129,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // verdict is never cached across this pass: each pending event meets the current
     // directory or, on a CP-less host, the scope's delivered lifecycle.
     const isHeld = async (): Promise<boolean> => this.cpLess
-      ? this.lifecycleHeld(scopeId)
+      ? (await this.lifecycleHeld(scopeId)) !== false
       : (await this.cp.scopeAccessRefusal(tenantId, scopeId)) !== null;
     // #3365: set at the first delivery that finds the scope's routed-delivery room full. Every
     // later connector delivery in this pass would meet the same answer, each a round trip that
@@ -12927,6 +12931,13 @@ export class CloudflareScopeHost implements ScopeHost {
         // Thrown here, not in the directory's object, so the code survives the RPC.
         if (!written) throw substratError('not_found', `no capability record for '${row.deploymentRef}': app '${row.verticalSlug}' is not registered`);
       },
+      scriptScopeForm: async (_actor, deploymentRef) => this.cp.scriptScopeForm(deploymentRef),
+      setScriptScopeForm: async (actor, input) => {
+        const step = scriptScopeFormStep.parse(input);
+        const outcome = await this.cp.setScriptScopeForm(step, this.adminEntry(actor, 'setScriptScopeForm', { tenantId: null, vertical: step.verticalSlug }, { state: step.expected }, { vertical: step.verticalSlug, deploymentRef: step.deploymentRef, state: step.next?.state ?? null }));
+        if (outcome === 'no-record') throw substratError('not_found', `no capability record for '${step.deploymentRef}' of '${step.verticalSlug}': upload the app to it first`);
+        if (outcome === 'moved') throw substratError('precondition_failed', `the record of what '${step.deploymentRef}' binds as SCOPE is not '${step.expected ?? 'none'}' any more; read it again`);
+      },
       listWireAuth: async (actor, input) => {
         // Judged here, before the call into the directory's object, so a refusal keeps its code; the
         // judged copy is what crosses the RPC and reaches the log (its own fields, the reach first).
@@ -16055,11 +16066,13 @@ export class CloudflareScopeHost implements ScopeHost {
    * Whether a CP-less host holds this scope's background work (#1713, #1722): `assertLive`'s predicate, answered
    * rather than thrown, for the entry points that defer instead of refusing — a sweep pass, a
    * schedule run, an executor drain. Always false on a host with a directory, whose entry
-   * points ask the directory themselves.
+   * points ask the directory themselves. `deleted`: the scope's storage was destroyed, so nothing of it is left
+   * to hold and a roster may drop it. A caller that does not know the word reads it as held.
    */
-  async lifecycleHeld(scopeId: ScopeId): Promise<boolean> {
+  async lifecycleHeld(scopeId: ScopeId): Promise<boolean | 'deleted'> {
     if (!this.cpLess) return false;
     const held = await this.scopeStub(scopeId).lifecycle(true);
+    if (held !== null && 'deleted' in held) return 'deleted';
     return heldForBackground(held !== null && 'keptCopy' in held ? held : { lifecycle: held });
   }
 
@@ -16471,6 +16484,18 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * Put a scope the facet holds and the object form has never heard of on record there, and say whether it did.
+   * Only a scope that began while `SCOPE` named the supervisor class (§7) is in that state once both classes are
+   * bound again. A provision writes the record as it places any scope; a seat places none, so it asks here, and
+   * only where it would have refused. An object that holds anything of the scope keeps it.
+   */
+  private async placeHeldByFacet(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+    if (!this.newScopesSupervised || (await this.scopeClassLocal(scopeId)) !== 'object') return false;
+    if (!(await this.supervisedStub(scopeId, 'a seat').seatsTenant(tenantId))) return false;
+    return (await this.objectFormStub(scopeId).beginSupervisedHere()).class === 'supervised';
+  }
+
+  /**
    * A caller's word that the scope exists (`existing`): refused, with nothing written, where the object that
    * would serve it holds nothing, since going on would provision an empty scope under a name in use.
    */
@@ -16587,7 +16612,8 @@ export class CloudflareScopeHost implements ScopeHost {
         // cannot seal it. A facet sealed toward the object form already has only its route left.
         const fenced = await from.fenceRollback(fence);
         if ('refused' in fenced) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
-        if ('left' in fenced) throw new FacetMoveError(FACET_LEFT_REFUSAL);
+        const notHere = facetNotServedHere(fenced);
+        if (notHere) throw new FacetMoveError(notHere.refusal);
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
         // Taken up under this claim, counted as one more run from where it stopped.
@@ -18108,8 +18134,11 @@ export class CloudflareScopeHost implements ScopeHost {
     /** D-83: the peer seat was bounded by `peerCap`. */
     peerCapped?: true;
   }> {
-    const stub = this.scopeStub(input.scopeId);
-    if (!(await stub.seatsTenant(input.tenantId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
+    let stub = this.scopeStub(input.scopeId);
+    if (!(await stub.seatsTenant(input.tenantId))) {
+      if (!(await this.placeHeldByFacet(input.tenantId, input.scopeId))) throw unknownScopeForTenant(input.tenantId, input.scopeId);
+      stub = this.scopeStub(input.scopeId);
+    }
     const carry = recordedOffFromWire(input);
     const connections = await this.seatableConnectionGrants(input.tenantId, input.scopeId, deliveredConnectionGrants(input)); // #2430
     await this.migrateAndRecord(input.tenantId, input.scopeId);

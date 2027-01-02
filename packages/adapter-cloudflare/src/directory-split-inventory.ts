@@ -173,7 +173,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
     'finishStoreDriverRollout', 'insertVertical', 'updateVertical', 'insertVersion', 'setVerticalServing',
-    'recordMigrationsExtracted', 'recordWireAuth', 'setAdmission', 'admitVersion', 'rejectVersion', 'promoteChannel',
+    'recordMigrationsExtracted', 'recordWireAuth', 'setScriptScopeForm', 'setAdmission', 'admitVersion', 'rejectVersion', 'promoteChannel',
     'registerIdentityPool', 'setIssueStatus'].map((m) => row(m, 'writeAndAudit → G', 'registry')),
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),

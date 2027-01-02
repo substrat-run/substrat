@@ -137,6 +137,12 @@ export interface VerticalBundle {
    */
   supplyScopeFacet?: boolean;
   /**
+   * Track B: `bindings` are the end form's (`endFormBindings`), so `SCOPE` names the supervisor class. Set by
+   * the control plane's one upload function alone, after it judged every scope on the script; the uploader
+   * refuses that binding without it.
+   */
+  supervisorAsScope?: true;
+  /**
    * Carry a supervised broker's facet (#3466, scope-facets.md §8): `platformBrokerFacetDecision` read
    * from the bundle. The platform entry hands the facet's Text module to the broker's supervisor, which
    * the supplied broker class forwards to; the scope facet's loader is the one it loads through.
@@ -423,12 +429,26 @@ export function scopeWorkBindings(
  * ships beside its object form: a scope the object form still serves would be asked for in that class, found
  * nowhere and provisioned afresh, empty. A push is refused by the sandbox contract, and every upload, a serve
  * of a stored version included, by the uploader. The platform's own change of that binding, which first
- * proves every scope has moved, is not built (scope-facets.md §7).
+ * proves every scope has moved, is `endFormBindings` (`scope-end-form.ts`).
  */
 export function supervisorBoundAsScope(bindings: readonly { readonly name: string; readonly class_name?: unknown }[]): string | null {
   return bindings.some((b) => b.name === 'SCOPE' && b.class_name === SUPERVISED_SCOPE_CLASS)
     ? `'SCOPE' names ${SUPERVISED_SCOPE_CLASS}, and a scope its object form still serves would start again there, empty. Bind the app's own scope class as SCOPE`
     : null;
+}
+
+/**
+ * Track B, the end form (scope-facets.md §7): the bindings of a release that runs both scope classes, as its
+ * script binds them once every scope on it is in a facet: `SCOPE` names the supervisor class and
+ * `SCOPE_SUPERVISED` is gone. Every other binding stays, and so do the release's classes, the object form's
+ * included, so no migration is sent and nothing is deleted. Null where the release does not bind both on its
+ * own script: it has no such form.
+ */
+export function endFormBindings<B extends { readonly name: string; readonly class_name?: unknown; readonly script_name?: unknown }>(bindings: readonly B[]): B[] | null {
+  const own = bindings.filter((b) => b.name === 'SCOPE' && typeof b.class_name === 'string' && b.script_name === undefined);
+  const supervised = bindings.filter((b) => b.name === SCOPE_SUPERVISED_BINDING && b.class_name === SUPERVISED_SCOPE_CLASS && b.script_name === undefined);
+  if (own.length !== 1 || supervised.length !== 1 || own[0]!.class_name === SUPERVISED_SCOPE_CLASS) return null;
+  return bindings.filter((b) => b !== supervised[0]).map((b) => (b === own[0] ? { ...b, class_name: SUPERVISED_SCOPE_CLASS } : b));
 }
 
 /**

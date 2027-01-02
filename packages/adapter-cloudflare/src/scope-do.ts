@@ -535,7 +535,8 @@ import {
   FACET_ROLLBACK_KEY,
   FACET_ROLLBACK_REQUEST_KEY,
   FACET_ROUTE_BY_WAKE_KEY,
-  FACET_LEFT_REFUSAL,
+  facetNotServedHere,
+  FACET_RETURNED_REFUSAL,
   type FacetRollbackFence,
   type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
@@ -1267,8 +1268,9 @@ function inOwnTurn(side: FacetMoveSide): FacetMoveSide {
 
 /** What a rollback asks the facet beyond `FacetMoveSide`, through the supervisor that forwards it. */
 interface RollbackFacet {
-  fenceRollback(fence: number): Promise<FacetRollbackFence>;
-  sweepFenceFacts(): Promise<{ tenant: string | null }>;
+  /** `opensAtAsk`: the facet's count of opens when a rollback by wakes was asked for; absent for every other holder. */
+  fenceRollback(fence: number, opensAtAsk?: number): Promise<FacetRollbackFence>;
+  sweepFenceFacts(): Promise<{ tenant: string | null; opens: number }>;
   databaseSize(): Promise<number>;
 }
 
@@ -1406,6 +1408,8 @@ const tenantRefusals = new WeakSet<Error>();
 /** #1722: a load refused because its copy move's lease ran out (`CopyRestoreFence`), told apart
  *  from a store that moved, since the host must not read it as an applied retry. */
 const fenceRefusals = new WeakSet<Error>();
+/** The refusals of a class move's tombstone at a store that is not that move's to take (`loadOpen`): definite, so its run ends, and nothing is marked. */
+const notThisMoves = new WeakSet<Error>();
 /** #2531: a role set refused inside the unit writing it (`refuseRoleSetInUnit`), told apart by identity. */
 const roleRefusals = new WeakSet<Error>();
 /** A load the schema guard refused (`assertNoSchemaLoss`): thrown on with its sentence, never read as a store that moved. */
@@ -1981,6 +1985,8 @@ type ImportDumpOptions = {
     lifecycle?: string | null;
     /** The move this store awaits (`MoveAwaits`), or null for none: one opened since holds the app's own data. */
     awaits?: string | null;
+    /** How often a move between scripts was opened here (`OPENS_KEY`): another count, and the scope went away and came back. */
+    opens?: number;
   };
   /** The move this load is for: the store stays shut until it is opened by that name (`MoveAwaits`). Needs `loadStamp`. */
   awaits?: string;
@@ -1998,7 +2004,8 @@ type ImportDumpOptions = {
    *  written, since a sweep, reap or erasure may already have settled the move. */
   fence?: Pick<CopyRestoreFence, 'notAfter'>;
   /** The tombstone of a scope moved to another script (`wipeCarried`), which a source's seal lets in. False: a class
-   *  move's tombstone, refused also by a source left for good, which no longer is this script's to move. */
+   *  move's tombstone, refused also by a source left for good, which no longer is this script's to move, and by a store
+   *  that awaits its move (`MoveAwaits`), which is that move's alone until it is opened. */
   wipesMovedSource?: boolean;
   /** Track B (scope-facets.md §6): a scope class move's fencing token (`ScopeTransitionClaim.fence`).
    *  Inside the load's transaction, a token lower than the highest this object has admitted, or than
@@ -2085,6 +2092,8 @@ const LAST_ERASURE_KEY = 'last-erasure-at';
  * In key-value storage, so no dump brings another object's value along; absent where the scope was never moved here.
  */
 const HELD_SINCE_KEY = 'held-since';
+/** KV: how often `open` ended a move between scripts here, this store's own count, so a rollback asked for before one is not run on a scope that came back. */
+const OPENS_KEY = 'opens';
 /**
  * #37: the subjects this scope redacted lately, one key each (`<prefix><at>:<subject>`), written in the erasure's own
  * transaction by a direct erasure and an owed pass alike, and kept `ERASURE_LOG_WINDOW_MS`. Every load owes them all
@@ -10488,8 +10497,9 @@ function scopeClass(
      * #2314: what the orphan sweep's fence needs from this storage, read without migrating: the
      * tenant its provision receipt names (or null), and whether it holds any attachment row.
      */
-    async sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean }> {
+    async sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean; opens: number }> {
       return {
+        opens: this.opens(),
         tenant: this.provisionedFor(),
         held: !this.loadInPieces && (await this.holdsScope()),
         holdsAttachments:
@@ -14477,12 +14487,21 @@ function scopeClass(
      * The lifecycle the platform last delivered to this scope (#1713), or null for none. `background`: what a
      * host's background pass holds this scope's work by, so whether it is a kept copy (#1722) or awaits its move as well. An
      * argument and not a method of its own, because a host can be newer than the scope's code: code from
-     * before it answers the lifecycle alone.
+     * before it answers the lifecycle alone. `deleted`: its storage was destroyed, and its tables
+     * with it. Asked only where no lifecycle is stored, since every scope at rest is asked this and pays for each read (D-79).
      */
     lifecycle(): StoredScopeLifecycle | null;
-    lifecycle(background: true): { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean };
-    lifecycle(background?: true): StoredScopeLifecycle | null | { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean } {
-      const lifecycle = readLifecycle(this.switchSql());
+    lifecycle(background: true): { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean; deleted?: true };
+    lifecycle(background?: true): StoredScopeLifecycle | null | { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean; deleted?: true } {
+      const deleted = () => this.ctx.storage.kv.get<boolean>(REAPED_MARKER) === true;
+      let lifecycle: StoredScopeLifecycle | null;
+      try {
+        lifecycle = readLifecycle(this.switchSql());
+      } catch (e) {
+        if (background && deleted()) return { lifecycle: null, keptCopy: false, deleted: true };
+        throw e;
+      }
+      if (background && lifecycle === null && deleted()) return { lifecycle, keptCopy: false, deleted: true };
       return background ? { lifecycle, keptCopy: this.isKeptCopy() || this.moveAwaits !== null } : lifecycle;
     }
 
@@ -16578,8 +16597,18 @@ function scopeClass(
       // A store a move holds still takes no load: the source's is what the move copied, and the target's is what the
       // route is about to change to. The tombstone a source gets once the route has changed is the one exception, and
       // staff's resolution of a kept copy the other.
+      // No class move takes a store that is a script move's alone, whatever became of its hold: one left, or one that awaits
+      // its move. Nor one opened again since the rollback by wakes was asked for, which neither stamp nor revision need show.
+      if (wipesMovedSource === false) {
+        const refused = this.moveSeal?.left || this.moveAwaits ? scopeMovedRefusal()
+          : expect?.opens !== undefined && expect.opens !== this.opens() ? substratError('conflict', FACET_RETURNED_REFUSAL) : null;
+        if (refused) {
+          notThisMoves.add(refused);
+          throw refused;
+        }
+      }
       const sealed = moveSealInForce(this.moveSeal, Date.now());
-      if (sealed && (!sealed.left || wipesMovedSource === false) && !resolveKept && !(wipesMovedSource && sealed.side === 'source')) throw scopeMovingRefusal();
+      if (sealed && !sealed.left && !resolveKept && !(wipesMovedSource && sealed.side === 'source')) throw scopeMovingRefusal();
       // #2450: the staged load is still the one this commit names: a later carry's first page
       // replaces a stage, and a load that already committed dropped its own.
       if (stageId !== undefined && this.stageHead()?.stageId !== stageId) {
@@ -18030,6 +18059,7 @@ function scopeClass(
         if (judged.seal) this.ctx.storage.kv.put(MOVE_SEAL_KEY, judged.seal);
         else this.ctx.storage.kv.delete(MOVE_SEAL_KEY);
         this.moveSeal = judged.seal;
+        if (call.act === 'open') this.ctx.storage.kv.put(OPENS_KEY, this.opens() + 1);
         if (judged.opened) {
           this.ctx.storage.kv.delete(MOVE_AWAITS_KEY);
           this.moveAwaits = null;
@@ -18045,6 +18075,11 @@ function scopeClass(
         }
         return answer;
       });
+    }
+
+    /** How often a move between scripts was opened here (`OPENS_KEY`). */
+    private opens(): number {
+      return this.ctx.storage.kv.get<number>(OPENS_KEY) ?? 0;
     }
 
     /** Why a move refuses a write here now, or null. A target takes writes once it is opened: until then its loads alone are its move's (`loadOpen`). */
@@ -18134,6 +18169,7 @@ function scopeClass(
         expectMarkedCopy,
         expectLifecycle,
         expectAwaits,
+        expectOpens,
         notAfter,
         protectIfChanged,
         markCopy,
@@ -18142,6 +18178,8 @@ function scopeClass(
       }: {
         /** The move whose load this is to remove: only while the store still awaits it, so never once it was served. */
         expectAwaits?: string;
+        /** Of a rollback by wakes: the store's count of opens when it was asked for (`FacetRollbackRequest.opens`). */
+        expectOpens?: number;
         /** When the caller's hold on the scope's route may end (ISO), by this store's clock: later than that nothing is wiped or marked. */
         notAfter?: string;
         /** The write revision the carry's export read; absent from a platform that read none. */
@@ -18180,6 +18218,7 @@ function scopeClass(
             ...(expectMarkedCopy !== undefined ? { markedCopy: expectMarkedCopy } : {}),
             ...(expectLifecycle !== undefined ? { lifecycle: expectLifecycle } : {}),
             ...(expectAwaits !== undefined ? { awaits: expectAwaits } : {}),
+            ...(expectOpens !== undefined ? { opens: expectOpens } : {}),
           },
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
@@ -18204,6 +18243,7 @@ function scopeClass(
         if (e instanceof Error && fenceRefusals.has(e)) {
           throw toRpcError(notAfter === undefined ? e : substratError('precondition_failed', 'the wipe came too late; nothing was wiped'));
         }
+        if (e instanceof Error && notThisMoves.has(e)) throw toRpcError(e);
         const code = errorCodeOf(e);
         // Only on the directory's word: the store's own marker, read before the refused load, may
         // have been cleared by staff since (Codex #2008 r12), and marking it again would undo that.
@@ -18269,7 +18309,7 @@ function scopeClass(
      * toward the object form is written; otherwise the token is admitted, so a tombstone under a lower one
      * (a holder whose lease lapsed) is refused from now on (`admitTransitionFence`), and `fenced`.
      */
-    async fenceRollback(fence: number): Promise<FacetRollbackFence> {
+    async fenceRollback(fence: number, opensAtAsk?: number): Promise<FacetRollbackFence> {
       const away = this.metaValue(CARRIED_AWAY_KEY);
       if (away && (JSON.parse(away) as CarriedAway).to === classMoveTarget('object')) return { sealed: true };
       try {
@@ -18277,7 +18317,9 @@ function scopeClass(
       } catch {
         return { refused: 'superseded' };
       }
-      return { fenced: true, ...(this.moveSeal?.left ? { left: true as const } : {}) };
+      if (this.moveSeal?.left) return { fenced: true, left: true };
+      if (this.moveAwaits) return { fenced: true, awaits: true };
+      return opensAtAsk !== undefined && opensAtAsk !== this.opens() ? { fenced: true, returned: true } : { fenced: true };
     }
 
     /**
@@ -19034,8 +19076,8 @@ function scopeClass(
      * and a deletion take it at once), the facet fenced on its token before anything else touches it, the
      * copy paused at the budget and continued by the next wake from where it was recorded
      * (`FACET_ROLLBACK_KEY`), the route moved back after the facet's seal. A try that fails is counted, and
-     * the next waits out the move's backoff; after as many failed tries that copied as a move may, it stops
-     * by itself. A request whose move is no longer the one the record names is void and dropped.
+     * the next waits out the move's backoff; after as many failed tries that copied as a move may, or at once
+     * where the scope is not served here, or came back since it was asked (`facetNotServedHere`), it stops by itself. A request whose move is no longer the one the record names is void and dropped.
      */
     private async facetRollbackOnWake(): Promise<void> {
       const { storage } = this.ctx;
@@ -19062,15 +19104,18 @@ function scopeClass(
         return;
       }
       const fence = claimed.fence;
+      const opens = request.opens ?? 0;
       const copyUntil = Date.now() + facetMoveWake.budgetMs;
       let copied = false;
       let wipe = false;
+      let notHere: ReturnType<typeof facetNotServedHere> = null;
       try {
         // Decided in the facet: sealed toward this object already (the route is all that is left), or
         // fenced, so no holder whose lease lapsed can seal it after this one.
-        const fenced = await facet.fenceRollback(fence);
+        const fenced = await facet.fenceRollback(fence, opens);
         if ('refused' in fenced) throw new FacetMoveClaimLost();
-        if ('left' in fenced) throw new FacetMoveError(FACET_LEFT_REFUSAL);
+        notHere = facetNotServedHere(fenced);
+        if (notHere) throw new FacetMoveError(notHere.refusal);
         let routedBack = false;
         const routeBack = async (): Promise<void> => {
           // Only to the load the facet's seal names; moved by this scope's own wake, so the move state shows it.
@@ -19101,6 +19146,8 @@ function scopeClass(
             to: inOwnTurn(this as unknown as FacetMoveSide),
             toClass: 'object',
             fence,
+            // Asked again in the seal's own step: the scope may go and come back while this run copies.
+            sourceOpens: opens,
             keepCopying: () => Date.now() < copyUntil,
             // A wake never pauses while it holds the scope's calls (`copyAndSeal`'s boundary): they wait at
             // most the hold's bound, and the hold ends with the run.
@@ -19130,12 +19177,14 @@ function scopeClass(
         // A wake that lost the scope (withdrawn, or an erasure or a deletion took it) records nothing: what
         // took the scope decides what follows.
         if (err instanceof FacetMoveClaimLost || !this.rollbackWakeHolds(claim, request)) return;
+        // Gone, or gone and back, while this run copied: the facet says so, and no later try can end otherwise.
+        notHere ??= await facet.fenceRollback(fence, opens).then(facetNotServedHere, () => null);
         const attempts = request.attempts + 1;
         const copiedTries = (request.copiedTries ?? 0) + (copied ? 1 : 0);
         const lastError = err instanceof Error ? err.message : String(err);
-        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
+        const stop = notHere !== null || copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
         const stopped: FacetMoveStopped | undefined = stop
-          ? await this.facetRollbackStopped(facet, facetRollbackTriesDetail(copiedTries, lastError))
+          ? await this.facetRollbackStopped(facet, notHere ? notHere.stopped : facetRollbackTriesDetail(copiedTries, lastError))
           : undefined;
         const recorded = storage.transactionSync(() => {
           if (!this.rollbackWakeHolds(claim, request)) return false;
@@ -19406,21 +19455,26 @@ function scopeClass(
      * Register a rollback that this scope's own wakes run (`FACET_ROLLBACK_REQUEST_KEY`), for a moved scope
      * whose rollback does not fit one platform call. Refused, nothing is written: `not-moved` (no facet
      * serves the scope), `no-class` (the script binds no supervisor class to read the facet through). One
-     * registered already is answered as it stands; one that stopped by itself is asked afresh.
+     * registered already is answered as it stands; one that stopped by itself, or that the scope has gone away and
+     * come back since, is asked afresh.
      */
     async requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer> {
       this.assertObjectForm('requestFacetRollback');
-      if (!this.env.SCOPE_SUPERVISED) return { refused: 'no-class' };
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!target) return { refused: 'no-class' };
       if ((await this.scopeClassHere()) !== 'supervised') return { refused: 'not-moved' };
       // A move sealed and not yet recorded is recorded first: the request is bound to the record.
       await this.recordSealedMove();
+      // And to the facet's own count of opens, read before the request is written: an open in between stops it.
+      const { opens } = await (target.get(target.idFromName(scopeId)) as unknown as RollbackFacet).sweepFenceFacts();
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class !== 'supervised') return { refused: 'not-moved' };
       const { kv } = this.ctx.storage;
       const held = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
-      const fresh = !held || held.stopped !== undefined || !this.rollbackRequestCurrent(held, record);
+      // Gone and back since `held` was asked for: its next wake would only stop it.
+      const fresh = !held || held.stopped !== undefined || (held.opens ?? 0) !== opens || !this.rollbackRequestCurrent(held, record);
       const request: FacetRollbackRequest = fresh
-        ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0, move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) } }
+        ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0, opens, move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) } }
         : held;
       if (fresh) kv.put(FACET_ROLLBACK_REQUEST_KEY, request);
       await this.armAlarmBy(Date.now());

@@ -52,9 +52,10 @@ describe('who owns each kind of due work, and why', () => {
 
 describe('the switches the target document waits on', () => {
   it('reads each by its own reader and never shows which apps or what day', () => {
-    expect(switchesInForce({}).slice(0, 6).map((s) => [s.setting, s.state])).toEqual([
+    expect(switchesInForce({}).slice(0, 7).map((s) => [s.setting, s.state])).toEqual([
       ['WAITED_DEPLOYS', 'off'], ['INTENT_DRAIN_NET', 'off'], ['VERTICAL_SWEEP_NET', 'off'],
       ['VERTICAL_EXECUTOR_FIRST_DUE', 'off'], ['LAKE_PASS_NET', 'off'], ['SCOPE_FACET_MOVE_APPS', 'off'],
+      ['SCOPE_END_FORM_APPS', 'off'],
     ]);
     const on = switchesInForce(
       {
@@ -65,16 +66,18 @@ describe('the switches the target document waits on', () => {
         LAKE_PASS_NET: 'on:acme/secret-app',
         LAKE_PASS_NET_COMPARED_SINCE: '2020-01-01',
         SCOPE_FACET_MOVE_APPS: 'Not An App!',
+        SCOPE_END_FORM_APPS: 'acme/secret-app',
       },
       Date.parse('2026-12-28T00:00:00Z'),
     );
-    expect(on.slice(0, 6)).toEqual([
+    expect(on.slice(0, 7)).toEqual([
       { setting: 'WAITED_DEPLOYS', state: 'on' },
       { setting: 'INTENT_DRAIN_NET', state: 'selected', mode: 'compare', apps: 2 },
       { setting: 'VERTICAL_SWEEP_NET', state: 'selected', mode: 'on', apps: 'all' },
       { setting: 'VERTICAL_EXECUTOR_FIRST_DUE', state: 'selected', apps: 1 },
       { setting: 'LAKE_PASS_NET', state: 'selected', mode: 'on', apps: 1 },
       { setting: 'SCOPE_FACET_MOVE_APPS', state: 'unrecognised' },
+      { setting: 'SCOPE_END_FORM_APPS', state: 'selected', apps: 1 },
     ]);
     expect(JSON.stringify(on)).not.toMatch(/secret-app|2020/);
   });

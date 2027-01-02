@@ -91,6 +91,22 @@ describe('directory placement (K-68)', () => {
 });
 
 describe('directory objects', () => {
+  it('the registry object that was built before a column gets it when it starts again, and keeps its rows', async () => {
+    const at = () => env.DIRECTORY_REGISTRY.get(env.DIRECTORY_REGISTRY.idFromName(name));
+    const name = `shape-${ulid()}`;
+    const columns = (state: DurableObjectState) => state.storage.sql.exec(`SELECT name FROM pragma_table_info('vertical_wire_auth')`).toArray().map((c) => c.name);
+    await runInDurableObject(at(), (_instance, state) => {
+      state.storage.sql.exec('ALTER TABLE vertical_wire_auth DROP COLUMN scope_form');
+      state.storage.sql.exec(`INSERT INTO vertical_wire_auth (deployment_ref, vertical_slug, record, recorded_at) VALUES ('a-script', 'acme/app', '{}', '2026-12-01T00:00:00.000Z')`);
+      expect(columns(state)).not.toContain('scope_form');
+    });
+    await runInDurableObject(at(), (_instance, state) => state.abort('started again')).catch(() => undefined);
+    await runInDurableObject(at(), (_instance, state) => {
+      expect(columns(state)).toContain('scope_form');
+      expect(state.storage.sql.exec('SELECT deployment_ref, scope_form FROM vertical_wire_auth').toArray()).toEqual([{ deployment_ref: 'a-script', scope_form: null }]);
+    });
+  });
+
   it('a tenant object bound to one tenant refuses a call for another, or under another jurisdiction', async () => {
     const tenant = ulid();
     const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenant, 'global');

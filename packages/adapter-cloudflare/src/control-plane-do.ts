@@ -256,6 +256,8 @@ import {
   VERSION_MIGRATIONS_DDL,
   VERTICAL_SCOPE_STORES_DDL,
   DEPLOYMENT_WIRE_AUTH_DDL,
+  scriptScopeFormOf,
+  setScriptScopeFormIn,
   WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
   readWireDownChannel,
   type WireDownChannelRecord,
@@ -881,7 +883,7 @@ import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk,
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import { shippedAccessIds } from './shipped-access-ids.js';
 import { accessLogShipmentFields, type AccessLogShipment } from '@substrat-run/kernel';
-import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
+import type { AccessLogMethod, ScriptScopeForm, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
 /**
@@ -4349,6 +4351,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'retires_at TEXT');
     // When the archive-script retention deleted the version's archive script; NULL = kept.
     this.addColumn('vertical_versions', 'bundle_pruned_at TEXT');
+    // Track B: a script whose SCOPE binds the supervisor class; NULL = as its version's manifest says.
+    this.addColumn('vertical_wire_auth', 'scope_form TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -8630,6 +8634,18 @@ export class ControlPlaneDO extends DurableObject {
    */
   recordWireAuth(row: DeploymentWireAuth, audit?: AdminEntryInput): boolean {
     return this.writeAndAudit(() => writeDeploymentWireAuth(this.kernelSql, row), audit);
+  }
+
+  /** Track B: what the script's record says of its `SCOPE`. */
+  scriptScopeForm(deploymentRef: string): ScriptScopeForm | null {
+    return scriptScopeFormOf(this.kernelSql, deploymentRef);
+  }
+
+  /** Track B: one step of it with its audit row; nothing is written, and no row, unless it answers `set`. */
+  setScriptScopeForm(step: Parameters<typeof setScriptScopeFormIn>[1], audit?: AdminEntryInput): ReturnType<typeof setScriptScopeFormIn> {
+    let outcome: ReturnType<typeof setScriptScopeFormIn> = 'moved';
+    this.writeAndAudit(() => (outcome = setScriptScopeFormIn(this.kernelSql, step)) === 'set', audit);
+    return outcome;
   }
 
   /**

@@ -93,6 +93,38 @@ describe('a script whose SCOPE is the supervisor class', () => {
     expect(await starts.scopeClassLocal(lost.s)).toBe('supervised');
   });
 
+  it.each<[string, (h: CloudflareScopeHost, tenant: ReturnType<typeof fresh>['t'], scope: ScopeId) => Promise<unknown>]>([
+    ['a reconcile', (h, tenant, scope) => h.provisionScopeLocal({ tenantId: tenant, scopeId: scope, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY })],
+    // The reconcile of an app with no owner of record, and of a named environment's scope.
+    ['a seat', (h, tenant, scope) => h.seatScopeLocal({ tenantId: tenant, scopeId: scope })],
+  ])('hands a scope begun there back to both forms, with its data, by %s', async (_name, again) => {
+    const { t, s } = fresh();
+    const end = hostOf(endEnv);
+    await end.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await invoke(end, t, s, 'facets/touch', { noteId: 'kept' });
+    // The binding is back: the object form has never heard of the scope.
+    const both = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, ...supervisedScopesFrom({ SCOPE_SUPERVISED: e.SCOPE }) });
+    for (const m of MODULES) both.registerModule(m);
+    expect(await both.scopeClassLocal(s)).toBe('object');
+    // Nor does it take a caller's word for it, until a call without the word has put it on record.
+    const known = () => both.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY, existing: true });
+    await expect(known()).rejects.toMatchObject({ code: 'conflict' });
+    await again(both, t, s);
+    await known();
+    expect(await both.facetMoveStateLocal(s)).toMatchObject({ class: 'supervised', registration: null });
+    expect(await count(both, t, s)).toBe(1);
+  });
+
+  it('seats no scope neither form holds, nor one of another tenant', async () => {
+    const both = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, ...supervisedScopesFrom({ SCOPE_SUPERVISED: e.SCOPE }) });
+    for (const m of MODULES) both.registerModule(m);
+    const { t, s } = fresh();
+    await expect(both.seatScopeLocal({ tenantId: t, scopeId: s })).rejects.toMatchObject({ code: 'not_found' });
+    await hostOf(endEnv).provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await expect(both.seatScopeLocal({ tenantId: fresh().t, scopeId: s })).rejects.toMatchObject({ code: 'not_found' });
+    expect(await both.scopeClassLocal(s)).toBe('object');
+  });
+
   it('still starts a new scope, and loads a restore into an empty one', async () => {
     const end = hostOf(endEnv);
     const source = await moved();

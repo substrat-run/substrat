@@ -340,6 +340,15 @@ describe('the fleet walk', () => {
     expect(JSON.stringify([dry, applied, back, await walkRows(), records])).not.toContain(SECRET_VALUE);
   });
 
+  it('writes no script whose SCOPE binding is being changed: the write would send back the one it read', async () => {
+    const v = await vertical(appWith(off()), await tenantOf('walk-turning'));
+    await host.admin.setScriptScopeForm!(person, { deploymentRef: v.scripts[0]!, verticalSlug: v.slug, expected: null, next: { state: 'turning', at: new Date().toISOString() as never } });
+    const [serving, ...rest] = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
+    expect([serving!.action, serving!.reason]).toEqual(['failed', 'settings']);
+    expect(rest.map((s) => s.action)).toEqual(['updated', 'updated']);
+    expect(calls.filter((c) => c.script === v.scripts[0])).toEqual([]);
+  });
+
   it('one script’s failure is that script’s: recorded, and the pass goes on to the rest', async () => {
     const tenant = await tenantOf('walk-fail');
     const v = await vertical(appWith(off()), tenant);
