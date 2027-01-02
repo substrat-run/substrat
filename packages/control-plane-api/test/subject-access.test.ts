@@ -268,7 +268,7 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(pkg.unreached.entities).toEqual([shared, app, plugin, hooked]);
     // A module that does not say which of its records are a person's is named too, on the page as well.
     expect([receipt.undeclared, pkg.unreached.undeclared]).toEqual([['@app/todo', '@app/<notes>'], ['@app/todo', '@app/<notes>']]);
-    expect(renderSubjectAccessHtml(pkg)).toContain('everything in @app/&lt;notes&gt;, which does not say');
+    expect(renderSubjectAccessHtml(pkg)).toContain('the records of @app/&lt;notes&gt;, which does not say which of them are about you, are not in this copy; what its history says about you is');
   });
 
   it("carries the subject's runs with their end event masked as an event is, counted, and on the page", async () => {

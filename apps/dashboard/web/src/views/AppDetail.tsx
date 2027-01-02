@@ -2961,7 +2961,7 @@ function PersonalData({ teamId, app, canRequest }: { teamId: string; app: AppRow
         `Collected ${receipt.events ?? 0} events and ${rows} records about this person. The JSON package is downloading; ` +
           'download the HTML page for them below, and either file again if one did not arrive. ' +
           (unreached > 0 ? `${unreached} kinds of record this app keeps could not be searched by person; the package names them. ` : '') +
-          (receipt.undeclared?.length ? `Nothing was searched in ${receipt.undeclared.join(', ')}, which does not say which of its records are a person's. ` : '') +
+          (receipt.undeclared?.length ? `The records of ${receipt.undeclared.join(', ')} were not searched: it does not say which are a person's. ` : '') +
           'Review it before you send it: the platform masks other people it can recognize, and the rest is yours to check. The request is recorded in Audit under your name.',
       );
       setSubjectId('');

@@ -538,7 +538,7 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
   const runRows = pkg.runs.map(runRow).join('');
   const unreached = [
     ...pkg.unreached.entities.map((u) => escapeHtml(u.entityType)),
-    ...(pkg.unreached.undeclared ?? []).map((m) => `everything in ${escapeHtml(m)}, which does not say which of its records are about you: what you wrote there is not in this copy`),
+    ...(pkg.unreached.undeclared ?? []).map((m) => `the records of ${escapeHtml(m)}, which does not say which of them are about you, are not in this copy; what its history says about you is`),
   ].map((line) => `<li>${line}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
