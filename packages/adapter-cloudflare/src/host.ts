@@ -968,6 +968,10 @@ import {
   ROUTE_BACK_STATE,
   type ScopeClass,
 } from './scope-facet-move.js';
+import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
+import { withoutSignedTables } from './signed-dump.js';
+import { assertPluginName } from './plugin-name.js';
+import type { PluginScopeState, PluginScopeStub } from './plugin-scope.js';
 
 /**
  * `CloudflareScopeHost` — the coordinator (design doc §5.7). It runs in the
@@ -3909,6 +3913,11 @@ export interface CloudflareScopeHostOptions {
    */
   newScopes?: 'supervised';
   /**
+   * #3535: the class the scopes of this app's plugins run in (`definePluginScopeDO`), in a script that holds
+   * plugins: what `forPlugin` addresses. Absent (every deployment today), no call reaches a plugin's scope.
+   */
+  pluginScope?: DurableObjectNamespace;
+  /**
    * The shared directory DO. Optional: a **CP-less** vertical (docs/architecture/scope-
    * local-permissions.md, Phase 3) runs with no control plane — it evaluates
    * permissions from its scopes' own storage, trusts the router-asserted node for
@@ -4645,6 +4654,10 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly scopeNs: DurableObjectNamespace;
   /** Track B: the supervisor class beside the object form, or undefined (`supervisedScope`). */
   private readonly supervisedNs: DurableObjectNamespace | undefined;
+  /** #3535: the class of this app's plugins' scopes, or undefined (`pluginScope`). */
+  private readonly pluginNs: DurableObjectNamespace | undefined;
+  /** #3535: the plugin whose scopes this view of the host addresses (`forPlugin`), or undefined: the app's own. */
+  private plugin: string | undefined;
   /** Track B: whether a scope nobody holds yet starts in a facet (`newScopes`). */
   private readonly newScopesSupervised: boolean;
   private readonly scopeStoreRunners: Map<string, ScopeStoreRunner>;
@@ -4842,6 +4855,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.supervisedNs = options.supervisedScope;
+    this.pluginNs = options.pluginScope;
     this.newScopesSupervised = options.newScopes === 'supervised';
     if (this.newScopesSupervised && !this.supervisedNs) {
       throw new Error("newScopes: 'supervised' needs the scope supervisor class beside the object form (option supervisedScope)");
@@ -6774,7 +6788,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * is held here, because the platform asks the script its directory says holds the scope's data.
    */
   scopeObjectIdLocal(scopeId: ScopeId): string {
-    return this.scopeNs.idFromName(scopeId).toString();
+    // #3535: a plugin's scope has one object, in the plugin's class.
+    return (this.plugin === undefined ? this.scopeNs : this.pluginNs!).idFromName(scopeId).toString();
   }
 
   /**
@@ -6782,7 +6797,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * where it runs one. Cloudflare bills the two objects apart, and a scope in a facet uses both.
    */
   supervisedScopeObjectIdLocal(scopeId: ScopeId): string | null {
-    return this.supervisedNs?.idFromName(scopeId).toString() ?? null;
+    return this.plugin === undefined ? (this.supervisedNs?.idFromName(scopeId).toString() ?? null) : null;
   }
 
   /** This host's own scope's attachment bytes (#2501), the vertical-host read; refused as the size is. */
@@ -16355,6 +16370,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
+    if (this.plugin !== undefined) return this.pluginStub(scopeId, this.plugin);
     return knowingMoves(servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof));
   }
 
@@ -16379,12 +16395,56 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * #3535, D-84: this host for the scopes of one plugin it holds, `<app>@<major>`. That a scope is a plugin's is a
+   * fact the directory holds and the caller names here: nothing is asked of the app's own scope class, and a wrong
+   * name opens nothing. Every call the view itself makes on a scope goes to the plugin's class. Its `admin` does not: it
+   * is the app host's own, made once over that host, so a scope call through it reaches the app's class. The view is a
+   * host with nothing registered: what this one's modules declare, its scope types and its executors are the app's. A move between
+   * forms is refused.
+   */
+  forPlugin(plugin: string): this {
+    assertPluginName(plugin);
+    if (!this.pluginNs) throw substratError('precondition_failed', `a scope of the plugin '${plugin}' needs the plugin scope class (option pluginScope), and this host has none`);
+    const view = Object.create(this) as this;
+    view.plugin = plugin;
+    return Object.assign(view, {
+      permissions: undefined, scopeTypePlan: scopeTypePlanOf(undefined), servicePrincipals: undefined, declaredEntitlements: undefined,
+      moduleIds: new Set(), reservedKeys: new Set(), declaredKeys: new Set(), operations: new Set(), queries: new Set(),
+      moduleSchedules: new Map(), moduleSystemKeys: new Map(), moduleJobKeys: new Map(), moduleFreshness: new Map(), predicateNames: new Map(),
+      moduleOffers: [], peerSources: [], jobDeclarers: [], declaredJobs: new Map(), jobs: new Map(), executors: new Map(),
+      withdrawn: new Map(), operationEntitlement: new Map(), crossVertical: new CrossVerticalRegistry(), migrationTotal: 0,
+    });
+  }
+
+  private pluginObject(scopeId: ScopeId): PluginScopeStub {
+    return this.pluginNs!.get(this.pluginNs!.idFromName(scopeId)) as unknown as PluginScopeStub;
+  }
+
+  /** #3535: which plugin a scope of this view is for, whether this script carries it, and whether it was deleted. */
+  async pluginStateLocal(scopeId: ScopeId): Promise<PluginScopeState> {
+    return this.pluginObject(scopeId).pluginState();
+  }
+
+  /** A plugin's scope, each call naming the plugin. Never thenable, as `servingScopeStub`. */
+  private pluginStub(scopeId: ScopeId, plugin: string): ScopeStubRpc {
+    const proof = this.platformProof;
+    return new Proxy({} as ScopeStubRpc, {
+      get: (_target, asked) => {
+        if (typeof asked !== 'string' || asked === 'then') return undefined;
+        const method = proof !== undefined && Object.hasOwn(PLATFORM_READ_TWINS, asked) ? PLATFORM_READ_TWINS[asked]! : asked;
+        const held = proof !== undefined && PLATFORM_HELD_SCOPE_METHODS.has(method);
+        return (...args: unknown[]) => this.pluginObject(scopeId).servePlugin(plugin, method, held ? withoutSignedTables(method, args, proof) : args, held ? proof : undefined);
+      },
+    });
+  }
+
+  /**
    * Track B: before the first provision or load of a scope writes anything, start it in the facet when
    * this host starts new scopes there. One call to the object form's object, which keeps a scope it
    * already holds; every later call follows the record it wrote.
    */
   private async placeNewScope(scopeId: ScopeId): Promise<void> {
-    if (this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
+    if (this.plugin === undefined && this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
   }
 
   /**
@@ -16392,13 +16452,16 @@ export class CloudflareScopeHost implements ScopeHost {
    * would serve it holds nothing, since going on would provision an empty scope under a name in use.
    */
   private async refuseIfNotHeld(scopeId: ScopeId, existing: boolean | undefined): Promise<void> {
-    if (existing === true && !(await this.scopeStub(scopeId).sweepFenceFacts()).held) {
-      throw substratError('conflict', scopeNotHeldRefusal(scopeId));
-    }
+    if (existing !== true) return;
+    // #3535: a plugin's object says which plugin it is for, and its facet may be of a release before `held`.
+    if (this.plugin !== undefined && (await this.pluginStateLocal(scopeId)).plugin === null) throw substratError('conflict', scopeNotHeldRefusal(scopeId));
+    const facts: { tenant: string | null; held?: boolean } = await this.scopeStub(scopeId).sweepFenceFacts();
+    if (!(facts.held ?? facts.tenant !== null)) throw substratError('conflict', scopeNotHeldRefusal(scopeId));
   }
 
   /** The scope's object under the object form's class, whatever serves the scope. */
   private objectFormStub(scopeId: ScopeId): ScopeStubRpc {
+    if (this.plugin !== undefined) throw substratError('precondition_failed', `scope ${scopeId} is a scope of the plugin '${this.plugin}', which has one form; nothing was asked of the app's own class`);
     // Deterministic DO id in milestone 1. Production mints per-jurisdiction ids
     // via newUniqueId (K-7) and stores the mapping in the directory — deferred.
     return this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as ScopeStubRpc;
@@ -16633,6 +16696,10 @@ export class CloudflareScopeHost implements ScopeHost {
     /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake, and the rollback by wakes. */
     opts: { wakeRoute?: boolean } = {},
   ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
+    if (this.plugin !== undefined) {
+      const at = await this.pluginStateLocal(scopeId);
+      return { class: at.plugin === this.plugin && !at.deleted ? 'plugin' : 'none', registration: null };
+    }
     return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
@@ -17448,6 +17515,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }> {
     const carry = recordedOffFromWire(input);
     await this.refuseIfNotHeld(input.scopeId, input.existing);
+    if (this.plugin !== undefined) await this.pluginObject(input.scopeId).openPlugin(this.plugin, input.tenantId);
     await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.

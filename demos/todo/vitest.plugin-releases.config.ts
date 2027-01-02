@@ -16,7 +16,8 @@
  * `tools/peer-floor.mjs` installs its floors, so no lockfile carries it. Only the adapter and the kernel are pinned
  * to it: contracts and the rest come by those packages' own ranges, as npm resolves them today. Its facet is Notes' source of today
  * over the older packages. Each side names the release it was built from, every event carries the two that wrote
- * it, and the tests read them there, so a suite that ran one release twice is red. Built output of this checkout (model-emit, adapter-cloudflare, kernel): build first.
+ * it, and the tests read them there, so a suite that ran one release twice is red.
+ * The last test runs the same two facets in Todo's own script, under the class a plugin's scopes run in. Built output of this checkout (model-emit, adapter-cloudflare, kernel): build first.
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -62,6 +63,13 @@ if (!existsSync(installed)) {
 }
 
 const SIDE = "export { CloudflareScopeHost, defineScopeSupervisorDO } from '@substrat-run/adapter-cloudflare';\n";
+/** What only this checkout has: Todo itself, in one bundle with its host, and the class its plugins' scopes run in. */
+const SIDE_NOW = `${SIDE}import { definePluginScopeDO, defineScopeDO } from '@substrat-run/adapter-cloudflare';
+import { MODULES, permissions } from '../../../src/provision.js';
+export { MODULES as TODO_MODULES, permissions as todoPermissions };
+export const TodoScope = defineScopeDO(MODULES, {}, { permissions });
+export const PluginScope = definePluginScopeDO({ app: 'todo' });
+`;
 const FACET = renderScopeFacet({ name: 'Notes', provision: './src/provision.js' });
 /** The release each side was built from: read from the package it resolved, never from what it was asked for. */
 const built: Record<string, string> = {};
@@ -74,7 +82,7 @@ async function release(name: 'now' | 'floor', dir: string): Promise<string> {
     cpSync(join(notes, part), join(dir, part), { recursive: true });
   }
   writeFileSync(join(dir, 'facet.ts'), FACET);
-  writeFileSync(join(dir, 'side.ts'), `${SIDE}export const RELEASE = ${JSON.stringify(of)};\n`);
+  writeFileSync(join(dir, 'side.ts'), `${name === 'now' ? SIDE_NOW : SIDE}export const RELEASE = ${JSON.stringify(of)};\n`);
   writeFileSync(join(out, `side-${name}.js`), await bundledEntry(join(dir, 'side.ts'), { nodeCompat: true }));
   // The first line says which release the text is; the supervisor below reads it there.
   return `//${of}\n` + new TextDecoder().decode(await bundledEntry(join(dir, 'facet.ts'), { nodeCompat: true }));
@@ -93,6 +101,7 @@ import * as floor from './side-floor.js';
 export const sides = { now, floor };
 export { MODULES, ROLES, permissions } from './now/src/provision.js';
 export { NOTEPAD_CONTRACT } from './now/spec/model.js';
+export { TODO_MODULES, todoPermissions, TodoScope, PluginScope } from './side-now.js';
 /** The release whose facet an object loads, by the object's name: a test moves a scope by writing it. */
 export const facetOf = new Map();
 function supervisorOf(side) {
@@ -126,9 +135,11 @@ writeFileSync(
       bindings: [
         { name: 'SUPERVISOR_now', class_name: 'SupervisorNow' },
         { name: 'SUPERVISOR_floor', class_name: 'SupervisorFloor' },
+        { name: 'TODO_SCOPE', class_name: 'TodoScope' },
+        { name: 'PLUGIN_SCOPE', class_name: 'PluginScope' },
       ],
     },
-    migrations: [{ tag: 'v1', new_sqlite_classes: ['SupervisorNow', 'SupervisorFloor'] }],
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['SupervisorNow', 'SupervisorFloor', 'TodoScope', 'PluginScope'] }],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: { FACET_now: facets.now, FACET_floor: facets.floor },
   }),

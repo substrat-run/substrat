@@ -105,6 +105,10 @@ writeFileSync(
         { name: 'OBJECT_SCOPE_KEPT_COPY', class_name: 'ObjectScopeKeptCopyDO' },
         // `read-signals-moved.test.ts`: the object form with signals for reads on, moving into `SIGNALS_SCOPE`.
         { name: 'OBJECT_SIGNALS_SCOPE', class_name: 'ObjectSignalsScopeDO' },
+        // #3535 `plugin-scope.test.ts`: the scopes of a plugin inside the fixture app.
+        { name: 'PLUGIN_SCOPE', class_name: 'PluginScopeDO' },
+        { name: 'SIGNED_PLUGIN_SCOPE', class_name: 'SignedPluginScopeDO' },
+        { name: 'TIGHT_PLUGIN_SCOPE', class_name: 'TightPluginScopeDO' },
       ],
     },
     migrations: [
@@ -135,6 +139,7 @@ writeFileSync(
       { tag: 'v25', new_sqlite_classes: ['ObjectSignalsScopeDO'] },
       { tag: 'v26', new_sqlite_classes: ['SignedNextScopeDO', 'IdentityDO'] },
       { tag: 'v27', new_sqlite_classes: ['UnarmedScopeDO'] },
+      { tag: 'v28', new_sqlite_classes: ['PluginScopeDO', 'SignedPluginScopeDO', 'TightPluginScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

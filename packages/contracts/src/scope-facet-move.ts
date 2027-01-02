@@ -22,10 +22,11 @@ export type ScopeClassName = z.infer<typeof scopeClass>;
 
 /**
  * What a scope's standing names: the class that serves it, or `none` where the class asked holds nothing of it
- * (the supervisor class, asked as the scope class). A name and never a yes or no, so a later one can be added: a
+ * (the supervisor class, asked as the scope class), or `plugin` for the scope of a plugin inside its host app
+ * (#3535), which has one form and never moves. A name and never a yes or no, so a later one can be added: a
  * reader that does not know it refuses the answer rather than reading it as one it knows.
  */
-export const scopeStandingClass = z.enum([...scopeClass.options, 'none']);
+export const scopeStandingClass = z.enum([...scopeClass.options, 'none', 'plugin']);
 export type ScopeStandingClass = z.infer<typeof scopeStandingClass>;
 
 /** A move registered on a scope and not yet done: run by the scope's own wake (K-69). */

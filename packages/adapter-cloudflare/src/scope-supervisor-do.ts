@@ -43,7 +43,6 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { REWIND_REFUSED } from './rewind-refusal.js';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
@@ -63,7 +62,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
-import { brokerName, claimCarryingWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceMemo } from '@substrat-run/kernel';
+import { brokerName, WIRE_NONCE_DDL, type BrokerErasure, type WireNonceMemo } from '@substrat-run/kernel';
 import { READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON } from '@substrat-run/kernel';
 import { READS_TAG } from './read-signals.js';
 import {
@@ -76,7 +75,7 @@ import {
   READS_SOCKET_PATH,
   type LiveSubscription,
 } from './live-reads.js';
-import { defineScopeFacet, switchSqlOver } from './scope-do.js';
+import { defineScopeFacet } from './scope-do.js';
 import {
   holdsScopeData,
   SCOPE_RPC_METHODS,
@@ -114,7 +113,6 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { FACET_EGRESS_ENTRYPOINT, FACET_EGRESS_GATE, type FacetEgressProps } from './facet-egress.js';
 import {
   admitSignedPeer,
-  admitSignedPlatform,
   admitSignedRelay,
   PLATFORM_HELD_SCOPE_METHODS,
   PLATFORM_ONLY_NAMES,
@@ -123,6 +121,7 @@ import {
   supervisorRouterKeys,
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
+import { signedPlatformArgs, wireNoncesOf } from './supervisor-signed.js';
 import { isSystemDoorMoved } from './system-door.js';
 import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
@@ -1697,35 +1696,7 @@ export function defineScopeSupervisorDO(
      * its nonce is spent here.
      */
     async #signedPlatform(method: string, args: readonly unknown[], proof: unknown): Promise<readonly unknown[]> {
-      const scopeId = this.ctx.id.name;
-      if (!scopeId) throw new Error("scope supervisor: a control plane's call refused: this object has no scope name");
-      const now = () => Math.floor(Date.now() / 1000);
-      const verdict = await admitSignedPlatform({
-        proof,
-        method,
-        args,
-        keys: await supervisorPlatformKeys(this.env.SUBSTRAT_WIRE_PLATFORM_KEYS),
-        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
-        serves: { tenantId: this.#tenant(), scopeId },
-        nonces: this.#nonces(),
-        nowSeconds: now(),
-        clockSeconds: now,
-      });
-      if (verdict.ok) return verdict.args;
-      // Refused before anything changed: a rewind says so (`REWIND_REFUSED`), or the host's rewind
-      // reads the throw as ambiguous and arms the switch-hold claim it wrote for it (#1819).
-      const definite = method === 'rewindToBookmark' ? REWIND_REFUSED : '';
-      if (verdict.reason === 'missing') {
-        throw new Error(
-          `${definite}scope supervisor: '${method}' refused for now: it carries no version 2 signature of the control plane, which this scope holds it to`,
-        );
-      }
-      console.warn(JSON.stringify({ supervisor: 'signed-platform-refused', method, reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
-      // Two packages of the app update apart, so the routes in front may leave out a field this supervisor compares.
-      const older = verdict.reason === 'call'
-        ? ". What the app's routes handed on is not what was signed: where the app runs an older @substrat-run/vertical-host than its @substrat-run/adapter-cloudflare, update both to the same release and push the app again"
-        : '';
-      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope${older}`);
+      return signedPlatformArgs({ env: this.env, scopeId: this.ctx.id.name, tenantId: this.#tenant(), nonces: this.#nonces(), method, args, proof });
     }
 
     // -- a relayed message, signed -----------------------------------------------------------
@@ -1793,23 +1764,7 @@ export function defineScopeSupervisorDO(
      * table, never in the facet's. A relay's nonce is spent once here, whatever the entry spent.
      */
     #nonces(): WireNonceCache {
-      return {
-        claim: (nonce, until) => {
-          const storage = this.ctx.storage;
-          // #5385: a store from before the ledger is carried into it by the first claim this object makes.
-          const answer = claimCarryingWireNonceIn(
-            switchSqlOver(storage.sql),
-            (fn) => storage.transactionSync(fn),
-            () => storage.sql.exec(WIRE_NONCE_DDL),
-            nonce,
-            until,
-            Math.floor(Date.now() / 1000),
-            this.#nonceMemo,
-          );
-          if (answer === 'full') throw new Error(WIRE_NONCE_FULL);
-          return answer;
-        },
-      };
+      return wireNoncesOf(this.ctx.storage, this.#nonceMemo);
     }
 
     // -- live reads -------------------------------------------------------------------------
