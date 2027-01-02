@@ -1,4 +1,4 @@
-import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, promoteReviewReasonIn, type PromoteCopySkip, type PromoteNoCopy, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, promoteReviewReasonIn, type PromoteCopySkip, type PromoteNoCopy, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
 import { notMovedSentence, type NotMovedInstall } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
@@ -374,6 +374,8 @@ export function isFacetScopesRefusal(e: unknown): boolean {
 /** The toast a failed promote shows: the plane's sentence, under a title that says which kind of refusal it is. */
 export function promoteFailureToast(e: unknown): { title: string; detail: string } {
   const detail = messageOf(e);
+  // Its counterpart: a version that runs every scope in a facet, while installs are still in the object form.
+  if (reasonOf(e) === OBJECT_SCOPES_LEFT_REASON) return { title: 'Not promoted: installs are still in the object form', detail };
   return isFacetScopesRefusal(e)
     ? { title: 'Not promoted: installs live in facets', detail }
     : { title: 'Promotion failed', detail };

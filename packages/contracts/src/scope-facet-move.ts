@@ -347,3 +347,38 @@ export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): s
     'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it.'
   );
 }
+
+/**
+ * Why a version that runs every scope in a facet, and ships no object form beside it, is not served onto a
+ * script that still holds scopes in the object form (Track B). Its scope class opens the storage those scopes
+ * wrote and refuses every call there, so nothing would be lost and every such install would be down. The
+ * control plane refuses it before anything is uploaded or moved. There is no override.
+ */
+export const OBJECT_SCOPES_LEFT_REASON = 'object_scopes_left';
+
+/** What the refusal counts on the script the version would replace. */
+export interface ObjectScopesLeft {
+  /** Scopes it serves in the object form. */
+  installs: number;
+  /** Scopes served elsewhere by now, whose copy it still keeps in the object form. */
+  copies: number;
+  /** What could not be read: how many there are, or which form the version has. Refused either way. */
+  unread?: 'count' | 'version';
+}
+
+/** The refusal's text, the same everywhere. Null when nothing is refused. It names no app and no tenant, as its counterpart above. */
+export function objectScopesLeftRefusal({ installs: left, copies, unread }: ObjectScopesLeft): string | null {
+  if (left <= 0 && copies <= 0 && unread !== 'count') return null;
+  const kept = copies > 0 ? `${copies} kept cop${copies === 1 ? 'y' : 'ies'} of installs served elsewhere` : '';
+  const counted = [...(left > 0 ? [`${installs(left)} of this app`] : []), ...(kept ? [kept] : [])].join(' and ');
+  const lead = unread === 'version'
+    ? 'Whether this version can serve scopes in the object form could not be read, so the platform refuses rather than guess'
+    : 'This version runs every scope in a facet and cannot serve one in the object form';
+  const where = unread === 'count'
+    ? 'how many installs of this app are still in the object form could not be read, so the platform refuses rather than guess'
+    : `${counted} ${left + copies === 1 ? 'is' : 'are'} still in the object form on the script it would replace`;
+  return (
+    `${lead}: ${where}. Nothing was moved or changed. Push a version whose package.json declares substrat.entry.scopes: "new-supervised" and promote it: ` +
+    'it goes on serving installs in the object form and starts new ones in a facet. Moving installs into facets is done by platform staff.'
+  );
+}

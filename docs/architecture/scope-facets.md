@@ -255,7 +255,14 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    by the forward fence (`ScopeFacetFenced`), and an app that opts out again has every supervised
    scope refused by the rollback fence (`ScopeSupervisedFenced`). Either mistake fails loudly, and
    neither shows an empty scope. A switch is therefore for an app with no scopes yet, whose every
-   scope is fresh.
+   scope is fresh. The control plane refuses the first mistake before anything moves (409,
+   `object_scopes_left`, no override, `object-scopes-left.ts` in `control-plane-api`): a version that runs every scope in a
+   facet is not served onto a script that still holds a scope in the object form, an archived one and
+   a kept copy included. It says how many there are and names the way forward, `"new-supervised"` below. A promote, a
+   release into an earlier major and an environment's serve ask, and the first two ask again right
+   before the upload. Not asked are a new major's fresh script, a script whose own version already runs every
+   scope in a facet, and one turned to the end form (§7). An install that moves to such a script is
+   loaded there as a new scope, in a facet.
 3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
    time, a list) that sent an existing scope to the new class would open that class's own empty

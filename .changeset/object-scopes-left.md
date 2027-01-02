@@ -1,0 +1,6 @@
+---
+"@substrat-run/contracts": minor
+"@substrat-run/control-plane-api": minor
+---
+
+A promote, a release into an earlier major and an environment's serve refuse a version that runs every scope in a facet while the script it would replace still holds installs in the object form, and say how many and what to push instead.
