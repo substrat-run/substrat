@@ -420,6 +420,7 @@ import {
   outsideConnectorWorkerTransport,
   type PlatformRequestHandler,
   type VerticalConnectorDeclarationOf,
+  relayConnectLinkRevoke,
   relayConnectionUpsert,
   relayConnectionBind,
   relayConnectionBindings,
@@ -445,7 +446,6 @@ import {
   type RelayWriteIntentDeps,
   type ConnectLinkSendDeps,
   relayConnectLinkList,
-  relayConnectLinkRevoke,
   ConnectUrlRelayError,
   provisionSiblingHandler,
   provisionChildHandler,
@@ -10876,8 +10876,8 @@ export default {
     // directory row the signed state names: the dashboard's callback consumes it before
     // storing (single-use), and revoking it kills the URL. Same gate and same derivation as
     // connect-url; list and revoke are confined to the named scope by the store's own key.
-    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the revoke
-    // is a write, and keeps it. The mint is retired (K-58 step 7).
+    // #3374 (d)(2): the list is a read, so a proven caller makes it with no credential; the mint
+    // and the revoke are retired (K-58 step 7).
     const connectLinkRelay =
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
@@ -10901,9 +10901,9 @@ export default {
       '/internal/connections/connect-links/list',
       connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body), { read: true }),
     );
-    relayRoute(
+    retiredRelay(
       '/internal/connections/connect-links/revoke',
-      connectLinkRelay((host, body) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, body), { read: false }),
+      'an app revokes a connect link by writing it from its operation (`requestConnectLinkRevoke`)',
     );
 
     // The mail-in relay (#2611) — a vertical's worker asks for, rotates or gives up its own
