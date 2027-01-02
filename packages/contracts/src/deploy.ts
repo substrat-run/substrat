@@ -3942,6 +3942,12 @@ export const storedDeployManifest = deployManifest.extend({
    */
   platformLakePruneAsk: z.boolean().optional(),
   /**
+   * K-69 (#3540): recorded at push beside the two above, whether this version's scopes take the prune, either way, only
+   * after their own alarm has judged it once, read from the bundle ({@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}). Both
+   * marks above count only beside this one. ABSENT: a version pushed before it, which the pass keeps visiting.
+   */
+  platformLakePruneJudged: z.boolean().optional(),
+  /**
    * D-90 (§5): recorded at push beside `platformBroker`, whether this version's broker sees a queued peer
    * call to its end by itself, read from the bundle ({@link PLATFORM_BROKER_PEER_FINISH_MARK}). Only such a
    * version's peer calls may be left by the drain whatever their age: an older broker hands a call back

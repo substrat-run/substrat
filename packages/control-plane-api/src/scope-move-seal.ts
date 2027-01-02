@@ -1,6 +1,6 @@
 import type { PlatformActorId, Scope, ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { isPrimaryScope, MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
+import { isPrimaryScope, moveMarkOf, ulidTime, MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
 import { storeHoldsData } from './scope-held.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -11,7 +11,8 @@ import type { VerticalClient } from './vertical-client.js';
  * move's load left there, so no other move loads or empties it. The source is sealed in the step that reads it for the last time
  * (`MoveSealCall`), the directory changes the route within `flipMs` of that or not at all, and the source is then left
  * sealed for good. A move that ends before its route changed lets both go; one that died says nothing, and each
- * store's own clock lets it go after `sealMs`. Which of the two a store is told follows the route, read once no bind of
+ * store's own clock lets it go after `sealMs`. The target takes no call of the app from its load until it is opened, once
+ * the route names it (`MoveAwaits`): no clock opens it. Which of the two a store is told follows the route, read once no bind of
  * the move can land (`endMove`), and never the bind's answer alone.
  */
 export interface MoveSealTimes {
@@ -30,6 +31,8 @@ export interface MoveCopy {
   sourceMarker: LoadMarker;
   /** The stamp the move's load left in the target. */
   restoredStamp: string;
+  /** The target has been shut since that load, and is opened once it is served. */
+  shut?: true | undefined;
 }
 
 /** Sealed: the route may change until `notAfter`. Or why it may not, with nothing left sealed. */
@@ -103,14 +106,15 @@ export async function unsealMove({ scopeId, moveId, source, dest }: MoveCopy, re
 }
 
 /**
- * The route has changed: the source takes no write again, and the target, served now, loads like any store. A source
- * that could not be told holds still for the time it was given and no longer, so its failure is `told`.
+ * The route has changed: the source takes no write again, and the target, served now, is opened and loads like any store.
+ * A source that could not be told holds still for the time it was given and no longer, so its failure is `told`. A target
+ * that could not be opened is asked again by whoever looks at the store the scope is served from (`openServedStore`).
  */
 export async function leaveMovedSource(
-  { scopeId, moveId, source, dest }: MoveCopy, retry: Retry, told: (e: unknown) => Promise<void> | void,
+  { scopeId, moveId, source, dest, shut }: MoveCopy, retry: Retry, told: (e: unknown) => Promise<void> | void,
 ): Promise<void> {
   const [left] = await Promise.allSettled([
-    retry(() => sealIn(source, scopeId, { act: 'leave', moveId })), retry(() => sealIn(dest, scopeId, { act: 'release', moveId })),
+    retry(() => sealIn(source, scopeId, { act: 'leave', moveId })), retry(() => sealIn(dest, scopeId, { act: shut ? 'open' : 'release', moveId })),
   ]);
   if (left.status === 'rejected') await told(left.reason);
 }
@@ -131,10 +135,11 @@ export async function outlastBind(sealed: { notAfter?: string }): Promise<void> 
 /**
  * Tell a move's stores how it ended, once no bind of it can land any more. The route is what says: a source the scope
  * is still routed to takes writes again, one it is routed away from is left. Where the route cannot be read neither is
- * told, and each store's own clock lets it go.
+ * told, and each store's own clock lets it go. Routed to neither, it was moved on by another: this move's copy is served
+ * to nobody, and stays shut.
  */
 export async function endMove(
-  move: MoveCopy, sourceRef: string | null, route: () => Promise<string | null>, retry: Retry, told: (e: unknown) => Promise<void> | void,
+  move: MoveCopy, { from, to }: { from: string | null; to: string }, route: () => Promise<string | null>, retry: Retry, told: (e: unknown) => Promise<void> | void,
 ): Promise<void> {
   let now: string | null;
   try {
@@ -142,51 +147,91 @@ export async function endMove(
   } catch {
     return;
   }
-  if (now === null || now === sourceRef) await unsealMove(move, retry);
-  else await leaveMovedSource(move, retry, told);
+  if (now === null || now === from) await unsealMove(move, retry);
+  else await leaveMovedSource(now === to ? move : { ...move, shut: undefined }, retry, told);
 }
 
-/**
- * For now an install is moved one way: never onto a script it has been served from. Remove this, its option
- * (`movesOneWay`), `refuseMoveBack`, the two lines that call it and the sentence in `apps/docs/guide/deploying.md` when a
- * way back by a move is released.
- */
-export const MOVES_ONE_WAY = true;
+/** Whether a store can stay shut from a move's load until it is served: one that can says what it awaits, if only that it awaits nothing. */
+export const keepsShut = (at: LoadMarker | 'unfenced' | undefined): boolean => at !== undefined && at !== 'unfenced' && at.awaits !== undefined;
 
-/** Refuse to move an install onto a script it was served from before. A preview or a fork is a copy, and is not held to it. */
-export async function refuseMoveBack({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string): Promise<void> {
-  if (!isPrimaryScope(scope)) return;
-  const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
-  // The script a move that landed left: it names the marker it read there, or its target is `done` and it is not. A move
-  // that did not land settles its source without a marker, and one that copied again settles both its ends `done`.
-  const servedThere = copies.some((c) => c.scriptRef === script && c.role === 'source' && (c.loadStamp !== null
-    || (c.state !== 'done' && copies.some((o) => o.moveId === c.moveId && o.role === 'destination' && o.state === 'done'))));
-  if (!servedThere) return;
+/** An install goes to no script that would serve its copy before the route names it. A preview or a fork is a copy, and goes there as before. */
+function refuseUnlessShut(scope: Scope, script: string, at: LoadMarker | 'unfenced' | undefined): void {
+  if (keepsShut(at) || !isPrimaryScope(scope)) return;
   throw new InstallLeft(
     409,
-    'This app has already run where you asked to move it, and for now an app is moved one way at a time, never back. Nothing was changed: ' +
-      'it runs where it did, with all its data. You can keep using it there. If you need to go back, write to us',
-    'it has already run where this would move it, and for now an app is moved one way at a time, never back; it is served as it was. ' +
-      'If it needs to go back, write to us',
+    `The version in '${script}' was released with an older kernel, and no app can be moved to such a version any more. Nothing was changed: ` +
+      'the app runs where it did, with all its data. Release it again with a current kernel, and move it then',
+    'the version it goes to was released with an older kernel, and no app can be moved to such a version any more, so it is served as it was; ' +
+      'release the app again with a current kernel, and promote that version',
+  );
+}
+
+/** How long after it began a move of a copy is taken to be at work still. Nothing rests on it: a move that is ended changes nothing. */
+const AT_WORK_MS = 5 * 60_000;
+
+/**
+ * End the move a store awaits, which is not one of this request's own, before this move loads over it: its entries, and
+ * then its mark, without which its bind changes nothing. So it has landed by then or never does. The caller reads the route
+ * after that, and stops if it is not where it began.
+ */
+async function endAwaited(
+  input: { admin: HostAdmin; actor: PlatformActorId; retry: Retry }, scope: Scope, script: string, moveId: string,
+): Promise<void> {
+  const { admin, actor } = input;
+  const entries = (await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id)).filter((c) => c.moveId === moveId);
+  const target = entries.find((c) => c.role === 'destination' && c.scriptRef === script);
+  const source = entries.find((c) => c.role === 'source');
+  const open = entries.length > 0 && entries.every((c) => c.state === 'pending' && c.leaseUntil !== null && Date.parse(c.leaseUntil) > Date.now());
+  // An install's second move is refused by the ledger as it begins (`unlessMoving`).
+  if (open && isPrimaryScope(scope)) return;
+  // A copy's is not, so a push made again goes on over one that died. One that may still be at work is let finish.
+  const atWork = open && Date.now() < ulidTime(moveId) + AT_WORK_MS;
+  const landed = target?.state === 'done' && (source?.state !== 'done' || source.loadStamp !== null);
+  if (atWork || landed) {
+    throw new InstallLeft(
+      409,
+      `another move of scope ${scope.id} to '${script}' has not ended yet, so nothing was loaded there and nothing was moved or bound. Try again in a few minutes`,
+      'another move of it had not ended yet, so it is served as it was; promote this version again in a few minutes',
+    );
+  }
+  for (const c of entries) if (c.state === 'pending') await admin.settleScopeScriptCopy(actor, c.tenantId, c.scopeId, c.scriptRef, c.moveId, 'retained', undefined, { ifPending: true });
+  await input.retry(async () => admin.releaseScopeSettings?.(actor, scope.tenantId, scope.id, moveMarkOf(moveId)));
+}
+
+/** A move without its data binds the scope to what is there: not to a store that is shut for another move's load. */
+export async function refuseAwaited(scope: Scope, script: string, holder: VerticalClient, retry: Retry): Promise<void> {
+  const at = await retry(() => holder.loadMarker(scope.id));
+  if (at === 'unfenced' || !at.awaits) return;
+  throw new ControlPlaneError(
+    409,
+    `'${script}' holds the copy of scope ${scope.id} that another move took there and did not finish, so nothing was moved or bound. Move the scope there with its data`,
   );
 }
 
 /**
- * Refuse to move an install without its data onto a script an earlier move of it was given to load, however that move
- * ended: what it loaded may be there, and may still be on its way or about to be emptied. A move with the data loads over
- * it and is fenced on what it finds, so it is not held to this. The move without data writes an entry of its own that
- * names no load, so one that failed can be made again. This stays whichever way an install may be moved.
+ * Whether a scope, an install or a copy, was ever on `script`, or a move of it was given to load there: what is there, or was wiped, is a copy
+ * of its data, so it is not set up there as if it had none. A source that is `done` without a marker is of a move the app did not leave by.
+ * One that is `retained` without one may be so too, and is counted: the app was there when that move began.
+ */
+export async function hasBeenOn(admin: HostAdmin, actor: PlatformActorId, scope: Scope, script: string): Promise<boolean> {
+  return (await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id)).some((c) =>
+    c.scriptRef === script && (c.role === 'destination' ? c.loadStamp !== null : c.role === 'source' && (c.state !== 'done' || c.loadStamp !== null)));
+}
+
+/**
+ * Refuse to move a scope, an install or a copy, without its data onto a script it was on, or that a move of it was given to load (`hasBeenOn`):
+ * what is there is a copy of its data, in whatever state moves and clean-ups have brought it. A move with the data loads
+ * over it and is fenced on what it finds, so it is not held to this. The move without data writes an entry of its
+ * own that names no load, so one that failed can be made again. This stays whichever way an install may be moved.
  */
 export async function refuseOntoEarlierLoad(
   { admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string,
 ): Promise<void> {
-  if (!isPrimaryScope(scope)) return;
-  const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
-  if (!copies.some((c) => c.scriptRef === script && c.role === 'destination' && c.loadStamp !== null)) return;
+  if (!(await hasBeenOn(admin, actor, scope, script))) return;
   throw new ControlPlaneError(
     409,
-    `An earlier move of this app took its data to '${script}', so it cannot be moved there without its data. Nothing was moved. ` +
-      'Move it there with its data instead: send this again without `abandonData`',
+    `This app has been on '${script}', or a move took its data there, so it cannot be moved there without its data. Nothing was moved. ` +
+      'Move it there with its data instead: send this again without `abandonData`. Or move it to an app it has never been on',
   );
 }
 
@@ -221,20 +266,23 @@ async function refuseOverChangedCopy(
     409,
     `the copy of scope ${scope.id} in '${script}' changed after the scope was moved off it, so nothing was loaded over it ` +
       `and nothing was moved or bound. GET /tenants/${scope.tenantId}/scopes/${scope.id}/copies names it, and POST ` +
-      '…/kept-copy/resolve settles it; then move the scope again',
+      `…/kept-copy/resolve settles it${kept === 'skipped' ? ', once it is marked as kept, which takes some minutes' : ''}; then move the scope again`,
     `the copy an earlier move left in '${script}' changed since, so it is kept for staff and the app is served as it was; ` +
       'promote this version again once staff has settled that copy',
   );
 }
 
-/** The target of a move holds data of the scope that no move on record left there. Staff have a row of it, so no caller files another. */
+const NO_MOVE_LEFT = 'that no move on record left there';
+const LEFT_WITHOUT_ITS_DATA = 'that the scope left there when it was moved without its data';
+
+/** The target of a move holds data of the scope that no move on record took along or loaded. Staff have a row of it, so no caller files another. */
 export class TargetHoldsData extends InstallLeft {
-  constructor(readonly scopeId: ScopeId, script: string) {
+  constructor(readonly scopeId: ScopeId, script: string, whose: string = NO_MOVE_LEFT) {
     super(
       409,
-      `'${script}' holds data of scope ${scopeId} that no move on record left there, so nothing was loaded over it and nothing was ` +
-        'moved or bound. Which of the two is right is for platform staff to say: both are as they were',
-      `the script it goes to holds data of it that no move on record left there, so nothing was loaded over it and the app is served as it ` +
+      `'${script}' holds data of scope ${scopeId} ${whose}, so nothing was loaded over it and nothing was ` +
+        'moved or bound. Which of the two is right is for platform staff to say: both are as they were. Write to us, and send this again once it is settled',
+      `the script it goes to holds data of it ${whose}, so nothing was loaded over it and the app is served as it ` +
         'was; platform staff have to look at both first',
     );
   }
@@ -257,20 +305,37 @@ export const accountedFor = (copies: Awaited<ReturnType<typeof listAllScopeScrip
     } else {
       if (c.state === 'done') return false; // the copy it named is gone
       // A source with no marker was left by its move only where that move's target is `done`: otherwise the scope stayed.
-      if (c.loadStamp === null) return c.role === null || other?.state === 'done';
+      // And its data went along only where that target names a load (`leftWithoutData`).
+      if (c.loadStamp === null) return c.role === null || (other?.state === 'done' && other.loadStamp !== null);
     }
     return at !== 'unfenced' && c.loadStamp === at.loadStamp;
   });
 
+/**
+ * Whether what a script holds of a scope, `at` being its marker, is what an install that had not come up left there when it
+ * was moved on without its data: that move's target is `done` and names no load. A move that names no target is not one: it
+ * may have taken an install that was in use. Not once the scope came back: a later move that took it from the script says
+ * so, and so does the load the store holds.
+ */
+export function leftWithoutData(copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>, script: string, at: LoadMarker | 'unfenced'): boolean {
+  const here = copies.filter((c) => c.scriptRef === script);
+  return here.some((left) =>
+    left.role === 'source' && left.state !== 'done' && left.loadStamp === null
+    && copies.some((to) => to.moveId === left.moveId && to.role === 'destination' && to.state === 'done' && to.loadStamp === null)
+    && !here.some((c) => c.moveId > left.moveId && (c.role === 'source'
+      ? c.state !== 'done' || c.loadStamp !== null || c.revision !== null
+      : c.loadStamp !== null && at !== 'unfenced' && c.loadStamp === at.loadStamp)));
+}
+
 /** Once for a scope and a script, whatever is tried again. The refusal stands without it. */
-async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string): Promise<void> {
+async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string, whose: string): Promise<void> {
   const row = { operation: 'scope.move', scopeId: scope.id, reference: script };
   const stage = 'target-holds-data';
   try {
     if ((await admin.listOpsFailures(actor, { ...row, limit: 100 })).some((f) => f.stage === stage)) return;
     await admin.recordOpsFailure({
       ...row, actor, stage, tenantId: null, status: 409, code: 'conflict',
-      message: `scope ${scope.id} was to be moved onto '${script}', which holds data of it that no move on record left there. Nothing was moved, and no move ` +
+      message: `scope ${scope.id} was to be moved onto '${script}', which holds data of it ${whose}. Nothing was moved, and no move ` +
         'loads over it until someone has looked at both. GET ' + `/tenants/${scope.tenantId}/scopes/${scope.id}/kept-copy?script=<it> shows both, ` +
         'and POST …/kept-copy/resolve lets the copy there go',
     });
@@ -288,19 +353,27 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
  * `undefined` where the script keeps no marker.
  */
 export async function judgeMoveTarget(
-  input: { admin: HostAdmin; actor: PlatformActorId; retry: Retry; oneWay: boolean }, scope: Scope, script: string, holder: VerticalClient,
+  input: {
+    admin: HostAdmin; actor: PlatformActorId; retry: Retry;
+    /** The earlier moves of this request, whose copy this one replaces. */
+    own?: readonly string[];
+  }, scope: Scope, script: string, holder: VerticalClient,
 ): Promise<LoadMarker | undefined> {
   const { admin, actor, retry } = input;
-  if (input.oneWay) await refuseMoveBack(input, scope, script);
   const left = await refuseOverChangedCopy(input, scope, script, holder);
-  if (left) return left;
+  if (left) {
+    refuseUnlessShut(scope, script, left);
+    return left;
+  }
   let at: LoadMarker | 'unfenced';
   let filled: boolean;
+  let whose = NO_MOVE_LEFT;
   try {
     // Before the tables, so that a write between the two refuses the load.
     at = await retry(() => holder.loadMarker(scope.id));
-    filled = !accountedFor(await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id), script, at)
-      && await storeHoldsData(holder, scope.id, retry);
+    const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
+    filled = !accountedFor(copies, script, at) && await storeHoldsData(holder, scope.id, retry);
+    if (filled && leftWithoutData(copies, script, at)) whose = LEFT_WITHOUT_ITS_DATA;
   } catch (e) {
     throw new InstallLeft(
       409,
@@ -309,6 +382,8 @@ export async function judgeMoveTarget(
       'the script it goes to could not say whether it holds data of it, so it is served as it was; promote this version again',
     );
   }
+  refuseUnlessShut(scope, script, at);
+  if (at !== 'unfenced' && at.awaits && !input.own?.includes(at.awaits)) await endAwaited(input, scope, script, at.awaits);
   if (filled) {
     // A move that landed since this one read the scope: what is there is what it serves now.
     const now = await admin.getScopeRecord(actor, scope.tenantId, scope.id);
@@ -319,8 +394,8 @@ export async function judgeMoveTarget(
         'another move of it landed meanwhile, so this one left it as it is; promote this version again',
       );
     }
-    await tellStaffOfHeldTarget(input, scope, script);
-    throw new TargetHoldsData(scope.id, script);
+    await tellStaffOfHeldTarget(input, scope, script, whose);
+    throw new TargetHoldsData(scope.id, script, whose);
   }
   return at === 'unfenced' ? undefined : at;
 }

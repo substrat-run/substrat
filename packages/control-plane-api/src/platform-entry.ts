@@ -44,6 +44,7 @@ import {
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
+  PLATFORM_LAKE_PRUNE_JUDGED_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FACET_EGRESS_ENTRYPOINT,
   PLATFORM_HOST_DATA_MODULE,
@@ -546,6 +547,20 @@ export function platformLakePruneAskDecision(
 ): { supply: boolean } {
   if (!broker.supply) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_ASK_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-69 (#3540): whether a version's scopes take the prune, by the hand-over or the ask, only after their own alarm has judged
+ * it once ({@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}), decided once at push and recorded (`platformLakePruneJudged`). Without it
+ * neither of the two above is used: the pass keeps the version's scopes. Never a refusal.
+ */
+export function platformLakePruneJudgedDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_JUDGED_MARK)) return { supply: true };
   return { supply: false };
 }
 

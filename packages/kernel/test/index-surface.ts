@@ -664,6 +664,8 @@ export const INDEX_VALUE_EXPORTS = [
   // The in-memory claim that keeps overlapping callers from running one due schedule twice; both adapters hold one.
   'ScheduleClaims',
   'ScopeNotHeld',
+  // #3540: what a host's reader throws when it knows why a visit failed.
+  'ScopeVisitFailed',
   'SealedKeyUnavailableError',
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',

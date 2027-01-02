@@ -47,6 +47,7 @@ import {
   PLATFORM_BROKER_PEER_FINISH_MARK,
   PLATFORM_BROKER_PEER_HANDOVER_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
+  PLATFORM_LAKE_PRUNE_JUDGED_MARK,
   type DeployManifest,
 } from '@substrat-run/contracts';
 import {
@@ -78,6 +79,7 @@ import {
   platformBrokerPeerFinishDecision,
   platformBrokerPeerHandOverDecision,
   platformLakePruneAskDecision,
+  platformLakePruneJudgedDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,
@@ -383,6 +385,10 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     expect(platformLakePruneAskDecision({ supply: true }, asking)).toEqual({ supply: true });
     expect(platformLakePruneAskDecision({ supply: false }, asking)).toEqual({ supply: false });
     expect(platformLakePruneAskDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+    // The judged check is its own mark: a bundle that only asks is the older one.
+    const judges = bundle([js('worker.js', `export default {}; class S { ${PLATFORM_LAKE_PRUNE_JUDGED_MARK}() {} }`)]);
+    expect([judges, asking].map((b) => platformLakePruneJudgedDecision({ supply: true }, b).supply)).toEqual([true, false]);
+    expect(platformLakePruneJudgedDecision({ supply: false }, judges)).toEqual({ supply: false });
   });
 
   it("records that a version's broker sees a peer call to its end only where the broker is supplied and the bundle names it (D-90 §5)", () => {

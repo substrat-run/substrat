@@ -64,7 +64,7 @@ describe('an install brought back from a version that needs the drain (K-74)', (
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: revisionOf(ref, sid) }),
+      loadMarker: async (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: revisionOf(ref, sid), awaits: null }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
     }) as unknown as VerticalClient;

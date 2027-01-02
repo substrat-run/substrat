@@ -1353,6 +1353,33 @@ describe('migration failure is recorded in the directory', () => {
     await expect(host.getScope(alice, t, s)).rejects.toThrow(/scope fails closed/);
   });
 
+  it('has the install that failed on record, once, whoever repeats it', async () => {
+    await expect(host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu' })).rejects.toThrow(/scope fails closed/);
+    const created = await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'provisionScope' });
+    expect(created).toMatchObject([{ actor: staff, after: { jurisdiction: 'eu' } }]);
+  });
+
+  it('records the creation itself where the directory predates recording it with the scope', async () => {
+    const older = new CloudflareScopeHost({
+      scope: env.BROKEN_SCOPE,
+      controlPlane: {
+        idFromName: (name: string) => env.CONTROL_PLANE.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const stub = env.CONTROL_PLANE.get(id) as unknown as Record<string, (...args: unknown[]) => unknown>;
+          return new Proxy(stub, {
+            get: (target, name: string) => (...args: unknown[]) =>
+              // Such a directory ignores the fifth argument.
+              name === 'reply' && args[0] === 'provisionScope' ? target['reply']!(args[0], (args[1] as unknown[]).slice(0, 4)) : target[name]!(...args),
+          });
+        },
+      } as unknown as typeof env.CONTROL_PLANE,
+      checker: UNSAFE_allowAllChecker,
+    });
+    const other = scopeId.parse(ulid());
+    await expect(older.provisionScope(staff, { tenantId: t, scopeId: other, jurisdiction: 'eu' })).rejects.toThrow(/scope fails closed/);
+    expect(await host.admin.auditLog(staff, { tenantId: t, scopeId: other, action: 'provisionScope' })).toHaveLength(1);
+  });
+
   it('records which module@version failed, through the coordinator', async () => {
     const record = await host.admin.getScopeRecord(staff, t, s);
     expect(record?.migrationFailure).not.toBeNull();
