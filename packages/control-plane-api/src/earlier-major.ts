@@ -6,6 +6,7 @@ import { CLASS_MOVE_MARK_PREFIX, listingOnce, noLongerThere } from './scope-copy
 import { DataNotWhereServed } from './scope-move-seal.js';
 import { loginsNotIn, scriptKeepsNoSignInStore, signInRecordsIn } from './sign-in-move.js';
 import { carriedAwayTo } from './scope-scripts.js';
+import { SignInRecordsRefused } from './sign-in-records.js';
 import { isRouteMiss, type VerticalClient } from './vertical-client.js';
 import type { ClientScope } from './platform-wire.js';
 import type { ListNamespaceScriptsFn } from './pruned-marks.js';
@@ -144,6 +145,8 @@ export async function refuseLoginsLeft(
       const held = await deps.retry(() => signInRecordsIn(holder, scope.tenantId, scope.id));
       if (held || (await scriptKeepsNoSignInStore(deps.admin, deps.actor, scope, ref))) return held;
     } catch (e) {
+      // The store's own refusals are the same the next time, but for a failure of it.
+      if (e instanceof SignInRecordsRefused && e.why !== 'failed') throw refused(409, `'${ref}' does not say who signs in to it (${e.message})`, 'Platform staff have to look at it first');
       throw refused(503, `'${ref}' could not say who signs in to it (${e instanceof Error ? e.message : String(e)})`, 'Send this again');
     }
     throw refused(409, `'${ref}' does not say who signs in to it`, 'Platform staff have to look at it first');

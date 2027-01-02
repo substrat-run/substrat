@@ -2360,8 +2360,16 @@ describe('a move whose source changes after its copy was read', () => {
         expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`2 logins of it are in '${w.current}' alone`)]);
         await asItWas(w);
         signIn.before = (ref, op) => { if (ref === w.current && op === 'read') throw new ControlPlaneError(503, 'not now'); };
-        expect((await bind(w.sid, w.v2)).status).toBe(503);
+        const soon = await bind(w.sid, w.v2);
+        expect([soon.status, await soon.text()]).toEqual([503, expect.stringContaining('Send this again')]);
         signIn.before = undefined;
+        // A script that checks no signature answers the same each time.
+        signIn.without.set(w.current, () => Response.json({ status: 403, detail: 'not signed', reason: 'not-signed' }, { status: 403, headers: { 'content-type': 'application/problem+json' } }));
+        const never = await bind(w.sid, w.v2);
+        const said = await never.text();
+        expect([never.status, said]).toEqual([409, expect.stringContaining('Platform staff have to look at it first')]);
+        expect(said).not.toContain('Send this again');
+        signIn.without.delete(w.current);
         await asItWas(w);
         // The same people in both: nobody is left behind.
         signIn.fill(w.earlier, t, w.sid);
