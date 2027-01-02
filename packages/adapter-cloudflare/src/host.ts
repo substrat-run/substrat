@@ -19113,6 +19113,30 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * D-90 (§5): whether this scope's running version was recorded at push as one whose broker sees a queued peer
+   * call to its end by itself (`platformBrokerPeerFinish`), so its drain may leave it every one; read as
+   * {@link lakePruneHandOff} reads, for a named environment's scope too. `false` for anything else.
+   */
+  async brokerFinishesPeerCalls(scope: Scope): Promise<boolean> {
+    return this.#recordedAtPush(scope, 'platformBrokerPeerFinish');
+  }
+
+  /**
+   * D-90 (§5): whether it was recorded as one whose scopes hand the queued peer calls they already hold to the
+   * broker as they go live (`platformBrokerPeerHandOver`); read the same way.
+   */
+  async handsPeerCallsOver(scope: Scope): Promise<boolean> {
+    return this.#recordedAtPush(scope, 'platformBrokerPeerHandOver');
+  }
+
+  async #recordedAtPush(scope: Scope, fact: 'platformBrokerPeerFinish' | 'platformBrokerPeerHandOver'): Promise<boolean> {
+    const running = await this.runningManifestOf(scope);
+    if (typeof running === 'string') return false;
+    const recorded = storedDeployManifest.shape[fact].safeParse(Reflect.get(running.manifest, fact));
+    return recorded.success && recorded.data === true;
+  }
+
+  /**
    * K-74: the admin row for what a scope's own alarm deleted, reported over its app's door (`ScopePrompts`), which proves the
    * app and not the scope: the row says so (`by: 'scope-door-claim'`). What it decides is only whether a row is written, never
    * a grant. By `at` and `upTo`, as the pass's visit does: the same `at` and `upTo` as a row is a repeat (acknowledge, write

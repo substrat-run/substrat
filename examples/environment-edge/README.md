@@ -47,6 +47,9 @@ round, `substrat scope provision` on edge-answer's `edge` scope seats it.
 The last row needs `substrat environment effects edge own-connections` on edge-answer: an environment
 runs a broker only when it was given connections of its own. It needs no connection stored.
 
+`busy-until 2027-01-01T12:00:00.000Z` is answered with a 500 until that instant and then as any text, so a write the
+platform has to retry can be followed from its first attempt to its answer.
+
 Two texts end a queued write differently, so the other two outcomes of D-90 can be read: queue `refuse` and
 edge-answer refuses it (`conflict`, `fixture_refusal`), so the question's answer reads `refused` and edge-answer
 writes nothing; queue `rollback` and edge-ask fails after it has queued, so the transaction rolls back and

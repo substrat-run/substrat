@@ -93,6 +93,9 @@ const bindingOf = new Map<string, string>([
   ['IdleScopeDO', 'APP_SCOPE'],
   ['IdleSupervisedScopeDO', 'APP_SCOPE_SUPERVISED'],
   ['IdleSweeperDO', 'APP_SWEEPER'],
+  ['QueueCallerDO', 'QUEUE_CALLER'],
+  ['QueueTargetDO', 'QUEUE_TARGET'],
+  ['QueueBrokerDO', 'QUEUE_BROKER'],
 ]);
 
 export const meter = new Meter();
@@ -193,11 +196,8 @@ export async function run(from: number, until: number, uses: readonly Use[] = []
   }
 }
 
-/** The platform and the one installed app, its scope in `form`, an hour before the first counted hour. */
-export async function install(form: ScopeForm, opts: { keepScript?: boolean } = {}): Promise<Installed> {
-  keepScript = opts.keepScript === true;
-  world.form = form;
-  startScript();
+/** The platform with no app, an hour before the first counted hour: its storages and bindings counted, its database made. */
+export async function startPlatform(): Promise<CloudflareScopeHost> {
   const directory = () => (bindings.CONTROL_PLANE as DurableObjectNamespace).get((bindings.CONTROL_PLANE as DurableObjectNamespace).idFromName('control-plane'));
 
   const exported = Object.entries(main as Record<string, unknown>).filter(
@@ -257,12 +257,19 @@ export async function install(form: ScopeForm, opts: { keepScript?: boolean } = 
 
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(INSTALLED);
-
-  const staff = platformActorId.parse(ulid());
-  const host = new CloudflareScopeHost({
+  return new CloudflareScopeHost({
     scope: bindings.SCOPE as DurableObjectNamespace,
     controlPlane: bindings.CONTROL_PLANE as DurableObjectNamespace,
   });
+}
+
+/** The platform and the one installed app, its scope in `form`. */
+export async function install(form: ScopeForm, opts: { keepScript?: boolean } = {}): Promise<Installed> {
+  keepScript = opts.keepScript === true;
+  world.form = form;
+  startScript();
+  const host = await startPlatform();
+  const staff = platformActorId.parse(ulid());
   const tenant = tenantId.parse(ulid());
   const scope = scopeId.parse(SCOPE_ID);
   expect(outboxPruneHour(scope), 'the prune runs in a counted hour').toBe(new Date(COUNTED[1]!).getUTCHours());

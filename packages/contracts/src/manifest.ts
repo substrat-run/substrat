@@ -516,6 +516,20 @@ export const PLATFORM_LAKE_PRUNE_HANDOFF_MARK = 'takeOutboxPruneHandOff';
  */
 export const PLATFORM_LAKE_PRUNE_ASK_MARK = 'askOutboxPrune';
 /**
+ * D-90 (§5): a name the kernel's peer receiver (`peerIntentReceiver`) has carried since a broker sees a
+ * queued peer call to its end by itself (kernel 0.307.0): it waits out a hold and a running process, and
+ * names a call it hands back. The push route records a bundle that carries it (`platformBrokerPeerFinish`).
+ * A property's name survives minification; the kernel's suite holds the receiver to this one.
+ */
+export const PLATFORM_BROKER_PEER_FINISH_MARK = 'heldWaitMs';
+/**
+ * D-90 (§5): the field a scope sends with its one ask as it goes live, saying that the queued peer calls it
+ * held before are handed to its broker too, so no drain is their way. A bundle that carries it has such
+ * scopes; the push route records it (`platformBrokerPeerHandOver`). The scope object and the control plane both
+ * spell the field by this constant.
+ */
+export const PLATFORM_BROKER_PEER_HANDOVER_MARK = 'peerCallsHandedOver';
+/**
  * K-69 (#3540): the name of the scope object's method that lets its alarm have the outbox prune, by the pass's
  * hand-over or by its own ask, only once that alarm has judged a prune with the subscribers it has now. The push
  * route records it (`platformLakePruneJudged`), and the platform gives no prune to a version without it: an older

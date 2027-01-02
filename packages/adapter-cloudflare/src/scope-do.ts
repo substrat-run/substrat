@@ -851,7 +851,7 @@ import {
   type WatchedCheck,
 } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
-import { isScopeMovedRefusal, isScopeMovingRefusal, scopeMovingRefusal } from '@substrat-run/contracts';
+import { isScopeMovedRefusal, isScopeMovingRefusal, PLATFORM_BROKER_PEER_HANDOVER_MARK, scopeMovingRefusal } from '@substrat-run/contracts';
 import { judgeMoveSeal, moveSealInForce, type MoveAwaits, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
@@ -902,7 +902,7 @@ import {
   type HandoffState,
 } from './delivery-handoff.js';
 import { registerPlatformDeliveryBroker } from './delivery-broker-platform.js';
-import { advanceMarks, brokerName, deliveryModeOf, eventsOwed, handoffQueries, messagesOf, NEWEST_EVENT_SQL, pastUnowedEvents, senderDeliveryOf } from '@substrat-run/kernel';
+import { seedIntentSql, advanceMarks, brokerName, deliveryModeOf, eventsOwed, handoffQueries, messagesOf, NEWEST_EVENT_SQL, pastUnowedEvents, senderDeliveryOf } from '@substrat-run/kernel';
 import {
   DELIVERY_HANDOFF_ENV,
   intentStateOf,
@@ -9503,7 +9503,7 @@ function scopeClass(
           // K-74: asked for once. One that does not land leaves them to the wake's next look, armed above.
           if (wentLive && this.wakeWork().pendingIntents) {
             step = 'live-ask';
-            await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
+            await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true, ...(answeredPeer ? { [PLATFORM_BROKER_PEER_HANDOVER_MARK]: true as const } : {}) }).catch(() => null);
           }
         }
       } catch (err) {
@@ -9660,12 +9660,12 @@ function scopeClass(
       };
     }
 
-    /** A5: what this scope holds now, past which a handoff seeded here starts. */
-    private handoffSeed(): HandoffMarks {
+    /** A5: what this scope holds now, past which a handoff seeded here starts, its pending peer calls kept in it where they are the broker's (`seedIntentSql`). */
+    private handoffSeed(peer: boolean): HandoffMarks {
       const event = this.sql.exec(`SELECT id FROM _substrat_outbox WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`).toArray()[0] as
         | { id: string }
         | undefined;
-      const intent = this.sql.exec(`SELECT id FROM _substrat_platform_requests WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`).toArray()[0] as
+      const intent = this.sql.exec(seedIntentSql(peer)).toArray()[0] as
         | { id: string }
         | undefined;
       return { ...(event ? { event: event.id } : {}), ...(intent ? { intent: intent.id } : {}) };
@@ -9674,7 +9674,8 @@ function scopeClass(
     /**
      * A5 (#3471): the delivery mode the control plane holds for this scope's tenant, as its wake's
      * answer carried it. Going live from off seeds the handoff at what the scope holds now: the drain
-     * delivers everything committed before, and the broker sees only what follows. Off stops the
+     * delivers everything committed before, and the broker sees only what follows, but for the queued peer
+     * calls of a scope whose calls are the broker's, which are handed over at once. Off stops the
      * handoff; what the broker already holds stays with it, owed the receivers it was owed.
      * Answers whether this made the scope live, from which on the drain holds its intents for the broker.
      *
@@ -9695,7 +9696,7 @@ function scopeClass(
       // #3639: production is named by no environment, whichever way an answer spells it.
       const named = environment && environment !== PRODUCTION_ENVIRONMENT ? environment : undefined;
       const prior = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(), named, lake, relay, peer);
+      const { next, seeded } = deliveryModeAfter(prior, mode, () => this.handoffSeed(peer === true), named, lake, relay, peer);
       if (next === prior) {
         this.noteDeliveryMode(prior);
         return false;
@@ -9708,6 +9709,8 @@ function scopeClass(
       if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
       this.noteDeliveryMode(next);
+      // D-90 (§5): the peer calls the seed left in the handoff are handed over now, not at the next commit. Never throws, and retried.
+      if (seeded && next.peer) await this.handOffCommitted(tenantId, scopeId);
       return next.mode === 'live' && prior?.mode !== 'live';
     }
 

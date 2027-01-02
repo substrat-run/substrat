@@ -1834,7 +1834,8 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
   passesFromAlarm: true,
   // K-74: a kick asking for `waiting` leaves work behind until the log says `settled:<scope>`. D-90 (§5):
-  // its return keeps what the kick named (`named:*`), and a pass adds `named:kept` once the log says `keep:<scope>`.
+  // its return keeps what the kick named (`named:*`), and a pass adds `named:kept` once the log says `keep:<scope>`
+  // and takes `named:a` out once it says `drop:<scope>`.
   later: {
     waitsMs: [300_000, 900_000],
     of: (wants) => (wants?.has('waiting') ? ['waiting', ...[...wants].filter((w) => w.startsWith('named:'))] : null),
@@ -1848,7 +1849,7 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
       const lines = await log.lines();
       if (lines.includes(`throws:${producer.scopeId}`) && passes === 1) throw new Error('the pass failed');
       if (lines.includes(`settled:${producer.scopeId}`)) return { later: false };
-      return lines.includes(`keep:${producer.scopeId}`) ? { keep: ['named:kept'] } : {};
+      return { ...(lines.includes(`keep:${producer.scopeId}`) ? { keep: ['named:kept'] } : {}), ...(lines.includes(`drop:${producer.scopeId}`) ? { drop: ['named:a'] } : {}) };
     }
     return { more: passes < 2 ? ['events'] : false };
   },

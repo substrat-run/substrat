@@ -44,6 +44,8 @@ import {
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
+  PLATFORM_BROKER_PEER_FINISH_MARK,
+  PLATFORM_BROKER_PEER_HANDOVER_MARK,
   PLATFORM_SELF_VISIT_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   PLATFORM_LAKE_PRUNE_JUDGED_MARK,
@@ -75,6 +77,8 @@ import {
   TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformBrokerPeerFinishDecision,
+  platformBrokerPeerHandOverDecision,
   platformLakePruneAskDecision,
   platformLakePruneJudgedDecision,
   platformKernelScopeDecision,
@@ -387,6 +391,16 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     const judges = bundle([js('worker.js', `export default {}; class S { ${PLATFORM_LAKE_PRUNE_JUDGED_MARK}() {} }`)]);
     expect([judges, asking].map((b) => platformLakePruneJudgedDecision({ supply: true }, b).supply)).toEqual([true, false]);
     expect(platformLakePruneJudgedDecision({ supply: false }, judges)).toEqual({ supply: false });
+  });
+
+  it("records that a version's broker sees a peer call to its end only where the broker is supplied and the bundle names it (D-90 §5)", () => {
+    const finishing = bundle([js('worker.js', `export default {}; const w = (d) => d.${PLATFORM_BROKER_PEER_FINISH_MARK} ?? 1;`)]);
+    expect(platformBrokerPeerFinishDecision({ supply: true }, finishing)).toEqual({ supply: true });
+    expect(platformBrokerPeerFinishDecision({ supply: false }, finishing)).toEqual({ supply: false });
+    expect(platformBrokerPeerFinishDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+    const handing = bundle([js('worker.js', `export default {}; const ask = { ${PLATFORM_BROKER_PEER_HANDOVER_MARK}: !0 };`)]);
+    expect([platformBrokerPeerHandOverDecision({ supply: true }, handing), platformBrokerPeerHandOverDecision({ supply: false }, handing),
+      platformBrokerPeerHandOverDecision({ supply: true }, finishing)]).toEqual([{ supply: true }, { supply: false }, { supply: false }]);
   });
 
   it("records that a version's scopes need no sweeper only where its own code carries the mark and registers their host (K-69)", () => {

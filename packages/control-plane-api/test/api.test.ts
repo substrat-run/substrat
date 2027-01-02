@@ -6,7 +6,7 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, readSweepMarker, scopeNotHeldRefusal, setSweepFailing, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_JUDGED_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_PEER_FINISH_MARK, PLATFORM_BROKER_PEER_HANDOVER_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_JUDGED_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery, type ControlPlaneApiOptions } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -6011,11 +6011,15 @@ describe('control-plane API — deploy', () => {
     const slug = 'lake-prune-marks';
     const both = await pushRequired(slug, form(manifest(), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_JUDGED_MARK)));
     expect(both.status).toBe(201);
-    expect(await stored(both, slug)).toMatchObject({ platformBroker: true, platformLakePruneHandOff: true, platformLakePruneAsk: true, platformLakePruneJudged: true });
+    expect(await stored(both, slug)).toMatchObject({ platformBroker: true, platformLakePruneHandOff: true, platformLakePruneAsk: true, platformLakePruneJudged: true, platformBrokerPeerFinish: false });
     const ask = await pushRequired(slug, form(manifest({ version: '0.1.1' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_ASK_MARK)));
     expect(await stored(ask, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: true, platformLakePruneJudged: false });
     const handOff = await pushRequired(slug, form(manifest({ version: '0.1.2' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)));
     expect(await stored(handOff, slug)).toMatchObject({ platformLakePruneHandOff: true, platformLakePruneAsk: false });
+    const peers = await pushRequired(slug, form(manifest({ version: '0.1.4' }), 'worker.js', code(PLATFORM_BROKER_PEER_FINISH_MARK)));
+    expect(await stored(peers, slug)).toMatchObject({ platformLakePruneAsk: false, platformBrokerPeerFinish: true, platformBrokerPeerHandOver: false });
+    const handing = await pushRequired(slug, form(manifest({ version: '0.1.5' }), 'worker.js', code(PLATFORM_BROKER_PEER_HANDOVER_MARK)));
+    expect(await stored(handing, slug)).toMatchObject({ platformBrokerPeerFinish: false, platformBrokerPeerHandOver: true });
     // Neither mark in its code, or the mark with no broker supplied: neither is recorded.
     const neither = await pushRequired(slug, form(manifest({ version: '0.1.3' }), 'worker.js', code()));
     expect(await stored(neither, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: false });

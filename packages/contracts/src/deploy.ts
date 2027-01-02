@@ -3948,6 +3948,20 @@ export const storedDeployManifest = deployManifest.extend({
    */
   platformLakePruneJudged: z.boolean().optional(),
   /**
+   * D-90 (§5): recorded at push beside `platformBroker`, whether this version's broker sees a queued peer
+   * call to its end by itself, read from the bundle ({@link PLATFORM_BROKER_PEER_FINISH_MARK}). Only such a
+   * version's peer calls may be left by the drain whatever their age: an older broker hands a call back
+   * without naming it, and a retired drain would then run it for nobody. ABSENT: a version pushed before
+   * it, whose older calls the drain keeps running.
+   */
+  platformBrokerPeerFinish: z.boolean().optional(),
+  /**
+   * D-90 (§5): recorded at push beside `platformBroker`, whether this version's scopes hand the queued peer calls
+   * they already hold to the broker as they go live ({@link PLATFORM_BROKER_PEER_HANDOVER_MARK}). Until every
+   * version in use does, the drain is the only way for those. ABSENT: a version pushed before it.
+   */
+  platformBrokerPeerHandOver: z.boolean().optional(),
+  /**
    * K-69 (#3540): recorded at push, whether this version's scopes can run all of their recurring work with no
    * scope sweeper, read from the bundle ({@link PLATFORM_SELF_VISIT_MARK}, and a host registered for them).
    * ABSENT: a version pushed before it, which needs its sweeper.

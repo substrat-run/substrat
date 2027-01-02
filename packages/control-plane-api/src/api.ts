@@ -769,6 +769,8 @@ import {
   brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
   platformLakePruneAskDecision,
+  platformBrokerPeerFinishDecision,
+  platformBrokerPeerHandOverDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,
@@ -24199,6 +24201,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // K-74: and whether they ask for it themselves, so the pass may leave them for good.
     const lakePruneAsk = platformLakePruneAskDecision(brokerSupply, { modules });
+    // D-90 (§5): whether its broker sees a queued peer call to its end, so the drain may leave it every one.
+    const peerFinish = platformBrokerPeerFinishDecision(brokerSupply, { modules });
+    // And whether its scopes hand it the ones they already hold as they go live.
+    const peerHandOver = platformBrokerPeerHandOverDecision(brokerSupply, { modules });
     // K-69 (#3540): and whether, either way, only once their own alarm has judged it; without it the pass keeps them.
     const lakePruneJudged = platformLakePruneJudgedDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
@@ -24481,6 +24487,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
             platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply, platformLakePruneJudged: lakePruneJudged.supply,
+            platformBrokerPeerFinish: peerFinish.supply, platformBrokerPeerHandOver: peerHandOver.supply,
             platformSelfVisit: platformSelfVisitDecision({ modules }),
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),

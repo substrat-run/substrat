@@ -57,11 +57,24 @@
  *   peer calls (`peer-invoke`) to the broker's own delivery (`wake.brokerPeer`), instead of the live
  *   receiver's ask to drain the scope. The broker then asks this control plane to deliver each call by
  *   itself (`peerIntent` on `/internal/drain-scope`), which runs the drain's own step for it. Like the
- *   lake, it means something only where the app is live, and only for a production install: a named
- *   environment's queued call stays the drain's. **Off by default.** Removing an entry stops owing new
+ *   lake, it means something only where the app is live. A named environment's queued calls are its own
+ *   broker's too, while they are placed at all (`ENVIRONMENT_QUEUED_PEER_CALLS`). **Off by default.** Removing an entry stops owing new
  *   calls to it, and a call already owed it is answered `owned: false` at its next attempt, which hands
  *   it to the live receiver and so to the drain; the call is keyed by the intent id on both paths and
  *   settled by compare-and-set, so it runs once whichever path takes it.
+ *   The drain leaves only a young one to the broker, so a call still open after `BROKER_LIVE_HOLD_MS` (a target
+ *   away for longer) ends at whichever asks first. Where the scope's drain is retired
+ *   (`DELIVERY_DRAIN_RETIRED`) and its version was recorded at push as one whose broker sees a call to its
+ *   end (`platformBrokerPeerFinish`), every kick, every return and the pass leave every such call to the broker,
+ *   whatever its age and however many are pending, and the pass counts those it would have run (`overduePeerCalls`). Still run: a call the
+ *   broker hands back (`BROKER_PEER_RETURNED_KICK`), a row that does not decode, and, for
+ *   a version whose scopes do not hand over the calls they hold as they go live (`platformBrokerPeerHandOver`),
+ *   the scope's own kick then (`BROKER_SEED_KICK`). What the control plane cannot deliver at the moment (a held
+ *   scope, an app out of reach, its own failure) waits at the broker instead of being handed back.
+ *   A call past the hold that the broker does not hold (never handed over, or lost) is taken by name by the
+ *   scope's drain object, which asks the broker first (`takePeerCalls`), with a `peer-calls-taken` line.
+ *   `/api/delivery-broker/peer-retirement` names each. Since no other hold judges these calls, a lost wake
+ *   with nothing but peer calls pending is counted here and not in `intent-net-unwoken`.
  * - `ENVIRONMENT_BROKER_RELAY` (D-83, #3530): `on` lets a named environment's scope owe its events to
  *   the relay too, where `DELIVERY_BROKER_RELAY` names its app. It is the sending half of the router's
  *   switch of the same name, which carries them to the environment's pair: turn the router's on
@@ -74,6 +87,7 @@
  * twice; the hold only decides who asks first.
  */
 import { PRODUCTION_ENVIRONMENT, tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contracts';
+import { environmentQueuedPeerCallsOn } from './environment-queued-peer-calls.js';
 
 /** What a scope is told. The scope side still knows `shadow`, which no control plane says any more. */
 export type DeliveryBrokerMode = 'off' | 'live';
@@ -139,6 +153,7 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_RELAY?: string;
     ENVIRONMENT_BROKER_RELAY?: string;
     DELIVERY_BROKER_PEER?: string;
+    ENVIRONMENT_QUEUED_PEER_CALLS?: string;
   },
   provisional = true,
 ): {
@@ -172,8 +187,10 @@ export function deliveryBrokerSwitchesOf(
   relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
   /**
    * D-90 (§5): whether this tenant and app's scopes in `environment` (production when omitted) owe their
-   * queued peer calls to the broker's own delivery. Only ever true where `modeFor` is `live`, and only for
-   * production's scopes.
+   * queued peer calls to the broker's own delivery. Only ever true where `modeFor` is `live`. A named
+   * environment's count only while its queued calls are placed at all (`ENVIRONMENT_QUEUED_PEER_CALLS`): its
+   * broker then has them placed through the router as the drain does. Stopped, they stay the drain's, which
+   * settles them inert.
    */
   peerFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
@@ -211,7 +228,8 @@ export function deliveryBrokerSwitchesOf(
       (environment === undefined || environment === PRODUCTION_ENVIRONMENT || env.ENVIRONMENT_BROKER_RELAY === 'on') &&
       modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
     peerFor: (tenantId, app, environment) =>
-      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(peer, tenantId, app),
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT || environmentQueuedPeerCallsOn(env.ENVIRONMENT_QUEUED_PEER_CALLS)) &&
+      modeFor(tenantId, app) === 'live' && listed(peer, tenantId, app),
   };
 }
 
@@ -252,17 +270,22 @@ export function peerCallsReturnedIn(wants: ReadonlySet<string> | null): string[]
  * already leaves a young intent of any kind to the broker. A young `peer-invoke` intent is then the
  * broker's, retries included, unless the live receiver named it (`returned`) or this is the scope's own
  * kick as it goes live (`seed`): that pass holds none, and names the ones it ran so its return follows
- * them. An older one is the drain's, as for every intent: the backstop.
+ * them. An older one is the drain's, as for every intent: the backstop. A scope whose drain is retired
+ * for its peer calls (`delivery.peerRetired`) has no backstop: every drain holds every call, whatever its age.
  */
 export function brokerPeerHoldOf(
-  delivery: { mode: DeliveryBrokerMode; peer?: true },
+  delivery: { mode: DeliveryBrokerMode; peer?: true; peerRetired?: true },
   brokerHold: string | undefined,
   now: number,
   opts: { holdMs?: number; returned?: readonly string[]; seed?: boolean } = {},
-): { from: string; returned: ReadonlySet<string>; seed?: true } | undefined {
-  if (delivery.mode !== 'live' || delivery.peer !== true || brokerHold !== undefined) return undefined;
+): { from: string; returned: ReadonlySet<string>; seed?: true; retired?: { overdueBefore: string } } | undefined {
+  if (delivery.mode !== 'live' || delivery.peer !== true) return undefined;
+  const retired = delivery.peerRetired === true;
+  if (!retired && brokerHold !== undefined) return undefined;
+  const young = new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString();
   return {
-    from: new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString(),
+    from: retired ? DRAIN_RETIRED_HOLD_FROM : young,
+    ...(retired ? { retired: { overdueBefore: young } } : {}),
     returned: new Set(opts.returned ?? []),
     ...(opts.seed === true ? { seed: true as const } : {}),
   };
@@ -317,6 +340,7 @@ export interface DrainRetiredReport {
   retirementHeld?: true;
   leftToBroker?: number;
   brokerOverdue?: number;
+  peerOverdue?: number;
   crowded?: number;
 }
 
@@ -326,6 +350,9 @@ export interface DrainRetiredReport {
  * `crowdedIntents` is the evidence that removing the drain's intent path loses nothing.
  * - `scopes`: retired scopes the pass drained; `heldIntents`: their intents left to the broker.
  * - `overdueScopes`/`overdueIntents`: of those, the ones older than the hold, which the drain would have run.
+ * - `overduePeerCalls` (D-90 §5): the same for queued peer calls the broker delivers itself, apart from
+ *   `overdueIntents` because most are still being tried by their broker; the scope's drain object takes
+ *   the ones it does not hold.
  * - `crowdedScopes`/`crowdedIntents`: retired scopes near the pending cap, whose intents the pass still ran.
  * - `heldUnproven`: production scopes the switch names whose retirement is withheld, because the version
  *   they run is not recorded as handing a sweeper's report to its broker (`brokerRetirementVerdict`), or
@@ -333,12 +360,13 @@ export interface DrainRetiredReport {
  */
 export function drainRetiredTally(): {
   add(r: DrainRetiredReport): void;
-  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'crowdedScopes' | 'crowdedIntents' | 'heldUnproven', number>;
+  log(): Record<'scopes' | 'heldIntents' | 'overdueScopes' | 'overdueIntents' | 'overduePeerCalls' | 'crowdedScopes' | 'crowdedIntents' | 'heldUnproven', number>;
 } {
-  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, crowdedScopes: 0, crowdedIntents: 0, heldUnproven: 0 };
+  const t = { scopes: 0, heldIntents: 0, overdueScopes: 0, overdueIntents: 0, overduePeerCalls: 0, crowdedScopes: 0, crowdedIntents: 0, heldUnproven: 0 };
   return {
     add(r) {
       if (r.retirementHeld) t.heldUnproven++;
+      t.overduePeerCalls += r.peerOverdue ?? 0;
       if (!r.drainRetired) return;
       t.scopes++;
       t.heldIntents += r.leftToBroker ?? 0;

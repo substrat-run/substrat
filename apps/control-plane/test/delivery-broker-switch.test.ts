@@ -97,14 +97,19 @@ describe('delivery broker switches (A5)', () => {
     expect([bad.modeFor(a, app), bad.relayFor(a, app)]).toEqual(['live', false]);
   });
 
-  it('D-90 (§5): gives the broker its scopes\' queued peer calls only for a live production install it names, off by default', () => {
+  it('D-90 (§5): gives the broker its scopes\' queued peer calls only for a live scope it names, an environment\'s only where its calls are placed, off by default', () => {
     const app = 'acme/shop';
     expect(deliveryBrokerSwitchesOf({}).peerFor(a, app)).toBe(false);
     for (const named of [a, `${a}:${app}`, 'all']) {
       const s = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: named });
-      // Production's scopes only: a named environment's queued call stays the drain's (through the router).
-      expect([s.peerFor(a, app), s.peerFor(a, app, 'prod'), s.peerFor(a, app, 'staging')]).toEqual([true, true, false]);
+      expect([s.peerFor(a, app), s.peerFor(a, app, 'prod'), s.peerFor(a, app, 'staging')]).toEqual([true, true, true]);
+      // A named environment's calls are the drain's to settle where they are not placed at all.
+      const stopped = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: named, ENVIRONMENT_QUEUED_PEER_CALLS: 'off' });
+      expect([stopped.peerFor(a, app), stopped.peerFor(a, app, 'staging')]).toEqual([true, false]);
     }
+    // Environment calls on alone gives the broker nothing: the peer switch still names the pair.
+    expect(deliveryBrokerSwitchesOf({ ENVIRONMENT_QUEUED_PEER_CALLS: 'on' }).peerFor(a, app, 'staging')).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: 'all', ENVIRONMENT_QUEUED_PEER_CALLS: 'on' }, false).peerFor(a, app, 'staging')).toBe(false);
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: `${a}:${app}` }).peerFor(a, 'acme/crm')).toBe(false);
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: `${a}:${app}` }).peerFor(b, app)).toBe(false);
     // Peer without live is off, and so is a value it cannot read (live stays).
@@ -142,6 +147,16 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom('off', false, now)).toBeUndefined();
   });
 
+  it('D-90 (§5): a retired scope\'s every drain holds each peer call its broker owns, whatever its age, and no other\'s', () => {
+    const now = Date.parse('2026-12-24T12:00:00.000Z');
+    const young = new Date(now - BROKER_LIVE_HOLD_MS).toISOString();
+    const held = { from: DRAIN_RETIRED_HOLD_FROM, returned: new Set(), retired: { overdueBefore: young } };
+    const retired = { mode: 'live' as const, peer: true as const, peerRetired: true as const };
+    // One that already holds intents for the broker included, which would hold a call handed back too.
+    expect([brokerPeerHoldOf(retired, undefined, now), brokerPeerHoldOf(retired, DRAIN_RETIRED_HOLD_FROM, now)]).toEqual([held, held]);
+    expect(brokerPeerHoldOf({ mode: 'live', peerRetired: true }, undefined, now)).toBeUndefined();
+  });
+
   it('G: retires the drain only where the scope is live, holds a retired scope from the epoch, and tallies what it would have run', () => {
     const app = 'team/app';
     const on = deliveryBrokerSwitchesOf({ DELIVERY_DRAIN_RETIRED: `${a}:${app}` });
@@ -153,10 +168,10 @@ describe('delivery broker switches (A5)', () => {
     expect(brokerHoldFrom('live', false, now, BROKER_LIVE_HOLD_MS, true)).toBe(DRAIN_RETIRED_HOLD_FROM);
     expect(brokerHoldFrom('live', true, now, BROKER_LIVE_HOLD_MS, true)).toBeUndefined();
     const tally = drainRetiredTally();
-    const reports = [{ drainRetired: true as const, leftToBroker: 3, brokerOverdue: 1 }, { drainRetired: true as const, crowded: 16 }, { leftToBroker: 9 }, { retirementHeld: true as const, leftToBroker: 2 }];
+    const reports = [{ drainRetired: true as const, leftToBroker: 3, brokerOverdue: 1, peerOverdue: 2 }, { drainRetired: true as const, crowded: 16 }, { leftToBroker: 9 }, { retirementHeld: true as const, leftToBroker: 2 }];
     for (const r of reports) tally.add(r);
     // H (#3473): a scope the guard kept on the hold is counted apart, and none of its intents are the broker's.
-    expect(tally.log()).toEqual({ scopes: 2, heldIntents: 3, overdueScopes: 1, overdueIntents: 1, crowdedScopes: 1, crowdedIntents: 16, heldUnproven: 1 });
+    expect(tally.log()).toEqual({ scopes: 2, heldIntents: 3, overdueScopes: 1, overdueIntents: 1, overduePeerCalls: 2, crowdedScopes: 1, crowdedIntents: 16, heldUnproven: 1 });
   });
 
   it("G: retires the lake's backstop with the drain: a retired scope's kick holds every event and marks the backstop's as overdue", () => {

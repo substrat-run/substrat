@@ -314,6 +314,19 @@ export interface PlatformDrainReport {
    */
   peerSeeded?: string[];
   /**
+   * D-90 (§5), with `brokerPeerHold.retired`: of `peerLeftToBroker`, the calls requested before its
+   * `overdueBefore`, which the drain would have run as its backstop before it stopped running any. Absent
+   * when none were.
+   */
+  peerOverdue?: number;
+  /** Which those were, so the caller can ask the broker for each and take the ones it does not hold. */
+  peerOverdueIds?: string[];
+  /**
+   * D-90 (§5), with `PlatformDrainOptions.peerNames`: which of those are pending no more, so nobody has to follow
+   * them. Said only by a drain that read everything the scope holds pending. Absent when none is.
+   */
+  peerNamesSettled?: string[];
+  /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
    */
@@ -549,8 +562,15 @@ export interface PlatformDrainOptions {
    * is run, as the hold every other drain keeps (`brokerHoldFrom`) runs it: the backstop. Yields at
    * {@link PLATFORM_REQUEST_HOLD_CEILING}, as that hold does. `seed`: the scope's own pass as it goes live,
    * whose calls no broker owes yet. It holds none, and reports the ones it ran (`peerSeeded`).
+   *
+   * `retired`: this drain runs the scope's peer calls no more (a retired drain, `DELIVERY_DRAIN_RETIRED`), with `from`
+   * before every call. They are then taken out before every other hold, so neither `brokerHoldFrom` nor
+   * `holdFrom` runs or counts one, and each older than `overdueBefore` is counted `peerOverdue`. A call in
+   * `returned` is run whatever `brokerHoldFrom` says, since nothing else comes back for it. The ceiling lifts nothing here.
    */
-  brokerPeerHold?: { from: string; returned?: ReadonlySet<string>; seed?: true };
+  brokerPeerHold?: { from: string; returned?: ReadonlySet<string>; seed?: true; retired?: { overdueBefore: string } };
+  /** D-90 (§5): the queued peer calls the caller follows by name, held or not. Those settled are reported (`peerNamesSettled`). */
+  peerNames?: readonly string[];
   /**
    * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
    * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
@@ -1061,6 +1081,8 @@ export async function drainScopePlatformRequests(
     const requests = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
     return { requests, next: null, pending: requests.length };
   };
+  // D-90 (§5): whether the newest listing was read to its last page.
+  let readWhole = false;
   for (let round = 0; round < rounds; round++) {
     issuerMailAfter = undefined;
     const settledBefore = report ? report.done + report.failed : 0;
@@ -1070,6 +1092,7 @@ export async function drainScopePlatformRequests(
     const unsettleableIds: (string | null)[] = [];
     let after: string | null = null;
     let pagesRead = 0;
+    readWhole = false;
     do {
       // #4183: a deadline stops before a later page is read, as it does before an intent; so does the
       // page cap, since the cursor is the deployment's and nothing else bounds the walk.
@@ -1112,15 +1135,20 @@ export async function drainScopePlatformRequests(
       // refused below, and its `requestedAt` cannot be trusted to say how old it is. Every round
       // holds; only the first round is counted, since a later one lists the same rows again.
       const brokerHold = opts?.issuerMailBroker && issuerMailAfter === undefined ? undefined : opts?.brokerHoldFrom;
-      const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
-        ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore, opts?.unwokenPast)
-        : null;
-      const heldDue = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
-      // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
       const peerHold = opts?.brokerPeerHold;
-      const owned = peerHold && page.pending < PLATFORM_REQUEST_HOLD_CEILING
-        ? new Set(heldDue.filter((e) => brokerOwnsPeerCall(e, peerHold)))
+      const roomy = page.pending < PLATFORM_REQUEST_HOLD_CEILING;
+      // D-90 (§5): a scope whose peer calls this drain runs no more: they are no other hold's to judge.
+      const retired = peerHold?.seed ? undefined : peerHold?.retired;
+      // Near the cap as well: its broker delivers them whatever their number.
+      const taken = retired ? new Set(untried.filter((e) => brokerOwnsPeerCall(e, peerHold!))) : null;
+      const others = taken?.size ? untried.filter((e) => !taken.has(e)) : untried;
+      const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
+        ? await holdOf(page.pending, others, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore, opts?.unwokenPast,
+            retired ? peerHold!.returned : undefined)
         : null;
+      const heldDue = hold ? others.filter((e) => !hold.held.has(e)) : others;
+      // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
+      const owned = taken ?? (peerHold && roomy ? new Set(heldDue.filter((e) => brokerOwnsPeerCall(e, peerHold))) : null);
       const peerHeld = peerHold?.seed ? null : owned;
       if (peerHold?.seed && owned?.size) {
         report.peerSeeded = [...new Set([...(report.peerSeeded ?? []), ...[...owned].map((e) => e.id!)])];
@@ -1132,6 +1160,11 @@ export async function drainScopePlatformRequests(
         report.pending += newlyHeld.length;
         report.leftToBroker = (report.leftToBroker ?? 0) + newlyHeld.length;
         report.peerLeftToBroker = (report.peerLeftToBroker ?? 0) + newlyHeld.length;
+        const overdue = retired ? newlyHeld.filter((e) => e.requestedAt! < retired.overdueBefore) : [];
+        if (overdue.length > 0) {
+          report.peerOverdue = (report.peerOverdue ?? 0) + overdue.length;
+          report.peerOverdueIds = [...(report.peerOverdueIds ?? []), ...overdue.map((e) => e.id!)];
+        }
       }
       // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
       const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];
@@ -1164,6 +1197,7 @@ export async function drainScopePlatformRequests(
       }
       // #4183: a page that does not advance (its cursor is the one it was read after, or it is empty
       // with a cursor) ends the walk: a deployment answering the same page again would loop forever.
+      readWhole = page.next === null;
       after = page.next !== null && page.next !== after && listed.length > 0 ? page.next : null;
     } while (after !== null);
     if (!ran) break;
@@ -1180,6 +1214,8 @@ export async function drainScopePlatformRequests(
       await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch((err: unknown) => routeDueFailed(ctx, err));
     }
   }
+  const settledNames = readWhole ? (opts?.peerNames ?? []).filter((id) => !listedInOrder.has(id) || settledHere.has(id)) : [];
+  if (settledNames.length > 0) report!.peerNamesSettled = settledNames;
   return withStale(report!);
 }
 
@@ -1198,13 +1234,15 @@ async function holdOf(
   issuerMailAfter?: string,
   brokerOverdueBefore?: string,
   unwokenPast?: string,
+  /** D-90 (§5): the peer calls handed back to a drain that runs no other, which no hold keeps from it. */
+  handedBack?: ReadonlySet<string>,
 ) {
   const decoded = untried.filter((e): e is PlatformRequest => !isUndecodablePlatformRequest(e) && e.decodeError === undefined);
   const out = { held: new Set<PlatformRequestEntry>(), leftToScope: 0, leftToBroker: 0, brokerOverdue: 0, unwoken: 0, unwokenPast: [] as string[], overdue: 0, crowded: 0 };
   if (decoded.length === 0) return out;
   // A reader that fails counts as "never asked" for K-69 only.
   const heldByBroker = (e: PlatformRequest) =>
-    brokerHoldFrom !== undefined && e.requestedAt >= brokerHoldFrom &&
+    brokerHoldFrom !== undefined && e.requestedAt >= brokerHoldFrom && !handedBack?.has(e.id) &&
     (issuerMailAfter === undefined || issuerMailOwned(e, issuerMailAfter));
   const needsScopeWake = holdFrom !== undefined && decoded.some((e) => !heldByBroker(e));
   const wokeAt = scopeWokeAt && needsScopeWake ? await scopeWokeAt().catch(() => null) : undefined;

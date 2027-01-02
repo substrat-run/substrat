@@ -2047,6 +2047,7 @@ export const INDEX_VALUE_EXPORTS = [
   'secretBoxCanaryPreflight',
   // #3464: the K-24 receipt that preflight leaves, verdicts only, the same on both adapters.
   'secretBoxCanaryReceipt',
+  'seedIntentSql',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
   'sendPacked',
   // #3488: the sender's delivery declarations by type, as a scope's handoff reads them.

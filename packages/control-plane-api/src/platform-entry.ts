@@ -39,6 +39,8 @@ import {
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_BROKER_PEER_FINISH_MARK,
+  PLATFORM_BROKER_PEER_HANDOVER_MARK,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
@@ -589,6 +591,30 @@ export function platformLakePruneJudgedDecision(
   if (!broker.supply) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_JUDGED_MARK)) return { supply: true };
   return { supply: false };
+}
+
+/**
+ * D-90 (§5): whether a version's broker sees a queued peer call to its end by itself ({@link PLATFORM_BROKER_PEER_FINISH_MARK}),
+ * decided once at push and recorded (`platformBrokerPeerFinish`). Only a version supplied the broker can. Never a refusal.
+ */
+export function platformBrokerPeerFinishDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_PEER_FINISH_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * D-90 (§5): whether a version's scopes hand the queued peer calls they hold to the broker as they go live
+ * ({@link PLATFORM_BROKER_PEER_HANDOVER_MARK}), recorded the same way (`platformBrokerPeerHandOver`).
+ */
+export function platformBrokerPeerHandOverDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  return { supply: broker.supply && [...ownScripts(bundle)].some((text) => text.includes(PLATFORM_BROKER_PEER_HANDOVER_MARK)) };
 }
 
 /**

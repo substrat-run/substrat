@@ -17,6 +17,9 @@ export const ANSWER_PERM = {
 /** The one text `answer/give` refuses, so a queued command can end `refused` on TEST. */
 const REFUSED_TEXT = 'refuse';
 
+/** `busy-until <instant>`: until then `answer/give` fails as a broken app does (a 500), so a retried command can be followed on TEST. */
+const BUSY_TEXT = /^busy-until (\S+Z)/;
+
 /** Append-only and ordered: once a version has shipped, add a new one, never edit it. */
 const migrations: SqlMigration[] = [
   {
@@ -56,6 +59,8 @@ const bound = operationsFor(answerOperations)({
     assertAllowed(await ctx.check(ANSWER_PERM.give));
     // The proof of a refused command (D-90): the text `refuse` is answered with a refusal, and nothing is written.
     if (input.text === REFUSED_TEXT) throw substratError('conflict', 'edge-answer refuses this text', { reason: 'fixture_refusal' });
+    const busyUntil = BUSY_TEXT.exec(input.text)?.[1];
+    if (busyUntil !== undefined && ctx.now() < busyUntil) throw new Error('edge-answer is busy, as this text asked');
     const answer: Answer = { id: ulid(), text: input.text, scope_id: ctx.scopeId, created_at: ctx.now() };
     ctx.sql.exec('INSERT INTO edge_answers (id, text, scope_id, created_at) VALUES (?, ?, ?, ?)', [answer.id, answer.text, answer.scope_id, answer.created_at]);
     ctx.emit({

@@ -49,6 +49,7 @@ export interface KickCoalescerDo {
  * What a pass reports: `more`, the work it had left (#3365, K-69); `later: false`, nothing for its
  * return to come back for (K-74); `keep`, names its return must ask for as well, which only the pass
  * learned (D-90 §5: a call it started that the return must follow). `keep` joins a stored return only.
+ * `drop`, names the return need not ask for any more (a call that settled), taken out of a stored return before `keep` joins it.
  *
  * `gone`: the producer no longer exists and never will again, so its object ends here. Its alarm and all
  * it stores are deleted, a subclass's own keys, a stored return and a kick made during the pass included.
@@ -63,6 +64,7 @@ export interface KickPassOutcome {
   more?: boolean | readonly string[];
   later?: false;
   keep?: readonly string[];
+  drop?: readonly string[];
   gone?: true;
   rest?: { ms: number; wants: readonly string[] };
 }
@@ -284,9 +286,10 @@ export function defineKickCoalescerDO<Env>(
               const { later: _done, ...rest } = now;
               await this.ctx.storage.put('state', rest);
             }
-          } else if (outcome?.keep && outcome.keep.length > 0) {
+          } else if (outcome?.keep?.length || outcome?.drop?.length) {
             const now = await this.ctx.storage.get<KickState>('state');
-            if (now?.later) await this.ctx.storage.put('state', { ...now, later: { ...now.later, wants: namesUnion(now.later.wants, outcome.keep) } });
+            const still = now?.later?.wants.filter((w) => !outcome.drop?.includes(w));
+            if (now?.later && still) await this.ctx.storage.put('state', { ...now, later: { ...now.later, wants: namesUnion(still, outcome.keep ?? []) } });
           }
           // #3365: the pass stopped with work left (a deadline, its last round). Dirty again, so
           // the alarm at this window's end runs the next one, and so on until a pass finishes.

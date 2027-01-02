@@ -9,20 +9,20 @@ importers:
   .:
     dependencies:
       '@substrat-run/adapter-cloudflare':
-        specifier: ^0.287.0
-        version: 0.287.0(zod@4.6.6)
+        specifier: ^0.312.0
+        version: 0.312.0(zod@4.6.6)
       '@substrat-run/attachment-extractors':
-        specifier: ^0.2.148
-        version: 0.2.148(zod@4.6.6)
+        specifier: ^0.2.173
+        version: 0.2.173(zod@4.6.6)
       '@substrat-run/contracts':
-        specifier: ^0.278.0
-        version: 0.278.0(zod@4.6.6)
+        specifier: ^0.300.0
+        version: 0.300.0(zod@4.6.6)
       '@substrat-run/kernel':
-        specifier: ^0.287.0
-        version: 0.287.0(zod@4.6.6)
+        specifier: ^0.312.0
+        version: 0.312.0(zod@4.6.6)
       '@substrat-run/vertical-host':
-        specifier: ^0.287.0
-        version: 0.287.0(@ai-sdk/provider@4.0.43)(zod@4.6.6)
+        specifier: ^0.312.0
+        version: 0.312.0(@ai-sdk/provider@4.0.43)(zod@4.6.6)
       hono:
         specifier: ^4.12.30
         version: 4.13.24
@@ -31,11 +31,11 @@ importers:
         specifier: ^5.20261023.1
         version: 5.20261209.1
       '@substrat-run/cli':
-        specifier: ^0.104.0
-        version: 0.104.0(zod@4.6.6)
+        specifier: ^0.115.0
+        version: 0.115.0(zod@4.6.6)
       '@substrat-run/model-emit':
-        specifier: ^0.36.0
-        version: 0.36.0(zod@4.6.6)
+        specifier: ^0.43.0
+        version: 0.43.0(zod@4.6.6)
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
@@ -489,44 +489,44 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@substrat-run/adapter-cloudflare@0.287.0':
-    resolution: {integrity: sha512-GG7QNgLPkr9IihznPJNDyl3tqwuSYV7GGzplm/WWi5cUQHK2AJUWHBoGI61ub6+RcipSVDswZXnycNMzfmcYIw==}
+  '@substrat-run/adapter-cloudflare@0.312.0':
+    resolution: {integrity: sha512-A1UVcFJxOBh8QxrQaH9bBxsHJO5UIC6TzhI3xLKFUNrc79SkLsL4ZwmFf1AR5ZjDwpWwOGbx1s2ZgJ5Nfxs1gw==}
 
-  '@substrat-run/attachment-extractors@0.2.148':
-    resolution: {integrity: sha512-D01FPVQ3/UtJ+9UdSvLWEKJPJqe7dFiQaQ2Hi0xBQA0qB9Xmptkp/wmU/z68P0oKepcWS17aMiLLEgnq8YRDAQ==}
+  '@substrat-run/attachment-extractors@0.2.173':
+    resolution: {integrity: sha512-EDyNfT0WCTMv43EUPXKIGQolBPM9x/mN029KUKOkbtCLVWHiil6yZK/IqyGIPLL62w4qyCW1Z1selheyBeXHUw==}
 
-  '@substrat-run/boundary-lint@0.11.0':
-    resolution: {integrity: sha512-0pJAmnVxpHtcRf/By1kDrWtWu9TBMWDvViAPcvPlGUBe3PVjMI1r2STIUueggktuh7ItmmzNwLoq0JeokCPI4A==}
+  '@substrat-run/boundary-lint@0.12.0':
+    resolution: {integrity: sha512-zRqsPVR1P8tOrEHoIyVPhlV8a7fRJ6VPF8v4oojUC44emkuVnLDqIVKarkM4vnSDfO8CpV4zRk/f85StnynZnQ==}
     hasBin: true
 
-  '@substrat-run/cli@0.104.0':
-    resolution: {integrity: sha512-PY7RgOUrEDceJp3kvVY3C1u/dyCMCNUapmIHpk/+fXJAu2RCujTBtn+WnhUl4gWKN91jNeGHkG7sfcHNqv6mOQ==}
+  '@substrat-run/cli@0.115.0':
+    resolution: {integrity: sha512-V9MhblbvsHSMqelq4kpc8IeOkvQ/xN4iZ4l50qSmDMEQzwdccx9NFRPFvcq4zkOBNLIPNtpLlVASD4tEpxWXVg==}
     engines: {node: '>=20'}
     hasBin: true
 
-  '@substrat-run/contracts@0.278.0':
-    resolution: {integrity: sha512-AaPDJgfIDAaq+mjXLRsjQakrLLqCY/TZCbmCxBpy9XmEhxxKTG4zLHOKPibL3TKufNMGBW9hBDZz8WqKiShWNw==}
+  '@substrat-run/contracts@0.300.0':
+    resolution: {integrity: sha512-MAcjzwQ7hT1mHJI60TQgpRblb0cA4VLWkOnemKEVu5ZxNATOxItDHvbLqvz7iwvJDVbp1ZzBv5u4JqdrUjAebA==}
     peerDependencies:
       zod: ^4.4.0
 
-  '@substrat-run/control-plane-client@0.24.0':
-    resolution: {integrity: sha512-7XWa+WCfdP/GypQXxUl6XOoeP0yx4f/wYa56V3IHpLztx1nQxwv/GmSf2ud0yK6Y3vvGJNswzAsSQDNilMcqxA==}
+  '@substrat-run/control-plane-client@0.34.1':
+    resolution: {integrity: sha512-FtKxUZhaGYm/kAxfjmTdeca8M893ffDkeeQIryWJT35+unEkUhgKB1zOU9K0XP7eqbxkTR1K53Ffvsp5W3gktA==}
     engines: {node: '>=20'}
 
-  '@substrat-run/kernel@0.287.0':
-    resolution: {integrity: sha512-ChdLYDonfj5qpp/Ov0Crg2zk+58n0u0FNsIzF8CLiZzcxzjoBYeql1vFKrPrwxmM3Gs6lbToJQWSGH/DHePtTA==}
+  '@substrat-run/kernel@0.312.0':
+    resolution: {integrity: sha512-1vJQHXDXtSr+UcMBHa8lL0toJpFJT65PoYJEJApKSAJ3Bt3TdIG/AxZvykBxOBdMAWu9gCSLsrnAyizfqzaD4g==}
 
-  '@substrat-run/model-emit@0.36.0':
-    resolution: {integrity: sha512-zBGISbf+Sx2miKrVOHBG2SVj69fwQagmx264M1/dZ9cA7+qMxVaI5smqokKpZsQvAldO+Xzatht2YGU41itl6Q==}
+  '@substrat-run/model-emit@0.43.0':
+    resolution: {integrity: sha512-eXbUtO9p673azNXHc9Sfw764jodFy6wGdKZg+/zPzv71/scndrnMMT48OsxWlZ0CucqSnLecavAhE9OPhlwq1A==}
     engines: {node: '>=22.5'}
     peerDependencies:
       zod: ^4.4.0
 
-  '@substrat-run/model-providers@0.7.3':
-    resolution: {integrity: sha512-jO09wQMMznoZr0F7LFCFbj9EFQ/anW4slcXnaAuBLEavx0A6rvKCXjH3yFBuvEX1YnGPrNH8CUuyaMfmmYyvBw==}
+  '@substrat-run/model-providers@0.9.20':
+    resolution: {integrity: sha512-a0LsuSD0GPQBWv1rQiW5E2pChgL8CFBhjhlgxLmpbdIdHq15G8V0iTd0HuCcIvlIu1LfZKzItK5YKKxzEVoF2Q==}
 
-  '@substrat-run/model-view@0.17.17':
-    resolution: {integrity: sha512-YjskApImLKJAA/ZNDVB4wIJqT318kJ2ezIqnEK5lGFK1NjXvu7v/39gWgD4CQNKKIi7w7hde6WxIh7q0OerKmQ==}
+  '@substrat-run/model-view@0.20.6':
+    resolution: {integrity: sha512-PzmoNxvnlQ9mvw9yp12Byl23nbplfsyyRNB9oa5JCauXRvvvCKY80sLbSrgpKtSUS/Ns3pryOPepr7EZdAgZXg==}
     engines: {node: '>=22.5'}
 
   '@substrat-run/oidc-rp@0.20.0':
@@ -537,13 +537,13 @@ packages:
   '@substrat-run/psl@0.2.5':
     resolution: {integrity: sha512-PFbL+it2y675B78nZ5wAd2dOOv+Rb7qh2hyj8a9rfqDGNNxYljgbXD9Am4DlMh5yTT1z3aqiBsrMJ8FYCa+rOw==}
 
-  '@substrat-run/vertical-auth@0.54.0':
-    resolution: {integrity: sha512-f6fpVUYVrBYloJn7xFnjfYtltMUP7GLbP9Kl8D29lY0uROJPlH3ghMX86N3Nu3kN7THbBv+MxjS4YrVJyFWDWw==}
+  '@substrat-run/vertical-auth@0.59.3':
+    resolution: {integrity: sha512-ojO29uoNbz/NrOSkptjhUYTde2fRRk0uwih0zXIxuZoun3yhANwbnX2XRlemdbu7qVmsx1GLjfwadF/ugxlIQg==}
     peerDependencies:
       hono: ^4.13.13
 
-  '@substrat-run/vertical-host@0.287.0':
-    resolution: {integrity: sha512-ELVAzMkvxcV2jm7Fyo9y+3jEFXMrSncW6tv1kTQEuGmMJ7mu0HVpzwP7STvQTuWxu/w1ZUEF3RTR3ixDbG1lKQ==}
+  '@substrat-run/vertical-host@0.312.0':
+    resolution: {integrity: sha512-W4eOgGyicfisJFboCcwrtIajnYXdQAtso8IsvvFwMM14KqChftlPEI7u+LheXtlwf66QBxel7GD/bFlX0uJJbA==}
 
   '@types/node-fetch@2.6.13':
     resolution: {integrity: sha512-QGpRVpzSaUs30JBSGPjOg4Uveu384erbHBoT1zeONvyCfwQxIkUshLAOqN/k9EjGviPRmWTTe6aH2qySWKTVSw==}
@@ -1362,65 +1362,65 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@substrat-run/adapter-cloudflare@0.287.0(zod@4.6.6)':
+  '@substrat-run/adapter-cloudflare@0.312.0(zod@4.6.6)':
     dependencies:
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
-      '@substrat-run/kernel': 0.287.0(zod@4.6.6)
-      '@substrat-run/model-view': 0.17.17(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
+      '@substrat-run/kernel': 0.312.0(zod@4.6.6)
+      '@substrat-run/model-view': 0.20.6(zod@4.6.6)
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/attachment-extractors@0.2.148(zod@4.6.6)':
+  '@substrat-run/attachment-extractors@0.2.173(zod@4.6.6)':
     dependencies:
-      '@substrat-run/kernel': 0.287.0(zod@4.6.6)
+      '@substrat-run/kernel': 0.312.0(zod@4.6.6)
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/boundary-lint@0.11.0': {}
+  '@substrat-run/boundary-lint@0.12.0': {}
 
-  '@substrat-run/cli@0.104.0(zod@4.6.6)':
+  '@substrat-run/cli@0.115.0(zod@4.6.6)':
     dependencies:
       '@babel/parser': 7.29.21
-      '@substrat-run/boundary-lint': 0.11.0
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
-      '@substrat-run/control-plane-client': 0.24.0(zod@4.6.6)
-      '@substrat-run/model-view': 0.17.17(zod@4.6.6)
+      '@substrat-run/boundary-lint': 0.12.0
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
+      '@substrat-run/control-plane-client': 0.34.1(zod@4.6.6)
+      '@substrat-run/model-view': 0.20.6(zod@4.6.6)
       esbuild: 0.28.2
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/contracts@0.278.0(zod@4.6.6)':
+  '@substrat-run/contracts@0.300.0(zod@4.6.6)':
     dependencies:
       zod: 4.6.6
 
-  '@substrat-run/control-plane-client@0.24.0(zod@4.6.6)':
+  '@substrat-run/control-plane-client@0.34.1(zod@4.6.6)':
     dependencies:
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/kernel@0.287.0(zod@4.6.6)':
+  '@substrat-run/kernel@0.312.0(zod@4.6.6)':
     dependencies:
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/model-emit@0.36.0(zod@4.6.6)':
+  '@substrat-run/model-emit@0.43.0(zod@4.6.6)':
     dependencies:
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
       zod: 4.6.6
 
-  '@substrat-run/model-providers@0.7.3(zod@4.6.6)':
+  '@substrat-run/model-providers@0.9.20(zod@4.6.6)':
     dependencies:
       '@ai-sdk/openai-compatible': 3.0.109(zod@4.6.6)
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
       ai: 7.1.15(zod@4.6.6)
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/model-view@0.17.17(zod@4.6.6)':
+  '@substrat-run/model-view@0.20.6(zod@4.6.6)':
     dependencies:
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
     transitivePeerDependencies:
       - zod
 
@@ -1431,10 +1431,10 @@ snapshots:
 
   '@substrat-run/psl@0.2.5': {}
 
-  '@substrat-run/vertical-auth@0.54.0(hono@4.13.24)(zod@4.6.6)':
+  '@substrat-run/vertical-auth@0.59.3(hono@4.13.24)(zod@4.6.6)':
     dependencies:
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
-      '@substrat-run/kernel': 0.287.0(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
+      '@substrat-run/kernel': 0.312.0(zod@4.6.6)
       '@substrat-run/oidc-rp': 0.20.0(hono@4.13.24)
       '@substrat-run/psl': 0.2.5
       hono: 4.13.24
@@ -1442,13 +1442,13 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/vertical-host@0.287.0(@ai-sdk/provider@4.0.43)(zod@4.6.6)':
+  '@substrat-run/vertical-host@0.312.0(@ai-sdk/provider@4.0.43)(zod@4.6.6)':
     dependencies:
       '@hono/node-server': 1.19.20(hono@4.13.24)
-      '@substrat-run/contracts': 0.278.0(zod@4.6.6)
-      '@substrat-run/kernel': 0.287.0(zod@4.6.6)
-      '@substrat-run/model-providers': 0.7.3(zod@4.6.6)
-      '@substrat-run/vertical-auth': 0.54.0(hono@4.13.24)(zod@4.6.6)
+      '@substrat-run/contracts': 0.300.0(zod@4.6.6)
+      '@substrat-run/kernel': 0.312.0(zod@4.6.6)
+      '@substrat-run/model-providers': 0.9.20(zod@4.6.6)
+      '@substrat-run/vertical-auth': 0.59.3(hono@4.13.24)(zod@4.6.6)
       ai: 7.1.15(zod@4.6.6)
       hono: 4.13.24
       workers-ai-provider: 4.0.1(@ai-sdk/provider@4.0.43)(ai@7.1.15(zod@4.6.6))
