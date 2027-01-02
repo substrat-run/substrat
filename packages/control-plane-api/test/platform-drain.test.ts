@@ -1480,7 +1480,7 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     expect((await host.admin.getScopeRecord(staff, t, scopeId.parse((beside.result as { scopeId: string }).scopeId)))?.verticalVersionId).toBe(next);
   });
 
-  it('seats a child in the version its parent is served per, and records it only once the child was seated', async () => {
+  it('seats a child in the version its parent is served per, and records it before the child is seated', async () => {
     const vertical = `per-version-${ulid().toLowerCase()}`;
     const version = ulid();
     await host.admin.registerVertical(staff, { slug: vertical, name: 'Per version', source: 'cli' });
@@ -1508,7 +1508,7 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
       req.result = outcome.result ?? null;
       return host.admin.getScopeRecord(staff, t, scopeId.parse((outcome.result as { scopeId: string }).scopeId));
     };
-    expect(await pass()).toMatchObject({ status: 'provisioning', verticalVersionId: null });
+    expect(await pass()).toMatchObject({ status: 'provisioning', verticalVersionId: version });
     down = false;
     expect(await pass()).toMatchObject({ status: 'active', verticalVersionId: version });
     expect(reached).toEqual([[version, null], [version, null]]);

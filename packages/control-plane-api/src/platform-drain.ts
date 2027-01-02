@@ -1291,8 +1291,8 @@ export async function adoptServingForProvisioning<S extends Scope | undefined>(
  * K-64: a still-provisioning child onto its parent's script, and with its activation onto its version, so the two are one
  * deployment from the child's first request: host code reaches a child only in its own deployment,
  * and a child elsewhere reads as unknown. A parent served per version (`servingRef` null, a preview
- * on its version's script) leaves its child served per version too, on the same version: `seatedIn` names
- * that version to find the deployment, and the record has none until the child is active. Bounded to
+ * on its version's script) leaves its child served per version too, on the same version. That version is
+ * recorded here, before the child is seated: it is all that names the script the child is seated in. Bounded to
  * `provisioning` for `adoptServingForProvisioning`'s reason: there is no data yet, so nothing moves.
  * A child in use on another script than its parent is thrown as a refusal a later pass may find gone, so its
  * request stays pending and says why: the parent was moved after the child was made.
@@ -1314,7 +1314,9 @@ async function placeBesideParent(
   }
   if (to && from !== to && (await hasBeenOn(host.admin, actor, scope, to))) return needsItsData(scope.id);
   if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
-  return { ...scope, servingRef: ref };
+  const version = ref === null ? parent.verticalVersionId : null;
+  if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
+  return { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
 }
 
 export interface ProvisionSiblingDeps {
