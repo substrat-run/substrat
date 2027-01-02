@@ -64,7 +64,6 @@ import {
   studioBuilderInput,
   studioInstallRequest,
   SOCIAL_RELAY_SELF_PATH,
-  SOCIAL_RELAY_SELF_PROVEN_HEADER,
   socialRelaySelfRequest,
   PROVISION_SIBLING_KIND,
   PROVISION_CHILD_KIND,
@@ -10443,28 +10442,12 @@ export default {
     // (`selfReconcileSocialRelay`). Answers the outcome; a relay or delivery failure is a 502
     // naming the half that failed.
     //
-    // #3374 (d)(2): a call the egress worker proved needs no credential — the proof is the
-    // dispatch, which the deployment does not hold — and an install built since sends none. A
-    // call with no proven caller still needs the shared credential, which an install built before
-    // presents; that half goes with step 7 of K-58's rollout.
-    //
-    // K-58 step 7: an install built since says it is made on the proof alone
-    // (`SOCIAL_RELAY_SELF_PROVEN_HEADER`). Such a call is refused unless the gateway proved it, whatever
-    // credential is beside it, which is what lets the upload count it as no credential up-call. Counted as
-    // the caller check's own refusal (`unproven`), naming the script that serves the named scope.
+    // Made on the proven caller alone (#3374 (d)(2), K-58 step 7): the proof is the dispatch, which the
+    // deployment does not hold, and no credential stands in for it.
     relayRoute(SOCIAL_RELAY_SELF_PATH, async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      if (c.req.raw.headers.has(SOCIAL_RELAY_SELF_PROVEN_HEADER) && !relayCallerOf(c.req.raw)) {
-        const line = writeRelayRefusedLine(c.req.raw, route, scopeNamedBy(body), deploymentValuesFor(c.env));
-        try {
-          c.executionCtx.waitUntil(line);
-        } catch {
-          // Served with no execution context (a test calling the handler directly): the line settles alone.
-        }
-        return refuse('forbidden', 'this call is made only on the proven caller the platform\'s egress attaches, and none was proved');
-      }
-      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
+      const unproven = provenCallRefusal(c, scopeNamedBy(body), route);
+      if (unproven) return unproven;
       const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
