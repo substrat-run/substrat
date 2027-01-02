@@ -22121,7 +22121,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // seen. A re-serve of the version that already runs changes no code, and a new major's fresh
     // script holds no install yet.
     if (!opts.whileServed && !newMajor) {
-      const held = (await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses));
+      const held = await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses);
       if (held) throw held;
     }
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
