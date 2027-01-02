@@ -251,13 +251,20 @@ describe('the platform\'s host on a script turned to the end form', () => {
     expect([uploads.length, await prodOf(w.slug), (await formOf(w.ref))?.wayBack]).toEqual([before, w.both.id, undefined]);
   });
 
-  it('is refused while the record names a scope with a second copy in its old object', async () => {
+  it('is refused while the record names a scope with a second copy in its old object or an unfinished change, and taken once neither', async () => {
     const w = await turned('left');
     await record(w, { left: [w.scopes[0]!] });
     const next = await push(w.name, '0.2.0', 'good');
     const before = uploads.length;
     await refused(promote(w.slug, next.id), SCOPE_END_FORM_REASON, '1 scope has a second copy in an old object there');
+    // Nor while the script's form is being changed, either way: its scopes still need the supervisor's own binding.
+    for (const state of ['returning', 'turning']) {
+      await record(w, { state, left: [] });
+      await refused(promote(w.slug, next.id), FACET_SCOPES_NEED_CLASS_REASON, '2 installs of this app live in a facet');
+    }
     expect([uploads.length, await prodOf(w.slug)]).toEqual([before, w.both.id]);
+    await record(w, { state: 'supervised', left: [] });
+    await ok(promote(w.slug, next.id));
   });
 
   it.each<[string, Partial<PlatformHostBuild>, string]>([
