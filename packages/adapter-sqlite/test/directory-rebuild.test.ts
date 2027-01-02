@@ -285,7 +285,7 @@ describe('#1722 directory additions on an existing SQLite store', () => {
         await expect(host.admin.bindScopeVersion(staff, tenant, scope, v1, { expectedVersionId: v2, expectedErasureEpoch: 0 }))
           .rejects.toThrow(/erasure changed/);
         await expect(host.admin.setScopeServingRef(staff, tenant, scope, 'elsewhere', { expectedErasureEpoch: 0 }))
-          .rejects.toThrow(/erasure or reap changed/);
+          .rejects.toThrow(/erasure, reap or binding changed/);
       } finally {
         await host.close();
       }
