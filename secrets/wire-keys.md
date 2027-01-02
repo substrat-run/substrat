@@ -187,9 +187,9 @@ service binding, and an upload gives a script several that carry them (the drain
 that holds one is never written. If its settings match what is given now, it is `unchanged` and confirmed
 like any other. If they differ, it fails as `props-unread`, nothing is written, and it stays unconfirmed.
 
-**So a walk brings no new key list and no new state to such a script: only an upload does.** A key rotation,
-dropping a leaked key and the flip to or from `signed-only` each take a push or promote of every app that
-holds a door, after the walk: an upload follows what the newest applied walk gave. A version's own script,
+**So a walk brings no new key list to such a script, and no way back to `dual`: only an upload does.** A key
+rotation, dropping a leaked key and the way back from `signed-only` each take a push or promote of every app
+that holds a door, after the walk: an upload follows what the newest applied walk gave. A version's own script,
 which no push reaches again, takes a re-upload: the re-upload is done per app, by a person on staff. So
 neither moving its installs nor deleting it is needed to take a dropped key off it.
 
@@ -595,7 +595,8 @@ up-channel still uses it, and only step 7 withdraws it.
   `POST /wire-auth/walk` with `{ "apply": true, "downChannel": "signed-only" }`, and that walk makes it. A
   walk asking nothing follows the newest applied pass: `dual` until one admitted the flip, and
   `signed-only` after, so a routine walk never moves the channel either way. A script the walk cannot write
-  takes its new state, forward or back, from its next upload ([why](#the-fleet-walk)).
+  ([why](#the-fleet-walk)) takes the way back from its next upload. It does not take the flip forward: an
+  upload leaves a script whose record says `dual` as it is, so for now such a script stays `dual`.
 - **Before deploying the first build without the setting**, read in each environment what the newest applied
   walk gave: `GET /admin-log?action=walkWireAuth&order=desc`, the first row whose `after.apply` is `true`, its
   `after.downChannel`. This build follows that record where the build before it followed the secret: if it
