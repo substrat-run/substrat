@@ -26,6 +26,7 @@ import {
   type PeerCallDecision,
   type PeerReadModelOptions,
   type RouteResolution,
+  createDeploymentHostReader,
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
 // #3708: the one read of `request.cf`, through its own subpath, which carries nothing but contracts.
@@ -45,6 +46,8 @@ import {
   CONNECTOR_CALL_FRAME_CONTENT_TYPE,
   connectorCallFrame,
   connectorCallTarget,
+  egressPolicyAnswerOf,
+  type EgressPolicyAnswer,
   connectorScriptCallBody,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
@@ -347,6 +350,13 @@ interface OutboundPolicy {
    * no other connection's call and no request the app serves gets it. Absent on every other dispatch.
    */
   connectionHost?: string;
+  /**
+   * D-91: set on a connector's call into a release on the platform's host (`connectorHostRelease`): the host
+   * build the directory records for the script, and the team's own egress policy for the app. The egress
+   * worker then runs the call through its gate. `'unknown'` when the directory could not be read, which it
+   * refuses. Absent on every other dispatch.
+   */
+  hostRelease?: { digest: string; egressPolicy: EgressPolicyAnswer } | 'unknown';
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -1857,6 +1867,28 @@ const STATUS_BY_CODE: Record<string, number> = {
 };
 
 /**
+ * D-91: what the egress worker needs to run a connector's call through its gate, when the script it goes to
+ * runs on the platform's host by the directory's own record (`deploymentPlatformHost`, written by the uploader
+ * from what it sent). Undefined for a script of the app's own. The build is not judged here: the egress worker
+ * does, against its own table. A read that fails, or a record of another app, is `'unknown'`, never undefined.
+ */
+async function connectorHostRelease(env: Env, target: { deploymentRef: string; slug: string; tenantId: string }): Promise<OutboundPolicy['hostRelease']> {
+  try {
+    const record = await createDeploymentHostReader(env.CONTROL_PLANE)(target.deploymentRef);
+    if (!record) return undefined;
+    if (record.verticalSlug !== target.slug) return 'unknown';
+    if (record.digest === null) return undefined;
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as {
+      egressPolicyOf(tenantId: string, vertical: string): Promise<unknown>;
+    };
+    return { digest: record.digest, egressPolicy: egressPolicyAnswerOf(await directory.egressPolicyOf(target.tenantId, target.slug)) };
+  } catch (error) {
+    console.warn(`connector call: what ${target.deploymentRef} runs on could not be read (${error instanceof Error ? error.message : String(error)})`);
+    return 'unknown';
+  }
+}
+
+/**
  * Place ONE connector call (vertical-connectors.md §6.3): the control plane's call into a
  * vertical's connector code, dispatched here because only this worker's `DISPATCH` carries an
  * outbound policy to the egress worker. The control plane could reach the same deployment through
@@ -1896,10 +1928,12 @@ export async function handleConnectorCall(
   const incoherent = incoherenceOf(target, request);
   if (incoherent) return { status: 400, body: { error: `connector call refused: ${incoherent}` } };
 
+  const hostRelease = await connectorHostRelease(env, target);
   const policy: OutboundPolicy = {
     slug: target.slug,
     tenant: target.tenantId,
     hosts: target.hosts,
+    ...(hostRelease === undefined ? {} : { hostRelease }),
     // A probe (probe, probe-candidate) serves no scope. `scope` is a string on the
     // policy, and egress reads an empty one as "no identity": a peer call or a store call from it is
     // refused, and a relay call carries no caller. Nothing it could name would be truer.

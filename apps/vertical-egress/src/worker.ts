@@ -183,6 +183,13 @@ export interface OutboundPolicy {
    * Absent (a router that predates it, and every other dispatch): nothing changes.
    */
   connectionHost?: string;
+  /**
+   * D-91: on a connector's call into a release that runs on the platform's host, the host build the directory
+   * records for it and the team's own egress policy for the app, both read by the router. Such a call goes
+   * through the gate first (`connector-gate.ts`). `'unknown'`: the directory could not say. Absent on every
+   * other dispatch, and on a connector's call into a script of the app's own, which the fence judges as before.
+   */
+  hostRelease?: { digest: string; egressPolicy: unknown } | 'unknown';
   calls?: string[] | null;
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;
@@ -476,6 +483,7 @@ function relayHost(env: Env): string | null {
 /** The response header that says the PLATFORM refused a subrequest, not the destination. A
  *  vertical's code sees a bare 403 either way; this is what tells them apart (#2192). */
 const EGRESS_HEADER = 'x-substrat-egress';
+export { EGRESS_HEADER };
 
 /**
  * This worker's own refusals, as RFC 9457 problem documents (#113): the media type is the
@@ -483,7 +491,7 @@ const EGRESS_HEADER = 'x-substrat-egress';
  * `problemForStatus` emit it), so a reader of `error` keeps working. `carried` is what a body
  * answered beside the sentence before #113, kept so the body stays a superset of what it was.
  */
-function problemResponse(
+export function problemResponse(
   body: Problem,
   headers: Readonly<Record<string, string>> = {},
   carried?: Readonly<Record<string, unknown>>,
@@ -495,7 +503,7 @@ function problemResponse(
 }
 
 /** A refusal this worker decided, by its code: the status follows from the catalog. */
-const byCode = (code: ErrorCode, detail: string): Problem => toProblem(substratError(code, detail));
+export const byCode = (code: ErrorCode, detail: string): Problem => toProblem(substratError(code, detail));
 
 /**
  * The router's refusal of a peer call, relayed. By the router's code only when the catalog
@@ -522,7 +530,7 @@ function relayedProblem(status: number, code: string, message: string): Problem 
  * rather than duplicating `detail`: this body had both members, with these values, before
  * problem documents, and a vertical may match on it. `host` and `vertical` ride beside it.
  */
-function outboundRefused(
+export function outboundRefused(
   env: Env,
   verdict: 'refused' | 'inert',
   hostname: string,

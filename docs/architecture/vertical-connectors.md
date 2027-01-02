@@ -346,6 +346,33 @@ would reach any host. The router's `ConnectorCalls` entrypoint (beside `PeerCall
 being the target version's declared `outbound`. The entrypoint is reachable only through the control
 plane's `CONNECTOR_CALLS` service binding, so the policy it is handed is the platform's.
 
+**Where the code runs when the script runs none of the app's** (D-91): an entry whose scopes and routes all
+run as facets, the platform's host included, mounts its connectors without importing them. `substrat push` packs
+the module `substrat.connectors` names into the routes facet's text, and the script answers both paths by
+handing the call to that text in an isolate of its own (`facetConnectorCalls`, the text's `ConnectorCalls`
+entrypoint). The app's source does not change.
+
+- One isolate per release, tenant and app, never the one the app's pages run in: what a connector is handed
+  is in no page's memory. The trial of a typed credential names no tenant, and is given an isolate no other
+  call gets.
+- It has no network and an empty env. What a call may do is one target the script makes for that call: invoke
+  an operation, store or open an attachment, and make a request. The scope, the connection and the event are
+  read off the platform's request, and the target takes none of them, so code cannot name another's. A call
+  that names no scope is refused the first three.
+- A request is made by the script, inside the router's dispatch, with four options of a `fetch` (method,
+  headers, body, redirect). So the egress worker judges it under the policy the router set, as it always did.
+- The target ends with the call: a request still open is ended, and one the code kept is refused.
+- The one change an app can meet: a connector that calls the global `fetch` rather than `ctx.fetch` has no
+  network there.
+
+**The gate in front of it.** For a script the directory records as running on the platform's host, the router adds
+`hostRelease` to the policy: the host build's digest and the team's own list for the app. Where
+`GATED_FENCE=on`, the egress worker runs each of the connector's requests through the gate before the fence
+(`apps/vertical-egress/src/connector-gate.ts`): the platform's deny list, the version's hosts with the address this
+one connection names, then the team's list. So such a connector cannot call the platform's own domains, which one
+in an app's own script can. A revoked build, a list that cannot be read and a directory that cannot be asked
+refuse the request. A call into any other script carries no `hostRelease` and is judged by the fence alone, as before.
+
 **Authentication** is the platform surface's own: both paths sit behind `mountPlatformSurface`'s
 platform-secret gate, and `wireEndpoint` admits the router as a signer on exactly these two paths and
 `/internal/vertical-invoke`.

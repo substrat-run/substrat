@@ -4,11 +4,12 @@
  *
  * The pieces each have suites with stand-ins for the next one. Here they are the real ones, joined: the CLI's
  * `buildRelease`, the control plane's own worker with its push and promote routes and its uploader, the
- * router's `PeerCalls`, the egress worker with its gate and fence, the directory, the sealed connections. Each
+ * router's `PeerCalls` and `ConnectorCalls`, the egress worker with its gate and fence, the directory, the sealed connections. Each
  * worker runs with the TEST settings of its own wrangler.jsonc, plus the switches this path needs. The app's
  * script is exactly what the uploader sent to Cloudflare: its modules and the bindings of its metadata.
  *
- * Stand-ins, all of them: Cloudflare's API (keeps an upload and hands it back), the builder's container (the
+ * Stand-ins, all of them: Cloudflare's API (keeps an upload and hands it back) and its dispatch of a script under an
+ * outbound policy (`gate-router-entry.mjs`, `gate-egress-entry.mjs`), the builder's container (the
  * release is built here), the provider at the far end, and the trust row of this checkout's host build, which
  * `PLATFORM_HOST_BUILDS` gains only at a release.
  *
@@ -24,7 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
-import { credentialBodyMarker, credentialRefHeader, principalId, scopeId, tenantId, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
+import { credentialBodyMarker, credentialRefHeader, principalId, scopeId, tenantId, verticalConnectorBindingKey, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createDevIssuer } from '@substrat-run/dev-issuer';
 import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
@@ -77,6 +78,8 @@ const sent: { url: string; headers: Record<string, string>; body: string }[] = [
 /** What reached this machine's own port past the gate. */
 const reached: string[] = [];
 const uploads = new Map<string, Upload>();
+/** The outbound policy of the dispatch under way: what Cloudflare hands the egress worker with each request the script makes. */
+let dispatched: unknown;
 let mf: Miniflare;
 let server: Server;
 let origin: string;
@@ -135,6 +138,19 @@ async function cloudflare(request: Request): Promise<Response> {
   return new Response('not in this suite', { status: 404 });
 }
 
+/** Cloudflare's dispatch of a script under an outbound policy, for the router's connector calls. */
+async function dispatch(request: Request): Promise<Response> {
+  const { script: name, policy } = JSON.parse(request.headers.get('x-suite-dispatch')!) as { script: string; policy: unknown };
+  const headers = Object.fromEntries([...request.headers].filter(([k]) => k !== 'x-suite-dispatch'));
+  dispatched = policy;
+  try {
+    const answer = await (await mf.getWorker(name)).fetch(request.url, { method: request.method, headers, body: await request.text() });
+    return new Response(await answer.text(), { status: answer.status, headers: { 'content-type': 'application/json' } });
+  } finally {
+    dispatched = undefined;
+  }
+}
+
 /** A form as bytes, so the response crosses into workerd whole. */
 async function asSent(form: FormData): Promise<Response> {
   const made = new Response(form);
@@ -166,8 +182,14 @@ async function asUploaded(name: string, { metadata, modules }: Upload): Promise<
     workerLoaders: Object.fromEntries(of('worker_loader').map((b) => [b.name, {}])),
     analyticsEngineDatasets: Object.fromEntries(of('analytics_engine').map((b) => [b.name, { dataset: b.dataset! }])),
     serviceBindings: Object.fromEntries(of('service').map((b) => [b.name, { name: b.service!, entrypoint: b.entrypoint, props: b.props }])),
-    // No `outboundService`: the script's own isolate has the network, this machine's ports included, as an app's has the
-    // internet. So a facet's call that reached `origin` went past the gate.
+    // Under a dispatch, every request of the script goes to the egress worker with the dispatch's policy. In no
+    // dispatch the script's own isolate has the network, this machine's ports included, as an app's has the internet:
+    // so a facet's call that reached `origin` went past the gate.
+    outboundService: async (request: Request) => {
+      if (dispatched === undefined) return fetch(request.url, { method: request.method, headers: Object.fromEntries(request.headers), redirect: 'manual', ...(request.body ? { body: await request.arrayBuffer() } : {}) });
+      const headers = { ...Object.fromEntries(request.headers), 'x-suite-policy': JSON.stringify(dispatched) };
+      return (await mf.getWorker(EGRESS)).fetch(request.url, { method: request.method, headers, redirect: 'manual', ...(request.body ? { body: await request.arrayBuffer() } : {}) });
+    },
   } as Worker;
 }
 
@@ -186,6 +208,8 @@ interface Install {
   t: string;
   s: string;
   cookie: string;
+  /** Its connection to the provider. */
+  c: string;
 }
 const routed = (at: { t: string; s: string }) => ({
   'x-substrat-router': ROUTER_SECRET,
@@ -209,14 +233,15 @@ async function installed(): Promise<Install> {
     ['admin', 'activateScope', STAFF, t, s],
   ], {});
   expect(seated.status, await seated.text()).toBe(200);
-  // Stored unchecked, as the API answers: nothing of an app on the host can probe yet.
-  await plane(`/tenants/${t}/connections`, { scopeId: s, createdBy: owner, vertical: SLUG, provider: PROVIDER, label: 'CRM', secret });
+  // Stored once the app's own code found that the key works, through the gate.
+  const { connectionId: c } = await plane<{ connectionId: string }>(`/tenants/${t}/connections`, { scopeId: s, createdBy: owner, vertical: SLUG, provider: PROVIDER, label: 'CRM', secret });
   const platform = async (path: string, body: unknown) => {
     const res = await onApp(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM_SECRET }, body: JSON.stringify(body) });
     expect(res.status, `${path}: ${await res.text()}`).toBeLessThan(300);
   };
   await platform('/internal/provision', { tenantId: t, scopeId: s, owner, ownerEmail: 'ines@fjord.test' });
   await platform('/internal/configure', { tenantId: t, scopeId: s, entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: origin, clientId: 'gate', clientSecret: 'unchecked' }) }] });
+  await platform('/internal/connector-grant', { connectionId: c, scopeId: s, tenantId: t, permission: 'gate:land' });
   const login = await onApp('/api/auth/login', { headers: routed({ t, s }), redirect: 'manual' });
   expect(login.status, await login.clone().text()).toBe(302);
   const authorize = new URL(login.headers.get('location')!);
@@ -225,7 +250,7 @@ async function installed(): Promise<Install> {
   const callback = await onApp(back.pathname + back.search, { headers: { ...routed({ t, s }), cookie: cookies(login) }, redirect: 'manual' });
   expect(callback.status, await callback.clone().text()).toBe(302);
   // Never invoked: a test's first call from the scope is made inside its very first invocation.
-  return { t, s, cookie: cookies(callback) };
+  return { t, s, c, cookie: cookies(callback) };
 }
 
 /** Make these calls from the app's own code behind `door`, for this install: what each got. */
@@ -276,7 +301,7 @@ beforeAll(async () => {
   }));
   const digest = createHash('sha256').update(new Uint8Array(await (release.get(PLATFORM_HOST_MODULE) as File).arrayBuffer())).digest('hex');
   const [planeCode, routerCode, egressCode] = await Promise.all(
-    ['demos/tock/test/gate-plane-entry.mjs', 'apps/router/src/peer-calls.ts', 'apps/vertical-egress/src/index.ts'].map((e) => bundled(e, digest)),
+    ['demos/tock/test/gate-plane-entry.mjs', 'demos/tock/test/gate-router-entry.mjs', 'demos/tock/test/gate-egress-entry.mjs'].map((e) => bundled(e, digest)),
   );
   const [cp, ro, eg] = [testEnv('control-plane'), testEnv('router'), testEnv('vertical-egress')];
   const none = () => new Response('not in this suite', { status: 501 });
@@ -298,7 +323,7 @@ beforeAll(async () => {
         CF_API_TOKEN: 'test',
         CF_ACCOUNT_ID: 'test',
       },
-      serviceBindings: { SOURCE_BUILDER: builder },
+      serviceBindings: { SOURCE_BUILDER: builder, CONNECTOR_CALLS: { name: ROUTER, entrypoint: 'ConnectorCalls' } },
       outboundService: cloudflare,
     },
     {
@@ -306,7 +331,8 @@ beforeAll(async () => {
       modules: routerCode,
       compatibilityDate: '2025-01-01',
       compatibilityFlags: ['nodejs_als'],
-      bindings: { ...ro.vars, ROUTER_SECRET },
+      bindings: { ...ro.vars, ROUTER_SECRET, PLATFORM_SECRET },
+      serviceBindings: { SCRIPTS: dispatch },
       durableObjects: { CONTROL_PLANE: { className: 'ControlPlaneDO', scriptName: PLANE, useSQLite: true } },
       outboundService: none,
     },
@@ -359,6 +385,12 @@ const carried = () =>
     return { url, headers: rest, body };
   });
 
+/** `one`'s own list of the hosts this app may call. */
+async function list(policy: object | null): Promise<void> {
+  const res = await post('https://console.test/__seat', [['admin', 'setEgressPolicy', STAFF, one.t, SLUG, policy]], {});
+  expect(res.status, await res.text()).toBe(200);
+}
+
 describe.each(doors)("a %s's call out of an app on the platform's host", (door) => {
   it('reaches a host the version declares, and carries nothing of the platform or the app there', async () => {
     expect(await tried(one, door, orders())).toEqual([SENT]);
@@ -385,10 +417,6 @@ describe.each(doors)("a %s's call out of an app on the platform's host", (door) 
   });
 
   it("is refused by the tenant's own list, which stops no other tenant's", async () => {
-    const list = async (policy: object | null) => {
-      const res = await post('https://console.test/__seat', [['admin', 'setEgressPolicy', STAFF, one.t, SLUG, policy]], {});
-      expect(res.status, await res.text()).toBe(200);
-    };
     const second = orders({}, 'api.second.example');
     await list({ deny: ['api.second.example'] });
     try {
@@ -403,5 +431,59 @@ describe.each(doors)("a %s's call out of an app on the platform's host", (door) 
   it('is the only way out: no address and no socket is reached beside the gate', async () => {
     expect(await tried(one, door, { url: `${origin}/past-the-gate` }, { url: `tcp:${new URL(origin).host}` })).toEqual(['403 platform-denied', 'no network']);
     expect(reached).toEqual([]);
+  });
+});
+
+/** One turn of the connection's sweep, its binding naming these calls: what the app's connector landed in the scope. */
+async function swept(at: Install, options: { tries?: Ask[]; afterEnd?: true }): Promise<{ answer: { found: number; failed: unknown[]; landed: number }; lines: string[] }> {
+  const named = { tries: JSON.stringify(options.tries ?? []), ...(options.afterEnd ? { afterEnd: 'yes' } : {}) };
+  const binding = { scopeId: at.s, operation: 'gate/land', permission: 'gate:land', options: named, declared: named, boundAt: new Date().toISOString() };
+  const seated = await post('https://console.test/__seat', [['admin', 'putConnectorState', at.c, verticalConnectorBindingKey(at.s), binding, { tenantId: at.t }]], {});
+  expect(seated.status, await seated.text()).toBe(200);
+  const res = await post('https://console.test/__sweep', { actor: STAFF, tenantId: at.t, id: at.c }, {});
+  const text = await res.text();
+  expect(res.status, text).toBe(200);
+  const landed = (await (await onApp('/api/landed', { headers: { ...routed(at), cookie: at.cookie } })).json()) as { lines: string[] };
+  return { answer: JSON.parse(text), lines: JSON.parse(landed.lines.at(-1) ?? '[]') as string[] };
+}
+
+/** What the provider was sent, without what Node's own client adds where it stands in for Cloudflare's dispatch. */
+const asked = () => sent.map(({ url, headers }) => [url, headers.authorization, ...Object.keys(headers).filter((h) => h.startsWith('x-'))]);
+
+describe("the app's own connector code, run by the platform for its connection", () => {
+  it('tries the key with the provider and never holds it', async () => {
+    const answer = await plane(`/tenants/${one.t}/connections/${one.c}/verify`, {});
+    expect(answer).toMatchObject({ ok: true, accountLabel: 'login' });
+    expect(asked()).toEqual([['https://api.declared.example/orders', `Bearer key-of-${one.t}`]]);
+  });
+
+  it('sweeps its scope through the gate alone, keeps its state, and lands as the connection', async () => {
+    const { answer, lines } = await swept(one, { tries: [naming('apiKey')] });
+    expect(answer).toMatchObject({ found: 1, failed: [], landed: 1 });
+    expect(lines).toEqual([SENT, 'beside: no network', 'session key: 43', 'runs: 1']);
+    expect(asked()).toEqual([['https://api.declared.example/orders', `Bearer key-of-${one.t}`]]);
+  });
+
+  it('is held by the gate: an undeclared host, the platform, an address and what the team refuses are not sent', async () => {
+    const calls = [orders({}, 'api.undeclared.example'), orders({}, 'console.substrat.net'), { url: `${origin}/past-the-gate` }, orders({}, 'api.second.example')];
+    const got = async () => (await swept(one, { tries: calls })).lines.slice(0, 8);
+    const none = 'beside: no network';
+    await list({ deny: ['api.second.example'] });
+    try {
+      expect(await got()).toEqual(['403 undeclared', none, '403 platform-denied', none, '403 platform-denied', none, '403 tenant-denied', none]);
+      expect(sent).toEqual([]);
+    } finally {
+      await list(null);
+    }
+    expect((await got())[6]).toBe(SENT);
+    expect(reached).toEqual([]);
+  });
+
+  it('acts for nobody with what an ended call was handed', async () => {
+    await swept(one, {});
+    sent.length = 0;
+    const { lines } = await swept(one, { afterEnd: true });
+    expect(lines.slice(0, 2)).toEqual([expect.stringMatching(/^kept fetch: .*(has ended|disposed)/), expect.stringMatching(/^kept land: .*(has ended|disposed)/)]);
+    expect(sent).toEqual([]);
   });
 });
