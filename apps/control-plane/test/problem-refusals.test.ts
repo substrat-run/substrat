@@ -334,7 +334,6 @@ describe("the relay classes' codes reach the wire", () => {
       headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET, ...headers },
       body: JSON.stringify(body),
     });
-  const direct = (path: string, body: unknown) => worker.fetch(request(path, body), codesEnv);
   /** Through the gateway, as the egress worker sends it: a proven caller, for the scope it names. */
   const proven = (path: string, body: unknown) =>
     new RelayGateway(createExecutionContext(), codesEnv).fetch(
@@ -363,15 +362,6 @@ describe("the relay classes' codes reach the wire", () => {
     expect(new MailInError('x', 409).code).toBe('conflict');
     expect(new TenantMailRefusal(403, 'x').code).toBe('forbidden');
     expect(new TenantMailRefusal(503, 'x', { code: null }).code).toBeUndefined();
-  });
-
-  it.each([
-    ['/internal/connections/bind-entity', 'invalid '],
-  ])("%s: a class refusal answers coded", async (path, prefix) => {
-    const res = await direct(path, {});
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ type: problemTypeFor('validation_failed'), code: 'validation_failed', detail: expect.stringMatching(new RegExp(`^${prefix}`)) });
   });
 
   it('/internal/mail-in/address: a MailInError answers coded', async () => {

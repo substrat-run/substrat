@@ -10495,16 +10495,9 @@ export default {
       "an app has a credential stored by asking for it from its operation (`requestConnectCredential`) and sending the browser to the platform's form",
     );
 
-    // The binding relays (#2732): a scope binds its own connection to itself with its own options,
-    // through the on-request landing its running version declares, unbinds it, and reads those
-    // bindings back with their sweep status. Same gate as the upsert; the caller must also be
-    // established as the scope it names, and each change is judged by the connector pass's own
-    // reader and binders.
-    //
-    // #3374 (d)(2): `read` marks a synchronous read made on the worker's own request path (the
-    // bindings, a poll now, a checkout page). A caller the egress proved makes it with no credential;
-    // every one of these relays already refuses a caller it did not prove. Bind and unbind are
-    // writes, and keep the credential.
+    // The binding relays (#2732): a scope reads the bindings of its own connections back with their sweep
+    // status, polls one now, or opens a checkout page through one. Each is a synchronous read made on the
+    // worker's own request path, for the scope the egress proved (#3374 (d)(2)).
     const bindingRelay =
       (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
       async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
@@ -10520,16 +10513,6 @@ export default {
           throw e;
         }
       };
-    const bindingChange =
-      (run: typeof relayConnectionEntityBind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
-        run(host, CONNECTION_RELAY_ACTOR, body, {
-          proven,
-          landings: {
-            read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
-            binders: connectionBindersFor(env),
-            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
-          },
-        });
     // #2672: poll the scope's bindings of one provider now, through the provider's own scope poll.
     relayRoute(
       '/internal/connections/sync',
@@ -10681,8 +10664,10 @@ export default {
     // Binding and unbinding a scope's own connection, retired with K-58 step 7: an operation writes each, and
     // the drain runs the same core (`relayWriteIntentHandlers`).
     retiredRelay('/internal/connections/bind', 'an app binds a connection by writing it from its operation (`requestConnectionBind`)');
-    // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
-    relayRoute('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
+    retiredRelay(
+      '/internal/connections/bind-entity',
+      'an app binds a connection on one entity by writing it from its operation (`requestConnectionBind` with `entity`)',
+    );
     retiredRelay('/internal/connections/unbind', 'an app unbinds a connection by writing it from its operation (`requestConnectionUnbind`)');
     relayRoute(
       '/internal/connections/bindings',
