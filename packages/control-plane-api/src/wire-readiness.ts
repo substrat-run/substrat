@@ -148,7 +148,9 @@ export interface WireReadinessScript {
   /**
    * The same over the calls let in on a value of the script's own (Q10), which hold no withdrawal of the
    * shared credential and so block nothing here. They say a route is still called: a route the shared
-   * credential no longer reaches can go only when these are none as well.
+   * credential no longer reaches can go only when these are none as well. Calls let in on the gateway's
+   * proof (`admitted: 'proof'`) are in neither list, so for a route that takes the proof (the synchronous
+   * reads, `social-relay/self`, the source-item routes) two empty lists do not say it is uncalled.
    */
   readonly upCallsOnOwnValue?: Readonly<Record<string, number>>;
 }
