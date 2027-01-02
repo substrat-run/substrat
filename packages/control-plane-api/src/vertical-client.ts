@@ -953,6 +953,8 @@ export interface ReconcileInstanceInput {
    *  (Meridian's IdentityDO is addressed by tenant id), and re-sourcing the owner needs it. */
   tenantId: TenantId;
   scopeId: ScopeId;
+  /** Track B (`SwitchCarry.existing`): refused with a 409 where the deployment holds nothing of the scope. */
+  existing?: true;
   /** The tenant's entitlements, gathered by the platform and re-projected on reconcile, exactly
    *  as at provision (#310). Deliberately NO owner: the platform never persisted one — the
    *  vertical re-sources it from its own durable owner-of-record. */

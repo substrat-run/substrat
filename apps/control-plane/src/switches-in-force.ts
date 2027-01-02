@@ -9,6 +9,7 @@ import {
   facetApps,
   intentDrainNetOf,
   lakePassNetOf,
+  scopeEndFormApps,
   scopeFacetMoveApps,
   SUPERVISOR_SIGNED_PATHS,
   supervisorSignedApps,
@@ -181,6 +182,7 @@ export interface SwitchesEnv {
   LAKE_PASS_NET?: string;
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
+  SCOPE_END_FORM_APPS?: string;
   SCOPE_FACETS?: string;
   BROKER_FACETS?: string;
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
@@ -291,6 +293,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofSelection('VERTICAL_EXECUTOR_FIRST_DUE', executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE)),
     lakeRow,
     ofSelection('SCOPE_FACET_MOVE_APPS', scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS)),
+    ofSelection('SCOPE_END_FORM_APPS', scopeEndFormApps(env.SCOPE_END_FORM_APPS)),
     ofFacets('SCOPE_FACETS', env.SCOPE_FACETS),
     ofFacets('BROKER_FACETS', env.BROKER_FACETS),
     ofBrokerList('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE),

@@ -223,6 +223,21 @@ describe('defineScopeSweeperDO (workerd alarm → roster → due schedules, CP-l
     expect(await alarmOf(stub)).not.toBeNull();
   });
 
+  it.each(['running', 'started again'])('drops a scope deleted without its being told, whose object is %s', async (object) => {
+    const gone = scopeId.parse(ulid());
+    await host().provisionScopeLocal({ tenantId: t, scopeId: gone, owner, roles: [{ key: 'office-admin', permissions: [READ], source: 'vertical' }], ownerRoleKey: 'office-admin' });
+    const stub = sweeperStub();
+    const { scopes } = await stub.noteScope(t, gone);
+    await host().deleteScopeLocal(gone, t);
+    if (object === 'started again') {
+      await runInDurableObject(env.LOCAL_SWEEP_SCOPE.get(env.LOCAL_SWEEP_SCOPE.idFromName(gone)), (_i, state) => state.abort('evicted')).catch(() => undefined);
+    }
+    const first = asReport(await stub.sweepNow());
+    expect([first.scopes, first.forgotten, first.errors.filter((e) => e.id.startsWith(gone))]).toEqual([scopes, 1, []]);
+    const next = asReport(await stub.sweepNow());
+    expect([next.scopes, next.forgotten]).toEqual([scopes - 1, undefined]);
+  });
+
   it('the SCHED module is the one the roster pass drives', async () => {
     // Pin the module id the suite provisions against — a rename would silently
     // decouple this file from the CP-less schedule suite in contract-switch.test.ts.

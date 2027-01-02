@@ -488,7 +488,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       throw new Error(`WfP uploader refused: '${refusedName}' carries a value no pushed script is given`);
     }
     const asScope = supervisorBoundAsScope(declared.bindings as readonly { name: string; class_name?: unknown }[]);
-    if (asScope !== null) throw new Error(`WfP uploader refused '${deploymentRef}': ${asScope}; nothing was uploaded`);
+    if (asScope !== null && declared.supervisorAsScope !== true) throw new Error(`WfP uploader refused '${deploymentRef}': ${asScope}; nothing was uploaded`);
     // #1893: the platform's entry goes in front of the vertical's, so every request the
     // script serves is stamped whether or not the vertical mounted `invocationLog`.
     const bundle = withPlatformEntry(declared);

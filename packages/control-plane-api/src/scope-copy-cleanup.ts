@@ -1,6 +1,7 @@
 import { errorCodeOf, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, metaValueIn, moveMarkOf, MOVE_SEAL_MS, ulid, type HostAdmin, type LoadMarker, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { endFormBindings } from './deploy.js';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
 import { unrecordedMovesRefusal } from './moved-from-scripts.js';
@@ -1061,6 +1062,11 @@ export async function strandedClassOf(
     const scope = bindings.find((b): b is { class_name: string } =>
       typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'durable_object_namespace'
       && (b as { name?: unknown }).name === SCOPE_STORAGE_BINDING && typeof (b as { class_name?: unknown }).class_name === 'string');
+    // Track B: what the script binds now, which its version's manifest does not say once it was turned to the
+    // end form. Half-way there or back it may be either class, so neither is named.
+    const form = (await admin.scriptScopeForm?.(actor, ref)) ?? null;
+    if (form && form.state !== 'supervised') return null;
+    if (form) return endFormBindings(bindings as { name: string; class_name?: unknown }[])?.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name as string | undefined ?? null;
     return scope?.class_name ?? null;
   } catch {
     return null;
@@ -1204,6 +1210,13 @@ export async function settleRecordsGoneWithScript(
   admin: HostAdmin, actor: PlatformActorId, vertical: string, ref: string, { deleted }: { readonly deleted: boolean },
 ): Promise<void> {
   if (!deleted) return;
+  try {
+    // Track B, the end form: what the script bound as `SCOPE` went with it, and an environment's name is used again.
+    const form = await admin.scriptScopeForm?.(actor, ref);
+    if (form) await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: vertical, expected: form.state, next: null });
+  } catch (err) {
+    console.error('what a deleted script bound as SCOPE is still on record', { ref, err });
+  }
   try {
     const { copies } = await admin.scriptHolds(actor, { refs: [ref], vertical, limit: GONE_SCRIPT_ROWS });
     for (const c of copies) {

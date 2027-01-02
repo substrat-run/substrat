@@ -62,7 +62,7 @@ export function facetFormsOf(manifestJson: string | null, pushedAt?: string): Fo
   return { scopes, broker };
 }
 
-export type FacetUsageAdmin = Pick<HostAdmin, 'listVerticals' | 'listScopes' | 'verticalServing' | 'listEnvironments' | 'versionManifest' | 'getVersion'>;
+export type FacetUsageAdmin = Pick<HostAdmin, 'listVerticals' | 'listScopes' | 'verticalServing' | 'listEnvironments' | 'versionManifest' | 'getVersion'> & Partial<Pick<HostAdmin, 'scriptScopeForm'>>;
 
 const APP = 'app:';
 const SCOPE = 'scope:';
@@ -133,6 +133,12 @@ export async function readFacetUsage(admin: FacetUsageAdmin, actor: PlatformActo
     rows.set(versionId, row);
     return row;
   };
+  /** Mark the version a turned script runs: what it declares is not what the script binds (`scope-end-form.ts`). */
+  const turnedBy = async (row: FacetUsageVersion, ref: string): Promise<void> => {
+    if (!admin.scriptScopeForm) return;
+    lookups += 1;
+    if ((await admin.scriptScopeForm(actor, ref))?.state === 'supervised') row.supervisorAlone = true;
+  };
 
   /** Describe `listed` in order, a batch at a time; the last one done when the lookups ran out, else undefined. */
   const describe = async <T>(listed: readonly T[], one: (item: T) => Promise<void>): Promise<T | undefined> => {
@@ -157,7 +163,7 @@ export async function readFacetUsage(admin: FacetUsageAdmin, actor: PlatformActo
         ? { ref: v.servingRef, versionId: v.servingVersionId, earlier: (v.earlierMajors ?? []).map((m) => ({ ref: m.ref, versionId: m.versionId })) }
         : null;
       pointers.set(v.slug, Promise.resolve(pointer));
-      for (const versionId of pointer ? [pointer.versionId, ...pointer.earlier!.map((m) => m.versionId)] : []) await rowOf(v.slug, versionId, pointer);
+      for (const at of pointer ? [pointer, ...pointer.earlier!] : []) await turnedBy(await rowOf(v.slug, at.versionId, pointer), at.ref);
     });
     if (stopped) return answer(APP + stopped.slug);
     if (listed.length === limit) return answer(APP + listed.at(-1)!.slug);

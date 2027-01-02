@@ -71,6 +71,8 @@ export interface ScopeSweepReport {
    * first pass after the scope is live again picks all of it up. Absent on a host that cannot say.
    */
   held?: number;
+  /** Roster scopes found deleted, and dropped from the roster. Absent when none was. */
+  forgotten?: number;
   /** K-69: what the net did this pass (`SUBSTRAT_SWEEP_NET`). Absent while the switch is off. */
   net?: SweepNetReport;
   /** Per-unit failures; the pass records and steps over each, never aborts. */
@@ -252,9 +254,9 @@ export interface ScopeSweepHost {
    * #1713: whether the scope's lifecycle holds its work — the ONE gate a pass asks before any
    * phase, so a held scope is skipped whole rather than refused phase by phase. Optional so a
    * fake host (and a pre-widening deployment) keeps compiling; the host's own entry points hold
-   * a scope either way.
+   * a scope either way. `deleted`: its storage is gone for good, and the pass drops it from the roster.
    */
-  lifecycleHeld?(scopeId: ScopeId): Promise<boolean>;
+  lifecycleHeld?(scopeId: ScopeId): Promise<boolean | 'deleted'>;
   runDueJobs(tenantId: TenantId, scopeId: ScopeId): Promise<JobDriveReport>;
   /**
    * #3443: start (or coalesce onto the live) run of a registered job — what a `startJobs` hook
@@ -752,7 +754,14 @@ export function defineScopeSweeperDO<Env>(
           let netOverdue = false;
           if (host.lifecycleHeld) {
             try {
-              if (await host.lifecycleHeld(scopeId)) {
+              const held = await host.lifecycleHeld(scopeId);
+              if (held === 'deleted') {
+                // Deleted while nothing told this sweeper, as while a version without schedules served.
+                await this.forgetScope(scopeId);
+                report.forgotten = (report.forgotten ?? 0) + 1;
+                continue;
+              }
+              if (held) {
                 report.held = (report.held ?? 0) + 1;
                 allMarked = false;
                 if (net && !wouldSkip && marked) await this.#markNet(scopeId, null);

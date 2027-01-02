@@ -72,6 +72,8 @@ export const facetUsageVersion = z.object({
   serves: z.enum(['app', 'earlier-major']).nullable(),
   scopes: z.object({ form: scopeFacetForm, from: facetFormFrom }),
   broker: z.object({ form: brokerFacetForm, from: facetFormFrom }),
+  /** The app's script that serves it, or an earlier major's, binds the supervisor class alone: no scope there is in the object form, whatever the version declares. */
+  supervisorAlone: z.literal(true).optional(),
   /** Active scopes of every kind: installs, previews and named environments. */
   active: facetUsageCount,
   /** Scopes in any other status that still hold data; one restored runs this version's form again. */

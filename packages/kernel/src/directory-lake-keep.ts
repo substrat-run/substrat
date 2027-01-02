@@ -224,6 +224,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'vertical', 'deploymentRef', 'versionId', 'record.envelope', 'record.state', 'record.audience', 'record.routerKids',
     'record.platformKids', 'record.withheld', 'record.walkHold.at', 'record.walkHold.bindings', 'record.walkHold.more',
   ),
+  setScriptScopeForm: both(['state'], ['vertical', 'deploymentRef', 'state']),
   // The scripts it reached, by deployment ref; never why one was refused, skipped or failed.
   walkWireAuth: after(
     'apply', 'confirm', 'startedAt', 'from', 'next', 'walked', 'updated', 'held', 'released', 'skipped.deploymentRef', 'failed.deploymentRef',

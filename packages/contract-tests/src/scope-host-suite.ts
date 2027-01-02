@@ -13599,6 +13599,25 @@ export function scopeHostContractSuite(
         expect((await host.admin.listWireAuth!(staff, { ...fleet, verticalSlug: b }))[0]!.record).toMatchObject({ envelope: null, entrySkipped: 'an older bundle' });
       });
 
+      it('keeps what a script binds as SCOPE beside its record: one step at a time, and no upload forgets it', async () => {
+        const a = slugOf('scope-form');
+        const ref = `${a}-serving`;
+        const step = (expected: 'turning' | 'supervised' | null, state: 'turning' | 'supervised' | null) =>
+          host.admin.setScriptScopeForm!(staff, { deploymentRef: ref, verticalSlug: a, expected, next: state === null ? null : { state, at: at('10:00:00') } });
+        // Nothing was uploaded to the script yet.
+        await expectRefusal(step(null, 'turning'), 'not_found');
+        await put(a, 'serving', 'v1', record(), '10:00:00');
+        expect(await host.admin.scriptScopeForm!(staff, ref)).toBeNull();
+        await step(null, 'turning');
+        await expectRefusal(step(null, 'turning'), 'precondition_failed');
+        await step('turning', 'supervised');
+        await put(a, 'serving', 'v2', withheld('lists-refused'), '10:05:00');
+        expect(await host.admin.scriptScopeForm!(staff, ref)).toEqual({ state: 'supervised', at: at('10:00:00') });
+        await step('supervised', null);
+        expect(await host.admin.scriptScopeForm!(staff, ref)).toBeNull();
+        expect((await host.admin.auditLog(staff, { action: 'setScriptScopeForm' })).filter((r) => r.vertical === a)).toHaveLength(3);
+      });
+
       it('writes each record to the admin log, naming the vertical, the script and the version, never a key', async () => {
         const a = slugOf('wire-log');
         await put(a, 'serving', 'v1', record(), '11:00:00');

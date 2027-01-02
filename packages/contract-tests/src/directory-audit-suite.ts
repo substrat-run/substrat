@@ -504,6 +504,23 @@ const CASES: DirectoryCase[] = [
     },
   },
   {
+    // Track B: one script's SCOPE on its way to the supervisor class.
+    action: 'setScriptScopeForm',
+    write: { table: 'vertical_wire_auth', verb: 'UPDATE' },
+    arrange: async (host, staff) => {
+      const slug = await newVertical(host, staff);
+      const deploymentRef = `${slug}-serving`;
+      const record = { envelope: 1 as const, entrySkipped: null, state: 'dual' as const, audience: deploymentRef, routerKids: ['2026-09'], platformKids: ['2026-10'], withheld: null };
+      await host.admin.recordWireAuth!(staff, { deploymentRef, verticalSlug: slug, versionId: 'v1', record, recordedAt: '2026-10-24T10:00:00.000Z' });
+      return {
+        call: () => host.admin.setScriptScopeForm!(staff, { deploymentRef, verticalSlug: slug, expected: null, next: { state: 'turning', at: '2027-01-02T10:00:00.000Z' } }),
+        state: async () => (await host.admin.scriptScopeForm!(staff, deploymentRef))?.state ?? null,
+        changed: 'turning',
+        row: { before: { state: null }, after: { vertical: slug, deploymentRef, state: 'turning' } },
+      };
+    },
+  },
+  {
     // #2351: the digest of the migrations read from a version's bundle.
     action: 'recordMigrationsExtracted',
     write: { table: 'vertical_versions', verb: 'UPDATE' },

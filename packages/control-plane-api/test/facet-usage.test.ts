@@ -176,6 +176,20 @@ describe('GET /facet-usage', () => {
     });
   });
 
+  it('says which version a turned script runs, whatever it declares', async () => {
+    const wire = { envelope: 1, streamMarker: 1, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: [] };
+    await host.admin.recordWireAuth!(staff, { verticalSlug: 'idle', deploymentRef: 'idle-serving', versionId: v.idle!, recordedAt: new Date().toISOString(), record: wire } as never);
+    const of = async () => (await read()).apps.flatMap((a) => a.versions.filter((x) => x.supervisorAlone).map((x) => x.versionId));
+    expect(await of()).toEqual([]);
+    const at = new Date().toISOString() as never;
+    await host.admin.setScriptScopeForm!(staff, { deploymentRef: 'idle-serving', verticalSlug: 'idle', expected: null, next: { state: 'turning', at } });
+    expect(await of()).toEqual([]);
+    await host.admin.setScriptScopeForm!(staff, { deploymentRef: 'idle-serving', verticalSlug: 'idle', expected: 'turning', next: { state: 'supervised', at } });
+    expect(await of()).toEqual([v.idle]);
+    await host.admin.setScriptScopeForm!(staff, { deploymentRef: 'idle-serving', verticalSlug: 'idle', expected: 'supervised', next: { state: 'returning', at } });
+    await host.admin.setScriptScopeForm!(staff, { deploymentRef: 'idle-serving', verticalSlug: 'idle', expected: 'returning', next: null });
+  });
+
   it('adds up to the same answer a row at a time', async () => {
     const one = await whole((cursor) => read(cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''));
     const many = await whole((cursor) => read(`?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
