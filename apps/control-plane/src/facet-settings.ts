@@ -1,4 +1,4 @@
-import { BROKER_FACETS_SETTING, facetApps, SCOPE_FACETS_SETTING } from '@substrat-run/control-plane-api';
+import { BROKER_FACETS_SETTING, facetApps, PLUGINS_INSIDE_SETTING, pluginPairs, SCOPE_FACETS_SETTING, type PluginPairs } from '@substrat-run/control-plane-api';
 
 export interface FacetSettingsEnv {
   SCOPE_FACETS?: string;
@@ -21,4 +21,14 @@ export function facetUploadOptions(env: FacetSettingsEnv): { scopeFacetApps?: Re
     return selection.state === 'selected' ? selection.apps : undefined;
   };
   return { scopeFacetApps: named(SCOPE_FACETS_SETTING), brokerFacetApps: named(BROKER_FACETS_SETTING) };
+}
+
+/** D-84: the plugin each app's script is uploaded with (`PLUGINS_INSIDE`). A setting that cannot be read names none, once logged. */
+export function pluginUploadOptions(env: { PLUGINS_INSIDE?: string }): { pluginPairs?: PluginPairs } {
+  const selection = pluginPairs(env[PLUGINS_INSIDE_SETTING]);
+  if (selection.state === 'refused' && !refusalsLogged.has(PLUGINS_INSIDE_SETTING)) {
+    refusalsLogged.add(PLUGINS_INSIDE_SETTING);
+    console.warn(`No plugin is carried by ${PLUGINS_INSIDE_SETTING}: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { pluginPairs: selection.pairs } : {};
 }

@@ -2,7 +2,7 @@ import { knowingMoves } from './scope-moved.js';
 import type { ScopeCreated } from './directory-tenant-scopes.js';
 import type {
   EgressTenantPolicy,
-  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
+  EgressPolicyAnswer, AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRollbackStateWire, FacetRouteByWake, ModuleManifest, PersonResolveInput, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody, ScopeStandingClass, SwitchHolds } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -975,7 +975,7 @@ import {
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
 import { assertPluginName } from './plugin-name.js';
-import type { PluginScopeState, PluginScopeStub } from './plugin-scope.js';
+import { registerPluginScope, type PluginScopeState, type PluginScopeStub } from './plugin-scope.js';
 
 /**
  * `CloudflareScopeHost` — the coordinator (design doc §5.7). It runs in the
@@ -4657,6 +4657,9 @@ export type BrokerRetirementVerdict = 'exempt' | 'unreadable' | 'withoutBroker' 
 
 /** The `by` of an admin row written from a report a scope made over its app's door: a claim, not the platform's finding. */
 export const SCOPE_DOOR_CLAIM = 'scope-door-claim';
+
+// D-84: at module load, so the class is there to make when the platform's entry, which imports this bundle, runs.
+registerPluginScope();
 
 export class CloudflareScopeHost implements ScopeHost {
   readonly admin: HostAdmin;
@@ -18778,6 +18781,20 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-84: what the home scope `scopeId` knows of a signed-in person, asked for the plugin it holds and answered by
+   * the app's own operation (`installed.resolve`). The one way the door asks it. No sender signed this, since it never
+   * left the script, so a supervised scope refuses it while `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on.
+   */
+  async askPersonForPlugin(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    installed: { readonly plugin: string; readonly scopeId: ScopeId; readonly resolve: string },
+    person: PersonResolveInput,
+  ): Promise<unknown> {
+    return this.verticalInvokeLocal({ vertical: installed.plugin, scope: installed.scopeId, asks: 'person' }, tenantId, scopeId, installed.resolve, person);
   }
 
   /**

@@ -7,6 +7,8 @@ import { reconcileOwnedByTenant, type TenantDueKind } from '@substrat-run/adapte
 import {
   executorFirstDueApps,
   facetApps,
+  PLUGINS_INSIDE_SETTING,
+  pluginPairs,
   intentDrainNetOf,
   lakePassNetOf,
   scopeFacetMoveApps,
@@ -128,7 +130,7 @@ export interface SwitchInForce {
   readonly mode?: string;
   /** For a list: `all`, or how many apps it names, never which. */
   readonly apps?: 'all' | number;
-  /** For `SCOPE_FACETS` and `BROKER_FACETS` only, where they name apps: which. Opened one app at a time, so staff have to be able to read them. */
+  /** For `SCOPE_FACETS`, `BROKER_FACETS` and `PLUGINS_INSIDE` only, where they name apps: which. Opened one app at a time, so staff have to be able to read them. */
   readonly opens?: readonly string[];
   /** For a delivery broker list: `all`, or how many entries it holds, tenant ids and `<tenant>:<app>` pairs together, never which. For a list of teams: how many. */
   readonly entries?: 'all' | number;
@@ -159,6 +161,13 @@ function ofFacets(setting: string, value: string | undefined): SwitchInForce {
   return selection.state === 'selected' && selection.apps !== 'all' ? { ...row, opens: [...selection.apps].sort() } : row;
 }
 
+/** The pairs, by name, as staff wrote them: which app holds which plugin. */
+function ofPlugins(value: string | undefined): SwitchInForce {
+  const [setting, selection] = [PLUGINS_INSIDE_SETTING, pluginPairs(value)];
+  if (selection.state !== 'selected') return { setting, state: selection.state === 'none' ? 'off' : 'unrecognised' };
+  return { setting, state: 'selected', apps: selection.pairs.size, opens: [...selection.pairs].map(([app, p]) => `${app}=${p.app}@${p.version}`).sort() };
+}
+
 function ofTeams(setting: string, selection: TeamSelection): SwitchInForce {
   if (selection.state === 'none') return { setting, state: 'off' };
   return selection.state === 'refused' ? { setting, state: 'unrecognised' } : { setting, state: 'selected', entries: selection.teams.size };
@@ -183,6 +192,7 @@ export interface SwitchesEnv {
   SCOPE_FACET_MOVE_APPS?: string;
   SCOPE_FACETS?: string;
   BROKER_FACETS?: string;
+  PLUGINS_INSIDE?: string;
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
   SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
@@ -293,6 +303,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofSelection('SCOPE_FACET_MOVE_APPS', scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS)),
     ofFacets('SCOPE_FACETS', env.SCOPE_FACETS),
     ofFacets('BROKER_FACETS', env.BROKER_FACETS),
+    ofPlugins(env.PLUGINS_INSIDE),
     ofBrokerList('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE),
     ofBrokerList('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
     ofBrokerList('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED),

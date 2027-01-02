@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reconcileOwnedByTenant } from '@substrat-run/adapter-cloudflare';
-import { facetUploadOptions } from '../src/facet-settings.js';
+import { facetUploadOptions, pluginUploadOptions } from '../src/facet-settings.js';
 import { DUE_KINDS, dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf, type DueWorkEnv } from '../src/switches-in-force.js';
 
 const bound = { TENANT_DUE_WORK: {}, DISPATCH: {}, PLATFORM_SECRET: 's', CF_API_TOKEN: 't', CF_SAAS_ZONE_ID: 'z' };
@@ -89,6 +89,17 @@ describe('the switches the target document waits on', () => {
       { setting: 'SCOPE_FACETS', state: 'selected', apps: 'all' },
       { setting: 'BROKER_FACETS', state: 'unrecognised' },
     ]);
+  });
+
+  it('names the pairs PLUGINS_INSIDE holds, and hands the uploader none it cannot read', () => {
+    const row = (value?: string) => switchesInForce({ PLUGINS_INSIDE: value }).find((s) => s.setting === 'PLUGINS_INSIDE');
+    expect(row('acme/todo=acme/notes@1.2.0')).toEqual({ setting: 'PLUGINS_INSIDE', state: 'selected', apps: 1, opens: ['acme/todo=acme/notes@1.2.0'] });
+    expect([row()?.state, row('acme/todo')?.state]).toEqual(['off', 'unrecognised']);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(pluginUploadOptions({ PLUGINS_INSIDE: 'acme/todo=acme/notes@1.2.0' })).toEqual({ pluginPairs: new Map([['acme/todo', { app: 'acme/notes', version: '1.2.0' }]]) });
+    for (let i = 0; i < 2; i++) expect(pluginUploadOptions({ PLUGINS_INSIDE: 'acme/todo' })).toEqual({});
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it('opens each facet from its own setting alone, and logs one it cannot read once', () => {

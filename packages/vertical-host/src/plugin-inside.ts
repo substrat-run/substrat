@@ -17,7 +17,6 @@ import {
   type PrincipalId,
   type ScopeId,
   type TenantId,
-  type VerticalCaller,
 } from '@substrat-run/contracts';
 import type { InvokeOptions, ScopeHost } from '@substrat-run/kernel';
 
@@ -32,7 +31,7 @@ export interface PluginScopeStateHere {
 
 /** What the door asks of the app's own host and of its view for a plugin. */
 export interface PluginDoorHost {
-  verticalInvokeLocal?(caller: VerticalCaller, tenantId: TenantId, scopeId: ScopeId, operation: string, input?: unknown): Promise<unknown>;
+  askPersonForPlugin?(tenantId: TenantId, scopeId: ScopeId, installed: { readonly plugin: string; readonly scopeId: ScopeId; readonly resolve: string }, person: PersonResolveInput): Promise<unknown>;
   forPlugin?(plugin: string): Pick<ScopeHost, 'getScope'>;
 }
 
@@ -94,14 +93,14 @@ export async function callPluginAsPerson<O>(
   installed: PluginInstalled,
   call: { readonly contract: string; readonly member: string; readonly input: unknown; readonly keys?: readonly string[] | undefined; readonly options?: InvokeOptions | undefined },
 ): Promise<O> {
-  if (!host.forPlugin || !host.verticalInvokeLocal) throw substratError('unavailable', `this app's host runs no plugin inside it, so '${installed.plugin}' is shut`);
+  if (!host.forPlugin || !host.askPersonForPlugin) throw substratError('unavailable', `this app's host runs no plugin inside it, so '${installed.plugin}' is shut`);
   const carried = pluginHere(installed.plugin);
   const offer = carried.offers.find((o) => o.contract === call.contract);
   const serves = offer && Object.hasOwn(offer.operations, call.member) ? offer.operations[call.member] : undefined;
   if (!offer || serves === undefined) throw substratError('not_found', `'${installed.plugin}' answers no '${call.member}' of ${call.contract}`);
 
   const { principal, issuer, sub, verifiedEmail } = person;
-  const asked = await host.verticalInvokeLocal({ vertical: carried.plugin, scope: installed.scopeId, asks: 'person' }, at.tenantId, at.scopeId, installed.resolve, { issuer, sub, verifiedEmail });
+  const asked = await host.askPersonForPlugin(at.tenantId, at.scopeId, { plugin: carried.plugin, scopeId: installed.scopeId, resolve: installed.resolve }, { issuer, sub, verifiedEmail });
   const known = personResolveOutput.parse(asked).person;
   const roles = known?.status === 'active' && known.id === principal ? [...new Set(known.roles.flatMap((r) => (Object.hasOwn(carried.hostRoles, r) ? carried.hostRoles[r]! : [])))] : [];
   if (roles.length === 0) throw substratError('forbidden', `you have no access to '${carried.plugin}' here`);

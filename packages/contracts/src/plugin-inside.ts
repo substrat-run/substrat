@@ -31,6 +31,15 @@ export const PLUGIN_INSIDE_MODULES: readonly string[] = [PLATFORM_PLUGIN_FACET_M
 export const PLATFORM_PLUGINS_KEY = 'substrat.plugins';
 /** The binding a host's script has to the class its plugins' scopes run in. The uploader binds it, and no app declares it. */
 export const PLUGIN_SCOPE_BINDING = 'SUBSTRAT_PLUGIN_SCOPE';
+/** That class, as the platform's entry exports it in a host's script. Every later upload of the script keeps it. */
+export const PLATFORM_PLUGIN_SCOPE_CLASS = 'SubstratPluginScopeDO';
+/**
+ * Where the host's own adapter-cloudflare registers the maker of that class, which the platform's entry calls: a
+ * plugin's scope runs under the kernel its host runs. A script without it predates plugins and can hold none.
+ */
+export const PLATFORM_PLUGIN_SCOPE_KEY = 'substrat.plugin-scope';
+/** The plugin's packaged facet in a host's script, as the uploader names it there. */
+export const PLATFORM_PLUGIN_TEXT_MODULE = 'substrat-platform-plugin.txt';
 
 /** The plane judges and keeps the two modules. One that does not list it would store them unread, so a push asks first. */
 export const PLATFORM_FEATURE_PLUGIN_INSIDE = 'plugin-inside';

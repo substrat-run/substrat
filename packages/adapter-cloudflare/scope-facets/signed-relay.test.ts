@@ -381,6 +381,16 @@ describe('the supervisor checks a peer call’s signed identity (#3466)', () => 
     expect(await binExists(host, t, s, unsigned.binId)).toBe(false);
   });
 
+  // D-84. The second is to change when the supervisor has a method of its own for it: until then a plugin inside an app
+  // whose supervisor wants peer calls signed is shut, not open.
+  it('refuses for now a question about a person with no signature, from a peer and from the door of a plugin\'s host', async () => {
+    const { t, s } = await pinnedScope();
+    const asked = await peerCallTo(t, s);
+    await expect(() => peerInvoke(host, { ...asked.call, caller: { ...asked.call.caller, asks: 'person' } } as PeerBody)).rejects.toThrow(/refused for now: it carries no signature/);
+    const installed = { plugin: PEER_APP, scopeId: scopeId.parse(ulid()), resolve: 'bins/exists' };
+    await expect(() => host.askPersonForPlugin(t, s, installed, { issuer: 'https://id.test', sub: 'ada', verifiedEmail: null })).rejects.toThrow(/refused for now: it carries no signature/);
+  });
+
   it('keeps a moved call\'s proof spent: the re-gated send is told to call again, once, nothing runs, and a freshly signed call runs once', async () => {
     const { t, s } = await pinnedScope();
     const { proof, call, binId } = await peerCallTo(t, s);

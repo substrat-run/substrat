@@ -243,6 +243,8 @@ import {
   PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_PLUGIN_SCOPE_CLASS,
+  PLATFORM_SCOPE_LOADER_BINDING,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
@@ -793,6 +795,7 @@ import {
   reservedModuleName,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
+import { PLUGIN_NOT_CARRIED_REASON, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs } from './plugin-in-upload.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -1417,6 +1420,11 @@ export interface ControlPlaneApiOptions {
    * of use beside it, since a broker's facet ships only beside a scope's.
    */
   brokerFacetApps?: ReadonlySet<string> | 'all';
+  /**
+   * D-84 (scope-facets.md §10): the plugin each app's serving script is uploaded with (`pluginPairs`). Absent ⇒ none.
+   * A script that ran a plugin's class keeps it whatever this says.
+   */
+  pluginPairs?: PluginPairs;
   /**
    * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
    * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
@@ -20928,6 +20936,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (await notOwned(c.get('principal'), slug)) return refuse(c, 'not_found', 'not found');
     const admin = c.var.admin;
     const actor = c.get('actor');
+    // D-84: a plugin may run in no install of its own, and then nothing else here knows that an app holds it.
+    const holder = [...(options.pluginPairs ?? [])].find(([, pair]) => pair.app === slug)?.[0];
+    if (holder !== undefined) {
+      return refuse(c, 'conflict', `'${slug}' is the plugin '${holder}' is uploaded with (PLUGINS_INSIDE), and without it no release of '${holder}' could be served: nothing was deleted. Take the pair out first`);
+    }
     const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
     const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
     // Staff read which team a refusal waits for; the app's owner reads that one does.
@@ -21446,7 +21459,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
     { entry, modules }: Pick<VerticalBundle, 'entry' | 'modules'>,
-    upload: 'serve' | 'environment' | 'rewrap' | 'promote' | 'listing',
+    upload: 'serve' | 'environment' | 'rewrap' | 'promote' | 'listing' | 'plugin',
   ): Promise<void> => {
     const nothing = upload === 'promote' ? 'nothing was promoted' : upload === 'listing' ? 'the app was not listed' : 'nothing was uploaded';
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
@@ -21471,6 +21484,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * D-84: the plugin `slug`'s serving script is uploaded with beside this release, read and judged again, or
+   * undefined: no pair names the app, this upload brings none, or the release is from before plugins and can hold none.
+   * A new major of an app that has held a plugin is refused here too, with a pair or without one.
+   */
+  const pluginToCarry = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    bundle: Pick<VerticalBundle, 'entry' | 'modules' | 'bindings'>,
+    script: { /** It runs the class already. */ ran: boolean; newMajor: boolean; /** This upload may give it its first plugin. */ first: boolean },
+  ): Promise<PluginInUpload | undefined> => {
+    const pair = options.pluginPairs?.get(slug);
+    // A new major is a script of its own, and an install that moves to it would leave its plugin's data behind.
+    if (script.newMajor && (pair || script.ran)) {
+      throw substratError('conflict', `'${slug}' ${pair ? 'holds' : 'has held'} a plugin, and this release starts a new major, which such an app cannot do yet: nothing was uploaded`, { reason: PLUGIN_NOT_CARRIED_REASON });
+    }
+    if (!pair || !options.fetchVerticalModules || !(script.ran || script.first) || !holdsPlugins(bundle)) return undefined;
+    if (bundle.bindings.some((b) => b.name === PLATFORM_SCOPE_LOADER_BINDING)) {
+      throw pluginNotCarried(slug, pair, `this release binds '${PLATFORM_SCOPE_LOADER_BINDING}' itself, the name the platform loads the plugin through`);
+    }
+    return pluginForUpload(
+      {
+        admin,
+        actor,
+        fetchModules: options.fetchVerticalModules,
+        judge: (app, version, manifestJson, modules) =>
+          judgeUploadBytes(admin, actor, app, version, { entry: storedDeployManifest.parse(JSON.parse(manifestJson)).entry, modules }, 'plugin'),
+      },
+      slug,
+      pair,
+      bundle,
+    );
+  };
+
+  /**
    * The same judgement where nothing is uploaded yet: a promote asks it before the channel moves, and a
    * listing asks it of the version on prod. Null when the version passes; bytes that do not pass throw as
    * they do at an upload. A script that cannot be read is not judged, so it is refused too: the caller tries
@@ -21484,13 +21532,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     version: Pick<VerticalVersion, 'id' | 'bundleDigest' | 'deploymentRef'>,
     door: 'promote' | 'listing',
     /** What else a promote asks of the bundle read here. A throw refuses it, with nothing moved. */
-    also?: (bundle: Pick<VerticalBundle, 'entry' | 'modules'>, declared: readonly string[]) => Promise<void>,
+    also?: (bundle: Pick<VerticalBundle, 'entry' | 'modules' | 'bindings'>, declared: readonly string[]) => Promise<void>,
   ): Promise<Response | null> => {
     if (!options.deployVertical || !options.fetchVerticalModules || !version.deploymentRef) return null;
     const actor = c.get('actor');
     const manifestJson = await c.var.admin.versionManifest(actor, slug, version.id);
     if (!manifestJson) return null;
-    const { entry, doClasses } = storedDeployManifest.parse(JSON.parse(manifestJson));
+    const { entry, doClasses, bindings } = storedDeployManifest.parse(JSON.parse(manifestJson));
     let modules: VerticalBundle['modules'];
     try {
       modules = await options.fetchVerticalModules(version.deploymentRef);
@@ -21506,7 +21554,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'unavailable', `the script of version ${version.id} could not be read, so it could not be judged; ${nothing}. Try again`);
     }
     await judgeUploadBytes(c.var.admin, actor, slug, version, { entry, modules }, door);
-    await also?.({ entry, modules }, doClasses);
+    await also?.({ entry, modules, bindings }, doClasses);
     return null;
   };
 
@@ -21962,7 +22010,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
-    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
+    // D-84: the plugin the app holds. The class stays on a script that ran it, with no plugin too. A re-serve or a
+    // re-wrap of what runs brings no first plugin, and an earlier major's script gets none it did not have.
+    const ranPlugins = (prior ?? serving)?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
+    const plugin = await pluginToCarry(admin, actor, slug, { entry: manifest.entry, modules, bindings: manifest.bindings }, {
+      ran: ranPlugins, newMajor: newMajor !== null, first: !opts.whileServed && !opts.ownLegacyValues && !target,
+    });
+    // Taking the pair out of the setting is a person's own act; this is not.
+    if (ranPlugins && !plugin && options.pluginPairs?.has(slug)) {
+      recordFailure({
+        actor, operation: 'deploy.plugin', stage: 'serve', vertical: slug, version: versionId,
+        message: `'${ref}' is served without the plugin it held, whose scopes are shut and keep their data: this release of the app predates plugins`,
+      });
+    }
+    const pluginScope = ranPlugins || plugin ? { app: slug, ...(plugin ? { plugin } : {}) } : undefined;
+    const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses, pluginScope !== undefined);
     if (opts.whileServed && (!prior || doClasses.some((cls) => !prior.doClasses.includes(cls)))) {
       throw new ControlPlaneError(409, `serving version ${versionId} of '${slug}' again would add a Durable Object class to '${ref}': nothing was uploaded; promote it instead`);
     }
@@ -22044,6 +22106,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
+        ...(pluginScope ? { pluginScope } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
         ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
@@ -23257,9 +23320,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // serve judges them again right before its upload. One that is not admitted is the host's to refuse, below.
     if (channel === 'prod' && incoming?.admission === 'admitted') {
       const unread = await judgeArchivedBytes(c, slug, incoming, 'promote', async (bundle, declared) => {
-        const script = await promoteScriptOf(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
+        const [admin, actor] = [c.var.admin, c.get('actor')];
+        const script = await promoteScriptOf(admin, actor, slug, versionId, earlierMajor);
         const lost = keptClassRefusal(bundle, script?.doClasses, declared);
         if (lost) throw new ControlPlaneError(422, lost);
+        // D-84: and what the serve would refuse for the plugin. A new major replaces no script, and is asked of the one that serves now.
+        const into = earlierMajor !== undefined;
+        const serving = script ?? (into ? null : await admin.verticalServing(actor, slug));
+        const ran = serving?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
+        if (ran || options.pluginPairs?.has(slug)) {
+          await pluginToCarry(admin, actor, slug, bundle, { ran, newMajor: script === null && serving !== null, first: !into });
+        }
       });
       if (unread) return unread;
     }

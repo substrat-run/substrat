@@ -2,7 +2,13 @@
 export function asUploaded(
   dir: string,
   derived: Record<string, unknown>,
-): Promise<Record<string, unknown> & { vars: Record<string, string> }>;
+  options?: {
+    /** A directory of its own under `.workerd-uploaded`. */
+    out?: string;
+    /** The plugin the app holds (D-84), as the uploader is handed it. */
+    pluginScope?: { readonly app: string; readonly plugin?: { readonly name: string; readonly facts: unknown; readonly digest: string; readonly text: Uint8Array } };
+  },
+): Promise<Record<string, unknown> & { vars: Record<string, string>; compatibility_flags: string[] }>;
 
 /** A vertical's entry, bundled the way `substrat push` bundles it — memoized per entry. */
 export { bundledEntry } from './bundled-entry.mjs';

@@ -118,7 +118,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, ConnectionId, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
-import { facetUploadOptions } from './facet-settings.js';
+import { facetUploadOptions, pluginUploadOptions } from './facet-settings.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
@@ -264,6 +264,7 @@ import {
   type FleetConnectionsComparer,
   erasePersonAtScope,
   sweepScopeScriptCopies,
+  pluginPairs,
   pruneArchiveScripts,
   pruneStoreScripts,
   storeScriptRetentionMode,
@@ -1750,6 +1751,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * `SCOPE_FACETS` and never opened by it: a script that has run one takes no version without it again.
    */
   BROKER_FACETS?: string;
+  /**
+   * scope-facets.md §10 (D-84): the plugin an app's script is uploaded with, as pairs `<app>=<plugin app>@<major>`,
+   * comma-separated. Unset, `off` or unreadable: no script gets one. A script that ran a plugin keeps its class.
+   */
+  PLUGINS_INSIDE?: string;
   /**
    * D-70, part 1 (#4596): `on` uploads a vertical's NEW store script with the supervised entry, which
    * runs the driver in a loaded isolate of its own (no network, an empty env) as a facet of the store
@@ -3639,7 +3645,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   const readBindings = readScriptBindingsFor(env);
   if (!mode || !deleteScript || !readBindings) return;
   const now = Date.now();
-  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000) });
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, readBindings, now }, { mode, rotation: Math.floor(now / 900_000), plugins: pluginPairs(env.PLUGINS_INSIDE) });
   if (pass.candidates || pass.unread || pass.failed.length || pass.held.length || pass.skipped.length) {
     console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates, unread: pass.unread,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
@@ -8738,6 +8744,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     serviceActor: SERVICE_ACTOR,
     askStudioBuilder: askStudioBuilder(env),
     ...facetUploadOptions(env),
+    ...pluginUploadOptions(env),
     ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
     ...(env.PLATFORM_HOST === 'on' ? { platformHost: true } : {}),
     ...scopeFacetMoveUploadOptions(env),

@@ -31,7 +31,7 @@ afterAll(() => void delete slot[Symbol.for(PLATFORM_PLUGINS_KEY)]);
 function call(person: object | null, over: { member?: string; keys?: string[]; answers?: unknown } = {}) {
   const reached: unknown[][] = [];
   const host: PluginDoorHost = {
-    verticalInvokeLocal: async () => ({ person }),
+    askPersonForPlugin: async () => ({ person }),
     forPlugin: () => ({
       getScope: async (principal: unknown, _t: unknown, _s: unknown, options: { delegation: { bound: unknown; roles: unknown } }) => {
         reached.push([principal, options.delegation.bound, options.delegation.roles]);
