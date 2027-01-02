@@ -10,7 +10,7 @@
 import { mergeDumpPages, scopeId as scopeIdSchema, substratError, type PluginInstalled, type ScopeBackup, type ScopePlugin } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import type { ScopeBackupStore } from './backups.js';
-import { addressOf, entryOf, installedOf, refuseWhileLoadRuns, write, type At, type PluginOnOffer } from './plugin-install.js';
+import { addressOf, entryOf, installedOf, PLUGIN_LAST_CALL_MS, refuseWhileRuns, runUntil, write, type At, type PluginOnOffer } from './plugin-install.js';
 import { openDump, sealDump, type SubjectSealer } from './seal.js';
 import { answered } from './sign-in-record.js';
 import { AUDITED_CALL_DEADLINE_MS, type PluginAt } from './vertical-client.js';
@@ -20,8 +20,6 @@ export const PLUGIN_COPY_TTL_MS = 30 * 86_400_000;
 
 /** How long one load may run: no other load and no deletion starts before that. */
 export const PLUGIN_LOAD_MS = 5 * 60_000;
-/** What is left of it when a load starts its last call: the time that call is given, and as long again for the app to end it. */
-const PLUGIN_LAST_CALL_MS = 2 * AUDITED_CALL_DEADLINE_MS;
 
 /** The `reason` of a deletion refused because no copy of the data could be taken. */
 export const PLUGIN_NO_COPY_REASON = 'plugin_no_copy';
@@ -115,7 +113,7 @@ export async function loadPlugin(at: At, offer: PluginOnOffer, capturedAt: strin
   if (offer.problems.length > 0) throw refuse(offer.problems.join('; '));
   const now = at.now ?? Date.now;
   const was = await entryOf(at, offer.plugin);
-  refuseWhileLoadRuns(was, now);
+  refuseWhileRuns(was, now);
   if (was && was.state !== 'removed' && was.state !== 'loading') throw refuse(`it is ${was.state} here, so remove it first`);
   const held = await copies.store?.get({ tenantId: scope.tenantId, scopeId: scope.id, inside: offer.plugin, capturedAt });
   if (!held) throw substratError('not_found', `this scope has no copy of '${offer.plugin}' from ${capturedAt}`);
@@ -147,7 +145,7 @@ export async function loadPlugin(at: At, offer: PluginOnOffer, capturedAt: strin
 
   const until = now() + PLUGIN_LOAD_MS;
   const stopped: ScopePlugin = { ...installed, state: 'loading', copy: capturedAt };
-  const loading: ScopePlugin = { ...stopped, run: { id: ulid(), until: new Date(until).toISOString() } };
+  const loading: ScopePlugin = { ...stopped, run: runUntil(until) };
   await write(at, offer.plugin, was, loading);
   /** One call of this run's, in its time. */
   const call = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -175,9 +173,10 @@ export async function loadPlugin(at: At, offer: PluginOnOffer, capturedAt: strin
     // Whose erasure ended between that read and the opening.
     await erase();
   } catch (e) {
-    if (opened) await call(() => app.removePlugin(address)).catch(() => undefined);
+    // Shut again, also where the time is what ran out: a run keeps one call's more than its last one needs.
+    const shut = !opened || (await app.removePlugin(address).then(() => true, () => false));
     // Nothing of it is under way in the app, so the next load or a deletion need not wait.
-    if (answered(e)) await write(at, offer.plugin, loading, stopped).catch(() => undefined);
+    if (shut && answered(e)) await write(at, offer.plugin, loading, stopped).catch(() => undefined);
     throw e;
   }
   const loaded: ScopePlugin = { ...installed, state: 'installed', version: offer.version };

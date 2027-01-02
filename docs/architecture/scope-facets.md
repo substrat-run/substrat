@@ -2115,7 +2115,8 @@ call: the scope's object checks the export, the load and the deletion itself, an
 - **The record is written before the app is asked, both ways**: `installing` on the way in, which a reconcile neither opens nor
   closes, and `removed` on the way out, which one closes again. The entry is cleared only once the plugin's own object says that it
   holds nothing. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
-  refused. The contracts and the app's operation in the record are those of the install, and they hold until an install again
+  refused. An install names itself in the record and until when, as a load does (below), and an install, a removal and a deletion are refused before that: a first provision that
+  landed after a deletion would leave an open plugin with no record. The contracts and the app's operation in the record are those of the install, and they hold until an install again
   renews them, whatever a later release of either app says.
 - **Every provision and reconcile of the app carries the record**, and the app puts each plugin back as it says: after an
   update, a load of the home scope's copy, or a new script. A plugin that cannot be put back is logged and stays shut. It never

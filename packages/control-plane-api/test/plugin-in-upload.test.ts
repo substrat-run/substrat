@@ -1,4 +1,4 @@
-import { deletePlugin, installPlugin, removePlugin } from '../src/plugin-install.js';
+import { deletePlugin, installPlugin, PLUGIN_LAST_CALL_MS, removePlugin } from '../src/plugin-install.js';
 import { copyPlugin, earlierPluginVersion, laterPluginVersion, loadPlugin, PLUGIN_COPY_TTL_MS, PLUGIN_LOAD_MS } from '../src/plugin-copies.js';
 import { weighExport } from '../src/held-export.js';
 import { createR2BackupStore } from '../src/r2-backups.js';
@@ -397,8 +397,11 @@ describe('an app\'s serving script and the plugin it holds', () => {
       expect((await call('plugins', PAD_ONE)).status).toBeGreaterThanOrEqual(500);
       down = false;
       expect(await recorded(), 'known before the app was asked').toEqual([['pad@1', 'installing']]);
-      const first = (await host.admin.scopePlugins(staff, t, home)).map((p) => ({ ...p, state: 'installed', version: '1.0.0' }));
+      const first = (await host.admin.scopePlugins(staff, t, home)).map(({ run: _, ...p }) => ({ ...p, state: 'installed', version: '1.0.0' }));
       expect(first).toEqual([{ plugin: 'pad@1', scopeId: expect.any(String), app: 'acme/board', contracts: [PAD], resolve: 'board/who', state: 'installed', version: '1.0.0' }]);
+      // It gave no answer, so it may still be at it.
+      expect((await call('plugins', PAD_ONE)).status).toBe(409);
+      ahead += PLUGIN_LAST_CALL_MS;
       expect(await call('plugins', PAD_ONE)).toEqual({ status: 201, body: first[0] });
       expect(asked).toEqual([['install', { version: '1.0.0' }]]);
 
@@ -503,6 +506,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
       const scope = { ...(await host.admin.getScopeRecord(staff, t, home))!, id: scopeId.parse(ulid()) };
       await host.provisionScope(staff, { tenantId: t, scopeId: scope.id, vertical: 'acme/board' } as never);
       const offer = { ...PAD_ONE, app: 'acme/pad', roles: [], hostRoles: {}, contracts: [PAD], resolve: 'board/who', problems: [] };
+      let later = 0;
       const [inside, calls] = [{ born: false, deleted: false }, [] as string[]];
       let failing: string | null = null;
       const step = (name: string, done: () => void) => async () => {
@@ -512,7 +516,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
         done();
       };
       const at = {
-        admin: host.admin, actor: staff, scope,
+        admin: host.admin, actor: staff, scope, now: () => Date.now() + later,
         app: {
           pluginState: async () => ({ plugin: inside.born ? 'pad@1' : null, deleted: inside.deleted }),
           provisionPlugin: step('install', () => {}),
@@ -534,6 +538,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
 
       failing = null;
       calls.length = 0;
+      later = PLUGIN_LAST_CALL_MS;
       await removePlugin(at, 'pad@1');
       expect(calls).toEqual(next);
       await deletePlugin(at, 'pad@1', held!.scopeId, async () => ({ noCopy: 'none' }));
@@ -622,50 +627,123 @@ describe('an app\'s serving script and the plugin it holds', () => {
       expect((await at('plugins', PAD_ONE)).status).toBe(201);
     });
 
-    it.each([
-      // When the first load's copy lands, and how the second then ends.
-      ['after the second opened the plugin', 200, 'installed'],
-      ['before the second asked for its own', 412, 'loading'],
-    ] as const)('is loaded by one call at a time, and the first one\'s copy, landing late %s, changes nothing the second did not see', async (when, status, state) => {
+    /** A home scope of its own, the one plugin store of it, and a call to it as staff make one. */
+    const aside = async () => {
       const scope = { ...(await host.admin.getScopeRecord(staff, t, home))!, id: scopeId.parse(ulid()) };
       await host.provisionScope(staff, { tenantId: t, scopeId: scope.id, vertical: 'acme/board' } as never);
       const offer = { ...PAD_ONE, app: 'acme/pad', roles: [], hostRoles: {}, contracts: [PAD], resolve: 'board/who', problems: [] };
-      const store = { data: 'none', revision: 0, born: false, open: false };
-      const sealer = { seal: async (x: unknown) => x, open: async (x: unknown) => x } as never;
+      const store = { data: 'none', revision: 0, born: false, open: false, deleted: false };
       const copies = {
-        admin: host.admin, sealer,
+        admin: host.admin, sealer: { seal: async (x: unknown) => x, open: async (x: unknown) => x } as never,
         store: { get: async ({ capturedAt }: { capturedAt: string }) => ({
           inside: { home: scope.id, plugin: 'pad@1', version: '1.0.0' }, entries: 1, header: { scopeId: ulid() },
           entry: async () => ({ kind: 'page', tables: [{ name: 'pads', ddl: 'CREATE TABLE pads (text TEXT)', columns: ['text'], rows: [[capturedAt]] }] }),
         }) } as never,
       };
-      let clock = Date.now();
-      let held: (() => void) | undefined;
-      let reached = () => {};
-      /** The app's side, whose restore waits for `before` on its way and is then held to the marker, as a store holds it. */
-      const call = (before: () => Promise<void>) => ({
-        admin: host.admin, actor: staff, scope, now: () => clock,
+      const clock = { now: Date.now() };
+      /** The app's side. `before` runs on the way of one of its calls, and a restore is then held to the marker, as a store holds it. */
+      const call = (before: (what: 'state' | 'provision' | 'restore') => Promise<void> = async () => {}, over: object = {}) => ({
+        admin: host.admin, actor: staff, scope, now: () => clock.now,
         app: {
-          pluginState: async () => ({ plugin: store.born ? 'pad@1' : null, deleted: false }),
-          provisionPlugin: async (_at: unknown, _i: unknown, { existing }: { existing?: true }) => void Object.assign(store, { born: true, open: existing === true, revision: store.revision + 1 }),
+          pluginState: async () => { const said = { plugin: store.born ? 'pad@1' : null, deleted: store.deleted }; await before('state'); return said; },
+          provisionPlugin: async (_at: unknown, _i: unknown, { existing }: { existing?: true }) => {
+            await before('provision');
+            Object.assign(store, { born: true, open: existing === true || !store.born, revision: store.revision + 1 });
+          },
           removePlugin: async () => (Object.assign(store, { open: false }), { marker: { loadStamp: null, revision: String(store.revision) } }),
+          deletePluginScope: async () => void (store.deleted = true),
           restorePlugin: async (_at: unknown, tables: { rows: string[][] }[], _source: string, expected: { revision: string }) => {
-            await before();
+            await before('restore');
             if (expected.revision !== String(store.revision)) throw new ControlPlaneError(412, 'changed since it was read');
             Object.assign(store, { data: tables[0]!.rows[0]![0]!, revision: store.revision + 1 });
           },
+          ...over,
         } as never,
       });
+      return { scope, clock, copies, offer, store, call };
+    };
+    /** Holds one of the app's calls on its way until it is let go. */
+    const gate = (of: string) => {
+      let [go, reached] = [() => {}, () => {}];
+      const [open, waits] = [new Promise<void>((done) => (go = done)), new Promise<void>((done) => (reached = done))];
+      return { go: () => go(), waits, before: async (what: string) => { if (what === of) { reached(); await open; } } };
+    };
+    const noCopy = async () => ({ noCopy: 'none' });
+
+    it('is installed by one call at a time, and neither removed nor deleted beside it, whichever came first', async () => {
+      const { scope, offer, call } = await aside();
+      const entry = async () => (await host.admin.scopePlugins(staff, t, scope.id))[0];
+      const provision = gate('provision');
+      const first = installPlugin(call(provision.before), offer);
+      await provision.waits;
+      const installing = (await entry())!;
+      for (const beside of [() => installPlugin(call(), offer), () => removePlugin(call(), 'pad@1'), () => deletePlugin(call(), 'pad@1', installing.scopeId, noCopy)]) {
+        await expect(beside()).rejects.toThrow(/'pad@1' is being installed here/);
+      }
+      expect(await entry(), 'nothing written by any').toEqual(installing);
+      provision.go();
+      expect([(await first).state, (await entry())!.run]).toEqual(['installed', undefined]);
+
+      // One the app refused gives its time back; one it did not answer keeps it until it is over.
+      const other = await aside();
+      const held = async () => (await host.admin.scopePlugins(staff, t, other.scope.id))[0];
+      const failing = (e: Error) => installPlugin(other.call(async (what) => { if (what === 'provision') throw e; }), other.offer);
+      await expect(failing(new ControlPlaneError(409, 'no'))).rejects.toThrow('no');
+      expect([(await held())!.state, (await held())!.run]).toEqual(['installing', undefined]);
+      await expect(failing(new ControlPlaneError(504, 'no answer'))).rejects.toThrow('no answer');
+      await expect(removePlugin(other.call(), 'pad@1')).rejects.toThrow(/is being installed here/);
+      other.clock.now += PLUGIN_LAST_CALL_MS;
+      await removePlugin(other.call(), 'pad@1');
+
+      // The deletion first: it found nothing made, and an install began before it cleared the record. The record is the install's.
+      const state = gate('state');
+      const deletion = deletePlugin(other.call(state.before), 'pad@1', (await held())!.scopeId, noCopy).then(() => null, (e: Error) => e);
+      await state.waits;
+      await installPlugin(other.call(), other.offer);
+      state.go();
+      expect(await deletion).toMatchObject({ code: 'conflict' });
+      expect([(await held())!.state, other.store.open, other.store.deleted]).toEqual(['installed', true, false]);
+    });
+
+    it.each([
+      // What ends the erasure after the opening, and whether the record still holds the run's time.
+      ['the app does not answer it', 503, true],
+      ['the time is over', null, false],
+    ] as const)('is shut again when somebody erased meanwhile could not be erased after the opening: %s', async (_what, status, waits) => {
+      const { scope, clock, copies, offer, store, call } = await aside();
+      const admin = { ...copies.admin, scopeErasureEpoch: host.admin.scopeErasureEpoch, bumpScopeErasureEpoch: host.admin.bumpScopeErasureEpoch, listShreddedSubjects: async () => ({ subjects: store.open ? [ulid()] : [], nextCursor: null }) } as never;
+      const redactSubject = vi.fn(async () => { throw new ControlPlaneError(status ?? 500, 'not now'); });
+      let opened = false;
+      const at = call(async (what) => {
+        if (what !== 'provision' || !store.born) return;
+        opened = true;
+        if (status === null) clock.now += PLUGIN_LOAD_MS - PLUGIN_LAST_CALL_MS + 1;
+      }, { redactSubject });
+      await expect(loadPlugin(at, offer, 'first', { ...copies, admin })).rejects.toThrow(status === null ? /it took too long/ : 'not now');
+      const [record] = await host.admin.scopePlugins(staff, t, scope.id);
+      expect([opened, store.open, record!.state, record!.run !== undefined, redactSubject.mock.calls.length]).toEqual([true, false, 'loading', waits, status === null ? 0 : 1]);
+      clock.now += PLUGIN_LOAD_MS;
+      await deletePlugin(call(), 'pad@1', record!.scopeId, noCopy);
+    });
+
+    it.each([
+      // When the first load's copy lands, and how the second then ends.
+      ['after the second opened the plugin', 200, 'installed'],
+      ['before the second asked for its own', 412, 'loading'],
+    ] as const)('is loaded by one call at a time, and the first one\'s copy, landing late %s, changes nothing the second did not see', async (when, status, state) => {
+      const { scope, clock, copies, offer, store, call } = await aside();
+      let held: (() => void) | undefined;
+      let reached = () => {};
       const waits = new Promise<void>((done) => (reached = done));
-      const first = loadPlugin(call(() => (reached(), new Promise<void>((go) => (held = go)))), offer, 'first', copies).then(() => null, (e: Error) => e);
+      const first = loadPlugin(call(async (what) => { if (what === 'restore') { reached(); await new Promise<void>((go) => (held = go)); } }), offer, 'first', copies).then(() => null, (e: Error) => e);
       await waits;
       const [loading] = await host.admin.scopePlugins(staff, t, scope.id);
-      const second = (before: () => Promise<void> = async () => {}) => loadPlugin(call(before), offer, 'second', copies);
+      const second = (before: () => Promise<void> = async () => {}) => loadPlugin(call(async (what) => { if (what === 'restore') await before(); }), offer, 'second', copies);
       await expect(second()).rejects.toThrow(/is being loaded here/);
-      await expect(deletePlugin(call(async () => {}), 'pad@1', loading!.scopeId, async () => ({ noCopy: 'none' }))).rejects.toThrow(/is being loaded here/);
+      await expect(deletePlugin(call(), 'pad@1', loading!.scopeId, noCopy)).rejects.toThrow(/is being loaded here/);
       expect(await host.admin.scopePlugins(staff, t, scope.id), 'nothing written by either').toEqual([loading]);
 
-      clock += PLUGIN_LOAD_MS;
+      clock.now += PLUGIN_LOAD_MS;
       const lands = async () => { held!(); await first; };
       const ended = await second(when.startsWith('before') ? lands : undefined).then(() => 200, (e: ControlPlaneError) => e.status);
       await lands();
