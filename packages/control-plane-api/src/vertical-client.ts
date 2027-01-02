@@ -1363,8 +1363,8 @@ export class VerticalClient {
    * and table-shaped — the platform never sends SQL, only a scope id (and, below, a
    * table name the vertical validates against its live schema).
    */
-  async listScopeTables(scopeId: ScopeId): Promise<ScopeTable[]> {
-    return this.getInternal<ScopeTable[]>(`/internal/tables?scopeId=${encodeURIComponent(scopeId)}`);
+  async listScopeTables(scopeId: ScopeId, opts: { deadlineMs?: number } = {}): Promise<ScopeTable[]> {
+    return this.getInternal<ScopeTable[]>(`/internal/tables?scopeId=${encodeURIComponent(scopeId)}`, opts.deadlineMs);
   }
 
   /**
@@ -1373,8 +1373,8 @@ export class VerticalClient {
    * answering an empty store. A vertical deployed before the flag ignores it and answers as it
    * always did.
    */
-  async readScopeTable(scopeId: ScopeId, input: ReadScopeTableInput): Promise<ScopeTablePage> {
-    return this.tablePage(scopeId, input, true);
+  async readScopeTable(scopeId: ScopeId, input: ReadScopeTableInput, opts: { deadlineMs?: number } = {}): Promise<ScopeTablePage> {
+    return this.tablePage(scopeId, input, true, opts.deadlineMs);
   }
 
   /**
@@ -1382,11 +1382,11 @@ export class VerticalClient {
    * a wiped copy whether it carries the `carried_away` tombstone (#2563). Sends no `held` flag, so
    * a wiped copy answers. Nothing that shows a person data calls this: `readScopeTable` does.
    */
-  async readTombstoneTable(scopeId: ScopeId, input: ReadScopeTableInput): Promise<ScopeTablePage> {
-    return this.tablePage(scopeId, input, false);
+  async readTombstoneTable(scopeId: ScopeId, input: ReadScopeTableInput, opts: { deadlineMs?: number } = {}): Promise<ScopeTablePage> {
+    return this.tablePage(scopeId, input, false, opts.deadlineMs);
   }
 
-  private async tablePage(scopeId: ScopeId, input: ReadScopeTableInput, held: boolean): Promise<ScopeTablePage> {
+  private async tablePage(scopeId: ScopeId, input: ReadScopeTableInput, held: boolean, deadlineMs?: number): Promise<ScopeTablePage> {
     const q = new URLSearchParams({
       scopeId,
       limit: String(input.limit),
@@ -1395,6 +1395,7 @@ export class VerticalClient {
     });
     return this.getInternal<ScopeTablePage>(
       `/internal/tables/${encodeURIComponent(input.table)}?${q}`,
+      deadlineMs,
     );
   }
 
@@ -2721,8 +2722,8 @@ export class VerticalClient {
    * deleteSnapshot, so a crash between the two converges on retry. The fork-only
    * refusal lives with the directory record, on the platform's side.
    */
-  async deleteScope(input: { tenantId: TenantId; scopeId: ScopeId }): Promise<void> {
-    await this.postInternal<unknown>('/internal/delete-scope', input, 'delete-scope');
+  async deleteScope(input: { tenantId: TenantId; scopeId: ScopeId }, opts: { deadlineMs?: number } = {}): Promise<void> {
+    await this.postInternal<unknown>('/internal/delete-scope', input, 'delete-scope', opts.deadlineMs);
   }
 
   /**
@@ -2782,8 +2783,8 @@ export class VerticalClient {
   }
 
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */
-  async redactSubject(scopeId: ScopeId, subjectId: string): Promise<SubjectRedactionCounts> {
-    const answer = await this.postInternal<SubjectRedactionCounts>('/internal/redact-subject', { scopeId, subjectId }, 'redact-subject');
+  async redactSubject(scopeId: ScopeId, subjectId: string, opts: { deadlineMs?: number } = {}): Promise<SubjectRedactionCounts> {
+    const answer = await this.postInternal<SubjectRedactionCounts>('/internal/redact-subject', { scopeId, subjectId }, 'redact-subject', opts.deadlineMs);
     if (!answer || typeof answer.events !== 'number' || typeof answer.intents !== 'number' ||
         typeof answer.jobRuns !== 'number' || !Array.isArray(answer.intentIds) ||
         typeof answer.idempotencyResults !== 'number' || !answer.vertical) {
@@ -4271,7 +4272,8 @@ export class VerticalClient {
   }
 
   /** A platform-authenticated GET to the vertical's `/internal/*` surface. */
-  private async getInternal<T>(path: string): Promise<T> {
+  private async getInternal<T>(path: string, deadlineMs?: number): Promise<T> {
+    if (deadlineMs !== undefined) return this.getInternalWithin<T>(path, 'introspection', deadlineMs);
     return this.parseInternal<T>('introspection', path, await this.getInternalResponse(path));
   }
 

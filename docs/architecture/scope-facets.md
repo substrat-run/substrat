@@ -37,7 +37,7 @@ arguments, built for a facet. Three things differ from the object form:
 - It answers `liveAdmit` and `liveCatchUp`, the two halves of a live read that need the scope's data
   (§3).
 
-**`defineScopeSupervisorDO({ code, app, prearmMs?, limits?, forward? })`** is the class a script
+**`defineScopeSupervisorDO({ code, app, prearmMs?, limits?, forward?, personProfiles? })`** is the class a script
 exports in place of the scope class. `code` is the facet bundle as Worker Loader modules (inert
 text in the upload, never imported by the script). Every method the scope class exposes over RPC
 is forwarded to the facet, so `CloudflareScopeHost` addresses a supervised scope exactly as it
@@ -436,6 +436,15 @@ an empty object (`no-rows`), a copy still loading (`loading`) or another load (`
 in words what state the scope is left in (`ROUTE_BACK_STATE`). The platform's call answers such a refusal `conflict` with the reason `facet_route_refused` (a superseded one stays a plain refusal), and the scope's move state shows it to staff, read live while the facet is sealed toward the object form and the route has not moved back (`routeBack`). A route the scope's own wake moves (a move on its wake, a seal finished before its record, a rollback's route moved back after its seal) is seen in that state read, not in the admin log: the object form keeps the last one (`lastWakeRoute`: to which class, when, by the wake), and a move or rollback by the platform's call, which the admin log records, clears it. The read leaves it out where it is not known, as from an older adapter, so its absence never says that no wake moved the route. A stage left beside the load is dropped. A tombstone
 written before it names no load, so there the whole store is the only check, as it was.
 
+**A scope's data at every other door.** A move between two scripts, a restore, an export, a snapshot, a safety
+copy and a preview reach a scope through the same host calls, so each reads and writes the class the record
+names, and the object beside a facet stays sealed (`scope-facets/data-doors.test.ts`). A move between scripts
+lands where the target serves the scope: its facet where the record there says so, and otherwise the object, or a
+new facet under `new-supervised`. The record outlives every load, so a target that keeps the scope in a facet while
+it runs a version without the supervisor class is refused (409) before anything is loaded: serve a version with the
+class there, then move. The two kinds of move never finish over each other: a store held for a move between scripts
+finishes no class move and takes no class move's tombstone, and one the scope has left is not rolled back.
+
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
 platform registers a move on one scope (`requestFacetMoveLocal`), which arms its alarm. The object
 form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe
@@ -556,7 +565,9 @@ refused (409) while a release of a version without the supervisor class goes int
 scope lives on: that release holds the major from before its judgement until its record is written, and
 it is refused in turn, with nothing uploaded, while a scope of that major is being registered. A rollback needs only
 the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
-(a version without it is refused while they live there), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
+(a version without it is refused while they live there, or while a copy a move left there is not wiped; otherwise
+it is served with the class still exported, as a stub that answers no call. A version on an adapter from before `keptCopy` cannot say whether a copy is left, which
+refuses too, so the app first serves one that can), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
 re-pushed without it. A registration left on a scope is inert once the switch is gone, and a withdrawal
 clears it. A rollback first reads the scope's class: one its object still serves is not asked and leaves no
@@ -1099,7 +1110,21 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   call is inside (the facet's constructor, work a call left running) wait, at most 64, for the next
   call, which hands them on or, without the switch, drops them; a reset loses them, as a refused
   point is lost. The supervisor's own rows (its marker table) are not counted, as they were not
-  before. These are calls out of the scope; the control plane's calls into it are the next item.
+  before.
+
+  The platform's profile copy of a person (K-63) is read the same way. `ctx.personProfile` reads the
+  tenant's identity directory, which a facet cannot reach, so an app that takes its people from another
+  hands its supervisor the reader it hands the scope class (`personProfiles`), each call carries a
+  `personProfiles` switch, and the facet asks for the read through `ScopePlatformHandle.personProfile`.
+  It names the person and nothing else: the tenant is the pinned one, or until one is the tenant the
+  call in flight names, as for a directory read, and the scope is the one the object is named for. Only
+  the contract's fields (a name, an address) come back. The supervisor refuses a call that names no
+  person and every call in an app that gave it no reader; what the store answers off the contract is
+  refused in the facet, by the parse the object form runs, so a caller is told the same in both forms.
+  The copy is not the scope's data: a move carries none of it, and the scope reads it at the same key on
+  either side (`scope-facets/person-profile.test.ts`; `people-entry/`, both forms of one generated entry).
+
+  These are calls out of the scope; the control plane's calls into it are the next item.
 - **The other callers.** The control plane, the delivery broker, the scope sweeper and scope work
   reach a scope through the RPC methods the supervisor forwards, which the local suite drives
   through `CloudflareScopeHost`. `scope-facets/platform.test.ts` runs a supervised scope against a
@@ -1968,3 +1993,40 @@ needed:
   with the date: the teams are those whose `tenants` row has an `egress_policies`.
 - A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
   measures it, so Cloudflare's validation 10021 would be the first to say it is too much.
+
+## 10. The scope of a plugin inside its host app (D-84)
+
+`definePluginScopeDO` (`packages/adapter-cloudflare/src/plugin-scope.ts`) stands in front of a plugin's facet as the
+supervisor of §1 stands in front of an app's. **No deployed app defines it**: no release carries a plugin's code yet,
+and nothing installs one.
+
+- **It is a class of its own, and holds only what a plugin is lent.** There is no alarm, socket, broker, sweeper,
+  directory or egress gate in it, whatever the app turns on. The facet has no network, its env is two constants, and a
+  call carries no handle. So no clock runs a plugin's code, and what would need one (a schedule, a purge, a job that
+  continues) does not run.
+- **Which plugin a scope is for is a fact from its birth.** A provision records the plugin and its major
+  (`<app>@<major>`) and the tenant in the object's own table, once. The same again changes nothing. Another plugin,
+  another major or another tenant is refused. The facet's storage never holds the record.
+- **The caller names the plugin.** `forPlugin('<app>@<major>')` on the app's scope host is a view whose every call goes
+  to this class and names the plugin. The scope is never opened as one of the app's, and a name that is not the
+  scope's own is refused. (A deployment's rewind holds are kept in one place for all its scopes, a plugin's too.) An object no provision reached is refused too.
+- **It loads the plugin's code and no other.** A script publishes the plugins it carries on `globalThis`
+  (`PLATFORM_PLUGINS_KEY`): for each name a version, a digest, a protocol number and the facet's text. The isolate id
+  names the plugin, its version, the digest, the tenant and the app, so an update restarts the facet over the same rows.
+  Its events carry the plugin's version.
+- **Only data crosses** (`plugin-seam.ts`). The facet is asked over `fetch`, and answers text, which is read up to a limit
+  and parsed: no function or stub. Of an invocation's answer, what would ask the host or the platform for
+  work is left out.
+- **A call has a time** (`PLUGIN_CALL_MS`). Past it the facet is ended with every call inside it, and the same object
+  answers the next. The Worker Loader is also given a limit on processor time (`PLUGIN_CPU_MS`), which local workerd
+  does not hold, so it is not proven yet.
+- **The app's declarations stay the app's.** The view is a host with nothing registered. A provision or a reconcile
+  seats none of the app's schedules or peers on a plugin's scope, its scope types judge nothing there, and the app's
+  executors get none of the plugin's events.
+- **It has one form.** Its standing reads `plugin`, or `none` where the scope is not this plugin's, and no move is asked of it.
+- **Without the plugin's code the scope is shut and keeps its data.** So is one whose plugin was packaged for another
+  protocol: it is packaged again. `pluginStateLocal` says which. Its deletion still works, since it runs
+  no plugin code; an export and an erasure need the code.
+
+`scope-facets/plugin-scope.test.ts` holds these. `demos/todo/test/workerd-plugin-releases/` runs `demos/notes` in Todo's
+own script under the class, its facet from an older release and then from this one. Nothing here has run on the edge.

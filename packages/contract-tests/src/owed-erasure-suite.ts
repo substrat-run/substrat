@@ -87,6 +87,25 @@ export function owedErasureContractSuite(name: string, makeFixture: () => Promis
       expect(owed).not.toEqual(expect.arrayContaining([refused]));
     });
 
+    it('keeps the actors an erasure finds beside those a request named, through every try and hold, and never as named', async () => {
+      const scope = scopeId.parse(ulid());
+      const subject = ulid();
+      const hold = (actors: string[] | null, found?: string[]) => host.admin.holdOwedErasure!(staff, tenant, scope, subject, actors, found);
+      const row = async () => (await host.admin.dueOwedErasures!(staff, later(365 * 24 * 60 * 60_000), 1000, tenant)).find((d) => d.subjectId === subject);
+      expect(await hold(null)).not.toHaveProperty('found');
+      expect(await hold(null, ['a'])).toMatchObject({ actors: null, found: ['a'], attempts: 0 });
+      expect(await hold(null, ['b', 'a'])).toMatchObject({ actors: null, found: ['a', 'b'] });
+      const record = (actors: string[] | null, found?: string[]) =>
+        host.admin.recordOwedErasure!(staff, tenant, scope, subject, { outcome: 'owed', reason: '503: away', actors, ...(found ? { found } : {}) });
+      expect(await record(null)).toMatchObject({ actors: null, found: ['a', 'b'] });
+      expect(await record(['n'], ['c'])).toMatchObject({ actors: ['n'], found: ['a', 'b', 'c'] });
+      expect(await hold(null)).toMatchObject({ actors: ['n'], found: ['a', 'b', 'c'] });
+      expect(await row()).toMatchObject({ actors: ['n'], found: ['a', 'b', 'c'] });
+      const [listed] = (await host.admin.owedErasures!(staff, tenant)).erasures.filter((e) => e.subjectId === subject);
+      expect(Object.keys(listed!)).not.toEqual(expect.arrayContaining(['found']));
+      expect(JSON.stringify(await triesOf(subject))).not.toContain('"a"');
+    });
+
     it('owes the whole erasure again where a hold finds a row owed for the mark alone, and lets no try of the mark over it', async () => {
       const scope = scopeId.parse(ulid());
       const subject = ulid();

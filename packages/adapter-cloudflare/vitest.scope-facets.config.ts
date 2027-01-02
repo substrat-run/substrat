@@ -57,6 +57,8 @@ writeFileSync(
         { name: 'FACET_DIRECTORY', class_name: 'FacetDirectoryDO' },
         // A supervised scope whose supervisor writes the facet's scope-work counts.
         { name: 'SCOPE_WORK_SCOPE', class_name: 'ScopeWorkScopeDO' },
+        // K-63: a supervised scope whose supervisor reads the profile copy for its facet.
+        { name: 'PEOPLE_SCOPE', class_name: 'PeopleScopeDO' },
         // A supervised scope whose facet's network is the egress gate.
         { name: 'EGRESS_SCOPE', class_name: 'EgressScopeDO' },
         // Track B (`scope-facet-move.ts`): the object form a scope moves out of, switch on and off.
@@ -105,6 +107,10 @@ writeFileSync(
         { name: 'OBJECT_SCOPE_KEPT_COPY', class_name: 'ObjectScopeKeptCopyDO' },
         // `read-signals-moved.test.ts`: the object form with signals for reads on, moving into `SIGNALS_SCOPE`.
         { name: 'OBJECT_SIGNALS_SCOPE', class_name: 'ObjectSignalsScopeDO' },
+        // #3535 `plugin-scope.test.ts`: the scopes of a plugin inside the fixture app.
+        { name: 'PLUGIN_SCOPE', class_name: 'PluginScopeDO' },
+        { name: 'SIGNED_PLUGIN_SCOPE', class_name: 'SignedPluginScopeDO' },
+        { name: 'TIGHT_PLUGIN_SCOPE', class_name: 'TightPluginScopeDO' },
       ],
     },
     migrations: [
@@ -135,6 +141,8 @@ writeFileSync(
       { tag: 'v25', new_sqlite_classes: ['ObjectSignalsScopeDO'] },
       { tag: 'v26', new_sqlite_classes: ['SignedNextScopeDO', 'IdentityDO'] },
       { tag: 'v27', new_sqlite_classes: ['UnarmedScopeDO'] },
+      { tag: 'v28', new_sqlite_classes: ['PluginScopeDO', 'SignedPluginScopeDO', 'TightPluginScopeDO'] },
+      { tag: 'v29', new_sqlite_classes: ['PeopleScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

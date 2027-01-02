@@ -13,6 +13,7 @@ import type { EgressRateKey } from '@substrat-run/contracts/egress-gate';
 import { EGRESS_APP, EGRESS_PLATFORM_HOST } from './egress.js';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
+import { definePluginScopeDO } from '../../src/plugin-scope.js';
 import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
 import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO, type ScopeAlarmWork, type ScopePurgeAnswer } from '../../src/scope-sweeper-do.js';
@@ -29,6 +30,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   /** #3466: the platform-reach facet bundle (`platform-facet.ts`, bundled), as text. */
   PLATFORM_FACET_BUNDLE: string;
   PLATFORM_SCOPE: DurableObjectNamespace;
+  /** #3535: a plugin's scopes; with the platform's calls held to their signature; and with little time and room. */
+  PLUGIN_SCOPE: DurableObjectNamespace;
+  SIGNED_PLUGIN_SCOPE: DurableObjectNamespace;
+  TIGHT_PLUGIN_SCOPE: DurableObjectNamespace;
   FACET_BROKER: DurableObjectNamespace;
   FACET_SWEEPER: DurableObjectNamespace;
   /** #3466: the same supervised scope as `PLATFORM_SCOPE`, handing off only under a mode a kick gave it. */
@@ -45,6 +50,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   FACET_DIRECTORY: DurableObjectNamespace;
   /** A supervised scope whose supervisor has a scope-work dataset bound (`scopeWorkPoints`). */
   SCOPE_WORK_SCOPE: DurableObjectNamespace;
+  /** K-63: a supervised scope whose supervisor reads the profile copy for its facet (`PeopleScopeDO`). */
+  PEOPLE_SCOPE: DurableObjectNamespace;
   /** A supervised scope whose facet's network is the egress gate (`FixtureGate`). */
   EGRESS_SCOPE: DurableObjectNamespace;
   /** Track B (`scope-facet-move.ts`): the fixture app as the object form, beside the supervisor `SCOPE`. */
@@ -313,6 +320,45 @@ export class PlatformScopeDO extends PlatformBase {
 }
 
 /**
+ * #3535: the scopes of a plugin inside the fixture app (`plugin-scope.test.ts`), in a script whose env turns on
+ * everything the platform gives a supervised scope, so what the class leaves out is left out by the class.
+ * The plugin is the platform-reach facet, whose modules the app (`OBJECT_SCOPE`) does not hold.
+ */
+const everySwitch = (env: FixtureEnv) => ({
+  ...env,
+  SUBSTRAT_DELIVERY_BROKER: env.FACET_BROKER,
+  SUBSTRAT_DELIVERY_HANDOFF: 'always',
+  SUBSTRAT_PURGE_DUE: 'event',
+  SUBSTRAT_FACET_EGRESS: 'gate',
+  SWEEPER: env.FACET_SWEEPER,
+  CONTROL_PLANE_URL: PLATFORM_CONTROL_PLANE_URL,
+  PLATFORM_SECRET: PLATFORM_FIXTURE_SECRET,
+});
+const PluginBase = definePluginScopeDO({ app: 'facets-fixture', forward: ['reach', 'egressFetch', 'wakeNow'] });
+export class PluginScopeDO extends PluginBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, everySwitch(env));
+  }
+}
+/** The same in a script that holds the platform's calls to their signature. */
+export class SignedPluginScopeDO extends PluginBase {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv) {
+    super(ctx, {
+      ...everySwitch(env),
+      SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on',
+      SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
+      SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
+    });
+  }
+}
+/** The same with little time and room, for the plugins the suite writes itself. */
+export class TightPluginScopeDO extends definePluginScopeDO({ app: 'facets-fixture', callMs: 400, answerBytes: 4_000, forward: ['ask'] }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, everySwitch(env));
+  }
+}
+
+/**
  * #3466: `PlatformScopeDO` without `SUBSTRAT_DELIVERY_HANDOFF=always`, as a script with a control plane
  * runs: the scope hands off only under a mode the control plane's answer to a kick gave it, so nothing
  * confirms its broker's environment until a kick does.
@@ -429,7 +475,7 @@ const ScopeWorkBase = defineScopeSupervisorDO({
   }),
   app: SCOPE_WORK_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'scopeWorkAsk'],
+  forward: ['reach', 'scopeWorkAsk', 'profileAsk'],
 });
 export class ScopeWorkScopeDO extends ScopeWorkBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -448,6 +494,36 @@ export class ScopeWorkScopeDO extends ScopeWorkBase {
       SUBSTRAT_SCRIPT_KIND: SCOPE_WORK_SCRIPT_KIND,
       SUBSTRAT_SCOPE_WORK: { writeDataPoint: (point) => void scopeWorkPoints.push(point ?? {}) },
     } as FixtureEnv);
+  }
+}
+
+/**
+ * K-63: a supervised scope of an app that takes its people from another, whose supervisor is given the
+ * read of the profile copy as the generated entry gives it. The copy here is a function that records
+ * what it was asked (`profileReads`; the suite and the object share this isolate) and answers by the
+ * person asked about, so a suite sees exactly which tenant, scope and person a read reached.
+ */
+export const PEOPLE_APP = 'facets-people';
+export const profileReads: { tenantId: string; scopeId: string; principal: string }[] = [];
+const PeopleBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).PLATFORM_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: PEOPLE_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['reach', 'profileAsk'],
+  personProfiles: async (_env: FixtureEnv, at) => {
+    profileReads.push({ ...at });
+    // More than the contract's fields, as a store on another version might hold.
+    return { name: `person ${at.principal}`, email: 'anna@people.example', phone: '+46 1', roles: ['owner'] };
+  },
+});
+export class PeopleScopeDO extends PeopleBase {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_VERTICAL: PEOPLE_APP } as FixtureEnv);
   }
 }
 
@@ -646,6 +722,8 @@ export interface FirstDueFacetScript {
   routed?: boolean;
   /** The sweeper is older than the alarm's work argument (`ScopeAlarmWork`): it runs none of it and says it took none. */
   olderSweeper?: boolean;
+  /** K-69: the script binds no sweeper, so each scope visits itself. */
+  noSweeper?: boolean;
   failures: number;
   drainFails: number;
   delivered: string[];
@@ -704,9 +782,11 @@ export function firstDueFacetHost(scope: DurableObjectNamespace, supervisedScope
  * call: a spread would copy their values once.
  */
 const withFirstDueSwitches = <T extends object>(env: FirstDueFacetEnv, extra: T = {} as T): FirstDueFacetEnv & T => {
-  const out = { ...env, SUBSTRAT_VERTICAL: FIRST_DUE_APP, SUBSTRAT_PURGE_DUE: 'event', SUBSTRAT_CADENCE_DUE: 'alarm', SWEEPER: env.FIRST_DUE_FACET_SWEEPER, ...extra };
+  const out = { ...env, SUBSTRAT_VERTICAL: FIRST_DUE_APP, SUBSTRAT_PURGE_DUE: 'event', SUBSTRAT_CADENCE_DUE: 'alarm', ...extra };
   Object.defineProperties(out, {
+    SWEEPER: { get: () => (firstDueFacetScript().noSweeper === true ? undefined : env.FIRST_DUE_FACET_SWEEPER), enumerable: true },
     SUBSTRAT_EXECUTOR_FIRST_DUE: { get: firstDueSwitch, enumerable: true },
+    SUBSTRAT_SWEEP_NET: { get: () => firstDueFacetScript().net ?? 'on', enumerable: true },
     SUBSTRAT_VERSION_ID: { get: () => firstDueFacetScript().version ?? undefined, enumerable: true },
   });
   return out as FirstDueFacetEnv & T;

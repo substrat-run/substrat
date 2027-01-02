@@ -53,6 +53,8 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
   const redactOnly = {
     // Keeps nobody's sign-in records.
     signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
+    listScopeTables: async () => [],
+    readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
     redactSubject: async () => ({
       events: 0,
       intents: 0,
@@ -348,7 +350,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           host,
           authenticate: UNSAFE_devPlatformActorAuth(),
           storeDrivers: [graph],
-          resolveVerticalRef: async (r) => (r === servingRef ? (redactOnly as unknown as VerticalClient) : undefined),
+          resolveVerticalRef: async (r) => (r === servingRef || r === opts.pointerRef ? (redactOnly as unknown as VerticalClient) : undefined),
           platformScopeStores: platform.caller,
         });
         const status = (await shred(api, scope.s, scope.subject)).status;

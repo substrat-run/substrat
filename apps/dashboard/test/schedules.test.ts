@@ -153,6 +153,13 @@ describe('deriveScheduleHealth — the verdicts', () => {
     expect(one(60, [run(min(30))], null).health).toBe('sweeper-silent');
   });
 
+  it('a version with no sweeper owes no pulse: its schedules are judged by their own runs alone (K-69)', () => {
+    const judged = (runs: SweepRunEntry[]) => deriveScheduleHealth([spec('op', 60)] as never, new Map([['op', runs]]), null, NOW, false)[0]!.health;
+    expect(judged([run(min(30))])).toBe('healthy');
+    expect(judged([run(min(200))])).toBe('overdue');
+    expect(judged([])).toBe('never-run');
+  });
+
   it('a failed last run stays a verdict about timing — the failure rides the row, verbatim', () => {
     const row = one(60, [run(min(30), 'failed', 'operation threw')], iso(min(5)));
     expect(row.health).toBe('healthy'); // it RAN — failing is the lastRun's fact, not lateness

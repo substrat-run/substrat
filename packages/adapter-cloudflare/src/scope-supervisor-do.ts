@@ -44,12 +44,12 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
-import { REWIND_REFUSED } from './rewind-refusal.js';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
   environmentName,
   LOCAL_SERVE_MARKER,
+  personProfile,
   PLATFORM_SCOPE_FACET_KEY,
   PRODUCTION_ENVIRONMENT,
   relayAnswer,
@@ -58,11 +58,14 @@ import {
   SUPERVISOR_VERIFIES_SIGNED_KEY,
   supervisorSignedRelayOn,
   toWireFailure,
+  type PrincipalId,
   type RelayAnswer,
+  type ScopeId,
   type SignedRelayProof,
+  type TenantId,
 } from '@substrat-run/contracts';
 import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
-import { brokerName, claimCarryingWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceMemo } from '@substrat-run/kernel';
+import { brokerName, WIRE_NONCE_DDL, type BrokerErasure, type PersonProfileReader, type WireNonceMemo } from '@substrat-run/kernel';
 import { READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON } from '@substrat-run/kernel';
 import { READS_TAG } from './read-signals.js';
 import {
@@ -75,7 +78,7 @@ import {
   READS_SOCKET_PATH,
   type LiveSubscription,
 } from './live-reads.js';
-import { defineScopeFacet, switchSqlOver } from './scope-do.js';
+import { defineScopeFacet, type ScopePersonProfiles } from './scope-do.js';
 import {
   holdsScopeData,
   SCOPE_RPC_METHODS,
@@ -104,7 +107,8 @@ import {
   noForwardedMethod,
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
-import { SCOPE_SWEEPER_NAME, type ScopeAlarmWork, type ScopePurgeAnswer } from './scope-sweeper-do.js';
+import { kickPlatformDrain, runScopeDueWork, SCOPE_SWEEPER_NAME, type ScopeAlarmWork, type ScopePurgeAnswer } from './scope-sweeper-do.js';
+import { declareSelfVisits, registeredDueHost, runScopeSelfVisit, selfDueOf } from './scope-self-visit.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
@@ -112,7 +116,6 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { FACET_EGRESS_ENTRYPOINT, FACET_EGRESS_GATE, type FacetEgressProps } from './facet-egress.js';
 import {
   admitSignedPeer,
-  admitSignedPlatform,
   admitSignedRelay,
   PLATFORM_HELD_SCOPE_METHODS,
   PLATFORM_ONLY_NAMES,
@@ -121,6 +124,7 @@ import {
   supervisorRouterKeys,
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
+import { signedPlatformArgs, wireNoncesOf } from './supervisor-signed.js';
 import { isSystemDoorMoved } from './system-door.js';
 import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
@@ -231,7 +235,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_WIRE_AUDIENCE?: string;
 }
 
-export interface ScopeSupervisorOptions {
+export interface ScopeSupervisorOptions<E = ScopeSupervisorEnv> {
   /** The facet's code, or how to read it from the env (a Text module, a var). */
   readonly code: ScopeFacetCode | ((env: ScopeSupervisorEnv) => ScopeFacetCode);
   /** The app's slug when the env names none. */
@@ -251,6 +255,13 @@ export interface ScopeSupervisorOptions {
    * defined: this widens the surface by what a bundle adds, never into the scope class (#3466).
    */
   readonly forward?: readonly string[];
+  /**
+   * K-63: where `ctx.personProfile` reads the platform's profile copy of a person, handed this object's
+   * env: the same reader `defineScopeDO` takes, for an app that takes its people from another. The facet
+   * has no env to read it with, so the supervisor makes the read, for its own tenant and scope
+   * (`ScopePlatformHandle.personProfile`). Absent, every read answers null.
+   */
+  readonly personProfiles?: ScopePersonProfiles<E>;
 }
 
 /** The module a generated entry's facet bundle is loaded as (`scopeFacetCodeFrom`). */
@@ -452,6 +463,9 @@ const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = {
   // into a facet before a move pinned its tenant is pinned by its next pass, so its alarm can ask the
   // sweeper again.
   dueScheduleGate: 1,
+  // K-69: the platform's word that this deployment serves the scope for the tenant, after a provision, a seat
+  // or a reconcile. Where no sweeper passes, it is what a scope only its alarm runs is pinned by.
+  noteServed: 0,
 };
 
 /**
@@ -591,6 +605,8 @@ interface PlatformPins {
   readonly objectId: string;
   readonly app: string;
   readonly env: ScopeSupervisorEnv;
+  /** K-63: the script's reader of the profile copy, over this object's env; absent, the app has none. */
+  readonly personProfiles?: PersonProfileReader;
   /**
    * The environment confirmed for this scope's broker (undefined inside for production's), or null
    * while nothing trusted has confirmed one. `standalone` marks production's taken without a record,
@@ -702,7 +718,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
   async sweep(tenantId: string, scopeId: string, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
     const tenant = this.#pinned('a sweeper call', tenantId, scopeId);
     const ns = this.#pins.env.SWEEPER;
-    if (!ns) throw new Error('scope supervisor: a sweeper call refused: no sweeper is bound');
+    if (!ns || selfDueOf(this.#pins.env)) return this.#sweepItself(tenant as TenantId, scopeId as ScopeId, schedules === true, work);
     const stub = ns.get(ns.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
       runScopePurges(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
       runScopeDue(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
@@ -710,6 +726,28 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     // K-69, K-74: only the two flags, whatever the facet sent, so nothing else reaches the sweeper.
     const asked: ScopeAlarmWork = { ...(work?.retries === true ? { retries: true } : {}), ...(work?.freshness === true ? { freshness: true } : {}) };
     return schedules === true ? stub.runScopeDue(tenant, scopeId, asked) : stub.runScopePurges(tenant, scopeId, asked);
+  }
+
+  /**
+   * K-69: no sweeper is bound, or it is retired, so the supervisor runs the scope's due work itself, with the app's own host
+   * (`scope-self-visit.ts`), as an object scope's alarm does: the facet has no host, and this object does.
+   */
+  async #sweepItself(tenant: TenantId, scopeId: ScopeId, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
+    const { env } = this.#pins;
+    const hostFor = registeredDueHost();
+    if (!hostFor) throw new Error('scope supervisor: due work refused: no sweeper is bound and the bundle registers no host');
+    const kick = () => void kickPlatformDrain(env, tenant, scopeId).catch(() => {});
+    if (work?.visit === true) {
+      const visit = await runScopeSelfVisit(hostFor(env), tenant, scopeId, kick);
+      return 'held' in visit ? { held: 'the scope\'s lifecycle holds its work' } : { ran: 0, failed: 0, skipped: 0 };
+    }
+    return runScopeDueWork(hostFor(env), tenant, scopeId, schedules, {
+      versionId: env.SUBSTRAT_VERSION_ID ?? null,
+      cadence: true,
+      ...(work?.retries === true ? { retries: true } : {}),
+      ...(work?.freshness === true ? { freshness: true } : {}),
+      kickPlatformDrain: kick,
+    });
   }
 
   /**
@@ -761,6 +799,32 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
       ),
     );
   }
+
+  /**
+   * K-63: the profile copy of one person in this scope, through the reader the script was given. The
+   * facet names the person alone: the tenant is the pinned one, or, until one is, the one the platform's
+   * own call in flight names, as for a directory read; the scope is the one this object is named for.
+   */
+  async personProfile(principal: string): Promise<unknown> {
+    const read = this.#pins.personProfiles;
+    if (!read) throw new Error('scope supervisor: a profile read refused: this app takes its people from no other app');
+    if (typeof principal !== 'string') throw new Error('scope supervisor: a profile read refused: it names no person');
+    const tenant = this.#pins.tenant() ?? this.#pins.callTenant;
+    if (tenant === null) throw new Error('scope supervisor: a profile read refused: no tenant is pinned for this scope yet');
+    const scope = this.#pins.scopeId;
+    if (scope === null) throw new Error('scope supervisor: a profile read refused: this object is named for no scope');
+    return profileFields(await read({ tenantId: tenant as TenantId, scopeId: scope as ScopeId, principal: principal as PrincipalId }));
+  }
+}
+
+/**
+ * A store's answer to a profile read, cut to the fields the contract has, so nothing else it holds
+ * reaches a facet. It is not parsed here: the facet's `readPersonProfile` does that, so an answer off the
+ * contract is refused where, and as, the object form refuses it.
+ */
+function profileFields(answer: unknown): unknown {
+  if (typeof answer !== 'object' || answer === null) return answer;
+  return Object.fromEntries(Object.entries(answer).filter(([field]) => Object.hasOwn(personProfile.shape, field)));
 }
 
 /** The switches a supervised call carries, read from the supervisor's env (`ScopePlatformSwitches`). */
@@ -793,6 +857,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
+    ...(selfDueOf(env) ? { selfDue: true } : {}),
     wake: scopePromptOf(env) !== null,
     ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
     ...(env.SUBSTRAT_SCOPE_WORK !== undefined ? { scopeWork: true } : {}),
@@ -837,11 +902,13 @@ function refusePlatformForwards(names: readonly string[]): void {
   }
 }
 
-export function defineScopeSupervisorDO(
-  options: ScopeSupervisorOptions,
+export function defineScopeSupervisorDO<E = ScopeSupervisorEnv>(
+  options: ScopeSupervisorOptions<E>,
 ): new (ctx: DurableObjectState, env: ScopeSupervisorEnv) => DurableObject<ScopeSupervisorEnv> {
   const prearmMs = options.prearmMs ?? DEFAULT_PREARM_MS;
   if (!(prearmMs > 0)) throw new Error('scope supervisor: prearmMs must be positive');
+  // K-69: tells the script's sweeper that its scopes can do without it.
+  declareSelfVisits();
   // What the uploader reads from the bundle's text before it switches the signed calls on (#3466).
   // Here and not at module top level, so a bundle that defines no supervisor carries no key.
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SUPERVISOR_VERIFIES_SIGNED_KEY)] = true;
@@ -1055,10 +1122,11 @@ export function defineScopeSupervisorDO(
      * scope when any of them reaches out. Made per call (broker RFC §6.2).
      */
     #platformCall(callTenant: string | null = null, alarmAt?: number | null): ScopePlatformCall {
-      const switches = platformSwitchesOf(this.env);
+      const read = options.personProfiles;
+      const switches: ScopePlatformSwitches = { ...platformSwitchesOf(this.env), ...(read ? { personProfiles: true } : {}) };
       // K-69: the alarm before the pre-arm, only where this call was pre-armed (`#preArm`).
       const before = alarmAt === undefined ? {} : { alarmAt };
-      if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
+      if (!switches.broker && !switches.sweeper && switches.selfDue !== true && !switches.wake && switches.directory !== true && switches.scopeWork !== true && !read) {
         return { switches, ...before };
       }
       return {
@@ -1071,6 +1139,7 @@ export function defineScopeSupervisorDO(
           objectId: this.ctx.id.toString(),
           app: this.#app(),
           env: this.env,
+          ...(read ? { personProfiles: (at) => read(this.env as unknown as E, at) } : {}),
           brokerEnvironment: () => {
             const recorded = this.#read(KEY_BROKER_ENVIRONMENT);
             if (recorded !== null) return { environment: recorded === PRODUCTION_ENVIRONMENT ? undefined : recorded };
@@ -1684,35 +1753,7 @@ export function defineScopeSupervisorDO(
      * its nonce is spent here.
      */
     async #signedPlatform(method: string, args: readonly unknown[], proof: unknown): Promise<readonly unknown[]> {
-      const scopeId = this.ctx.id.name;
-      if (!scopeId) throw new Error("scope supervisor: a control plane's call refused: this object has no scope name");
-      const now = () => Math.floor(Date.now() / 1000);
-      const verdict = await admitSignedPlatform({
-        proof,
-        method,
-        args,
-        keys: await supervisorPlatformKeys(this.env.SUBSTRAT_WIRE_PLATFORM_KEYS),
-        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
-        serves: { tenantId: this.#tenant(), scopeId },
-        nonces: this.#nonces(),
-        nowSeconds: now(),
-        clockSeconds: now,
-      });
-      if (verdict.ok) return verdict.args;
-      // Refused before anything changed: a rewind says so (`REWIND_REFUSED`), or the host's rewind
-      // reads the throw as ambiguous and arms the switch-hold claim it wrote for it (#1819).
-      const definite = method === 'rewindToBookmark' ? REWIND_REFUSED : '';
-      if (verdict.reason === 'missing') {
-        throw new Error(
-          `${definite}scope supervisor: '${method}' refused for now: it carries no version 2 signature of the control plane, which this scope holds it to`,
-        );
-      }
-      console.warn(JSON.stringify({ supervisor: 'signed-platform-refused', method, reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
-      // Two packages of the app update apart, so the routes in front may leave out a field this supervisor compares.
-      const older = verdict.reason === 'call'
-        ? ". What the app's routes handed on is not what was signed: where the app runs an older @substrat-run/vertical-host than its @substrat-run/adapter-cloudflare, update both to the same release and push the app again"
-        : '';
-      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope${older}`);
+      return signedPlatformArgs({ env: this.env, scopeId: this.ctx.id.name, tenantId: this.#tenant(), nonces: this.#nonces(), method, args, proof });
     }
 
     // -- a relayed message, signed -----------------------------------------------------------
@@ -1780,23 +1821,7 @@ export function defineScopeSupervisorDO(
      * table, never in the facet's. A relay's nonce is spent once here, whatever the entry spent.
      */
     #nonces(): WireNonceCache {
-      return {
-        claim: (nonce, until) => {
-          const storage = this.ctx.storage;
-          // #5385: a store from before the ledger is carried into it by the first claim this object makes.
-          const answer = claimCarryingWireNonceIn(
-            switchSqlOver(storage.sql),
-            (fn) => storage.transactionSync(fn),
-            () => storage.sql.exec(WIRE_NONCE_DDL),
-            nonce,
-            until,
-            Math.floor(Date.now() / 1000),
-            this.#nonceMemo,
-          );
-          if (answer === 'full') throw new Error(WIRE_NONCE_FULL);
-          return answer;
-        },
-      };
+      return wireNoncesOf(this.ctx.storage, this.#nonceMemo);
     }
 
     // -- live reads -------------------------------------------------------------------------

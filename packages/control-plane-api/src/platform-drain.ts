@@ -105,6 +105,8 @@ import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-mas
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
+import { activateSeated, activationOf } from './activate-install.js';
+import { servingIfAny } from './scope-deployment.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -1263,26 +1265,34 @@ const needsItsData = (scopeId: ScopeId): string =>
  * so its DO holds only re-derivable provisioning state (role/entitlement projections) and
  * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data. One that a move was to take there
  * with its data has some: it stays as it is, and its setting up ends with what this answers then, `needsItsData`.
+ *
+ * The script only: the version it serves is recorded with the activation (`activateSeated`), once the app is seated.
+ *
+ * `ranIn`, where the caller names it, is the script its app is about to be seated in: no other is recorded.
+ *
+ * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
+ * request stays pending, and the next pass asks again.
  */
-async function adoptServingForProvisioning(
-  host: ScopeHost,
+export async function adoptServingForProvisioning<S extends Scope | undefined>(
+  host: Pick<ScopeHost, 'admin'>,
   actor: PlatformActorId,
-  scope: Scope | undefined,
-): Promise<Scope | undefined | string> {
+  scope: S,
+  ranIn?: { ref: string | undefined },
+): Promise<S | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
-  const serving = await host.admin.verticalServing(actor, scope.vertical).catch(() => null);
-  if (!serving) return scope;
+  const serving = await servingIfAny(host.admin, actor, scope.vertical);
+  if (!serving || (ranIn && ranIn.ref !== serving.ref)) return scope;
   if ((await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
   await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);
-  await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, serving.versionId);
-  return { ...scope, servingRef: serving.ref, verticalVersionId: serving.versionId };
+  return { ...scope, servingRef: serving.ref };
 }
 
 /**
- * K-64: a still-provisioning child onto its parent's script and version, so the two are one
+ * K-64: a still-provisioning child onto its parent's script, and with its activation onto its version, so the two are one
  * deployment from the child's first request: host code reaches a child only in its own deployment,
  * and a child elsewhere reads as unknown. A parent served per version (`servingRef` null, a preview
- * on its version's script) leaves its child served per version too, on the same version. Bounded to
+ * on its version's script) leaves its child served per version too, on the same version. That version is
+ * recorded here, before the child is seated: it is all that names the script the child is seated in. Bounded to
  * `provisioning` for `adoptServingForProvisioning`'s reason: there is no data yet, so nothing moves.
  * A child in use on another script than its parent is thrown as a refusal a later pass may find gone, so its
  * request stays pending and says why: the parent was moved after the child was made.
@@ -1304,7 +1314,7 @@ async function placeBesideParent(
   }
   if (to && from !== to && (await hasBeenOn(host.admin, actor, scope, to))) return needsItsData(scope.id);
   if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
-  const version = parent.verticalVersionId;
+  const version = ref === null ? parent.verticalVersionId : null;
   if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
   return { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
 }
@@ -1469,10 +1479,12 @@ async function provisionScopeBeside(
     ? await placeBesideParent(host, actor, born, parent)
     : await adoptServingForProvisioning(host, actor, born);
   if (typeof created === 'string') return { ok: false, status: 409, error: created };
-  const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
+  const seatedIn = child && created ? { ...created, verticalVersionId: parent.verticalVersionId ?? created.verticalVersionId } : created;
+  const vertical = seatedIn ? await deps.resolveVerticalForScope(seatedIn) : undefined;
   if (!vertical) {
     return { ok: false, status: 501, error: `no deployment is bound for app '${parent.vertical}'` };
   }
+  const activation = await activationOf(admin, actor, created!, child ? parent : undefined);
   const entitlements = await admin.listEntitlements(actor, input.tenantId);
   // #301: a sibling's provision callback carries the tenant's store handles like a first
   // install's does — the stores are per (tenant, vertical), so this re-resolves what the
@@ -1520,7 +1532,7 @@ async function provisionScopeBeside(
       ...carry,
     }, opts),
   );
-  await admin.activateScope(actor, input.tenantId, input.scopeId);
+  await activateSeated(admin, actor, input.tenantId, input.scopeId, activation);
   return { ok: true, scopeId: input.scopeId };
 }
 
@@ -2466,6 +2478,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
           error: `no deployment is bound for app '${payload.instance.vertical}'`,
         };
       }
+      const activation = await activationOf(admin, actor, created!);
       // A repeated request finds an instance that may have been moved since: a delivery follows it.
       const verticalAt = followBinding({ admin, actor }, created!, vertical, deps.resolveVerticalForScope);
       step = 'collecting its stores';
@@ -2548,7 +2561,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         note = established.note;
       }
       step = 'activating its scope';
-      await admin.activateScope(actor, tenantId, scopeId);
+      await activateSeated(admin, actor, tenantId, scopeId, activation);
       step = 'binding its hostname';
       hostname = await bindManagedTenantHostname(deps, {
         tenantId,

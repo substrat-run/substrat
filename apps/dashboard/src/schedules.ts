@@ -129,8 +129,10 @@ export function deriveFreshnessHealth(
   runsByEventType: Map<string, SweepRunEntry[]>,
   lastSweepAt: string | null,
   now: number,
+  /** K-69: false where the running version has no sweeper: no pulse is owed, so its absence says nothing. */
+  swept = true,
 ): AppFreshnessRow[] {
-  const silent = lastSweepAt === null || now - Date.parse(lastSweepAt) > SWEEPER_SILENT_AFTER_MS;
+  const silent = swept && (lastSweepAt === null || now - Date.parse(lastSweepAt) > SWEEPER_SILENT_AFTER_MS);
   // Collapse duplicate declarations exactly as the evaluator does — tightest
   // window, first declarer named — so the panel shows what is actually judged.
   const seen = new Map<string, { moduleId: string; withinHours: number }>();
@@ -166,8 +168,10 @@ export function deriveScheduleHealth(
   runsByOperation: Map<string, SweepRunEntry[]>,
   lastSweepAt: string | null,
   now: number,
+  /** K-69: false where the running version has no sweeper: no pulse is owed, so its absence says nothing. */
+  swept = true,
 ): AppScheduleRow[] {
-  const silent = lastSweepAt === null || now - Date.parse(lastSweepAt) > SWEEPER_SILENT_AFTER_MS;
+  const silent = swept && (lastSweepAt === null || now - Date.parse(lastSweepAt) > SWEEPER_SILENT_AFTER_MS);
   return declared.map((spec) => {
     const runs = (runsByOperation.get(spec.operation) ?? []).map(viewOf);
     const lastRun = runs[0] ?? null;

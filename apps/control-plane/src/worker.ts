@@ -161,6 +161,7 @@ import {
   globalFetch,
   type CrossVerticalOptions,
   type PlatformSweepReport,
+  type SweepNetMode,
   type ReconcileOutcome,
   type ConnectionBinder,
   type ScopeHost,
@@ -2824,10 +2825,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_EXECUTOR_FIRST_DUE?: string;
   /**
-   * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
+   * K-69: `compare:`, `on:` or `retired:` followed by `all` or exact registry app IDs, whose pushed scripts get
    * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
    * scope where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too, or where its script registers no executor. Unset ⇒ none: every pass visits
-   * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
+   * every scope. `retired`: no sweeper, each scope visits itself where its build can (`alarm-net-settings.ts`).
+   * Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_SWEEP_NET?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
@@ -3298,7 +3300,7 @@ let sweepNetRefusalLogged = false;
  */
 function alarmNetUploadOptions(env: Env): {
   executorFirstDueApps?: ReadonlySet<string> | 'all';
-  sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
+  sweepNet?: { mode: SweepNetMode; apps: ReadonlySet<string> | 'all' };
 } {
   const first = executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE);
   if (first.state === 'refused' && !executorFirstDueRefusalLogged) {
@@ -4970,6 +4972,7 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
 }
 
 /** The control-plane API's ladder from a scope to its running deployment, outside a request. */
+// A tenant that cannot be read leaves the slug as the scope names it: no app is registered under that one, so it picks no script.
 function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
   return {
     resolveVertical: resolveVerticalFor(env),
@@ -7093,6 +7096,7 @@ async function reconcileOneScope(
   // #1653: the sweep records `expected` when this resolves, so it must be the version of
   // the deployment actually reached — refused BEFORE the call, so the wrong code's hook
   // does not run either. Read the pointer only when the serving script was the rung.
+  // A failed read names the bound version, which picks no script: the line below refuses a mismatch and the sweep retries.
   const serving =
     reached.via === 'serving-script'
       ? await host.admin.verticalServing(SWEEP_ACTOR, rec.vertical).catch(() => null)
@@ -8655,6 +8659,10 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     // #1054: the ledger against Cloudflare's AI analytics, for staff. Absent the account token, 501.
     ...(modelCostReaderFor(env) ? { modelReconciliation: { reader: modelCostReaderFor(env)!, gatewayProviders: GATEWAY_PROVIDERS } } : {}),
+    sweeperRetired: (app) => {
+      const net = sweepNetApps(env.VERTICAL_SWEEP_NET);
+      return net.state === 'selected' && net.mode === 'retired' && (net.apps === 'all' || net.apps.has(app));
+    },
     // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
     // on or off, so what a watch period recorded can still be read after the switch is turned off.
     ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),
