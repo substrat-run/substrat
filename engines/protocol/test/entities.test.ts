@@ -51,11 +51,8 @@ describe('the registry agrees with the migration journal', () => {
     });
   }
 
-  it('describes only what the platform can point at', () => {
-    // Templates, responses and signatures are rows this engine owns and operates
-    // on — never the subject of an EntityRef.
-    expect(Object.keys(protocolEntities)).toEqual(['protocol']);
-    expect(journal.size).toBeGreaterThan(4);
+  it('describes every table the journal leaves, so an erasure can reach each', () => {
+    expect(Object.values(protocolEntities).map((e) => e.table).sort()).toEqual([...journal.keys()].sort());
   });
 
   it('declares no parent — the engine is entity-agnostic', () => {

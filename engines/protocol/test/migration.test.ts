@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  dataSubjectId,
   moduleManifest,
   platformActorId,
   principalId,
@@ -50,6 +51,9 @@ import { testOperations } from '@substrat-run/contract-tests';
 
 const V1_ONLY: ModuleRegistration = {
   ...protocolModule,
+  // The engine of that time declared no erasure, and had not the tables today's reaches.
+  manifest: { ...protocolModule.manifest, erasure: undefined },
+  onSubjectErased: undefined,
   migrations: protocolMigrations.slice(0, 1), // 0001-init only
 };
 
@@ -152,7 +156,7 @@ describe('engine-protocol migration 0002 (upgrade path)', () => {
     await v1.invoke('probe/exec', {
       sql: `INSERT INTO protocol_responses
               (id, instance_id, item_key, value_json, note, responded_by, responded_at)
-            VALUES (?, ?, 'front-brake', 'true', NULL, ?, ?)`,
+            VALUES (?, ?, 'front-brake', 'true', 'a note from then', ?, ?)`,
       params: [ulid(), instId, principal, '2026-01-15T09:10:00.000Z'],
     });
 
@@ -236,5 +240,19 @@ describe('engine-protocol migration 0002 (upgrade path)', () => {
       { instanceId: instId },
     );
     expect(counter.signature.content_hash).toBe(legacyHash);
+
+    // -- phase 3: the scope predates the record of which module made each table,
+    // and 0002 made two of them under another name. An erasure still reaches them.
+    (after as unknown as { runtime(t: unknown, s: unknown): { db: { exec(q: string): void } } })
+      .runtime(t, s)
+      .db.exec('DELETE FROM _substrat_table_owners');
+    const later = new SqliteScopeHost({ dir });
+    later.registerModule(protocolModule);
+    later.registerModule(probe());
+    await later.admin.shredSubject(staff, t, s, dataSubjectId.parse(principal));
+    const v3 = await later.getScope(principal, t, s);
+    const erased = await v3.invoke<{ responses: ProtocolResponseRow[]; signatures: unknown[] }>('protocol/get', { instanceId: instId });
+    expect(erased.responses.map((r) => [r.value_json, r.note])).toEqual([['true', null]]);
+    expect(erased.signatures).toHaveLength(2);
   });
 });

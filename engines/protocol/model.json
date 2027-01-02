@@ -1,5 +1,5 @@
 {
-  "version": "0.0.2",
+  "version": "0.0.3",
   "entities": {
     "protocol": {
       "table": "protocol_instances",
@@ -156,6 +156,361 @@
           "frozen_hash",
           "frozen_at",
           "reminded_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "voided_reason"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "entity_id",
+          "voided_by"
+        ]
+      }
+    },
+    "protocol-response": {
+      "table": "protocol_responses",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "item_key": {
+            "type": "string"
+          },
+          "value_json": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "responded_by": {
+            "type": "string"
+          },
+          "responded_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "instance_id",
+          "item_key",
+          "value_json",
+          "note",
+          "responded_by",
+          "responded_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "note"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "responded_by"
+        ]
+      }
+    },
+    "protocol-signature": {
+      "table": "protocol_signatures",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "signed_by": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "counter"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "evidence_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signed_at": {
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signatory_kind": {
+            "type": "string",
+            "enum": [
+              "principal",
+              "external"
+            ]
+          },
+          "signatory_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "instance_id",
+          "signed_by",
+          "kind",
+          "method",
+          "content_hash",
+          "evidence_ref",
+          "signed_at",
+          "request_id",
+          "signatory_kind",
+          "signatory_label"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "protocol-signature-request": {
+      "table": "protocol_signature_requests",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "party_label": {
+            "type": "string"
+          },
+          "party_kind": {
+            "type": "string",
+            "enum": [
+              "principal",
+              "external"
+            ]
+          },
+          "party_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signature_kind": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "counter"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "auth_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "basic",
+                  "strong"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sign_order": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contact_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contact_ciphertext": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "signed",
+              "declined",
+              "expired",
+              "cancelled"
+            ]
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "external_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolved_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "instance_id",
+          "party_label",
+          "party_kind",
+          "party_ref",
+          "signature_kind",
+          "method",
+          "auth_level",
+          "sign_order",
+          "contact_key_id",
+          "contact_ciphertext",
+          "status",
+          "content_hash",
+          "external_ref",
+          "resolved_note",
+          "requested_by",
+          "requested_at",
+          "resolved_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "contact_ciphertext",
+        "contact_key_id",
+        "resolved_note"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "party_ref"
+        ]
+      }
+    },
+    "protocol-template": {
+      "table": "protocol_templates",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content_json": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "version",
+          "title",
+          "content_json",
+          "created_at"
         ],
         "additionalProperties": false
       }
