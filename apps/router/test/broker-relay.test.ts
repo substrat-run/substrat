@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
 import { handleBrokerRelay, type Env } from '../src/worker.js';
 
@@ -97,7 +98,7 @@ const handoff = (message: Record<string, unknown> = {}, over: Record<string, unk
 });
 
 const relay = (env: Partial<Env>, c: unknown, h: unknown) =>
-  handleBrokerRelay({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, c, h);
+  handleBrokerRelay({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, c, h);
 
 describe('the broker relay (K-74, #3469)', () => {
   it('carries a message to the receiving instance, the caller written from the dispatch', async () => {

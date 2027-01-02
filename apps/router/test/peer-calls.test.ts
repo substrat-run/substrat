@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 import { handlePeerCall, type Env } from '../src/worker.js';
 import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
@@ -180,7 +181,7 @@ const request = (over: Record<string, unknown> = {}) => ({
  */
 const entrypoint = (env: Partial<Env>) => ({
   invoke: (caller: unknown, request: unknown, context?: unknown, ctx?: Pick<ExecutionContext, 'waitUntil'>) =>
-    handlePeerCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, caller, request, context, ctx),
+    handlePeerCall({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, caller, request, context, ctx),
 });
 
 describe('the calling request’s id reaches the target as a header (#2192)', () => {

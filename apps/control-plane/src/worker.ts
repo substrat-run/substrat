@@ -3001,15 +3001,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   STORE_ACTOR_KEYS?: string;
   /**
-   * The control plane's `sign` flag (RFC wire-signing §5, step 2): `on` puts a `call` envelope
-   * beside the legacy header on every call this worker makes to a deployment
-   * (`verticalClientAt`). Anything else is off, and every call goes out as before.
-   */
-  WIRE_SIGN?: string;
-  /**
    * PKCS8 Ed25519 private key, base64url, for wire issuer `platform` (RFC wire-signing §6): its
-   * own pair, not the store key. A deployment holds only the public half. Read only while
-   * `WIRE_SIGN` is on; unset or unusable then, calls go unsigned and each says so in its line.
+   * own pair, not the store key. A deployment holds only the public half. Every call this worker makes
+   * to a deployment carries a `call` envelope signed with it (`verticalClientAt`); the `sign` flag that
+   * once kept it off is gone (K-66). Unset or unusable, every such call is refused and not sent, and
+   * each says so in its line, so `scripts/secrets.mjs` requires it in a deployed environment.
    */
   WIRE_PLATFORM_KEY?: string;
   /**
@@ -3334,7 +3330,7 @@ const supervisorSignedRefusalLogged = new Set<string>();
 
 /** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
 function supervisorSignedUploadOptions(
-  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY' | 'WIRE_SIGN'>,
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY'>,
 ): Pick<Parameters<typeof createWfpUploader>[0], 'supervisorSigned'> {
   const apps: SupervisorSignedApps = {};
   for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
@@ -4086,9 +4082,8 @@ function resolveVerticalFor(
 }
 
 /**
- * The client for the deployment the namespace knows as `ref`. RFC wire-signing step 2: while the
- * control plane's `WIRE_SIGN` is on, every call carries a `call` envelope for that same `ref`,
- * beside the legacy header; off, which is the default, the client is exactly what it was. Every
+ * The client for the deployment the namespace knows as `ref`. RFC wire-signing step 2: every call
+ * carries a `call` envelope for that same `ref`, beside the legacy header. Every
  * call the control plane makes to a deployment is made through a client from here. `on` is the scope it
  * was resolved for: what a call leaves out of its tenant and scope is signed for that one.
  */
@@ -4099,7 +4094,6 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
   const withhold = legacyWithholdOf(env.WIRE_LEGACY_WITHHOLD);
   const fetch = platformSignedFetch(
     {
-      sign: env.WIRE_SIGN,
       key: env.WIRE_PLATFORM_KEY,
       ...(withhold
         ? {

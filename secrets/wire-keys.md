@@ -22,18 +22,15 @@ check, refusal and rule about where a private key may be written is the same.
 | `WIRE_PLATFORM_KEY` | The `platform` issuer's private key, same format | **yes** | the control plane alone |
 | `WIRE_ROUTER_PUBLIC_KEYS` | The `router` public keys: raw 32-byte Ed25519, base64url, comma-separated, the key in use and a standby | no | the control plane, which uploads deployments |
 | `WIRE_PLATFORM_PUBLIC_KEYS` | The `platform` public keys, same format | no | the same |
-| `WIRE_ROUTER_SIGN` | The router's `sign` flag (its `WIRE_SIGN`) | no | the router |
-| `WIRE_PLATFORM_SIGN` | The control plane's `sign` flag (its `WIRE_SIGN`) | no | the control plane |
 
 These are their own pairs, never the store keys (RFC Q1): a leaked key then opens one channel, and
 each can rotate without the other. A key listed for both issuers is refused wherever the lists are
 loaded, so the router's key can never sign as the platform. Every other rule is the store's
 ([store-keys.md](./store-keys.md#the-four-values)).
 
-A `sign` flag is on only when the worker's setting is exactly `on`; unset, empty and anything else
-is off. Off is the default, and off means the signer sends exactly what it sent before signing
-existed. A blank line in the env file is not the same as off once a value has been pushed: see
-[Turning signing off](#turning-signing-off).
+Both private keys are required in a deployed environment. Signing has no switch (K-66): each signer
+signs every call it makes with its key, and one with no usable key refuses every call. See
+[There is no off](#there-is-no-off).
 
 ## The standby key
 
@@ -63,12 +60,11 @@ Public keys go out before private keys, and signing goes on last. Test environme
 4. Paste the two in-use lines in as `WIRE_ROUTER_KEY=` and `WIRE_PLATFORM_KEY=`, then delete those
    two files. Move the standby files to the password manager and delete them locally.
    `pnpm wire-keys doctor --env <env>` must now print `✓ ok`.
-5. Push and deploy the signers: `node scripts/secrets.mjs push --env <env> --only router` and
-   `--only control-plane`, then deploy both. They still sign nothing: their flags are off.
-6. Turn signing on, one signer at a time: set `WIRE_ROUTER_SIGN=on`, push `--only router`, deploy the
-   router; then `WIRE_PLATFORM_SIGN=on`, push `--only control-plane`, deploy the control plane.
+5. Push the signers' keys **before** deploying a release that signs: `node scripts/secrets.mjs push --env <env>
+   --only router` and `--only control-plane`, then deploy both, the router first. `push` refuses while
+   either key is blank, since a signer with no key reaches no app.
 
-**Check after step 6**, from the environment's Workers Logs: the router's `router: 'request'` lines
+**Check after step 5**, from the environment's Workers Logs: the router's `router: 'request'` lines
 for dispatched requests carry `wire: 'signed'`, a peer invocation writes `router: 'wire-sign'` with
 `outcome: 'signed'`, and the control plane writes `substrat: 'wire-sign'` lines with
 `outcome: 'signed'`. Any `failed` names its reason (`unset`, a key-form refusal such as
@@ -386,7 +382,7 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
   named keeps the shared ones, since no upload reaches it again; the readiness report still names it,
   and only the re-wrap of a version's own script can give it values of its own.
 - **Before naming an app**, the router and the control plane must sign every call they make to it
-  (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
+  (each holding its key, `wire-sign` lines reading `signed`), and its serving script must read `verifies` in the readiness report.
   A script holding values of its own refuses a call no envelope proves, `dual` or not.
 - **It takes effect at the app's next upload of each script.** A walk does not upload, so promote or
   serve the app again (or wait for its owner's next push and promote). The record then reads `perDeployment`, and the
@@ -415,7 +411,7 @@ the envelope alone: no shared router value on a route, no shared platform value 
 a broker relay, a connector call or a store-proof ask. The entry of a script that verifies hands the
 app its own value in their place. Unset or `off`, the router sends what it sent before. A value it
 cannot read withholds nothing, and each isolate writes one `wire-legacy-withhold-refused` warning per
-reason (the reason, never the value). A route or call the router cannot sign (`WIRE_SIGN` off, no key) to an
+reason (the reason, never the value). A route or call the router cannot sign (no usable key) to an
 app it names is refused (503, `wire-sign-refused` on a call) and nothing is sent: never a request with
 neither credential. A binding outside the dispatch namespace has no entry and keeps its legacy headers.
 The control plane's `WIRE_LEGACY_WITHHOLD` (same values, a control plane setting) does the same for every
@@ -481,10 +477,9 @@ Version 1, and the three settings that switched between them, are gone: the rout
   names the master app, its scope and the person whose bearer it carries (K-66 amended, #4149). Every
   call the control plane makes names no caller and the actor `platform`, K-66's `(platform, call)`
   row. A receiver reads the caller and the actor through `wireVerifiedCallerOf`.
-- **`WIRE_SIGN` off still sends nothing signed**, on either signer, exactly as before signing existed:
-  every call goes on the shared credential alone. That switch goes with the shared credential, not
-  with version 1.
-- **On, it never falls back.** A call a signer cannot sign is refused, not sent, with a
+- **There is no unsigned call.** The signers' `WIRE_SIGN` switch is gone (K-66): every call is signed,
+  beside the shared credential while that remains.
+- **It never falls back.** A call a signer cannot sign is refused, not sent, with a
   `wire-sign-refused` line naming the reason: `unset`, a key form's refusal, `claims`, and for the
   control plane `stream-unlisted` (a streamed call to a route `WIRE_UNSIGNED_ROUTES` does not list) or
   `stream-meta` (a streamed upload whose metadata header does not name its size, tenant and scope). A
@@ -585,25 +580,32 @@ up-channel still uses it, and only step 7 withdraws it.
 - **The signers' release gate** (RFC §7, `tools/wire-release-gate.mjs`): both signers' `cf:deploy` and
   `cf:deploy:test` run it before `wrangler deploy`, in the workflows and on a laptop alike. It reads the
   secret names of every environment's control plane; while any of them holds `WIRE_DOWN_CHANNEL`, or
-  cannot be read, it refuses a signer without `WIRE_SIGN`, and a build whose dry-run bundle lacks the
-  signer (the `WIRE_SIGN` read and the `wire-sign` line). Cloudflare never returns a secret's value, so
-  the setting at `dual` holds the gate as `signed-only` does, and an explicit `off` written over `on` is
-  not seen. A walk, not the setting, makes the flip: after deleting it, walk before touching `sign`.
+  cannot be read, it refuses a signer without its key (`WIRE_ROUTER_KEY`, `WIRE_PLATFORM_KEY`), and a
+  build whose dry-run bundle lacks the signer (the read of that key and the `wire-sign` line).
+  Cloudflare never returns a secret's value, so the setting at `dual` holds the gate as `signed-only`
+  does, and a key that will not import is not seen. A walk, not the setting, makes the flip: after
+  deleting it, walk before touching a signer's key.
   A rollback outside the deploy (`wrangler rollback`, the dashboard) is not gated.
 
-## Turning signing off
+## There is no off
 
-Write an explicit value other than `on` into the signer's flag, `off` being the plain one
-(`WIRE_ROUTER_SIGN=off` or `WIRE_PLATFORM_SIGN=off`), push that worker (`--only router` or
-`--only control-plane`) and deploy it. **Blanking or removing the line does not turn it off:**
-`secrets.mjs push` skips a blank key and never deletes a secret, so the worker keeps the `on` it was
-last given. To remove the flag instead, delete the secret on the worker, from its directory
-(`apps/router` or `apps/control-plane`): `pnpm exec wrangler secret delete WIRE_SIGN`, with
-`--env <env>` outside prod. Then blank the line, so the next push does not put it back. Either way,
-check the logs: the signer's `wire-sign` lines and the router's `wire` field stop, since none is
-written while the flag is off. This is step 2's revert (RFC §9). While any environment's control plane holds `WIRE_DOWN_CHANNEL`, the signers' release gate refuses
-to deploy a signer without `WIRE_SIGN` (RFC §7); it cannot see an explicit `off`, so revert the flip
-and walk first. Until an environment is `signed-only` it is always safe, since nothing relies on a signature.
+Signing has no switch (K-66). A signer signs every call with its key; with no key, or one that will
+not import, the control plane refuses every call it makes, and the router refuses every call while a
+route still goes on its legacy headers. **Deleting a key does not stop signing: it stops every call to
+every app.** A signing fault is fixed forward: `pnpm wire-keys doctor --env <env>`, put the right key,
+push that worker (`--only router` or `--only control-plane`) and deploy it. Each `wire-sign-failed` or
+`wire-sign-refused` line names the reason, never the value.
+
+The old `WIRE_SIGN` secret on each signer is read by nothing on this release, but **keep it, set to
+`on`, on both signers** until the release that removes the withdrawal switch (K-58 step 7) is past its
+rollback window. A signer rolled back below this release reads its switch again: with the secret gone
+it reads off, signs nothing, and every app holding values of its own refuses every call it makes. So
+this release is the floor, or the secret stays. Only then delete it from the worker's directory with
+`pnpm exec wrangler secret delete WIRE_SIGN` (`--env <env>` outside prod), and drop `WIRE_ROUTER_SIGN`
+and `WIRE_PLATFORM_SIGN` from the env file.
+
+A router or control plane run without its key, locally or self-hosted, refuses every call to every app:
+there is no unsigned mode to fall back to.
 
 ## Checking a configured set
 

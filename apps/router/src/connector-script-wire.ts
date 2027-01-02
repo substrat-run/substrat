@@ -5,7 +5,7 @@ import type { Env } from './worker.js';
 /**
  * The router's half of a connector script's signed door (docs/rfc/connector-scripts.md §3.5, D-73).
  *
- * Behind `CONNECTOR_SCRIPT_WIRE`, effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`, the router signs a call to a `substrat-connector-*` script with its K-58 key, for the
+ * Behind `CONNECTOR_SCRIPT_WIRE`, effective only beside a usable `WIRE_ROUTER_KEY`, the router signs a call to a `substrat-connector-*` script with its K-58 key, for the
  * roles the door covers ({@link CONNECTOR_SCRIPT_SIGNED_ROLES}) and no other. The envelope is a router
  * `call`: its audience is the script, its tenant and scope the empty pair (a probe is connection-level and
  * the script is dispatched with the reserved empty scope; the tenant is in the signed body), its actor the
@@ -33,12 +33,12 @@ export function connectorScriptRoleCovered(role: string): boolean {
  * route the call is sent on and `body` the exact bytes, so the script verifies what it received.
  */
 export async function signConnectorScriptCall(
-  env: Pick<Env, 'WIRE_SIGN' | 'WIRE_ROUTER_KEY'>,
+  env: Pick<Env, 'WIRE_ROUTER_KEY'>,
   call: { readonly script: string; readonly role: string; readonly path: string; readonly body: string },
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<ConnectorScriptSigning> {
   if (!connectorScriptRoleCovered(call.role)) return { signed: false, reason: 'uncovered' };
-  if (!wireSigningOn(env.WIRE_SIGN) || !env.WIRE_ROUTER_KEY) return { signed: false, reason: 'unset' };
+  if (!env.WIRE_ROUTER_KEY) return { signed: false, reason: 'unset' };
   let key;
   try {
     key = await wireSigningKeyOf(env.WIRE_ROUTER_KEY);

@@ -1258,14 +1258,15 @@ export type WireFaultThrown = Required<Pick<WireVerificationLine, 'cause' | 'rem
 
 /*
  * The signers (RFC §5, §9 step 2): the router signs a route and its own calls, the control plane
- * signs its calls. Both decide through {@link wireSignerOf}, so they read their flag and their key,
- * put an envelope on a request and fall back when they cannot in exactly one way. The legacy
- * headers stay.
+ * signs its calls. Both decide through {@link wireSignerOf}, so they read their key, put an envelope
+ * on a request and say why when they cannot in exactly one way. There is no `sign` flag any more
+ * (K-66): a signer always signs, and one without a usable key fails every request it is handed. The
+ * legacy headers stay.
  */
 
 /**
- * Whether a signer's `sign` flag (RFC §5) is on: exactly `on`, around whitespace. Absent, empty or
- * anything else is off, so a signer nobody configured adds nothing to any request.
+ * Whether a switch is on: exactly `on`, around whitespace. Absent, empty or anything else is off.
+ * The signers' own `sign` flag that this read is gone; a switch beside signing still reads it.
  */
 export function wireSigningOn(value: unknown): boolean {
   return typeof value === 'string' && value.trim() === 'on';
@@ -1332,14 +1333,14 @@ export type WireSigner = (
 ) => Promise<WireSignResult>;
 
 /**
- * A signer's whole decision (RFC §5, §8): `null` while its `sign` flag is off, which is the default,
- * so nothing is read and nothing is signed. On, each request is signed afresh with the key, imported
- * once per isolate. A signer that cannot sign never fails the request: it is handed back with its
- * legacy headers and its whole body (a call's body is read once, and the request rebuilt from those
- * bytes when signing fails after reading it), and the result says why, never with the key.
+ * A signer's whole decision (RFC §5, §8): each request is signed afresh with the key, imported once
+ * per isolate. A signer that cannot sign (no key: `unset`) never fails the request itself: it is handed
+ * back with its legacy headers and its whole body (a call's body is read once, and the request rebuilt
+ * from those bytes when signing fails after reading it), and the result says why, never with the key.
+ * What the caller does with a request it could not sign is the caller's: the router sends a route on
+ * and refuses a call, the control plane refuses every call.
  */
-export function wireSignerOf(settings: { readonly sign?: unknown; readonly key?: string }): WireSigner | null {
-  if (!wireSigningOn(settings.sign)) return null;
+export function wireSignerOf(settings: { readonly key?: string }): WireSigner {
   const pkcs8 = settings.key;
   if (!pkcs8) return async (request) => ({ request, outcome: 'failed', reason: 'unset' });
   return async (request, claims, named) => {
@@ -1379,13 +1380,11 @@ export type WireStreamSigner = (
 ) => Promise<WireStreamSignResult>;
 
 /**
- * {@link wireSignerOf} for a streamed call (RFC §3.6, Q5): `null` while the `sign` flag is off, and
- * otherwise the same key, imported once per isolate, and the same reasons when it cannot sign
- * (`unset`, the key form's refusal, `claims`, `error`). It answers headers rather than a request, so
+ * {@link wireSignerOf} for a streamed call (RFC §3.6, Q5): the same key, imported once per isolate, and
+ * the same reasons when it cannot sign (`unset`, the key form's refusal, `claims`, `error`). It answers headers rather than a request, so
  * the caller sends its own body object untouched: a stream's known length rides on the object.
  */
-export function wireStreamSignerOf(settings: { readonly sign?: unknown; readonly key?: string }): WireStreamSigner | null {
-  if (!wireSigningOn(settings.sign)) return null;
+export function wireStreamSignerOf(settings: { readonly key?: string }): WireStreamSigner {
   const pkcs8 = settings.key;
   if (!pkcs8) return async () => ({ outcome: 'failed', reason: 'unset' });
   return async (request, claims, stream) => {

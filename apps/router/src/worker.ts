@@ -229,12 +229,6 @@ export interface Env {
    */
   STORE_PROOF_ATTESTED?: string;
   /**
-   * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
-   * legacy headers on every request dispatched to a deployment and on every peer invocation.
-   * Anything else is off, and the router sends exactly what it sent before signing existed.
-   */
-  WIRE_SIGN?: string;
-  /**
    * K-58 step 7, the RFC's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
    * contracts' `wireLegacyWithheldFor`. To an app it names, every route into the namespace and every
    * call the router makes goes on the envelope alone, with neither shared credential beside it; one that
@@ -244,15 +238,16 @@ export interface Env {
   WIRE_LEGACY_WITHHOLD?: string;
   /**
    * PKCS8 Ed25519 private key, base64url, for issuer `router` (RFC wire-signing §6). Its own pair,
-   * not the store key. A deployment holds only the public half. Read only while `WIRE_SIGN` is on;
-   * unset or unusable then, nothing is signed and an alarm line is written per request.
+   * not the store key. A deployment holds only the public half. Required in a deployed environment: the
+   * router signs every request it dispatches to a deployment and every call it makes (K-66). Unset or
+   * unusable, a route still goes with its legacy headers and an alarm line, and a call is refused.
    */
   WIRE_ROUTER_KEY?: string;
   /**
    * A connector script's signed door (docs/rfc/connector-scripts.md §3.5, `connector-script-wire.ts`):
    * `on` signs a call to a `substrat-connector-*` script with this router's K-58 key, for the roles the
    * door covers (contracts' `CONNECTOR_SCRIPT_SIGNED_ROLES`), and writes one `connector-script-wire` line
-   * per script call. Effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`. A call the router does
+   * per script call. Effective only beside a usable `WIRE_ROUTER_KEY`. A call the router does
    * not sign goes as it does today. Anything else is off.
    */
   CONNECTOR_SCRIPT_WIRE?: string;
@@ -524,10 +519,10 @@ export function traceparentFor(context: unknown): string {
 type WireSignOutcome = WireSignResult['outcome'];
 
 /**
- * The router's wire signer (RFC wire-signing §5, step 2): `null` while `WIRE_SIGN` is off, which is
- * the default, so every request goes out as it did before signing existed.
+ * The router's wire signer (RFC wire-signing §5, step 2). Always on (K-66): with no usable key it
+ * signs nothing and says why, so a route goes with its legacy headers and a call is refused.
  */
-const routerSignerOf = (env: Env) => wireSignerOf({ sign: env.WIRE_SIGN, key: env.WIRE_ROUTER_KEY });
+const routerSignerOf = (env: Env) => wireSignerOf({ key: env.WIRE_ROUTER_KEY });
 
 /**
  * The request the signer handed back, writing the alarm for one it could not sign (RFC §8): why,
@@ -956,7 +951,7 @@ async function dispatch(
   // signed-only request is refused rather than sent unsigned.
   const forward = async (): Promise<Request> => {
     if (envelopeFor === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
-      if (signedOnly) throw new WireVersionRefused(envelopeFor === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
+      if (signedOnly) throw new WireVersionRefused(envelopeFor === null ? 'no-deployment' : 'not-a-route');
       return make();
     }
     const result = await signer(make(), {
@@ -1620,10 +1615,10 @@ export async function handleMcpLine(
   // Off is first, before anything is parsed or read: with the switch off the line does not exist.
   if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
   // The line delivers on the K-66 envelope alone, never the shared credential K-58 retires, so it
-  // opens only where the router signs (`WIRE_SIGN`, a person's switch). Asked here as well as at the
-  // dispatch, so a closed router reads nothing.
-  if (routerSignerOf(env) === null) {
-    return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it does not (#3360)');
+  // opens only where the router holds its signing key. Asked here as well as at the dispatch, so a
+  // router that cannot sign reads nothing.
+  if (!env.WIRE_ROUTER_KEY) {
+    return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it holds no key (#3360)');
   }
   const caller = mcpLineCaller.safeParse(rawCaller);
   if (!caller.success) {
@@ -2087,7 +2082,7 @@ export async function handleConnectorScriptCall(
       record: request.role === 'sweep' ? request.binding.scopeId : request.record,
       ask: target.door!,
     });
-    if (!signed) return refused({ status: 503, body: { error: 'this router cannot sign a landing door (WIRE_SIGN is off, or its key is unset or unusable). Nothing was sent.' } });
+    if (!signed) return refused({ status: 503, body: { error: 'this router cannot sign a landing door (its key is unset or unusable). Nothing was sent.' } });
     door = signed;
   }
   const policy: OutboundPolicy = {

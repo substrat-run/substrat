@@ -27,11 +27,14 @@ function deployment(status = 200) {
     PLATFORM_SECRET: 'test-secret',
     DISPATCH: {
       get: () => ({
-        fetch: async (url: string, init: RequestInit) => {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          // A signed call arrives as a whole Request (K-66); read it as one either way.
+          const sent = new Request(input, init);
+          const url = sent.url;
           const path = new URL(url).pathname;
           // The install's peer grants an environment's cap is read from: none declared.
           if (path === '/internal/peer-grants') return Response.json([]);
-          const body = JSON.parse(String(init.body)) as { tenantId: string; scopeId: string };
+          const body = JSON.parse(await sent.text()) as { tenantId: string; scopeId: string };
           // D-83: a named environment's scope is seated ownerless, its peers capped.
           if (path === '/internal/environment-seat') {
             asked.push(body.scopeId);
@@ -101,7 +104,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       for (const [i, answer] of answers.entries()) {
         const app = {
           PLATFORM_SECRET: 'test-secret',
-          DISPATCH: { get: () => ({ fetch: async (url: string) => (new URL(url).pathname === '/internal/reconcile' ? answer() : new Response('{}', { status: 404 })) }) },
+          DISPATCH: { get: () => ({ fetch: async (input: RequestInfo | URL) => (new URL(new Request(input).url).pathname === '/internal/reconcile' ? answer() : new Response('{}', { status: 404 })) }) },
         };
         const owner = new TenantDueWorkDO(state, { ...env, RECONCILE_OWNER: 'tenant', ...app } as never);
         await owner.ensure(t, [{ kind: 'reconcile', unit: s, dueAt: Date.now() - 1, ...(i === freshBefore ? { fresh: true } : {}) }]);
@@ -328,7 +331,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
   const refusedAtOnce = async (next: string, answer: (running: string) => Response, installs: { t: TenantId; s: ScopeId }[]) => {
     const app = {
       PLATFORM_SECRET: 'test-secret',
-      DISPATCH: { get: () => ({ fetch: async (url: string) => (new URL(url).pathname === '/internal/reconcile' ? answer(next) : new Response('{}', { status: 404 })) }) },
+      DISPATCH: { get: () => ({ fetch: async (input: RequestInfo | URL) => (new URL(new Request(input).url).pathname === '/internal/reconcile' ? answer(next) : new Response('{}', { status: 404 })) }) },
     };
     for (const { t: of, s } of installs) await host().admin.bindScopeVersion(staff, of, s, next);
     await Promise.all(installs.map(({ t: of, s }) => fire(of, s, app)));
@@ -394,7 +397,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       const app = deployment(503);
       const owner: InstanceType<typeof TenantDueWorkDO> = new TenantDueWorkDO(state, {
         ...env, RECONCILE_OWNER: 'tenant', PLATFORM_SECRET: app.PLATFORM_SECRET,
-        DISPATCH: { get: () => ({ fetch: async (url: string, init: RequestInit) => (await during?.(), app.DISPATCH.get().fetch(url, init)) }) },
+        DISPATCH: { get: () => ({ fetch: async (input: RequestInfo | URL, init?: RequestInit) => (await during?.(), app.DISPATCH.get().fetch(input, init)) }) },
       } as never);
       const held = { kind: 'reconcile', unit: s, dueAt: 1, nextAt: Date.now() + 6 * 3_600_000, attempts: 10, generation: 1 } as const;
 

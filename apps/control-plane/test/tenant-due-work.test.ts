@@ -236,12 +236,15 @@ describe('K-69 tenant due work', () => {
       PLATFORM_SECRET: 'test-secret',
       DISPATCH: {
         get: (ref: string) => ({
-          fetch: async (url: string, init: RequestInit) => {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            // A signed call arrives as a whole Request (K-66); read it as one either way.
+            const sent = new Request(input, init);
+            const url = sent.url;
             // An app that keeps no sign-in records: both scripts of the move are asked.
             if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(ref).toBe('copy-source');
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
-            wipes.push(JSON.parse(String(init.body)));
+            wipes.push(JSON.parse(await sent.text()));
             return Response.json({ wiped: true });
           },
         }),
@@ -324,12 +327,15 @@ describe('K-69 tenant due work', () => {
       PLATFORM_SECRET: 'test-secret',
       DISPATCH: {
         get: (ref: string) => ({
-          fetch: async (url: string, init: RequestInit) => {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            // A signed call arrives as a whole Request (K-66); read it as one either way.
+            const sent = new Request(input, init);
+            const url = sent.url;
             expect(ref).toBe('copy-destination');
             // A script that does not say what sign-in records it holds.
             if (new URL(url).pathname === '/internal/identity-carry/read') return new Response(null, { status: 404 });
             expect(new URL(url).pathname).toBe('/internal/wipe-carried');
-            wipes.push(JSON.parse(String(init.body)));
+            wipes.push(JSON.parse(await sent.text()));
             return Response.json({ wiped: true });
           },
         }),
@@ -748,9 +754,12 @@ describe('K-69 tenant due work', () => {
       PLATFORM_SECRET: 'test-secret',
       DISPATCH: {
         get: (script: string) => ({
-          fetch: async (url: string, init: RequestInit) => {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            // A signed call arrives as a whole Request (K-66); read it as one either way.
+            const sent = new Request(input, init);
+            const url = sent.url;
             if (script !== ref || new URL(url).pathname !== '/internal/lifecycle') return new Response('not here', { status: 404 });
-            const body = JSON.parse(String(init.body)) as { scopeId: string; lifecycle: { scope: string } };
+            const body = JSON.parse(await sent.text()) as { scopeId: string; lifecycle: { scope: string } };
             delivered.push(`${body.scopeId}:${body.lifecycle.scope}`);
             return Response.json({ applied: true, changed: true, lifecycle: body.lifecycle, tenantRecorded: true });
           },
@@ -790,7 +799,10 @@ describe('K-69 tenant due work', () => {
       PLATFORM_SECRET: 'test-secret',
       DISPATCH: {
         get: (script: string) => ({
-          fetch: async (url: string) => {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            // A signed call arrives as a whole Request (K-66); read it as one either way.
+            const sent = new Request(input, init);
+            const url = sent.url;
             const path = new URL(url).pathname;
             if (script !== ref || !path.endsWith('-size')) return new Response('not here', { status: 404 });
             asked.push(path);
@@ -840,9 +852,12 @@ describe('K-69 tenant due work', () => {
       PLATFORM_SECRET: 'test-secret',
       DISPATCH: {
         get: (script: string) => ({
-          fetch: async (url: string, init: RequestInit) => {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            // A signed call arrives as a whole Request (K-66); read it as one either way.
+            const sent = new Request(input, init);
+            const url = sent.url;
             if (script !== ref || new URL(url).pathname !== '/internal/attachment-sweep') return new Response('not here', { status: 404 });
-            const body = JSON.parse(String(init.body)) as { dryRun: boolean; expectedVersionId: string };
+            const body = JSON.parse(await sent.text()) as { dryRun: boolean; expectedVersionId: string };
             expect(body.expectedVersionId).toBe('v-1');
             asked.push(body.dryRun);
             return answer(body.dryRun);
@@ -1186,8 +1201,8 @@ describe('K-69 tenant due work', () => {
     const deleted: string[] = [];
     const DISPATCH = {
       get: (ref: string) => ({
-        fetch: async (url: string) => {
-          const path = new URL(url).pathname;
+        fetch: async (input: RequestInfo | URL) => {
+          const path = new URL(new Request(input).url).pathname;
           if (path === '/internal/delete-scope') { deleted.push(ref); return Response.json({}); }
           if (path === '/internal/kept-copy') return Response.json({ kept: { carriedTo: 'x', keptAt: '2026-12-01T00:00:00.000Z', revision: '7' } });
           // A script uploaded before the platform's module has no such path.
@@ -1236,9 +1251,12 @@ describe('K-69 tenant due work', () => {
       const wipes: { ref: string; scopeId: string }[] = [];
       const DISPATCH = {
         get: (ref: string) => ({
-          fetch: async (url: string, init: RequestInit) => {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            // A signed call arrives as a whole Request (K-66); read it as one either way.
+            const sent = new Request(input, init);
+            const url = sent.url;
             if (new URL(url).pathname !== '/internal/wipe-carried') return new Response(null, { status: 404 });
-            wipes.push({ ref, scopeId: (JSON.parse(String(init.body)) as { scopeId: string }).scopeId });
+            wipes.push({ ref, scopeId: (JSON.parse(await sent.text()) as { scopeId: string }).scopeId });
             return Response.json({ wiped: true });
           },
         }),

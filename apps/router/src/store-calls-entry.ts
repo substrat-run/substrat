@@ -34,7 +34,7 @@ export class ScopeStoreCalls extends WorkerEntrypoint<Env> {
         deploymentHost: createDeploymentHostReader(env.CONTROL_PLANE),
         signCall: (unsigned, claims) =>
           routerCall({
-            signer: wireSignerOf({ sign: env.WIRE_SIGN, key: env.WIRE_ROUTER_KEY }),
+            signer: wireSignerOf({ key: env.WIRE_ROUTER_KEY }),
             unsigned,
             withhold: env.WIRE_LEGACY_WITHHOLD,
             claims: { iss: 'router', kind: 'call', ...claims },

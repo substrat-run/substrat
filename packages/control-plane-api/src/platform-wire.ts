@@ -1,13 +1,12 @@
 /**
  * The control plane's wire signer (RFC wire-signing §5, §9 step 2): a `call` envelope, issuer
  * `platform`, on every call the control plane makes to a deployment, beside the legacy header,
- * which stays. Off by default: while the control plane's `sign` flag is off, the `fetch` a client is
- * given is the very one it would have had, and every call goes out exactly as it did before signing
- * existed.
+ * which stays. Always on: the control plane's `sign` flag is gone (K-66), so there is no unsigned path,
+ * and a control plane with no usable key refuses every call it makes to a deployment.
  *
  * **Always version 2 (K-66).** It signs `substrat-wire/2`, naming no caller and the actor `platform`,
  * the closed table's `(platform, call)` row; version 1 and its setting (`WIRE_SIGN_VERSION`) are gone
- * (W9). Like the router's, once the flag is on it never falls back: a call that cannot be signed (no
+ * (W9). Like the router's, it never falls back: a call that cannot be signed (no
  * key, a key that will not import, claims the encoder refuses, a streamed call to a route not listed
  * as unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never
  * sent with the legacy header alone.
@@ -32,8 +31,6 @@ import {
 
 /** The control plane's own signing settings, as its env holds them. */
 export interface PlatformWireSettings {
-  /** The `sign` flag: `on`, or off. */
-  readonly sign?: string;
   /** The issuer `platform` private key, PKCS8 Ed25519, base64url. */
   readonly key?: string;
   /** Where the signer's count goes, one line per call. `console.log` unless a test injects one. */
@@ -47,7 +44,7 @@ export interface PlatformWireSettings {
   /**
    * K-58 step 7, the signer's `legacy` flag for this one deployment: asked once per call, and when it
    * answers true the call goes on the envelope alone, without the shared platform credential. A call
-   * that cannot then be signed (the `sign` flag off, a streamed call to an unsigned route) is refused and
+   * that cannot then be signed (a streamed call to an unsigned route) is refused and
    * never sent with neither. Absent, every call keeps the credential its caller gave it.
    */
   readonly withhold?: () => Promise<boolean>;
@@ -326,7 +323,7 @@ const sleepUnlessAborted = (ms: number, signal: AbortSignal | undefined): Promis
 
 /**
  * The `fetch` a client for the deployment the dispatch namespace knows as `aud` is given: `send`
- * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
+ * behind the signer, so every call, a retry included, is
  * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
  * dispatch stub from, so the envelope always names the script the call reaches. A call the signer
  * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a
@@ -346,16 +343,6 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   const streamSigner = wireStreamSignerOf(settings);
   const log = settings.log ?? ((line: string) => console.log(line));
   const withheld = async (): Promise<boolean> => (settings.withhold ? settings.withhold() : false);
-  if (!signer) {
-    if (!settings.withhold) return send;
-    return (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (await withheld()) {
-        log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason: 'unsigned' }));
-        throw new PlatformWireVersionRefused('unsigned');
-      }
-      return send(input, init);
-    }) as typeof fetch;
-  }
   const { delaysMs: delays = FAULT_RESEND_DELAYS_MS, now = Date.now, sleep = sleepUnlessAborted } = settings.resend ?? {};
   const freshUntil = freshScriptUntil(aud);
   const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
@@ -368,7 +355,6 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, actor: 'platform' };
   /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
   const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>, withhold: boolean) => {
-    if (!streamSigner) return refuse('unsigned');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     if (withhold) headers.delete(PLATFORM_SECRET_HEADER);
     const header = headers.get(to.call.header);

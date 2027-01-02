@@ -1214,21 +1214,16 @@ describe('wireSignerOf: one signer decision for the router and the control plane
   const call = () => new Request('https://vertical/internal/provision', { method: 'POST', body: '{"a":1}' });
   const CALL_CLAIMS = { iss: 'platform', kind: 'call', aud: 'acme', actor: 'platform' } as const;
 
-  it('is null while the flag is off, whatever the key', () => {
-    for (const sign of [undefined, '', 'off', 'ON']) expect(wireSignerOf({ sign, key: fixture.keys.platform.privateKeyPkcs8 })).toBeNull();
-    expect(wireSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })).toBeTypeOf('function');
-  });
-
   it('with no key, hands the very request back unread, failed as unset', async () => {
     const request = call();
-    const result = await wireSignerOf({ sign: 'on' })!(request, CALL_CLAIMS);
+    const result = await wireSignerOf({})(request, CALL_CLAIMS);
     expect(result).toEqual({ request, outcome: 'failed', reason: 'unset' });
     expect(request.bodyUsed).toBe(false);
   });
 
   it('with a key that will not import, hands the very request back unread, with the key form’s reason', async () => {
     const request = call();
-    const result = await wireSignerOf({ sign: 'on', key: 'AAAA' })!(request, CALL_CLAIMS);
+    const result = await wireSignerOf({ key: 'AAAA' })(request, CALL_CLAIMS);
     expect(result).toEqual({ request, outcome: 'failed', reason: 'not-pkcs8-v1' });
     expect(request.bodyUsed).toBe(false);
   });
@@ -1236,7 +1231,7 @@ describe('wireSignerOf: one signer decision for the router and the control plane
   it('signs, adding the pair `named` reads off the bytes it read once', async () => {
     const seen: string[] = [];
     const named = (_: Request, body: ArrayBuffer | undefined) => (seen.push(new TextDecoder().decode(body)), { tenantId: ROUTE.input.tenantId!, scopeId: ROUTE.input.scopeId! });
-    const result = await wireSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })!(call(), CALL_CLAIMS, named);
+    const result = await wireSignerOf({ key: fixture.keys.platform.privateKeyPkcs8 })(call(), CALL_CLAIMS, named);
     expect(result.outcome).toBe('signed');
     expect(seen).toEqual(['{"a":1}']);
     expect(decodeWireEnvelope(result.request.headers.get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({ tenantId: ROUTE.input.tenantId, bodyDigest: await wireDigest('{"a":1}') });
@@ -1244,7 +1239,7 @@ describe('wireSignerOf: one signer decision for the router and the control plane
   });
 
   it('claims the encoder refuses, after the body was read: the request comes back whole, failed as claims', async () => {
-    const result = await wireSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })!(call(), { ...CALL_CLAIMS, aud: '' });
+    const result = await wireSignerOf({ key: fixture.keys.platform.privateKeyPkcs8 })(call(), { ...CALL_CLAIMS, aud: '' });
     expect(result).toMatchObject({ outcome: 'failed', reason: 'claims' });
     expect(result.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
     expect(await result.request.text()).toBe('{"a":1}');
@@ -1254,7 +1249,7 @@ describe('wireSignerOf: one signer decision for the router and the control plane
     const named = () => {
       throw new TypeError('not a claims refusal');
     };
-    const result = await wireSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })!(call(), CALL_CLAIMS, named);
+    const result = await wireSignerOf({ key: fixture.keys.platform.privateKeyPkcs8 })(call(), CALL_CLAIMS, named);
     expect(result).toMatchObject({ outcome: 'failed', reason: 'error' });
     expect(result.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
     expect(await result.request.text()).toBe('{"a":1}');
@@ -1263,7 +1258,7 @@ describe('wireSignerOf: one signer decision for the router and the control plane
   it('a body that cannot be read fails the signing, not the request: handed back, failed as error', async () => {
     const broken = new ReadableStream<Uint8Array>({ pull: (controller) => controller.error(new Error('gone')) });
     const request = new Request('https://vertical/internal/provision', { method: 'POST', body: broken, duplex: 'half' } as RequestInit);
-    const result = await wireSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })!(request, CALL_CLAIMS);
+    const result = await wireSignerOf({ key: fixture.keys.platform.privateKeyPkcs8 })(request, CALL_CLAIMS);
     expect(result).toEqual({ request, outcome: 'failed', reason: 'error' });
   });
 });
@@ -1544,13 +1539,12 @@ describe('a streamed call: a stream marker in the body line (RFC §3.6, Q5)', ()
     await expect(signWireEnvelope(router, { ...ROUTER_CALL.input, body: undefined, target: STREAM.path, stream })).rejects.toThrow(WireClaimsError);
   });
 
-  it('wireStreamSignerOf: off adds nothing; on, its headers verify without the body', async () => {
-    expect(wireStreamSignerOf({ sign: 'off', key: fixture.keys.platform.privateKeyPkcs8 })).toBeNull();
-    expect(await wireStreamSignerOf({ sign: 'on' })!({ method: 'POST', url: `https://v${STREAM.path}` }, { iss: 'platform', kind: 'call', aud: 'todo' }, { length: 5, header: META })).toEqual({
+  it('wireStreamSignerOf: with no key it fails as unset; with one, its headers verify without the body', async () => {
+    expect(await wireStreamSignerOf({})({ method: 'POST', url: `https://v${STREAM.path}` }, { iss: 'platform', kind: 'call', aud: 'todo' }, { length: 5, header: META })).toEqual({
       outcome: 'failed',
       reason: 'unset',
     });
-    const signer = wireStreamSignerOf({ sign: 'on', key: fixture.keys.platform.privateKeyPkcs8 })!;
+    const signer = wireStreamSignerOf({ key: fixture.keys.platform.privateKeyPkcs8 });
     const { tenantId, scopeId } = CALL.input;
     const result = await signer(
       { method: 'post', url: `https://v${STREAM.path}` },

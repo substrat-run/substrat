@@ -89,7 +89,7 @@ function routerEnv(dispatch: ReturnType<typeof namespace>, wire: Record<string, 
   return { ROUTER_SECRET: SECRET, PLATFORM_SECRET: CALL_SECRET, CONTROL_PLANE: directory(), DISPATCH: dispatch, ...wire, ...over } as unknown as Env;
 }
 
-const ON = () => ({ WIRE_SIGN: 'on', WIRE_ROUTER_KEY: active.privateKey });
+const ON = () => ({ WIRE_ROUTER_KEY: active.privateKey });
 
 /** A request as it left the router: method, url, every header, and the body. */
 async function shapeOf(request: Request) {
@@ -141,54 +141,22 @@ const peerEnv = (dispatch: ReturnType<typeof namespace>, wire: Record<string, st
 
 const PEER_ANSWER = () => Response.json({ result: { listed: 3 } });
 
-describe('off by default: the router sends exactly what it sent before signing existed', () => {
-  const OFF: [string, Record<string, string | undefined>][] = [
-    ['a key with no flag', { WIRE_ROUTER_KEY: 'unread' }],
-    ['the flag off', { WIRE_SIGN: 'off', WIRE_ROUTER_KEY: 'unread' }],
-    ['the flag in another case', { WIRE_SIGN: 'ON', WIRE_ROUTER_KEY: 'unread' }],
-    ['the flag as 1', { WIRE_SIGN: '1', WIRE_ROUTER_KEY: 'unread' }],
-    ['an empty flag', { WIRE_SIGN: '', WIRE_ROUTER_KEY: 'unread' }],
-  ];
-
-  it.each(OFF)('%s: a dispatched route is the same request, and its line names no signing', async (_, wire) => {
-    for (const make of [get, post]) {
-      const today = namespace();
-      const todayLog = captured();
-      await worker.fetch(make(), routerEnv(today));
-      vi.restoreAllMocks();
-      const now = namespace();
-      const log = captured();
-      await worker.fetch(make(), routerEnv(now, wire));
-      expect(await shapeOf(now.seen()[0]!.request)).toEqual(await shapeOf(today.seen()[0]!.request));
-      expect(now.seen()[0]!.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-      expect(log.requestLine()).not.toHaveProperty('wire');
-      expect(Object.keys(log.requestLine()!)).toEqual(Object.keys(todayLog.requestLine()!));
-      expect(log.errors).toEqual([]);
-      vi.restoreAllMocks();
-    }
-  });
-
-  it.each(OFF)('%s: a peer invocation is the same request, and nothing more is logged', async (_, wire) => {
-    const today = namespace(PEER_ANSWER);
-    const todayLog = captured();
-    await peer(peerEnv(today), { parentInvocationId: '01JZ0000000000000000PAR001' });
-    vi.restoreAllMocks();
-    const now = namespace(PEER_ANSWER);
-    const log = captured();
-    await peer(peerEnv(now, wire), { parentInvocationId: '01JZ0000000000000000PAR001' });
-    expect(await shapeOf(now.seen()[0]!.request)).toEqual(await shapeOf(today.seen()[0]!.request));
-    expect(log.lines).toEqual(todayLog.lines);
-    expect(log.errors).toEqual([]);
-  });
-
-  it('its positive twin: the same flag spelled `on`, with a key, signs both', async () => {
+describe('always on (K-66): no switch turns signing off', () => {
+  it.each([['off'], ['ON'], ['1'], ['']])('a stale switch value %j is read by nothing: with a key, a route and a peer invocation are both signed', async (stale) => {
     const routed = namespace();
     captured();
-    await worker.fetch(get(), routerEnv(routed, ON()));
+    await worker.fetch(get(), routerEnv(routed, { ...ON(), WIRE_SIGN: stale }));
     expect(routed.seen()[0]!.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
     const peered = namespace(PEER_ANSWER);
-    await peer(peerEnv(peered, ON()));
+    await peer(peerEnv(peered, { ...ON(), WIRE_SIGN: stale }));
     expect(peered.seen()[0]!.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
+  });
+
+  it('with no key, a peer invocation is refused and nothing is sent: a call has no unsigned way out', async () => {
+    const d = namespace(PEER_ANSWER);
+    captured();
+    expect(await peer(peerEnv(d))).toMatchObject({ ok: false, status: 503 });
+    expect(d.seen()).toEqual([]);
   });
 });
 
@@ -291,7 +259,7 @@ describe('on, a signer that cannot sign: the legacy headers carry the request, a
   ])('a key that is %s: served unsigned, the line says failed, the alarm names why and never the value', async (_, key, reason) => {
     const d = namespace();
     const log = captured();
-    const res = await worker.fetch(get(), routerEnv(d, { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: key }));
+    const res = await worker.fetch(get(), routerEnv(d, { WIRE_ROUTER_KEY: key }));
     expect(res.status).toBe(200);
     const sent = d.seen()[0]!.request;
     expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
@@ -568,14 +536,14 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     for (const key of [active.privateKey, standby.privateKey]) {
       const d = deployment(deploymentEnv('signed-only', both));
       captured();
-      expect((await worker.fetch(get(), routerEnv(d, { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: key }))).status).toBe(200);
+      expect((await worker.fetch(get(), routerEnv(d, { WIRE_ROUTER_KEY: key }))).status).toBe(200);
       expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted' })]);
       vi.restoreAllMocks();
     }
     // Its twin: a deployment the standby key never reached refuses a router switched to it.
     const stale = deployment(deploymentEnv('dual', active.publicKey));
     captured();
-    await worker.fetch(get(), routerEnv(stale, { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: standby.privateKey }));
+    await worker.fetch(get(), routerEnv(stale, { WIRE_ROUTER_KEY: standby.privateKey }));
     expect(stale.lines).toEqual([expect.objectContaining({ outcome: 'legacy-accepted', reason: 'kid' })]);
   });
 });

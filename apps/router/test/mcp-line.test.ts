@@ -111,8 +111,6 @@ beforeAll(async () => {
   ({ withWireGate } = (await import(/* @vite-ignore */ gatePath)) as { withWireGate: Gate });
 });
 
-/** The router's v2 signer, which the line requires. */
-const V2 = { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: '' };
 
 /**
  * A directory over `ROUTES`, counting reads, and a namespace whose every deployment sits behind the
@@ -185,7 +183,7 @@ function world() {
   const env = {
     ROUTER_SECRET: 'router-held-value',
     MCP_LINE: 'on',
-    ...V2,
+    // The router's v2 signing key, which the line requires.
     WIRE_ROUTER_KEY: pair.privateKey,
     CONTROL_PLANE,
     DISPATCH: recordingDispatch,
@@ -203,7 +201,7 @@ const forward = (resource: string, authorization: string, extra: Record<string, 
 describe('handleMcpLine (#3360)', () => {
   it.each([
     ['the line is not switched on', { MCP_LINE: undefined }],
-    ['the router does not sign at all', { WIRE_SIGN: undefined }],
+    ['the router holds no signing key', { WIRE_ROUTER_KEY: undefined }],
   ])('is closed when %s: nothing is resolved or dispatched', async (_why, over) => {
     const w = world();
     const res = await handleMcpLine({ ...w.env, ...over } as Env, caller(), forward(CRM, bearer({ aud: CRM })));

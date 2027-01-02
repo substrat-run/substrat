@@ -69,15 +69,10 @@ function recorder() {
 
 /** `send` behind the control plane's signer, flag on, for `AUD`. */
 const signed = (send: typeof fetch, key: string = active.privateKey, log?: (line: string) => void, aud = AUD) =>
-  platformSignedFetch({ sign: 'on', key, ...(log ? { log } : {}) }, aud, send);
+  platformSignedFetch({ key, ...(log ? { log } : {}) }, aud, send);
 
-describe('platformSignedFetch: off by default', () => {
-  it.each([undefined, '', 'off', 'ON', '1', 'true'])('flag %j: the client is handed the very fetch it would have had', (flag) => {
-    const send = recorder().fetch;
-    expect(platformSignedFetch({ sign: flag, key: active.privateKey }, AUD, send)).toBe(send);
-  });
-
-  it('without a signer, a client hands its fetch exactly the arguments it always did', async () => {
+describe('a client over a plain fetch', () => {
+  it('without the signed fetch, a client hands its fetch exactly the arguments it always did', async () => {
     const calls: unknown[][] = [];
     const fetch = (async (...args: unknown[]) => (calls.push(args), Response.json([]))) as typeof globalThis.fetch;
     const plain = new VerticalClient({ fetch, platformSecret: SECRET });
@@ -406,7 +401,7 @@ describe('every call a client makes, resolved for a scope', () => {
     expect(Object.keys(CALLS).sort()).toEqual(methods.sort());
     for (const name of methods) {
       const r = recorder();
-      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {} }, AUD, r.fetch, { tenantId: T, id: S });
+      const fetch = platformSignedFetch({ key: active.privateKey, log: () => {} }, AUD, r.fetch, { tenantId: T, id: S });
       const attachmentStream = { sha256: (() => ({ update() {}, digest: () => '' })) as never };
       const client = new VerticalClient({ fetch, platformSecret: SECRET, attachmentStream }) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       // The recorder's `{}` is not every method's answer; what it sent is the subject.
@@ -480,16 +475,15 @@ describe('a streamed call (#2498): signed with a stream marker, its body never r
     }
   });
 
-  it('off: the client is handed the very fetch it had, so the streamed call reaches it unchanged and nothing is counted', async () => {
+  it('no key: the streamed call is refused unread and unsent, failed as unset; there is no unsigned way out', async () => {
     const s = sizedStream();
     const d = deployment(s);
     const lines: string[] = [];
-    const fetch = platformSignedFetch({ sign: 'off', key: active.privateKey, log: (l) => lines.push(l) }, AUD, d.send);
-    expect(fetch).toBe(d.send);
-    await new VerticalClient({ fetch, platformSecret: SECRET }).connectorUploadAttachment(upload(s.body));
-    expect(d.calls[0]!.readBefore).toBe(false);
-    expect(new Headers(d.calls[0]!.init!.headers).has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(lines).toEqual([]);
+    const fetch = platformSignedFetch({ key: '', log: (l) => lines.push(l) }, AUD, d.send);
+    expect(fetch).not.toBe(d.send);
+    await expect(new VerticalClient({ fetch, platformSecret: SECRET }).connectorUploadAttachment(upload(s.body))).rejects.toThrow();
+    expect(d.calls).toEqual([]);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toContainEqual({ substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'unset' });
   });
 
   it('a Request handed whole with a body is never read, whatever it was built from: to an unlisted route it is refused unsent', async () => {
@@ -541,7 +535,7 @@ describe('a streamed call (#2498): signed with a stream marker, its body never r
 
 describe('version 2 (K-66): the platform row, and never a call without the envelope once the flag is on', () => {
   const v2 = (send: typeof fetch, over: { key?: string } = {}, log?: (line: string) => void, aud = AUD) =>
-    platformSignedFetch({ sign: 'on', key: active.privateKey, ...over, ...(log ? { log } : {}) }, aud, send);
+    platformSignedFetch({ key: active.privateKey, ...over, ...(log ? { log } : {}) }, aud, send);
 
   it('signs version 2 naming no caller and the actor `platform`, beside the legacy header', async () => {
     const lines: string[] = [];
@@ -649,7 +643,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     it('withheld: no shared value leaves, the entry admits on the envelope and hands the app its own value', async () => {
       const d = deployment(own(), () => ({ claim: () => true }));
       const { through, sent } = sentThrough(d.fetch);
-      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, withhold: async () => true }, AUD, through);
+      const fetch = platformSignedFetch({ key: active.privateKey, withhold: async () => true }, AUD, through);
       await new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S);
       expect(sent[0]!.headers.get('x-substrat-platform')).toBeNull();
       expect(sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
@@ -660,18 +654,18 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     it('not withheld: the shared value still goes beside the envelope, as before', async () => {
       const d = deployment(own(), () => ({ claim: () => true }));
       const { through, sent } = sentThrough(d.fetch);
-      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, withhold: async () => false }, AUD, through);
+      const fetch = platformSignedFetch({ key: active.privateKey, withhold: async () => false }, AUD, through);
       await new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S);
       expect(sent[0]!.headers.get('x-substrat-platform')).toBe(SECRET);
     });
 
-    it('withheld with signing off: refused, and nothing is sent', async () => {
+    it('withheld with no key: refused, and nothing is sent', async () => {
       const send = recorder();
       const lines: string[] = [];
-      const fetch = platformSignedFetch({ sign: 'off', key: active.privateKey, withhold: async () => true, log: (l) => lines.push(l) }, AUD, send.fetch);
+      const fetch = platformSignedFetch({ withhold: async () => true, log: (l) => lines.push(l) }, AUD, send.fetch);
       await expect(new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S)).rejects.toThrow();
       expect(send.sent).toEqual([]);
-      expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'unsigned' }]);
+      expect(lines.map((l) => JSON.parse(l) as unknown)).toContainEqual({ substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'unset' });
     });
   });
 
@@ -809,7 +803,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
 
     it.each(['dual', 'signed-only'] as const)('%s: a move wave, a withdrawal, a rollback and an import, signed by the control plane’s own client, are served', async (state) => {
       const d = door(state);
-      const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S }), platformSecret: SECRET });
+      const client = new VerticalClient({ fetch: platformSignedFetch({ key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S }), platformSecret: SECRET });
       await wave(client);
       expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `request rollback ${S}`, `withdraw rollback ${S}`, `import ${S}`]);
     });
@@ -879,7 +873,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
   ])('%s: admitted on its envelope alone, its nonce spent in the scope its client is resolved for', async (_, call) => {
     const claimed: string[] = [];
     const d = deployment(deploymentEnv('dual'), (_e, scope) => ({ claim: () => (claimed.push(scope), true) }));
-    const send = platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S });
+    const send = platformSignedFetch({ key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S });
     await call(new VerticalClient({ fetch: send, platformSecret: 'withdrawn' }));
     expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', legacy: 'invalid', tenantId: T, scopeId: S })]);
     expect(claimed).toEqual([S]);
@@ -928,7 +922,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       }));
       let sends = 0;
       const send = ((input: RequestInfo | URL, init?: RequestInit) => (sends++, d.fetch(input, init))) as typeof globalThis.fetch;
-      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, aud, send);
+      const fetch = platformSignedFetch({ key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, aud, send);
       const reap = () => new VerticalClient({ fetch, platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S }).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
       return { reap, d, sends: () => sends };
     };
@@ -972,7 +966,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       expect([refused.sends(), refused.d.handed, refused.d.lines.map((l) => l.outcome)]).toEqual([1, [], ['refused']]);
       let calls = 0;
       const busy = (async () => (calls++, Response.json({ detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }))) as unknown as typeof globalThis.fetch;
-      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, NEW_AUD, busy);
+      const fetch = platformSignedFetch({ key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, NEW_AUD, busy);
       await expect(new VerticalClient({ fetch, platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
       expect([calls, clock.waits]).toEqual([1, []]);
     });
@@ -1000,7 +994,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         if (++sends === 2) setTimeout(() => aborter.abort(new Error('past its deadline')), 0);
         return new Response(WIRE_FAULT_BODY, { status: 503, headers: { 'content-type': 'application/problem+json' } });
       }) as unknown as typeof globalThis.fetch;
-      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: () => MADE } }, NEW_AUD, faulting);
+      const fetch = platformSignedFetch({ key: active.privateKey, log: () => {}, resend: { now: () => MADE } }, NEW_AUD, faulting);
       await expect(fetch('https://vertical.invalid/internal/x', { method: 'POST', body: '{}', signal: aborter.signal })).rejects.toThrow('past its deadline');
       expect(sends).toBe(2);
     });
@@ -1112,7 +1106,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     it.each(['1', '2'] as const)('version %s: the process starts and the client is told its run', async (version) => {
       const d = door();
       const told: unknown[] = [];
-      const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey, version }, AUD, d.fetch), platformSecret: SECRET });
+      const client = new VerticalClient({ fetch: platformSignedFetch({ key: active.privateKey, version }, AUD, d.fetch), platformSecret: SECRET });
       const result = await client.verticalInvoke({ caller, tenantId: T, scopeId: S, operation: 'proc/rename', onProcess: (r) => told.push(r) });
       expect(result).toEqual({ renamed: true });
       expect(d.lines).toEqual([expect.objectContaining({ state: 'signed-only', outcome: 'signed-accepted' })]);

@@ -6,7 +6,7 @@ import { handleConnectorScriptCall, type Env } from '../src/worker.js';
 
 /**
  * A connector script's signed door, the router's half (docs/rfc/connector-scripts.md §3.5): behind
- * `CONNECTOR_SCRIPT_WIRE`, beside `WIRE_SIGN` and a usable key, a covered role's call carries the router's
+ * `CONNECTOR_SCRIPT_WIRE`, beside a usable key, a covered role's call carries the router's
  * K-58 envelope over the exact bytes sent; a call the router does not sign goes as it does today; one line per call names
  * the state the script answered.
  */
@@ -79,7 +79,7 @@ describe("a connector script's signed door: the router (§3.5)", () => {
 
   it("signs a covered role with both switches on: the script's audience, the empty pair, the exact bytes sent, and one line naming the state answered", async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { out, request } = await send({ CONNECTOR_SCRIPT_WIRE: 'on', WIRE_SIGN: 'on', WIRE_ROUTER_KEY: key.privateKey }, target(TENANT), probe, 'signed-only');
+    const { out, request } = await send({ CONNECTOR_SCRIPT_WIRE: 'on', WIRE_ROUTER_KEY: key.privateKey }, target(TENANT), probe, 'signed-only');
     expect(out.status).toBe(200);
     const body = await request.text();
     const verdict = await verifyWireEnvelope({
@@ -98,16 +98,15 @@ describe("a connector script's signed door: the router (§3.5)", () => {
   });
 
   it.each([
-    ['the switch off', { wire: false, sign: true, key: 'good' }, target(null), candidate, null],
-    ['WIRE_SIGN off', { wire: true, sign: false, key: 'good' }, target(null), candidate, 'unset'],
-    ['an unusable key', { wire: true, sign: true, key: 'bad' }, target(null), candidate, 'key'],
-    ['a role the door does not cover', { wire: true, sign: true, key: 'good' }, target(TENANT), lookup, 'uncovered'],
+    ['the switch off', { wire: false, key: 'good' }, target(null), candidate, null],
+    ['no key', { wire: true, key: 'none' }, target(null), candidate, 'unset'],
+    ['an unusable key', { wire: true, key: 'bad' }, target(null), candidate, 'key'],
+    ['a role the door does not cover', { wire: true, key: 'good' }, target(TENANT), lookup, 'uncovered'],
   ] as const)('sends the call as it does today, with %s', async (_, flags, t, r, reason) => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env: Partial<Env> = {
       ...(flags.wire ? { CONNECTOR_SCRIPT_WIRE: 'on' } : {}),
-      ...(flags.sign ? { WIRE_SIGN: 'on' } : {}),
-      WIRE_ROUTER_KEY: flags.key === 'good' ? key.privateKey : 'not-a-key',
+      ...(flags.key === 'none' ? {} : { WIRE_ROUTER_KEY: flags.key === 'good' ? key.privateKey : 'not-a-key' }),
     };
     const { out, request } = await send(env, t, r);
     expect(out.status).toBe(200);
@@ -118,7 +117,7 @@ describe("a connector script's signed door: the router (§3.5)", () => {
 
   it('signs with the key it holds, so a script listing only another key would not verify the call', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { request } = await send({ CONNECTOR_SCRIPT_WIRE: 'on', WIRE_SIGN: 'on', WIRE_ROUTER_KEY: key.privateKey }, target(null), candidate);
+    const { request } = await send({ CONNECTOR_SCRIPT_WIRE: 'on', WIRE_ROUTER_KEY: key.privateKey }, target(null), candidate);
     const verdict = await verifyWireEnvelope({
       headers: request.headers,
       keys: await wireVerificationKeys({ router: other.publicKey }),

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * The signers' release gate (RFC wire-signing §7, follow-on 4's last part): before a signer — the
- * router or the control plane — is deployed, read every environment's down-channel and, while any of
- * them may be `signed-only`, refuse a signer whose `sign` flag is off, or a build that would not sign.
- * In `signed-only` a deployment accepts a call down only on a valid envelope, so a signer that stops
- * signing takes every vertical in that environment down with it.
+ * router or the control plane — is deployed, refuse it when it holds no signing key, in every
+ * environment and every down-channel, since signing has no switch (K-66) and a signer with no key
+ * refuses every call to every app. Then read every environment's down-channel and, while any of them
+ * may be `signed-only`, refuse a build that would not sign: in `signed-only` a deployment accepts a
+ * call down only on a valid envelope.
  *
  * The control plane cannot refuse this itself: it does not deploy the router or itself. So the gate
  * lives in each signer's own deploy, `cf:deploy` and `cf:deploy:test`, which both workflows run. A
@@ -20,17 +21,19 @@
  *   and the gate holds. Absent, it is `dual`. A control plane whose secrets cannot be read may be
  *   either, and holds too. A control plane that does not exist is no environment.
  *   The walk, not the setting, makes the flip, so after a revert (the setting deleted) a script stays
- *   `signed-only` until a walk takes it back: revert, walk, then touch `sign` (`secrets/wire-keys.md`).
- * - **The signer's `sign` flag.** `WIRE_SIGN` absent is off (unset is off, RFC §5), and is refused.
- *   Set, its value is unreadable: an explicit `off` written over `on` is not seen here.
+ *   `signed-only` until a walk takes it back: revert, walk, then touch the signer's key (`secrets/wire-keys.md`).
+ * - **The signer's key.** Signing has no switch (K-66): a signer signs with its key, `WIRE_ROUTER_KEY` or
+ *   `WIRE_PLATFORM_KEY`, and with none it signs nothing. Absent is refused. Set, its value is
+ *   unreadable: a key that will not import is not seen here, and is the signer's alarm.
  * - **Whether the build signs.** The bundle `wrangler deploy --dry-run` writes, read for two marks a
- *   signer cannot drop without dropping signing: the read of its `WIRE_SIGN` flag, and the `wire-sign`
+ *   signer cannot drop without dropping signing: the read of its signing key, and the `wire-sign`
  *   line each signature writes. A proxy, not a proof: it catches the signer leaving the bundle (a
  *   revert of the signing code, a release from before it), not a signer that signs wrongly, which the
  *   signers' own suites hold. Bundled only while an environment may be `signed-only`.
  *
- * Fails closed: what it cannot read holds the gate, and a held gate needs the flag set and a build that
- * signs, which every release since step 2 is. So a deploy is refused only when signing would stop.
+ * Fails closed: a key it cannot read is refused, what else it cannot read holds the gate, and a held
+ * gate needs a build that signs, which every release since step 2 is. So a deploy is refused only when
+ * signing would stop.
  *
  * Usage (from the signer's directory, after tools/wrangler-config.mjs wrote its config):
  *   node ../../tools/wire-release-gate.mjs --signer router|control-plane --config wrangler.generated.jsonc [--env test]
@@ -46,16 +49,16 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The control plane's setting that asks for the flip (follow-on 7). */
 export const DOWN_CHANNEL_SECRET = 'WIRE_DOWN_CHANNEL';
-/** A signer's `sign` flag, on both signers (RFC §5). */
-export const SIGN_SECRET = 'WIRE_SIGN';
+/** Each signer's signing key (RFC §6): with none, it signs nothing (K-66). */
+export const KEY_SECRET = { router: 'WIRE_ROUTER_KEY', 'control-plane': 'WIRE_PLATFORM_KEY' };
 
 /**
- * The marks a signer's bundle carries while it signs: the read of its flag, and the line each
+ * The marks a signer's bundle carries while it signs: the read of its key, and the line each
  * signature writes (`{ router: 'wire-sign' }`, `{ substrat: 'wire-sign' }`). Renaming either in the
  * signer's source is a change to make here in the same PR.
  */
 export const SIGNER_MARKS = [
-  { what: 'the read of its WIRE_SIGN flag', pattern: /\bWIRE_SIGN\b/ },
+  { what: 'the read of its signing key', pattern: /\bWIRE_(?:ROUTER|PLATFORM)_KEY\b/ },
   { what: 'the wire-sign line each signature writes', pattern: /["'`]wire-sign["'`]/ },
 ];
 
@@ -73,15 +76,16 @@ export function environmentState(names) {
 }
 
 /**
- * The signer's `sign` flag, from its own secret names.
+ * Whether the signer holds its key, from its own secret names.
  *
  * @param {ReadonlySet<string> | null | 'absent'} names
+ * @param {'router' | 'control-plane'} signer
  * @returns {'set' | 'off' | 'unknown'}
  */
-export function signFlag(names) {
+export function signingKey(names, signer) {
   if (names === 'absent') return 'off';
   if (names === null) return 'unknown';
-  return names.has(SIGN_SECRET) ? 'set' : 'off';
+  return names.has(KEY_SECRET[signer]) ? 'set' : 'off';
 }
 
 /**
@@ -94,11 +98,13 @@ export function bundleMissing(texts) {
 }
 
 /**
- * The gate. Holds while any environment may be `signed-only` or cannot be read; then refuses a
- * signer whose flag is off or unreadable, and a build that lacks a mark or could not be bundled.
+ * The gate. Refuses a signer whose key is absent or unreadable, always: signing has no switch (K-66),
+ * so a signer with no key refuses every call to every app, in `dual` as in `signed-only`. While any
+ * environment may be `signed-only` or cannot be read it is also held, and then refuses a build that
+ * lacks a mark or could not be bundled.
  *
  * @param {{
- *   signer: string;
+ *   signer: 'router' | 'control-plane';
  *   environments: readonly { name: string; state: 'dual' | 'may-be-signed-only' | 'unknown' }[];
  *   sign: 'set' | 'off' | 'unknown';
  *   bundle?: { missing: readonly string[] } | { unread: string };
@@ -106,13 +112,13 @@ export function bundleMissing(texts) {
  * @returns {{ held: readonly string[]; refusals: readonly string[] }}
  */
 export function gateVerdict({ signer, environments, sign, bundle }) {
+  const refusals = [];
+  if (sign === 'off') refusals.push(`${signer}'s ${KEY_SECRET[signer]} is not set: signing has no switch, so a signer with no key refuses every call to every app`);
+  if (sign === 'unknown') refusals.push(`${signer}'s secrets could not be read, so whether it holds its key is unknown`);
   const held = environments
     .filter((e) => e.state !== 'dual')
     .map((e) => (e.state === 'unknown' ? `${e.name}: its control plane's secrets could not be read` : `${e.name}: ${DOWN_CHANNEL_SECRET} is set, so it may be signed-only`));
-  if (held.length === 0) return { held, refusals: [] };
-  const refusals = [];
-  if (sign === 'off') refusals.push(`${signer}'s ${SIGN_SECRET} is not set: unset is off, and a signer that stops signing refuses every call down to a signed-only deployment`);
-  if (sign === 'unknown') refusals.push(`${signer}'s secrets could not be read, so whether it still signs is unknown`);
+  if (held.length === 0) return { held, refusals };
   if (!bundle) refusals.push(`${signer}'s build was not read`);
   else if ('unread' in bundle) refusals.push(`${signer}'s build could not be bundled to be read: ${bundle.unread}`);
   else for (const what of bundle.missing) refusals.push(`${signer}'s build lacks ${what}: it would not sign`);
@@ -223,26 +229,27 @@ function main(argv) {
     return { name: e ?? 'prod', state: account ? environmentState(secretNames(script, { cwd, account })) : 'unknown' };
   });
   const own = parseJsonc(readFileSync(join(cwd, config), 'utf8'));
-  const first = gateVerdict({ signer, environments, sign: 'set', bundle: { missing: [] } });
-  if (first.held.length === 0) {
-    console.log(`wire-release-gate: no environment may be signed-only (${environments.map((e) => e.name).join(', ')}): ${signer} deploys ungated.`);
+  // The key is read for every deploy: without it this signer refuses every call, whatever the down-channel.
+  const sign = account ? signingKey(secretNames(scriptName(own, env), { cwd, account }), signer) : 'unknown';
+  const first = gateVerdict({ signer, environments, sign, bundle: { missing: [] } });
+  if (first.held.length === 0 && first.refusals.length === 0) {
+    console.log(`wire-release-gate: ${signer} holds its key, and no environment may be signed-only (${environments.map((e) => e.name).join(', ')}): its build is not read.`);
     return 0;
   }
-  const sign = account ? signFlag(secretNames(scriptName(own, env), { cwd, account })) : 'unknown';
-  const bundle = bundleOf({ cwd, config, env });
-  const verdict = gateVerdict({ signer, environments, sign, bundle });
+  const verdict = first.held.length === 0 ? first : gateVerdict({ signer, environments, sign, bundle: bundleOf({ cwd, config, env }) });
   for (const h of verdict.held) console.log(`wire-release-gate: held — ${h}`);
   if (!account) console.log('wire-release-gate: no account id to read with (CLOUDFLARE_ACCOUNT_ID, or CF_ACCOUNT_ID in secrets/platform.prod.env)');
   if (verdict.refusals.length === 0) {
-    console.log(`wire-release-gate: ${signer} keeps signing: its flag is set and its build carries the signer.`);
+    console.log(`wire-release-gate: ${signer} keeps signing: its key is set and its build carries the signer.`);
     return 0;
   }
-  console.error(`\nwire-release-gate: refusing to deploy ${signer} — an environment may be signed-only, and:`);
+  console.error(`\nwire-release-gate: refusing to deploy ${signer}:`);
   for (const r of verdict.refusals) console.error(`  - ${r}`);
   console.error(`
-  In signed-only a deployment accepts a call down only on a valid envelope (RFC wire-signing §7).
-  Revert the flip first: delete the control plane's ${DOWN_CHANNEL_SECRET}, deploy it, and walk the
-  fleet so every script is dual again (secrets/wire-keys.md, "The flip to signed-only"). Then deploy.`);
+  A signer with no key refuses every call: put the key (pnpm wire-keys doctor --env <env>, then the
+  secrets push) before deploying. In signed-only a deployment also accepts a call down only on a valid
+  envelope (RFC wire-signing §7): to deploy a build that does not sign, revert the flip first (delete the
+  control plane's ${DOWN_CHANNEL_SECRET}, deploy it, walk the fleet; secrets/wire-keys.md).`);
   return 1;
 }
 

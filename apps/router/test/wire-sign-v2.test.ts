@@ -59,7 +59,7 @@ beforeAll(async () => {
 
 afterEach(() => vi.restoreAllMocks());
 
-const V2 = () => ({ WIRE_SIGN: 'on', WIRE_ROUTER_KEY: active.privateKey });
+const V2 = () => ({ WIRE_ROUTER_KEY: active.privateKey });
 
 const claimsOf = (request: Request): WireClaims => decodeWireEnvelope(request.headers.get(WIRE_ENVELOPE_HEADER) ?? '')!.claims;
 
@@ -163,9 +163,9 @@ const binding = { scopeId: S, operation: 'docs/land', permission: 'documents:lan
 const sweep = (env: Env) =>
   handleConnectorCall(env, { deploymentRef: REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] });
 
-describe('off: every call goes as it did before signing existed', () => {
-  it('a peer invocation, a broker relay and a connector call each go unsigned, on the legacy credential', async () => {
-    const off = { ...V2(), WIRE_SIGN: 'off' };
+describe('no key: no call goes unsigned (K-66)', () => {
+  it('a peer invocation, a broker relay and a connector call are each refused, and nothing leaves the router', async () => {
+    const off = { ...V2(), WIRE_ROUTER_KEY: undefined };
     const toPeer = deployment(PEER_REF);
     const toConnector = deployment(REF);
     const log = captured();
@@ -173,9 +173,8 @@ describe('off: every call goes as it did before signing existed', () => {
     await peer(envOf(toPeer, off));
     await relay(envOf(toPeer, off));
     await sweep(envOf(toConnector, off));
-    expect([toPeer.sent.length, toConnector.sent.length]).toEqual([2, 1]);
-    for (const sent of [...toPeer.sent, ...toConnector.sent]) expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect([...log.lines, ...log.errors].filter((l) => String(l['router']).startsWith('wire-sign'))).toEqual([]);
+    expect([toPeer.sent.length, toConnector.sent.length]).toEqual([0, 0]);
+    expect(log.errors.filter((l) => l['router'] === 'wire-sign-refused').map((l) => l['reason'])).toEqual(['unset', 'unset', 'unset']);
   });
 });
 
@@ -318,16 +317,16 @@ describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): an app it names is sent neither sh
     expect(warned.join('')).not.toContain('everyone');
   });
 
-  it('with signing off, a withheld app is sent nothing at all: never a request with neither credential', async () => {
+  it('with no key, a withheld app is sent nothing at all: never a request with neither credential', async () => {
     const toRoute = deployment(REF, OWN);
     const toPeer = deployment(PEER_REF, OWN);
     const log = captured();
-    const off = { ...V2(), WIRE_SIGN: 'off', WIRE_LEGACY_WITHHOLD: 'fleet' };
+    const off = { ...V2(), WIRE_ROUTER_KEY: undefined, WIRE_LEGACY_WITHHOLD: 'fleet' };
     const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toRoute, off));
     expect(res.status).toBe(503);
     expect(await peer(envOf(toPeer, off))).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
     expect([toRoute.sent, toPeer.sent]).toEqual([[], []]);
-    expect(log.errors).toContainEqual({ router: 'wire-sign-refused', kind: 'call', aud: PEER_REF, v: 2, reason: 'unsigned' });
+    expect(log.errors).toContainEqual({ router: 'wire-sign-refused', kind: 'call', aud: PEER_REF, v: 2, reason: 'unset' });
   });
 });
 

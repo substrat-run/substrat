@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 import {
   createPeerCallResolver,
   peerCallKvKey,
@@ -110,7 +111,7 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
     const dispatch = { get: () => ({ fetch: async () => Response.json({ result: { ok: 1 } }) }) };
     const run = (over: Partial<Env>) => {
       const dir = directory();
-      const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: dir, DISPATCH: dispatch, ...over } as unknown as Env;
+      const env = { PLATFORM_SECRET: 's', WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: dir, DISPATCH: dispatch, ...over } as unknown as Env;
       return handlePeerCall(env, caller, { vertical: 'acme/crm', operation: 'customer/list' }).then((outcome) => ({ outcome, dir }));
     };
 
@@ -184,7 +185,7 @@ describe('#3707: under `on`, each read says where its answer came from', () => {
       const run = async (bound: boolean, scopeId: string) => {
         logged.mockClear();
         const routes = kv({ [peerCallKvKey({ ...key, callerScopeId: scopeId })]: entry, [servingPolicyKvKey('acme/crm')]: policy });
-        const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: directory(), DISPATCH: dispatch, ...(bound ? { ROUTES: routes } : {}) } as unknown as Env;
+        const env = { PLATFORM_SECRET: 's', WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: directory(), DISPATCH: dispatch, ...(bound ? { ROUTES: routes } : {}) } as unknown as Env;
         await handlePeerCall(env, { ...caller, scopeId }, { vertical: 'acme/crm', operation: 'customer/list' });
         return logged.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('peer-read-model'));
       };

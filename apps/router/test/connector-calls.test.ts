@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, connectorScriptCallBody, mintConnectorCallNonce, readConnectorCallFrame, type ConnectorCallByteStream } from '@substrat-run/contracts';
 import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from '../src/worker.js';
 
@@ -75,7 +76,7 @@ function dispatch(response: () => Response = () => Response.json({ ok: true, res
 }
 
 const call = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown) =>
-  handleConnectorCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t, r, context);
+  handleConnectorCall({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t, r, context);
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -216,7 +217,7 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
   });
   const candidate = { role: 'probe-candidate', provider: 'bolagsverket', secret: { clientId: 'c', clientSecret: 's' }, config: { environment: 'prod' } };
   const callScript = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown, attachments?: readonly ConnectorCallByteStream[]) =>
-    handleConnectorScriptCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t, r, context, attachments);
+    handleConnectorScriptCall({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t, r, context, attachments);
 
   const SCRIVE = scriptTarget({ script: 'substrat-connector-scrive', hosts: ['api.scrive.example'] });
   const opened = (...lengths: number[]) => ({
@@ -399,7 +400,7 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
 });
 
 describe('ConnectorCalls.describeScript (B16)', () => {
-  const describeScript = (env: Partial<Env>, t: unknown) => handleConnectorScriptDescribe({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t);
+  const describeScript = (env: Partial<Env>, t: unknown) => handleConnectorScriptDescribe({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t);
   const declared = { provider: 'bolagsverket', credentialBinding: true };
 
   it('asks the script alone what it declares: a GET with no body, no secret, no tenant and no egress host', async () => {

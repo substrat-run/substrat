@@ -16,9 +16,9 @@
 // it changes without a code deploy, and never with a vertical re-push:
 //   wrangler secret put FIELD_COVERAGE_SAMPLE_RATE      # `wrangler secret delete` turns it off
 //
-// Optional (RFC wire-signing, step 2): the router's wire key and its `sign` flag. Off unless
-// WIRE_SIGN is exactly `on`; off, the router sends what it sent before. Pushed with
-// scripts/secrets.mjs as WIRE_ROUTER_KEY and WIRE_ROUTER_SIGN; runbook secrets/wire-keys.md.
+// Required (RFC wire-signing, K-66): WIRE_ROUTER_KEY, the router's wire key. Every call the router
+// makes is signed; with no usable key a call is refused and a route goes with its legacy headers only.
+// Pushed with scripts/secrets.mjs; runbook secrets/wire-keys.md.
 //
 // Optional (K-58 step 7): WIRE_LEGACY_WITHHOLD, `off` (unset), `canary:<app>` or `fleet`. To an app it
 // names the router sends routes and calls on the envelope alone, with neither shared value; one it

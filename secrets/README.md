@@ -135,8 +135,6 @@ The env file holds one canonical key; the tool sets it under each worker's own n
 | `WIRE_PLATFORM_KEY` | `WIRE_PLATFORM_KEY` | — | — |
 | `WIRE_ROUTER_KEY` | — | — | `WIRE_ROUTER_KEY` |
 | `WIRE_ROUTER_PUBLIC_KEYS` / `WIRE_PLATFORM_PUBLIC_KEYS` | same names | — | — |
-| `WIRE_PLATFORM_SIGN` | `WIRE_SIGN` | — | — |
-| `WIRE_ROUTER_SIGN` | — | — | `WIRE_SIGN` |
 
 The social relay (`id.substrat.net`, #1544) takes one OAuth client per upstream, under
 `RELAY_GOOGLE_*`, `RELAY_GITHUB_*` and `RELAY_APPLE_*` in the file and the unprefixed names
@@ -154,10 +152,9 @@ inventory (`STORE_KEY_AUDIENCES` in `scripts/secrets.mjs`).
 The four `WIRE_*` keys sign and verify the wire envelope ([RFC wire-signing](../docs/rfc/wire-signing.md),
 K-58): the router signs issuer `router`, the control plane issuer `platform`, each with its own
 pair, never the store key. The two public lists are not secret and live on the control plane;
-each carries the key in use and a standby whose private half is held offline. `WIRE_ROUTER_SIGN`
-and `WIRE_PLATFORM_SIGN` are each signer's `sign` flag, off unless set to `on`; once `on` has been
-pushed, turning one off takes an explicit `off` (a blank line is skipped by `push`, which deletes
-nothing). Every upload the control plane makes gives its deployment the two lists, once both are set.
+each carries the key in use and a standby whose private half is held offline. Both private keys
+are required in a deployed environment: signing has no switch (K-66), so a signer with no key
+refuses every call it makes. Every upload the control plane makes gives its deployment the two lists, once both are set.
 [wire-keys.md](./wire-keys.md) is their runbook, and the same check holds them to
 `WIRE_KEY_ISSUERS` in `scripts/secrets.mjs`.
 
