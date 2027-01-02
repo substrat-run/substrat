@@ -266,10 +266,23 @@ describe('a script that serves every scope from a facet takes only a version tha
     const first = await serve(w.running);
     expect(first.status, await first.clone().text()).toBe(200);
     const object = await push(w.tenant, 'object');
+    const { versionManifest } = host.admin;
     const before = uploads.length;
     const back = await serve(object);
     expect(back.status).toBe(409);
     expect(((await back.json()) as { error: string }).error).toContain('the script holds 1 install.');
+    expect(uploads.length).toBe(before);
+
+    // What the environment runs has a manifest that does not read: its installs are asked instead.
+    const stored = vi.spyOn(host.admin, 'versionManifest').mockImplementation(async (actor, slug, versionId) =>
+      versionId === w.running ? '{' : versionManifest.call(host.admin, actor, slug, versionId));
+    try {
+      const unread = await serve(object);
+      expect(unread.status).toBe(409);
+      expect(((await unread.json()) as { error: string }).error).toContain('Whether the version the script runs serves every scope from a facet could not be read');
+    } finally {
+      stored.mockRestore();
+    }
     expect(uploads.length).toBe(before);
   });
 });

@@ -97,7 +97,7 @@ export async function supervisedFormRefusal(
   alone?: boolean,
 ): Promise<SubstratError | null> {
   if (!script || script.versionId === versionId) return null;
-  const running = await facetsAlone(deps, slug, script.versionId);
+  const running = await facetsAlone(deps, slug, script.versionId, 'running');
   if (running === false || (alone ?? (await facetsAlone(deps, slug, versionId))) === true) return null;
   const text = refusalText(await heldOn(deps, slug, script.ref, running === true), running === true);
   return text ? substratError('conflict', text, { reason: FACET_SCOPES_NEED_CLASS_REASON }) : null;
