@@ -379,6 +379,9 @@ export const adminAction = z.enum([
   // Track B — what a script binds as `SCOPE` was changed to the supervisor class, or back: begun before the
   // upload, ended after it. Names the vertical, the script and the state it was in and is in now.
   'setScriptScopeForm',
+  // Track B — staff emptied the second copy of one scope that an unfinished way back left in its old object. Two rows:
+  // asked, before anything is deleted, and done. Names the script, the reason and the tables with their counts.
+  'clearLeftScopeCopy',
   // #2351 — the control plane read a version's migrations from its bundle and recorded their
   // digest. Names the vertical, the version and the digest.
   'recordMigrationsExtracted',
@@ -4048,14 +4051,26 @@ export const scriptScopeForm = z.object({
    * named here, in every later state, until the object form answers for the scope's facet.
    */
   left: z.array(scopeId).optional(),
+  /** Which write this is, minted by its writer: `state` and `left` can come round to what they were, this cannot. */
+  written: z.string().min(1).optional(),
 });
 export type ScriptScopeForm = z.infer<typeof scriptScopeForm>;
-/** One step of it: written only where the script's record still holds `expected`. `next` null forgets it. */
+/** One step of it: written only where the script's record still holds `expected`, and is the write it was read as. `next` null forgets it. */
 export const scriptScopeFormStep = z.object({
   deploymentRef: z.string().min(1),
   verticalSlug: z.string().min(1),
   expected: scriptScopeForm.shape.state.nullable(),
+  /** The record the step rests on (`written`; null for one without, or for none): any write since refuses it. */
+  expectedWritten: z.string().min(1).nullable().optional(),
   next: scriptScopeForm.nullable(),
+  /**
+   * The step is of clearing one scope's copy named in `left`, and is on record as that (`clearLeftScopeCopy`) under the
+   * scope: `asked` before its old object is emptied, `done` as the scope leaves the list. `tables`: what the object held.
+   */
+  cleared: z.object({
+    tenantId, scopeId, reason: z.string().min(1).max(2048), step: z.enum(['asked', 'done']),
+    tables: z.array(z.object({ table: z.string().min(1), rows: z.number().int().positive() })),
+  }).optional(),
 });
 export type ScriptScopeFormStep = z.input<typeof scriptScopeFormStep>;
 

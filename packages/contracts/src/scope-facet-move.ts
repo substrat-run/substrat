@@ -16,6 +16,13 @@ export const SCOPE_FACET_MOVE_VAR = 'SUBSTRAT_SCOPE_FACET_MOVE';
 /** The binding an app that runs both scope classes names the supervisor's class by, beside `SCOPE`. */
 export const SCOPE_SUPERVISED_BINDING = 'SCOPE_SUPERVISED';
 
+/**
+ * The binding a script turned to the end form (scope-facets.md §7) names its object form's class by, for one door
+ * alone: clearing the second copy a second turn left in a scope's old object (`scriptScopeForm.left`). The platform
+ * adds it with the turn and takes it away on the way back. No push may declare it.
+ */
+export const SCOPE_OBJECT_BINDING = 'SCOPE_OBJECT';
+
 /** Which class serves a scope: its own object, or a facet behind the supervisor. */
 export const scopeClass = z.enum(['object', 'supervised']);
 export type ScopeClassName = z.infer<typeof scopeClass>;
@@ -202,6 +209,85 @@ export type FacetRolledBack = z.infer<typeof facetRolledBack>;
  */
 export const switchHolds = z.object({ class: scopeClass, holds: z.array(z.object({ scopeId: z.string().min(1), moduleId: z.string().min(1) })) });
 export type SwitchHolds = z.infer<typeof switchHolds>;
+
+/**
+ * The rows of a left copy that count as a beginning's only where the facet serving the scope holds the same, and what
+ * names each. The facet has to have the row: one taken back there is kept as a mark, so an absent one was never told to it.
+ */
+export const LEFT_COPY_KEYED: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  // The roles the tenant's directory defines, each with its permissions. One dropped since stands in the facet, revoked.
+  _substrat_roles: ['tenant_id', 'role_key'],
+  // Who holds a role on the scope (a provision seats its owner), and what a connection may do on one record
+  // (`leftCopySeat`). Any other tuple is a person's: a grant to somebody, or a link, made in the app.
+  _substrat_tuples: ['subject', 'relation', 'object'],
+});
+
+type LeftRow = Readonly<Record<string, unknown>>;
+/**
+ * A connection's key, on the scope or on one record. The directory records it, and the store's writers of it take no other
+ * subject and relation. The relation is asked too, as an app may have records of a type named `connection`, whose links
+ * are its own.
+ */
+const connectionKey = (t: LeftRow): boolean => String(t['subject']).startsWith('connection:') && String(t['relation']).startsWith('granted:');
+
+/** Whether a tuple is one the platform seats as it begins or reconciles a scope. */
+export const leftCopySeat = (scopeId: string, t: LeftRow): boolean => t['object'] === `scope:${scopeId}` || connectionKey(t);
+
+/**
+ * What of a keyed row is compared beside its key and whether it was taken back: a seat's expiry. The store's own doors
+ * write a person's role there as well, always without one, so one that differs is not as both were begun. A connection's
+ * key is written by the platform alone and its expiry follows the directory's, and so is a role: one that differs there
+ * is the directory's of another day. Its key is enough.
+ */
+export const leftCopyValue = (table: string, row: LeftRow): string | null =>
+  table === '_substrat_tuples' && !connectionKey(row) ? JSON.stringify(row['expires_at'] ?? null) : null;
+
+/** The tables no row of which a person or the app wrote: the store's own records, and copies of what the directory holds. */
+export const LEFT_COPY_BEGUN: readonly string[] = Object.freeze([
+  // The store's own keys: whose it is, its write revision, its load stamp, which reader of permissions it uses.
+  '_substrat_meta',
+  // Which migrations ran, and when: a provision runs them all.
+  '_substrat_migrations',
+  // The rewind point taken before a migration pass over a store that had run some.
+  '_substrat_migration_bookmarks',
+  // Which module each table belongs to, written by the migration that creates it.
+  '_substrat_table_owners',
+  // When each schedule last ran and how it ended. What a run wrote is in other tables, and counts there.
+  '_substrat_schedule_state',
+  // The one-time numbers of signed calls the store took while it served. Each is of no use after its window.
+  '_substrat_wire_nonce_ledger',
+  // The next four are copies of the tenant's directory. Its projection is the one thing that writes or removes a row in
+  // them (left-copy.test.ts holds the source to that), and it removes one without a mark. The facet,
+  // which the directory keeps writing, says what holds now: a row taken back there has no use here.
+  // Who holds a role or a grant on the whole tenant.
+  '_substrat_tenant_tuples',
+  // What the tenant may use, with its quota and its end.
+  '_substrat_entitlements',
+  // Which principal a sign-in is.
+  '_substrat_identity_links',
+  // The public key of each live connection. No secret.
+  '_substrat_connection_keys',
+]);
+
+const tableRows = z.array(z.object({ table: z.string().min(1), rows: z.number().int().positive() }));
+/** Which state of a store a reading is of. An emptying names it, and is refused on any other. */
+export const leftCopyMark = z.object({ loadStamp: z.string().nullable(), revision: z.string().min(1) });
+/**
+ * What a scope's old object holds of it (`scriptScopeForm.left`). `tables`: every table with rows. `other`: of those,
+ * the rows beginning a scope does not write, a person's or unknown. `keyed`: the directory's rows by their key
+ * ({@link LEFT_COPY_KEYED}), for the caller to look up in the facet; `value` is what is compared there beside the key
+ * ({@link leftCopyValue}), `gone` marks one taken back. `refused`: why this
+ * object is no left copy to empty. Names and counts, and keys; no content.
+ */
+export const leftCopyReading = leftCopyMark.extend({
+  empty: z.boolean(),
+  tables: tableRows,
+  other: tableRows,
+  keyed: z.array(z.object({ table: z.string().min(1), key: z.string().min(1), value: z.string().min(1).nullable(), gone: z.boolean() })),
+  refused: z.string().min(1).nullable(),
+});
+export type LeftCopyMark = z.infer<typeof leftCopyMark>;
+export type LeftCopyReading = z.infer<typeof leftCopyReading>;
 
 /**
  * What a request for a rollback by the scope's own wakes answers. Registered already, it is answered as it

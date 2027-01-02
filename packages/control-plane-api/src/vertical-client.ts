@@ -39,7 +39,7 @@ import {
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
 import { SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, QUEUED_PEER_CALL_TARGET, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest, switchHolds, type SwitchHolds } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, QUEUED_PEER_CALL_TARGET, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, facetRollbackRequested, facetRollbackWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest, switchHolds, type SwitchHolds, type LeftCopyMark, leftCopyReading, type LeftCopyReading } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -3900,6 +3900,21 @@ export class VerticalClient {
   /** Every rewind hold the deployment keeps (#1819). Throws where it cannot say, so a caller never reads that as none. */
   async switchHolds(): Promise<SwitchHolds> {
     return this.facetMoveAnswer('switch holds', switchHolds, await this.getInternalWithin<unknown>('/internal/switch-holds', 'switch holds', AUDITED_CALL_DEADLINE_MS));
+  }
+
+  /** What a scope's old object holds of it, on a script whose `SCOPE` is the supervisor class. Writes nothing. */
+  async leftCopy(at: { tenantId: TenantId; scopeId: ScopeId }): Promise<LeftCopyReading> {
+    const q = new URLSearchParams({ tenantId: at.tenantId, scopeId: at.scopeId });
+    const answer = await this.getInternalWithin<unknown>(`/internal/left-copy?${q}`, 'left copy', AUDITED_CALL_DEADLINE_MS).catch((e: unknown) => {
+      if (!(e instanceof ControlPlaneError) || !isRouteMiss(e)) throw e;
+      throw new ControlPlaneError(501, `the app serving scope ${at.scopeId} predates the read of an old object of a scope: push the app again, then retry. Nothing was changed`);
+    });
+    return this.facetMoveAnswer('left copy', leftCopyReading, answer);
+  }
+
+  /** Empty it, where it is as `expect` says. Answers a reading made after it. One that times out may have emptied it: read again. */
+  async emptyLeftCopy(at: { tenantId: TenantId; scopeId: ScopeId; expect: LeftCopyMark }): Promise<LeftCopyReading> {
+    return this.facetMoveAnswer('left copy', leftCopyReading, await this.postInternal<unknown>('/internal/left-copy/empty', at, 'left copy', AUDITED_CALL_DEADLINE_MS));
   }
 
   /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */

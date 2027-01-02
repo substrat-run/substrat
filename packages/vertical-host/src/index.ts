@@ -298,6 +298,10 @@ import {
   facetMoveWithdrawn,
   switchHolds,
   type SwitchHolds,
+  leftCopyMark,
+  type LeftCopyMark,
+  leftCopyReading,
+  type LeftCopyReading,
   facetRolledBack,
   type FacetMoveRequested,
   type FacetMoveStateWire,
@@ -808,6 +812,9 @@ export interface VerticalScopeHost {
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /** The same rollback registered for the scope's own wakes to run, for a scope too large for one call, and withdrawn. */
   requestFacetRollbackLocal?(scopeId: ScopeId): Promise<FacetRollbackRequested>;
+  /** Track B (scope-facets.md §7): what a scope's old object holds once a facet serves it for good, and the emptying of it. */
+  leftCopyLocal?(at: { tenantId: TenantId; scopeId: ScopeId }): Promise<LeftCopyReading>;
+  emptyLeftCopyLocal?(at: { tenantId: TenantId; scopeId: ScopeId; expect: LeftCopyMark }): Promise<LeftCopyReading>;
   withdrawFacetRollbackLocal?(scopeId: ScopeId): Promise<FacetRollbackWithdrawn>;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
@@ -3205,6 +3212,19 @@ export function mountPlatformSurface<Env extends object>(
     const request = facetMoveHost(c.env, 'requestFacetRollbackLocal');
     if (!request) return refuseStatus(c, 501, noFacetMoves);
     return c.json(facetMoveAnswer(facetRollbackRequested, await request(body.scopeId)));
+  });
+  // A left copy of a scope in its old object: read, and emptied where the reading named says it may be.
+  const noLeftCopies = 'this deployment cannot reach an old object of a scope (scope-facets.md §7): push the app again, then retry. Nothing was changed';
+  app.get('/internal/left-copy', async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.leftCopyLocal) return refuseStatus(c, 501, noLeftCopies);
+    return c.json(facetMoveAnswer(leftCopyReading, await host.leftCopyLocal({ tenantId: tenantIdOf.parse(c.req.query('tenantId')), scopeId: scopeIdOf.parse(c.req.query('scopeId')) })));
+  });
+  app.post('/internal/left-copy/empty', async (c) => {
+    const body = z.object({ tenantId: tenantIdOf, scopeId: scopeIdOf, expect: leftCopyMark }).parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.emptyLeftCopyLocal) return refuseStatus(c, 501, noLeftCopies);
+    return c.json(facetMoveAnswer(leftCopyReading, await host.emptyLeftCopyLocal(body)));
   });
   app.post('/internal/facet-rollback/withdraw', async (c) => {
     const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());

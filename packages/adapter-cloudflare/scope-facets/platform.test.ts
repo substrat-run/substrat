@@ -428,6 +428,9 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'facetRollbackCopy',
       'wipeObjectCopy',
       'noteKeptCopy',
+      // A second copy left in the object form: read, and emptied. A facet refuses both.
+      'leftCopyRead',
+      'emptyLeftCopy',
       'isCopy',
       'isCleanRoomCopy',
       'keptCopy',

@@ -600,6 +600,8 @@ import {
   type ScopeClassRecord,
   type ScopeWorkState,
 } from './scope-facet-move.js';
+import type { LeftCopyMark, LeftCopyReading } from '@substrat-run/contracts';
+import { LEFT_COPY_OTHER, sortLeftCopy } from './left-copy.js';
 import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
@@ -19449,6 +19451,57 @@ function scopeClass(
       if (fresh) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
       await this.armAlarmBy(Date.now());
       return { registered: registration };
+    }
+
+    /**
+     * Track B: what this object holds of a scope a facet serves, begun here a second time (`left-copy.ts`). A read:
+     * nothing is written and no alarm set, so an object that holds nothing stays one never begun.
+     */
+    leftCopyRead(tenant: string, scopeId: string): LeftCopyReading {
+      this.assertObjectForm('leftCopyRead');
+      const { kv } = this.ctx.storage;
+      const held = sortLeftCopy(this.tableNames(), scopeId, (sql) => this.sql.exec(sql).toArray() as Record<string, unknown>[]);
+      const empty = held.tables.length === 0;
+      const owner = this.metaValue(PROVISIONED_FOR_KEY);
+      // Each of these is a store a move, a load, a rollback or a deletion has to do with, never one only begun again.
+      const marks = ([
+        ['a deletion', kv.get<boolean>(REAPED_MARKER) === true],
+        ['a carry to another script', this.carriedAwayCopy || this.isKeptCopy()],
+        ['a move', this.moveAwaits !== null || this.moveSeal !== null || kv.get(FACET_MOVE_KEY) !== undefined || kv.get<ScopeClassRecord>(SCOPE_CLASS_KEY)?.class === 'supervised'],
+        ['a load', this.loadInPieces || this.stageHead() !== null],
+        ['a rollback', [FACET_ROLLBACK_REQUEST_KEY, FACET_ROLLBACK_KEY, OBJECT_COPY_KEY, FACET_COPY_KEY].some((k) => kv.get(k) !== undefined)],
+      ] as const).filter(([, on]) => on).map(([name]) => name);
+      const refused = marks.length > 0
+        ? `it carries the mark of ${marks.join(' and ')}`
+        : empty || owner === tenant ? null : owner === null ? 'it does not say whose it is' : 'it is on record for another team';
+      const { loadStamp, revision } = this.loadMarker();
+      return { loadStamp, revision: revision ?? '0', empty, ...held, refused };
+    }
+
+    /**
+     * Empty this object of the left copy `expect` names, so it is as one never begun and a later way back can put the
+     * scope on record here. No tombstone for that reason. The reading and the emptying are one synchronous step. The
+     * instance ends with it, so nothing it kept in memory is written again: the caller meets a broken call, and reads.
+     */
+    async emptyLeftCopy(tenant: string, scopeId: string, expect: LeftCopyMark): Promise<{ done: 'empty' } | { refused: string }> {
+      this.assertObjectForm('emptyLeftCopy');
+      // Nothing else of this instance runs from the judgement to its end: an alarm run waiting on a call could
+      // otherwise go on between the deletion and the abort, and write a record and an alarm of its own.
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const now = this.leftCopyRead(tenant, scopeId);
+        // With both classes bound the object may serve the scope.
+        if (this.env.SCOPE_SUPERVISED) return { refused: 'the script binds both scope classes, so the object may serve the scope' };
+        if (now.refused !== null) return { refused: now.refused };
+        if (now.empty) return { done: 'empty' };
+        if (now.other.length > 0) return { refused: LEFT_COPY_OTHER(now.other) };
+        if (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision) return { refused: 'it changed since it was read' };
+        // The alarm by name: a script on an older compatibility date keeps it through `deleteAll`.
+        // No test shows it: at the suites' date `deleteAll` takes the alarm too.
+        await Promise.all([this.ctx.storage.deleteAll(), this.ctx.storage.deleteAlarm()]);
+        await this.ctx.storage.sync();
+        this.ctx.abort('scope: a left copy was emptied');
+        return { done: 'empty' };
+      });
     }
 
     /**

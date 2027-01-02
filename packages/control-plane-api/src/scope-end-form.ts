@@ -6,24 +6,29 @@
  * What this module exists to exclude: binding it while ONE scope is still in the object form. That scope would
  * be looked for in the other class, found nowhere and provisioned afresh at its next reconcile, empty and with
  * no error. So every scope the directory places on the script, and every copy it still keeps there, has to
- * answer `supervised` with nothing under way, right before the upload; one that cannot be read refuses it too.
+ * answer `supervised` with nothing under way, right before the upload; one that cannot be read refuses it too. So
+ * does a scope no record places there whose rows are there all the same ({@link unlistedOn}).
  * There is no override.
  *
  * The state is per script (`HostAdmin.scriptScopeForm`): `turning` and `returning` are written before their
  * upload, so a run cut short is on record as unfinished, refuses every other upload to the script, and is
  * continued by asking again.
  */
-import { SCOPE_END_FORM_MARK, SCOPE_SUPERVISED_BINDING, SUPERVISED_SCOPE_CLASS, type PlatformActorId, type ScopeId, type ScriptScopeForm, type SwitchHolds, type TenantId } from '@substrat-run/contracts';
+import { SCOPE_END_FORM_MARK, SCOPE_SUPERVISED_BINDING, SUPERVISED_SCOPE_CLASS, type PlatformActorId, type ScopeId, type ScriptScopeForm, type ScriptScopeFormStep, type SwitchHolds, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { SIGN_IN_RECORDS_MOVE_ID, ulid, ulidTime, type HostAdmin, type ScriptHoldScope } from '@substrat-run/kernel';
 import { appsNamed, type AppSelection } from './app-selection.js';
 import { endFormBindings, type VerticalBundle } from './deploy.js';
 import { ownScripts } from './platform-entry.js';
+import { MOVES_RECORDED_SINCE } from './moved-from-scripts.js';
+import { askedOnce } from './other-scripts.js';
 import type { ClientScope } from './platform-wire.js';
-import { SCOPE_STORAGE_BINDING, routeOfScope } from './scope-copy-cleanup.js';
+import { SCOPE_STORAGE_BINDING, listAllScopeScriptCopies, routeOfScope } from './scope-copy-cleanup.js';
+import { SPINE_PAYLOAD_TABLES, storeHoldsData } from './scope-held.js';
+import { otherScriptNamesOf, ROUTE_ACTIONS } from './scope-scripts.js';
 import { SCRIPT_FORM_HOLD_MS, scopeFormRefusal as refusal, scriptFormHoldKey } from './script-form-hold.js';
 import type { ReadScriptBindingsFn } from './uncarried-state.js';
-import type { VerticalClient } from './vertical-client.js';
+import { isRouteMiss, type VerticalClient } from './vertical-client.js';
 
 export const SCOPE_END_FORM_SETTING = 'SCOPE_END_FORM_APPS';
 /** The apps whose scripts staff may turn: `all`, or exact registry app IDs, comma-separated. Unset selects none. */
@@ -79,9 +84,9 @@ export async function formNowOf({ readBindings, clientFor }: EndFormDeps, ref: s
   return scope.class_name === SUPERVISED_SCOPE_CLASS ? 'supervised' : 'object';
 }
 
-interface Standing {
-  tenantId: TenantId;
-  scopeId: ScopeId;
+interface At { tenantId: TenantId; scopeId: ScopeId }
+
+interface Standing extends At {
   copy: boolean;
   /** When each move that names this scope and this script began, off the copy ledger. */
   moves: readonly number[];
@@ -116,9 +121,10 @@ async function namedBare(admin: HostAdmin, actor: PlatformActorId, slug: string,
  * and each scope whose copy is still kept there, wherever that scope is served now. A scope on no script runs
  * on its version's own, as its requests find it (`scopeDeployment`). One of the team's may name the app without the
  * team's prefix (#417), and is one of the app's all the same ({@link namedBare}). `unplaced` are the app's scopes that
- * neither says, which may be anywhere.
+ * neither says, which may be anywhere, and `elsewhere` those it places on another script.
  */
-async function standingsOn({ admin, actor }: EndFormDeps, slug: string, ref: string): Promise<{ asked: Standing[]; unplaced: ScopeId[] }> {
+interface Found { asked: Standing[]; unplaced: ScopeId[]; elsewhere: (At & { on: string })[] }
+async function standingsOn({ admin, actor }: EndFormDeps, slug: string, ref: string): Promise<Found> {
   const held = await admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: END_FORM_ROWS_MAX });
   const asked = new Map<ScopeId, Standing>();
   // A kept sign-in record is no scope's store.
@@ -133,28 +139,84 @@ async function standingsOn({ admin, actor }: EndFormDeps, slug: string, ref: str
   const versions = new Map<string, ReturnType<HostAdmin['getVersion']>>();
   const versionOf = (id: string, vertical: string) => versions.get(id) ?? versions.set(id, admin.getVersion(actor, id, vertical)).get(id)!;
   const unplaced: ScopeId[] = [];
+  const elsewhere: Found['elsewhere'] = [];
   await mapConcurrent(alive.filter((s) => s.vertical === slug || s.servingRef === ref || ofApp.has(s.id)), ASKED_AT_ONCE, async (s: ScriptHoldScope) => {
     const on = s.servingRef ?? (await routeOfScope({ admin, actor }, (await admin.getScopeRecord(actor, s.tenantId, s.id)) ?? {}, versionOf));
     if (on === ref) add({ tenantId: s.tenantId, scopeId: s.id }, false);
     else if (on === null) unplaced.push(s.id);
+    else elsewhere.push({ tenantId: s.tenantId, scopeId: s.id, on });
   });
-  return { asked: [...asked.values()], unplaced };
+  return { asked: [...asked.values()], unplaced, elsewhere: elsewhere.filter((s) => !asked.has(s.scopeId)) };
 }
 
-type Answer = 'supervised' | 'object' | 'moving' | 'kept' | 'unread';
+type Answer = 'supervised' | 'object' | 'moving' | 'kept' | Unknown;
+/** Unknown, which refuses as a real copy does: the script failed to answer, or runs a release from before the question. */
+type Unknown = 'unread' | 'predates';
+const unknownBy = (e: unknown): Unknown => (e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e)) ? 'predates' : 'unread');
+
+/** Admin log rows read at a time. */
+const LOG_PAGE = 1000;
+
+/**
+ * The living scopes that may have rows on the script with nothing on record to say so: a move from before moves were
+ * recorded left none. Of the app's own, those an erasure would ask it for (`otherScriptNamesOf`). Of the ones another app
+ * has by now, those the admin log of that time shows on the script, or under the app. Throws where either is not read
+ * whole.
+ */
+async function unlistedOn({ admin, actor }: EndFormDeps, slug: string, ref: string, { asked, unplaced, elsewhere }: Found): Promise<At[]> {
+  const once = askedOnce(admin);
+  const may = new Map<ScopeId, At>();
+  await mapConcurrent(elsewhere, ASKED_AT_ONCE, async ({ tenantId, scopeId, on }) => {
+    const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return;
+    const { refs } = await otherScriptNamesOf({ admin: once, actor }, scope, { route: on, copies: await listAllScopeScriptCopies(admin, actor, tenantId, scopeId) });
+    if (refs.has(ref)) may.set(scopeId, { tenantId, scopeId });
+  });
+  const counted = new Set<ScopeId>([...asked.map((s) => s.scopeId), ...unplaced]);
+  const own = new Set(elsewhere.map((s) => s.scopeId));
+  const logged = new Map<ScopeId, At>();
+  for (let cursor: string | undefined, more = true; more;) {
+    const rows = await admin.auditLog(actor, { action: ROUTE_ACTIONS, until: MOVES_RECORDED_SINCE, limit: LOG_PAGE, ...(cursor ? { cursor } : {}) });
+    for (const { tenantId, scopeId, vertical, before, after } of rows) {
+      if (!tenantId || !scopeId || counted.has(scopeId) || may.has(scopeId)) continue;
+      const [was, is] = [before, after] as ({ servingRef?: string; vertical?: string } | null)[];
+      if (was?.servingRef === ref || is?.servingRef === ref || (!own.has(scopeId) && (vertical === slug || is?.vertical === slug))) logged.set(scopeId, { tenantId, scopeId });
+    }
+    cursor = rows.at(-1)?.id;
+    more = rows.length === LOG_PAGE;
+  }
+  await mapConcurrent([...logged.values()], ASKED_AT_ONCE, async (at) => {
+    const scope = await admin.getScopeRecord(actor, at.tenantId, at.scopeId);
+    if (scope && scope.status !== 'reaped') may.set(at.scopeId, at);
+  });
+  return [...may.values()];
+}
+
+/** What keeps a scope of {@link unlistedOn} from being passed over, or null: in the object form, not one row of it may be there. */
+async function unlistedStanding(deps: EndFormDeps, ref: string, at: At): Promise<'rows' | Unknown | null> {
+  const standing = await standingOf(deps, ref, { ...at, copy: false, moves: [] }, true);
+  if (standing === 'supervised') return null;
+  if (standing !== 'object') return standing === 'unread' || standing === 'predates' ? standing : 'rows';
+  try {
+    const client = await deps.clientFor(ref, { tenantId: at.tenantId, id: at.scopeId });
+    return client ? ((await storeHoldsData(client, at.scopeId, (ask) => ask(), SPINE_PAYLOAD_TABLES)) ? 'rows' : null) : 'unread';
+  } catch (e) {
+    return unknownBy(e);
+  }
+}
 
 /** Where one scope stands on the script. Anything that is not a finished move with nothing under way is not `supervised`. */
-async function standingOf(deps: EndFormDeps, ref: string, at: Standing, marks: boolean): Promise<Answer> {
+export async function standingOf(deps: EndFormDeps, ref: string, at: Standing, marks: boolean): Promise<Answer> {
   try {
     const client = await deps.clientFor(ref, { tenantId: at.tenantId, id: at.scopeId });
     if (!client) return 'unread';
     const state = await client.facetMoveState(at.scopeId);
     if (state.registration || state.progress || state.routeBack || state.rollback?.registration) return 'moving';
-    if (state.class === 'supervised' && marks && state.keptCopy !== null) return state.keptCopy === undefined ? 'unread' : 'kept';
-    if (state.class === 'supervised') return state.rollback === undefined ? 'unread' : 'supervised';
+    if (state.class === 'supervised' && marks && state.keptCopy !== null) return state.keptCopy === undefined ? 'predates' : 'kept';
+    if (state.class === 'supervised') return state.rollback === undefined ? 'predates' : 'supervised';
     return 'object';
-  } catch {
-    return 'unread';
+  } catch (e) {
+    return unknownBy(e);
   }
 }
 
@@ -193,11 +255,27 @@ export async function judgeEndForm(
     ['moving', 'on their way into a facet or out of one'],
     ['kept', 'in a facet with a copy a rollback left in the object form, which an erasure could not reach once it is unbound'],
     ['unread', 'not read: the script did not say where they stand'],
+    ['predates', 'not read: the release the script runs predates the question, so a newer one has to be served there first'],
   ] as const) {
     const ids = these(standing);
     if (ids.length > 0) refusals.push(`${ids.length} of ${scopes.length} scopes are ${words}: ${named(ids)}`);
   }
   if (found.unplaced.length > 0) refusals.push(`${found.unplaced.length} scopes of the app are on no script, and no version names one, so nobody can say where their data is: ${named(found.unplaced)}`);
+  if (marks) {
+    try {
+      const unlisted = await mapConcurrent(await unlistedOn(deps, slug, ref, found), ASKED_AT_ONCE, async (at) => ({ id: at.scopeId, is: await unlistedStanding(deps, ref, at) }));
+      for (const [is, words] of [
+        ['rows', 'have rows on it that no record names, which an erasure could not reach once the object form is unbound'],
+        ['unread', 'may have rows on it that no record names, and it did not say'],
+        ['predates', 'may have rows on it that no record names, and the release it runs predates the question, so a newer one has to be served there first'],
+      ] as const) {
+        const ids = unlisted.filter((s) => s.is === is).map((s) => s.id);
+        if (ids.length > 0) refusals.push(`${ids.length} scopes served elsewhere ${words}: ${named(ids)}`);
+      }
+    } catch (e) {
+      refusals.push(`which scopes served elsewhere may have rows on it could not be told (${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
   // The holds live in an object of the class `SCOPE` names, and would not follow the change.
   let holds: SwitchHolds | null = null;
   try {
@@ -277,6 +355,8 @@ export async function bundleForScript(
 export interface ChangeFormDeps extends EndFormDeps {
   /** Upload the version the script runs to it again, through the one upload function, with this change. */
   readonly upload: (change: ScopeFormChange) => Promise<void>;
+  /** Throws where that version could not run turned. Asked before anything is on record: the upload judges it too, but after. */
+  readonly requireRuns: () => Promise<void>;
   /**
    * Reconcile one scope on the deployment that serves it, and say how: `provisioned` by its owner's call,
    * `seated` without one (an app that keeps no owner of record, a named environment's scope), or `none`, for a
@@ -301,18 +381,34 @@ export interface ChangeFormAnswer {
 }
 
 /** One run of a change, as the script's only holder. */
-async function asHolder<T>({ admin, actor }: EndFormDeps, ref: string, work: (renew: () => Promise<void>) => Promise<T>): Promise<T> {
+export async function asHolder<T>({ admin, actor }: EndFormDeps, ref: string, work: (renew: () => Promise<void>) => Promise<T>): Promise<T> {
   const hold = { driver: scriptFormHoldKey(ref), holder: ulid(), mode: 'exclusive' as const, ttlMs: SCRIPT_FORM_HOLD_MS };
   if (!(await admin.holdStoreDriver(actor, hold))) {
     throw refusal(`'${ref}' is held: a move, a rollback, a restore, a rewind or an upload on it is under way. Ask again once it ends; a hold left by one that stopped lapses within 15 minutes. Nothing was changed`);
   }
   try {
     return await work(async () => {
-      if (!(await admin.holdStoreDriver(actor, { ...hold, renew: true }))) throw refusal(`the hold on '${ref}' lapsed before the upload. Nothing was uploaded; ask again`);
+      if (!(await admin.holdStoreDriver(actor, { ...hold, renew: true }))) throw refusal(`the hold on '${ref}' lapsed before the next step, which was not done; ask again`);
     });
   } finally {
     await admin.releaseStoreDriverHold(actor, hold).catch(() => undefined);
   }
+}
+
+/**
+ * The writes of one holder, each resting on the record as it was read or last written here. A hold can lapse under a
+ * call that stalls, and another holder may have brought `state` back to what this one read, over other scopes in
+ * `left`: so each write is named, and any write since refuses the next one.
+ */
+export function formWriter({ admin, actor }: EndFormDeps, slug: string, ref: string, read: ScriptScopeForm | null) {
+  let expected = read?.state ?? null;
+  let expectedWritten = read?.written ?? null;
+  return async (next: ScriptScopeForm | null, cleared?: ScriptScopeFormStep['cleared']): Promise<void> => {
+    const written = ulid();
+    await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, expectedWritten, next: next && { ...next, written }, ...(cleared ? { cleared } : {}) });
+    expected = next?.state ?? null;
+    expectedWritten = next && written;
+  };
 }
 
 /** Whether the script has come to answer as `form`, asked again until it says so {@link SETTLE_ASKS} times on end. */
@@ -349,6 +445,9 @@ async function emptyOnes(deps: ChangeFormDeps, slug: string, ref: string, form: 
 /**
  * Turn a script: `SCOPE` names the supervisor class from here on. Asked while a way back has uploaded nothing yet, it
  * stays there; after that upload, it is turned again only over what that way back cannot go on with ({@link emptyOnes}).
+ *
+ * Not before every control plane that reaches the directory runs this code, and not after one was rolled back below it: a
+ * write of an older one has no name, so a later write cannot tell it from the one it read ({@link formWriter}).
  */
 export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string): Promise<ChangeFormAnswer> {
   const { admin, actor } = deps;
@@ -358,8 +457,9 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     const at = form?.at ?? ((deps.now?.() ?? new Date()).toISOString() as ScriptScopeForm['at']);
     let state = form?.state ?? null;
     let left = form?.left ?? [];
-    const write = async (expected: typeof state, next: ScriptScopeForm['state']) => {
-      await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next: { state: next, at, ...(left.length > 0 ? { left: [...left] } : {}) } });
+    const writeForm = formWriter(deps, slug, ref, form);
+    const write = async (next: ScriptScopeForm['state']) => {
+      await writeForm({ state: next, at, ...(left.length > 0 ? { left: [...left] } : {}) });
       state = next;
     };
     const now = await formNowOf(deps, ref);
@@ -370,7 +470,8 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     // Read off the script and never off the record: an upload whose answer was lost may have landed.
     if (now === 'object') {
       await requireEndForm(deps, slug, ref, 'object', empty);
-      if (state !== 'turning') await write(state, 'turning');
+      await deps.requireRuns();
+      if (state !== 'turning') await write('turning');
       await deps.upload({
         to: 'supervised',
         rightBefore: async () => {
@@ -385,7 +486,7 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
     const after = await judgeEndForm(deps, slug, ref, 'supervised');
     if (after.refusals.length > 0) return { outcome: 'unfinished', scopes: after.scopes.length, left: after.refusals };
     if (state !== 'supervised') {
-      await write(state, 'supervised');
+      await write('supervised');
       if (left.length > 0) deps.leftBehind?.(left);
     }
     return { outcome: 'supervised', scopes: after.scopes.length, left: [] };
@@ -407,15 +508,15 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
  */
 export async function returnScript(deps: ChangeFormDeps, slug: string, ref: string): Promise<ChangeFormAnswer> {
   const { admin, actor } = deps;
-  const write = (expected: ScriptScopeForm['state'], next: ScriptScopeForm | null) => admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next });
   return asHolder(deps, ref, async (renew) => {
     const form = await admin.scriptScopeForm!(actor, ref);
     if (!form) throw refusal(`'${ref}' binds what its version says already. Nothing was changed`);
+    const write = formWriter(deps, slug, ref, form);
     const now = await formNowOf(deps, ref);
     const returning = { ...form, state: 'returning' as const };
     if (now === 'object' && form.state === 'turning' && !form.left?.length) {
       // Its upload never landed: nothing to take back. Not so where it was a second turn: the way back is still unfinished.
-      await write('turning', null);
+      await write(null);
       return { outcome: 'object', scopes: 0, left: [] };
     }
     if (now === 'supervised') {
@@ -424,7 +525,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
       const judge = form.state === 'turning' ? async () => undefined : () => requireEndForm(deps, slug, ref, 'supervised');
       const judged = await judge();
       if (judged) await bornHere(deps, ref, judged, form);
-      if (form.state !== 'returning') await write(form.state, returning);
+      if (form.state !== 'returning') await write(returning);
       await deps.upload({
         to: 'object',
         rightBefore: async () => {
@@ -433,7 +534,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
         },
       });
     } else if (form.state !== 'returning') {
-      await write(form.state, returning);
+      await write(returning);
     }
     const { asked } = await standingsOn(deps, slug, ref);
     const unfinished = (left: readonly string[]): ChangeFormAnswer => ({ outcome: 'unfinished', scopes: asked.length, left });
@@ -480,7 +581,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
     if (!(await settlesAs(deps, ref, 'object'))) return unfinished([notSettled('object')]);
     const late = await notBack();
     if (late) return unfinished(late);
-    await write('returning', null);
+    await write(null);
     return { outcome: 'object', scopes: asked.length, left: [] };
   });
 }
@@ -528,7 +629,7 @@ export async function unreachedRefusal({ admin, actor }: Pick<EndFormDeps, 'admi
   for (const ref of refs) {
     const form = (await admin.scriptScopeForm?.(actor, ref)) ?? null;
     if (form?.state === 'returning') return refusal(`${what} was refused: '${ref}' is on its way back to both forms, and may not reach every row of this scope until that has finished. Nothing was changed; try again then`);
-    if (form?.left?.includes(scopeId)) return refusal(`${what} was refused: an unfinished way back left a second copy of this scope in its old object on '${ref}', which holds its owner's record and is out of reach there. Nothing was changed; staff have to clear that copy first`);
+    if (form?.left?.includes(scopeId)) return refusal(`${what} was refused: an unfinished way back left a second copy of this scope in its old object on '${ref}', which holds its owner's record and is out of reach there. Nothing was changed; staff have to clear that copy first (\`POST /verticals/{app}/scope-form/clear\`)`);
   }
   return null;
 }

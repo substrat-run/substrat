@@ -2022,6 +2022,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scriptHoldsIn',
   'scriptMajorOf',
   // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
+  'scriptScopeFormAudit',
   'scriptScopeFormOf',
   'scrubbedPeerRecordingOf',
   'sealAdminArchive',

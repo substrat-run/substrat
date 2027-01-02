@@ -1213,7 +1213,7 @@ export async function settleRecordsGoneWithScript(
   try {
     // Track B, the end form: what the script bound as `SCOPE` went with it, and an environment's name is used again.
     const form = await admin.scriptScopeForm?.(actor, ref);
-    if (form) await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: vertical, expected: form.state, next: null });
+    if (form) await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: vertical, expected: form.state, expectedWritten: form.written ?? null, next: null });
   } catch (err) {
     console.error('what a deleted script bound as SCOPE is still on record', { ref, err });
   }

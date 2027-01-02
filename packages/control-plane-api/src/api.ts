@@ -179,6 +179,7 @@ import {
   MASKED_RESTORE_REFUSAL,
   mergeDumpPages,
   dataSubjectId as dataSubjectIdSchema,
+  leftCopyMark,
   scopeId as scopeIdSchema,
   scopeDumpSample,
   scopeStatus,
@@ -503,13 +504,14 @@ import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type
 import { storeHoldsOwnRows, LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { readUnboundInstalls } from './unbound-installs.js';
 import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
-import { askedOnceFor, asking, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
+import { askedOnceFor, asking, carriedAwayTo, earlierMajorScriptsOf as otherScriptsOf, otherScriptNamesOf, scriptsNamed, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, SPINE_PAYLOAD_TABLES, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { activateInstall, activationOf, neverStartedRefusal, notBoundBecause } from './activate-install.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { MOVED_RECONCILE_MS, reconcileMovedScope } from './moved-scope-reconcile.js';
 import { SCOPE_END_FORM_REASON, withScriptForm } from './script-form-hold.js';
+import { clearLeftCopy } from './left-copy-door.js';
 import { SCOPE_END_FORM_SETTING, bornSince, unreachedRefusal, bundleForScript, endFormBundle, formNowOf, judgeEndForm, END_FORM_ROWS_MAX, returnScript, turnScript, type ChangeFormDeps, type EndFormDeps, type FormNow, type ScopeFormChange } from './scope-end-form.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
@@ -14514,13 +14516,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /** By scope, the script names `refuseTooManyScripts` found for this request, so nothing asks for them twice. */
+  const otherNames = new WeakMap<ReqCtx, Map<ScopeId, Awaited<ReturnType<typeof otherScriptNamesOf>>>>();
+
   /** Track B, the end form: refused where some of the scope's rows are out of reach on a script that may hold them (`unreachedRefusal`). */
-  const refuseUnreached = async (c: ReqCtx, scope: Scope, what: string, known?: { copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>; on: string | null }): Promise<void> => {
+  const refuseUnreached = async (c: ReqCtx, scope: Scope, what: string, known?: { copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>; on: string | null; others: Awaited<ReturnType<typeof otherScriptNamesOf>> }): Promise<void> => {
     const deps = { admin: c.var.admin, actor: c.get('actor') };
     if (!deps.admin.scriptScopeForm) return;
     const copies = known?.copies ?? (await listAllScopeScriptCopies(deps.admin, deps.actor, scope.tenantId, scope.id));
     const on = known ? known.on : await routeOf(c, scope);
-    const refs = new Set([...(on ? [on] : []), ...copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef)]);
+    // Those no record names too, but for a version's own script, which is never turned.
+    const others = known?.others ?? otherNames.get(c)?.get(scope.id) ?? await otherScriptNamesOf({ ...deps, admin: askedOnce(deps.admin) }, scope, { route: on, copies });
+    const refs = new Set([...(on ? [on] : []), ...copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef), ...[...others.refs].filter((ref) => !others.own.has(ref))]);
     const why = await unreachedRefusal(deps, scope.id, [...refs], what);
     if (why) throw why;
   };
@@ -14532,16 +14539,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!options.resolveVerticalRef) return;
     const run = new ReapRun(options.reapScriptsPerRun);
     const admin = askedOnce(c.var.admin);
+    const found = new Map<ScopeId, Awaited<ReturnType<typeof otherScriptNamesOf>>>();
+    otherNames.set(c, found);
     for (const scope of scopes) {
       if (scope.status === 'reaped') continue;
       const copies = await listAllScopeScriptCopies(admin, c.get('actor'), scope.tenantId, scope.id);
-      run.take(scope.id, (await namesOfOtherScripts({ ...scriptDeps(c), admin }, scope, { route: await routeOf(c, scope), copies })).size);
+      const names = await otherScriptNamesOf({ admin, actor: c.get('actor') }, scope, { route: await routeOf(c, scope), copies });
+      found.set(scope.id, names);
+      run.take(scope.id, names.refs.size);
     }
   };
 
   /** `earlierMajorScriptsOf` (`scope-scripts.ts`), as this request reaches the scripts. */
   const earlierMajorScriptsOf = (c: ReqCtx, scope: Scope, known?: KnownCopies): Promise<Map<string, VerticalClient>> =>
-    namesOfOtherScripts(scriptDeps(c), scope, known);
+    otherScriptsOf(scriptDeps(c), scope, known);
 
   const earlierScriptGone = (earlier: ReadonlyMap<string, unknown>, found?: Set<string>) => goneFrom({ listScripts: options.listNamespaceScripts }, earlier, found);
 
@@ -15410,9 +15421,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // version that declares none is not asked. One that cannot be resolved while a driver is
     // registered refuses (503): the key must not be destroyed while a store may hold the subject.
     const reach = await platformStoresOf(c, scope, running);
+    // A scope nothing routes may still keep its store where its vertical resolves by slug, and any scope in another
+    // script of it that nothing on record names, so erasure reaches those deployments too, as reap does (`reapScopeStorage`).
+    const reached = currentRef || !options.resolveVerticalRef ? undefined : await deploymentForScope(c, scope);
+    const others = await otherScriptNamesOf(scriptDeps(c), scope, { route: currentRef, copies, own: reached?.client.scriptRef, part });
+    await refuseUnreached(c, scope, 'the erasure', { copies, on: currentRef, others });
     // A store whose driver cannot erase a subject yet would answer `{ erased: 0 }` while it still
     // holds them. Refused before anything is erased, so the key is kept and a retry can converge.
-    await refuseUnreached(c, scope, 'the erasure', { copies, on: currentRef });
     const unerasable = reach?.stores.find((store) => {
       const registration = (options.storeDrivers ?? STORE_DRIVERS).find((k) => k.driver === store.driver);
       return registration !== undefined && !storeDriverErasesSubjects(registration);
@@ -15507,10 +15522,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const receipt = await c.var.admin.shredSubject(c.get('actor'), tenantId, scopeId, subjectId, fence).catch(relayHostRefusal);
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
     };
-    // A scope nothing routes may still keep its store where its vertical resolves by slug, and any scope in another
-    // script of it that nothing on record names, so erasure reaches those deployments too, as reap does (`reapScopeStorage`).
-    const reached = currentRef || !options.resolveVerticalRef ? undefined : await deploymentForScope(c, scope);
-    const earlier = await earlierMajorScriptsOf(c, scope, { route: currentRef, copies, own: reached?.client.scriptRef, part });
+    const earlier = await scriptsNamed(scriptDeps(c), scope, others.refs);
     if (!options.resolveVerticalRef) {
       if (currentRef || copies.some((copy) => isLiveCopyState(copy.state))) {
         throw new ControlPlaneError(502, `scope ${scopeId} has script copies, but this control plane cannot reach their deployments`);
@@ -21786,6 +21798,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const form = ref ? await admin.scriptScopeForm(actor, ref) : null;
     if (!ref || !form) return null;
     if (form.state !== 'supervised') return substratError('conflict', `what '${ref}' binds as SCOPE is being changed (${form.state}), and that has not finished. Nothing was moved or changed`, { reason: SCOPE_END_FORM_REASON });
+    return endFormRunRefusal(admin, actor, slug, version, ref);
+  };
+
+  /** Why `version` could not run on `ref` with the supervisor class as its `SCOPE`, as its upload would refuse it, or null. */
+  const endFormRunRefusal = async (
+    admin: HostAdmin, actor: PlatformActorId, slug: string, version: { id: string; deploymentRef?: string | null }, ref: string,
+  ): Promise<SubstratError | null> => {
     const manifestJson = await admin.versionManifest(actor, slug, version.id);
     if (!manifestJson || !version.deploymentRef || !options.fetchVerticalModules) return null;
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
@@ -30758,7 +30777,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // Track B, the end form (`scope-end-form.ts`): which scope class one serving script binds as `SCOPE`, and the
   // change of it. Staff only. A turn takes an app `SCOPE_END_FORM_APPS` names; reading and the way back never
   // ask it. Both upload the version the script runs now, again, so no code changes and no record of it moves.
-  type EndFormScript = { ref: string; upload: (change: ScopeFormChange) => Promise<void> };
+  type EndFormScript = { ref: string; versionId: string; upload: (change: ScopeFormChange) => Promise<void> };
   /** The script `ref` names, when a serve of the app uploads to it: production's, an earlier major's or a named environment's newest. */
   const endFormScriptOf = async (c: Context<{ Variables: Vars }>, slug: string, ref: string): Promise<EndFormScript> => {
     const admin = c.var.admin;
@@ -30772,9 +30791,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
     };
     const serving = await admin.verticalServing(actor, slug);
-    if (serving?.ref === ref) return { ref, upload: serveAgain(serving.versionId) };
+    if (serving?.ref === ref) return { ref, versionId: serving.versionId, upload: serveAgain(serving.versionId) };
     const major = app.earlierMajors?.find((m) => m.ref === ref);
-    if (major) return { ref, upload: serveAgain(major.versionId, major.major) };
+    if (major) return { ref, versionId: major.versionId, upload: serveAgain(major.versionId, major.major) };
     // An environment belongs to one tenant, and its preview's scope is on the script it serves from.
     const held = await admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: END_FORM_ROWS_MAX });
     for (const at of held.scopes.filter((s) => s.servingRef === ref && s.status === 'active')) {
@@ -30783,7 +30802,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const env = name === null ? undefined : (await admin.listEnvironments(actor, at.tenantId, slug)).find((e) => e.name === name);
       if (!scope || !env?.serving || env.serving.ref !== ref) continue;
       const { versionId } = env.serving;
-      return { ref, upload: async (scopeForm) => { await serveEnvironmentInPlace(c, at.tenantId, slug, env.name, scope, versionId, ref, undefined, scopeForm); } };
+      return { ref, versionId, upload: async (scopeForm) => { await serveEnvironmentInPlace(c, at.tenantId, slug, env.name, scope, versionId, ref, undefined, scopeForm); } };
     }
     throw new ControlPlaneError(422, `'${ref}' is not a script '${slug}' is served from: only the app's own, an earlier major's and a named environment's are changed here`);
   };
@@ -30835,15 +30854,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (to === 'supervised' && apps !== 'all' && !apps?.has(slug) && (await admin.scriptScopeForm(actor, script))?.state !== 'returning') {
       return refuse(c, 'conflict', `app '${slug}' is not selected for the end form (${SCOPE_END_FORM_SETTING}); nothing was changed`);
     }
-    const { ref, upload } = await endFormScriptOf(c, slug, script);
-    const deps: ChangeFormDeps = { ...endFormDeps(admin, actor), upload, reconcile: (at, existing) => reconcileForWayBack(c, at, existing),
+    const { ref, versionId, upload } = await endFormScriptOf(c, slug, script);
+    const requireRuns = async () => {
+      const version = await admin.getVersion(actor, versionId, slug);
+      const held = version ? await endFormRunRefusal(admin, actor, slug, version, ref) : null;
+      if (held) throw held;
+    };
+    const deps: ChangeFormDeps = { ...endFormDeps(admin, actor), upload, requireRuns, reconcile: (at, existing) => reconcileForWayBack(c, at, existing),
       leftBehind: (scopes) => recordFailure({
         actor, operation: 'scope-form.turn', stage: 'left-behind', vertical: slug,
-        message: `'${ref}' was turned again over ${scopes.length} scopes that its way back had begun again in the object form. Each has a second copy in its old object, out of reach of an erasure and a deletion, which are refused for it until staff clear the copy: ${scopes.join(', ')}`,
+        message: `'${ref}' was turned again over ${scopes.length} scopes that its way back had begun again in the object form. Each has a second copy in its old object, out of reach of an erasure and a deletion, which are refused for it until staff clear the copy (\`POST /verticals/${slug}/scope-form/clear\`, one scope a call; in production each \`apply\` is a deletion and needs the owner's own yes): ${scopes.join(', ')}`,
       }),
       ...(born === undefined ? {} : { born }), ...(options.scopeFormSettleMs === undefined ? {} : { settleMs: options.scopeFormSettleMs }) };
     const answer = await (to === 'supervised' ? turnScript : returnScript)(deps, slug, ref);
     return c.json({ script: ref, ...answer }, answer.outcome === 'unfinished' ? 202 : 200);
+  });
+
+  // The second copy an unfinished way back left of one scope in its old object (`left-copy-door.ts`): read, and with
+  // `apply` and that reading emptied. Open whatever the setting says: an erasure waits for it.
+  app.post('/verticals/:slug/scope-form/clear', async (c) => {
+    const actor = await byAPerson(c, { write: 'the clearing of a left copy', person: 'a left copy of a scope is cleared by a person' });
+    const admin = c.var.admin;
+    if (!admin.scriptScopeForm || !admin.setScriptScopeForm || !options.resolveVerticalRef) throw new ControlPlaneError(501, 'this control plane does not change what a script binds as SCOPE');
+    const slug = c.req.param('slug');
+    const { script, apply, ...ask } = await readJsonBody(c, z.object({
+      script: z.string().min(1).max(255), tenantId: tenantIdSchema, scopeId: scopeIdSchema, reason: auditText, apply: z.literal(true).optional(), expect: leftCopyMark.strict().optional(),
+    }).strict());
+    const { ref } = await endFormScriptOf(c, slug, script);
+    return c.json({ script: ref, scopeId: ask.scopeId, ...(await clearLeftCopy(endFormDeps(admin, actor), slug, ref, { ...ask, apply: apply === true })) });
   });
 
   // #3374 decision (c), Q2 = A: the staff re-wrap (`version-rewrap.ts`). A person's act, and a dry run

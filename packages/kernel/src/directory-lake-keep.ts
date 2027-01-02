@@ -225,6 +225,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'record.platformKids', 'record.withheld', 'record.walkHold.at', 'record.walkHold.bindings', 'record.walkHold.more',
   ),
   setScriptScopeForm: both(['state'], ['vertical', 'deploymentRef', 'state']),
+  // Never the reason, which is a person's words.
+  clearLeftScopeCopy: after('vertical', 'deploymentRef', 'step', 'tables'),
   // The scripts it reached, by deployment ref; never why one was refused, skipped or failed.
   walkWireAuth: after(
     'apply', 'confirm', 'startedAt', 'from', 'next', 'walked', 'updated', 'held', 'released', 'skipped.deploymentRef', 'failed.deploymentRef',

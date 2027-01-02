@@ -964,6 +964,7 @@ import {
   forgetVerticalScopeStores,
   DEPLOYMENT_WIRE_AUTH_DDL,
   scriptScopeFormOf,
+  scriptScopeFormAudit,
   setScriptScopeFormIn,
   WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
   readWireDownChannel,
@@ -15511,14 +15512,14 @@ export class SqliteScopeHost implements ScopeHost {
       scriptScopeForm: async (_actor, deploymentRef) => scriptScopeFormOf(switchSqlOf(this.directory), deploymentRef),
       setScriptScopeForm: async (actor, input) => {
         const step = scriptScopeFormStep.parse(input);
+        const { action, target, before, after } = scriptScopeFormAudit(step);
         const outcome = ((): ReturnType<typeof setScriptScopeFormIn> => {
           let wrote: ReturnType<typeof setScriptScopeFormIn> = 'moved';
-          this.directoryWriteAndAudit(() => (wrote = setScriptScopeFormIn(switchSqlOf(this.directory), step)) === 'set', () => this.recordAdmin(
-            actor, 'setScriptScopeForm', { tenantId: null, vertical: step.verticalSlug }, { state: step.expected }, { vertical: step.verticalSlug, deploymentRef: step.deploymentRef, state: step.next?.state ?? null }));
+          this.directoryWriteAndAudit(() => (wrote = setScriptScopeFormIn(switchSqlOf(this.directory), step)) === 'set', () => this.recordAdmin(actor, action, target, before, after));
           return wrote;
         })();
         if (outcome === 'no-record') throw substratError('not_found', `no capability record for '${step.deploymentRef}' of '${step.verticalSlug}': upload the app to it first`);
-        if (outcome === 'moved') throw substratError('precondition_failed', `the record of what '${step.deploymentRef}' binds as SCOPE is not '${step.expected ?? 'none'}' any more; read it again`);
+        if (outcome === 'moved') throw substratError('precondition_failed', `the record of what '${step.deploymentRef}' binds as SCOPE is not the '${step.expected ?? 'none'}' it was read as any more; read it again`);
       },
       listWireAuth: async (actor, input) => {
         // The judged copy, not the caller's object: only its own fields, the reach first, reach the log.
