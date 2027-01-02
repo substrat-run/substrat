@@ -1235,14 +1235,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   ): Promise<{
     schedules: DeployManifest['schedules'] | null;
     freshness: DeployManifest['freshness'] | null;
+    /** K-69: false where no sweeper passes its scopes, each running its own work and writing no pulse. */
+    sweeper?: boolean;
     failed?: true;
   }> {
     try {
       const res = await this.call<{
         schedules: DeployManifest['schedules'] | null;
         freshness?: DeployManifest['freshness'] | null;
+        sweeper?: boolean;
       }>(`/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(versionId)}/schedules`);
-      return { schedules: res?.schedules ?? null, freshness: res?.freshness ?? null };
+      return { schedules: res?.schedules ?? null, freshness: res?.freshness ?? null, ...(res?.sweeper === undefined ? {} : { sweeper: res.sweeper }) };
     } catch {
       return { schedules: null, freshness: null, failed: true };
     }

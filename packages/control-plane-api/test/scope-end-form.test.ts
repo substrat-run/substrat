@@ -85,13 +85,16 @@ describe('a script turned to the end form, and back', () => {
   /** The script goes back to answering as the other form with the last reconciles. */
   let staleLate = false;
   const loaded: string[] = [];
+  const stamps = new Map<string, string>();
   let putAnswers: 'ok' | 'lost' | 'refused' = 'ok';
 
   const directory = () => (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
   const endForm = (ref: string) => live.get(ref)?.find((b) => b.name === 'SCOPE')?.class_name === 'SupervisedScopeDO';
   const deployment = (ref: string) => ({
     databaseSize: async () => 1024,
-    loadMarker: async () => 'unfenced' as const,
+    // As a release new enough to be turned answers: its store can stay shut until the route names it.
+    loadMarker: async (s: string) => ({ loadStamp: stamps.get(`${ref} ${s}`) ?? null, revision: '0', awaits: null }),
+    moveSeal: async () => ({ done: true as const }),
     listScopeTables: async () => [],
     ...NO_SERVICE_ACCOUNTS,
     facetMoveState: async (s: string) => {
@@ -135,8 +138,9 @@ describe('a script turned to the end form, and back', () => {
     signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
     redactSubject: async () => ({ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }),
     exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: '0' }),
-    restoreScope: async (_t: string, s: string) => {
+    restoreScope: async (_t: string, s: string, _tables: unknown, opts?: { loadStamp?: string }) => {
       loaded.push(`${ref} ${s}`);
+      if (opts?.loadStamp) stamps.set(`${ref} ${s}`, opts.loadStamp);
       return { tables: 0 };
     },
     provisionInstance: async (input: { scopeId: string }) => {

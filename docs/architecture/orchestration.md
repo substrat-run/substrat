@@ -197,6 +197,18 @@ and data to that instant, with #278's backup/restore as the considered path beyo
 the window. Old archive scripts are garbage-collected once no scope and no channel
 reference them, as before.
 
+A scope born on the serving script inherits the script. The version that script serves is recorded in the same
+directory write that activates the scope (`activateScope`'s `version`), once its app is seated: by the drain, and by
+the activate route, which the app install and the console go through. Never before: a version on a scope's record
+says its app ran there, which a delete's copy and the dashboard's Retry rely on. The write lands only while the
+scope and what its app serves are what was read (`activationOf`). A release serves before it lists the installs to
+move, so it either makes that write fail or finds the install active. The drain then leaves the scope
+`provisioning` and seats it again on the next pass; the activate route reads again and records what is served by
+then. An app that serves no version leaves its install with none, and the answer of `POST
+/verticals/:slug/instances` says so (`notBound`). An install that was in use already is not rebound by any of these,
+and one archived before it ever started is not restored. A scope the plane forks or previews is given its version by
+the route that makes it.
+
 ### 5.4 Reach — dispatch + per-scope version resolution
 
 `verticalFor`/`verticalsFor` become `env.DISPATCH.get(name)`. The open question is **what

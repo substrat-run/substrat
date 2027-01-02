@@ -414,6 +414,13 @@ export const PLATFORM_SWEEP_HOST_KEY = 'substrat.scope-sweep-host';
 export const SCOPE_DUE_HOST_KEY = 'substrat.scope-due-host';
 
 /**
+ * K-69 (#3540): the key a scope keeps its owed visit to itself under, and the mark of a bundle whose scopes need
+ * no sweeper: with none bound, each does all of its recurring work from its own alarm. A string literal every
+ * build keeps, read by the control plane as `PLATFORM_SWEEP_HOST_KEY` is.
+ */
+export const PLATFORM_SELF_VISIT_MARK = 'substrat:self-visit';
+
+/**
  * K-74, A5 (#3471): the names the platform's delivery broker takes in an upload, beside the
  * sweeper's. The class is a small platform module that forwards to the broker the vertical's own
  * `defineScopeDO` registers under {@link PLATFORM_DELIVERY_BROKER_KEY}, so a scope and its broker
@@ -508,6 +515,14 @@ export const PLATFORM_LAKE_PRUNE_HANDOFF_MARK = 'takeOutboxPruneHandOff';
  * visits. A method's name survives minification; adapter-cloudflare's suite holds its scope object to this name.
  */
 export const PLATFORM_LAKE_PRUNE_ASK_MARK = 'askOutboxPrune';
+/**
+ * K-69 (#3540): the name of the scope object's method that lets its alarm have the outbox prune, by the pass's
+ * hand-over or by its own ask, only once that alarm has judged a prune with the subscribers it has now. The push
+ * route records it (`platformLakePruneJudged`), and the platform gives no prune to a version without it: an older
+ * bundle would take one for an app that was never compared. A method's name survives minification;
+ * adapter-cloudflare's suite holds its scope object to this name.
+ */
+export const PLATFORM_LAKE_PRUNE_JUDGED_MARK = 'outboxPruneNotJudged';
 /**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container

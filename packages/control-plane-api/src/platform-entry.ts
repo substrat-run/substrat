@@ -42,6 +42,7 @@ import {
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
+  PLATFORM_LAKE_PRUNE_JUDGED_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FACET_EGRESS_ENTRYPOINT,
   PLATFORM_HOST_DATA_MODULE,
@@ -53,6 +54,7 @@ import {
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
   PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SELF_VISIT_MARK,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
   PLATFORM_ROUTES_DOOR_KEY,
@@ -314,6 +316,33 @@ export function platformSweeperDecision(
 }
 
 /**
+ * K-69: whether a version's scopes can run all of their recurring work with no sweeper, decided once at push and
+ * recorded with the version (`platformSelfVisit`): the mark their adapter-cloudflare writes, and the host they run
+ * it with. Looked for in the scope's facet too: behind a supervisor, the class that visits itself is there.
+ */
+export function platformSelfVisitDecision(bundle: Pick<VerticalBundle, 'modules'>): boolean {
+  if (!registersScopeHost(bundle)) return false;
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_SELF_VISIT_MARK)) return true;
+  const facet = bundle.modules.find((m) => m.name === PLATFORM_SCOPE_FACET_MODULE);
+  return facet !== undefined && new TextDecoder().decode(facet.content).includes(PLATFORM_SELF_VISIT_MARK);
+}
+
+/**
+ * K-69: whether a sweeper passes the scopes of a stored version: the platform's, or one the app brought. `retired`: the
+ * setting retires this app's (`VERTICAL_SWEEP_NET=retired:`), which stands one down only in a build whose scopes can visit
+ * themselves. An older build's passes on, and its silence is a fault.
+ */
+export function hasSweeper(stored: {
+  platformSelfVisit?: boolean | undefined;
+  platformSweeper?: boolean | undefined;
+  sweeperClasses?: readonly string[] | undefined;
+  bindings: readonly { readonly name: string }[];
+}, retired = false): boolean {
+  if (retired && stored.platformSelfVisit === true) return false;
+  return stored.platformSweeper === true || (stored.sweeperClasses?.length ?? 0) > 0 || stored.bindings.some((b) => b.name === PLATFORM_SWEEPER_BINDING);
+}
+
+/**
  * Whether the platform supplies a version's delivery broker (K-74, A5, #3471) — decided once, by the
  * push route, and recorded with the version (`platformBroker`), as the sweeper's decision is. Never
  * a refusal: a version that cannot take the platform's broker simply gets none, and its scopes hand
@@ -545,6 +574,20 @@ export function platformLakePruneAskDecision(
 ): { supply: boolean } {
   if (!broker.supply) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_ASK_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-69 (#3540): whether a version's scopes take the prune, by the hand-over or the ask, only after their own alarm has judged
+ * it once ({@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}), decided once at push and recorded (`platformLakePruneJudged`). Without it
+ * neither of the two above is used: the pass keeps the version's scopes. Never a refusal.
+ */
+export function platformLakePruneJudgedDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_JUDGED_MARK)) return { supply: true };
   return { supply: false };
 }
 
@@ -894,6 +937,35 @@ export function keepsSupervisorClass(scriptClasses: readonly string[] | undefine
 }
 
 /**
+ * Whether an upload keeps the sweeper's class on a script (`VerticalBundle.keepSweeperClass`): the script has run
+ * it, and the version neither declares one of its own nor carries the platform's (`supplied`).
+ */
+export function keepsSweeperClass(scriptClasses: readonly string[] | undefined, declared: readonly string[], supplied: boolean | undefined): boolean {
+  return supplied !== true && (scriptClasses?.includes(PLATFORM_SWEEPER_CLASS) ?? false) && !declared.includes(PLATFORM_SWEEPER_CLASS);
+}
+
+/** The classes the platform itself exports, from its entry, on a script that has run them. */
+const PLATFORM_KEPT_CLASSES: readonly string[] = [PLATFORM_SWEEPER_CLASS, PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, SUPERVISED_SCOPE_CLASS];
+
+/**
+ * Why `bundle` cannot be uploaded to a script that has run `scriptClasses`, or null: a class the platform keeps
+ * there would be exported by nobody, since this bundle gets no platform entry (`platformEntrySkipReason`) and does
+ * not declare the class. Cloudflare refuses that upload, so a promote asks before its channel moves.
+ */
+export function keptClassRefusal(
+  bundle: Pick<VerticalBundle, 'entry' | 'modules'>,
+  scriptClasses: readonly string[] | undefined,
+  declared: readonly string[],
+): string | null {
+  const kept = PLATFORM_KEPT_CLASSES.filter((cls) => scriptClasses?.includes(cls) && !declared.includes(cls));
+  const skip = kept.length > 0 ? platformEntrySkipReason(bundle) : undefined;
+  return skip === undefined
+    ? null
+    : `the platform keeps ${kept.join(', ')} on the script this version would be served from, and cannot add ${kept.length === 1 ? 'it' : 'them'} to this version: ${skip}. ` +
+      'Update @substrat-run/vertical-host, push the app again and release that version. Nothing was uploaded';
+}
+
+/**
  * The class such an upload exports. Nothing binds it, and no scope lives in it: a serve of a version without the
  * supervisor is refused while one does (`FACET_SCOPES_NEED_CLASS_REASON`). What still reaches an object of it, a
  * late alarm say, is refused in words and never served as an empty scope. Its storage is not touched.
@@ -904,6 +976,16 @@ export class ${SUPERVISED_SCOPE_CLASS} extends __SubstratKeptObject {
     super(ctx, env);
     throw new Error("this version of the app does not serve scopes from facets: the platform keeps the class ${SUPERVISED_SCOPE_CLASS} so that the script can be updated, and it answers no call");
   }
+}
+`;
+
+/**
+ * The sweeper's class where the version has nothing to sweep. An alarm still standing ends here, and its list of
+ * scopes stays: the reconcile after a later version with schedules is served starts it again (`noteScope`).
+ */
+const KEPT_SWEEPER_SOURCE = `import { DurableObject as __SubstratKeptSweeper } from "cloudflare:workers";
+export class ${PLATFORM_SWEEPER_CLASS} extends __SubstratKeptSweeper {
+  alarm() {}
 }
 `;
 
@@ -966,6 +1048,7 @@ export function withPlatformEntry<
         | 'supplyBroker'
         | 'supplyPasses'
         | 'keepSupervisorClass'
+        | 'keepSweeperClass'
         | 'supplyScopeFacet'
         | 'supplyBrokerFacet'
         | 'supplyRoutesFacet'
@@ -998,6 +1081,7 @@ export function withPlatformEntry<
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
   if (bundle.keepSupervisorClass === true) source += KEPT_SUPERVISOR_SOURCE;
+  if (bundle.keepSweeperClass === true) source += KEPT_SWEEPER_SOURCE;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
   // D-85: the jobs `substrat push` wrote, imported for the registry they fill, and the box beside them.
   // A serving script keeps the box's class after a backout to a version with no container jobs

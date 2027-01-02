@@ -21,7 +21,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { runPlatformSweep, ulid } from '@substrat-run/kernel';
+import { runPlatformSweep, ulid, type LoadMarker } from '@substrat-run/kernel';
 import {
   assertReconcileReaches,
   parseReconcileBatch,
@@ -705,25 +705,30 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
     const ADOPT = `adopt-${suffix}`;
     const REF = `${ADOPT}-serving`;
     const legacy: ScopeId[] = [];
+    const marks = new Map<string, LoadMarker>();
     /** The serving script's copy of the data: the marker did not survive into it. */
     const serving = {
       exportScope: async (s: string) => ({ tenantId: t, scopeId: s, capturedAt: new Date().toISOString(), tables: [], stores: [] }),
       // A move exports stamped (#1722); a deployment that predates the stamp answers none.
       exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
       listScopeTables: async () => [],
-      loadMarker: async () => 'unfenced',
+      // The store says which load it holds and the move that load waits for: a move goes to no other.
+      loadMarker: async (s: string) => marks.get(s) ?? { loadStamp: null, revision: null, awaits: null },
       // The copy lands with the grants live and no marker; the carried list (#1742) goes back
       // off in the same event, as the real `/internal/restore` does.
-      restoreScope: async (_t: string, s: string, _tables: unknown, opts?: { switchedOff?: string[] }) => {
+      restoreScope: async (_t: string, s: string, _tables: unknown, opts?: { switchedOff?: string[]; loadStamp?: string; awaits?: string }) => {
         store.set(s, 'wiped');
+        marks.set(s, { loadStamp: opts?.loadStamp ?? null, revision: null, awaits: opts?.awaits ?? null });
         return { tables: 0, ...seatInUnit(s, opts?.switchedOff) };
       },
     } as unknown as VerticalClient;
+    /** The script the scopes were born on: nothing was ever loaded there. */
+    const born = { ...serving, loadMarker: async () => ({ loadStamp: null, revision: null, awaits: null }) } as unknown as VerticalClient;
     const app = () =>
       createControlPlaneApi({
         host,
         authenticate: UNSAFE_devPlatformActorAuth(),
-        verticals: { [ADOPT]: serving },
+        verticals: { [ADOPT]: born },
         resolveVerticalRef: async (ref) => (ref === REF ? serving : undefined),
       });
     beforeAll(async () => {
