@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -11,6 +11,7 @@ import {
 import { UNDER_MARK_MS } from '../src/sign-in-record.js';
 import { AUDITED_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 import { MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
+import { closeThrowaway } from './helpers/close-throwaway.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { SCOPE_STORE_BINDING, heldVersion } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -223,8 +224,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
     removed.clear();
   });
   afterAll(async () => {
-    await host.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeThrowaway(host, dir);
   });
 
   describe.each(TWO)('%s', (_name, make) => {
