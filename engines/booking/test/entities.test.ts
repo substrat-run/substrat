@@ -35,8 +35,7 @@ describe('the registry agrees with the migration journal', () => {
     });
   });
 
-  it('leaves participants out — a join row, not an entity', () => {
-    expect(journal.has('booking_participants')).toBe(true);
-    expect(Object.values(bookingEntities).map((e) => e.table)).not.toContain('booking_participants');
+  it('describes every table the journal leaves, so an erasure can reach each', () => {
+    expect(Object.values(bookingEntities).map((e) => e.table).sort()).toEqual([...journal.keys()].sort());
   });
 });

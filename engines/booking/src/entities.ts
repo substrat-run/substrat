@@ -9,6 +9,15 @@ import { z } from 'zod';
  * has been the vertical's noun, so `parents` has been empty in engine registries
  * — here the edge is genuinely the engine's, because a reservation cannot exist
  * without the resource it reserves.
+ *
+ * A participant is a join row: declared so that an erasure may read it (K-46), and
+ * never named in an `EntityRef`.
+ *
+ * Erasure blanks a reservation's `note`. Whom the note is about is not on the row, so
+ * the module's `onSubjectErased` decides: anyone who was on the reservation, or the one
+ * who made it when nobody else was. Not its maker otherwise, or erasing one receptionist
+ * would empty the notes on every customer's booking. The slot, the state and who took
+ * part stay: they are ids and facts, and capacity is counted from them.
  */
 export const bookingEntities = defineEntities({
   resource: {
@@ -40,8 +49,21 @@ export const bookingEntities = defineEntities({
     // The engine's OWN edge, not the vertical's: a reservation reserves a
     // resource, and that is true in every vertical that composes this.
     parents: ['resource'],
+    erasable: ['note'],
+    erasure: { mode: 'custom' },
   },
-  // `booking_participants` is a join row, not an entity — never an EntityRef.
+  'booking-participant': {
+    table: 'booking_participants',
+    fields: z.object({
+      id: z.string(),
+      reservation_id: z.string(),
+      party_ref: z.string(),
+      share_amount: z.string().nullable(),
+      share_currency: z.string().nullable(),
+      joined_at: z.string(),
+      left_at: z.string().nullable(),
+    }),
+  },
 });
 
 export const resourceRow = bookingEntities.resource.fields;
