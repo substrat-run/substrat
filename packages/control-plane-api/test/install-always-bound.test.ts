@@ -81,7 +81,7 @@ describe('a new install is activated on the version its script serves', () => {
       const { client, seated } = deployment();
       const seat = client.provisionInstance;
       client.provisionInstance = async (...args) => (await during?.(), seat(...args));
-      const pass = () => provisionTenantHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => client } as never)(
+      const pass = () => provisionTenantHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => client })(
         { tenantId: T, scopeId: scopeId.parse(ulid()), vertical: 'manager' } as never, req);
       return { ...at, seated, pass };
     };

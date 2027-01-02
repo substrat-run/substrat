@@ -1670,7 +1670,7 @@ describe('setting a scope up again after a move of it took its data to the scrip
 
     let calls = 0;
     const vertical = { provisionInstance: async () => { calls++; throw new ControlPlaneError(503, 'not yet'); } } as unknown as VerticalClient;
-    const deps = { host, actor: staff, resolveVerticalForScope: async () => vertical };
+    const deps = { askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => vertical };
     const payload = {
       'provision-sibling': { slug: 'next', name: 'Next', owner },
       'provision-child': { scopeType: 'record', slug: 'next', name: 'Next', owner },
@@ -1850,7 +1850,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const p = payloadFor(managed, taken);
     const request = intent('provision-tenant', { payload: { ...p, instance: { ...p.instance, slug: 'second' } } });
 
-    expect(await provisionTenantHandler({ askEarlierMajors, ...deps(), resolveVerticalForScope })(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await provisionTenantHandler({ ...deps(), resolveVerticalForScope })(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
     expect(resolveVerticalForScope).not.toHaveBeenCalled();
     expect(await host.admin.listEntitlements(staff, managed)).toEqual(grants);
     expect(await host.admin.getScopeRecord(staff, managed, taken)).toEqual(before);
@@ -1916,7 +1916,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
   it('binds the default hostname <tenant>-<vertical> and keeps that one name on a retry (#3202)', async () => {
     const p = payloadFor(ulid(), ulid());
     const req = intent('provision-tenant', { payload: p });
-    const handler = provisionTenantHandler({ askEarlierMajors, ...deps(), hostnameDomain: 'substrat.test' });
+    const handler = provisionTenantHandler({ ...deps(), hostnameDomain: 'substrat.test' });
     const expected = `${p.tenant.slug}-managed-product.global.substrat.test`;
     expect(await handler(ctx, req)).toMatchObject({ status: 'done', result: { hostname: expected } });
     expect(await handler(ctx, req)).toMatchObject({ status: 'done', result: { hostname: expected } });
@@ -1928,7 +1928,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
   it('a retry finishes the activation of a name an earlier pass bound but left pending (#3202)', async () => {
     const p = payloadFor(ulid(), ulid());
     const req = intent('provision-tenant', { payload: p });
-    const handler = provisionTenantHandler({ askEarlierMajors, ...deps(), hostnameDomain: 'substrat.test' });
+    const handler = provisionTenantHandler({ ...deps(), hostnameDomain: 'substrat.test' });
     const expected = `${p.tenant.slug}-managed-product.global.substrat.test`;
     // The first pass binds the name, then stops before the status flip.
     const flip = vi.spyOn(host.admin, 'setHostnameStatus').mockRejectedValueOnce(new Error('worker stopped'));
@@ -1947,7 +1947,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const p = payloadFor(ulid(), ulid());
     const taken = `${p.tenant.slug}-managed-product.global.substrat.test`;
     await host.admin.bindHostname(staff, { hostname: taken, tenantId: managerTenant, scopeId: managerScope, surface: 'app', region: null, canonical: false });
-    const outcome = await provisionTenantHandler({ askEarlierMajors, ...deps(), hostnameDomain: 'substrat.test' })(
+    const outcome = await provisionTenantHandler({ ...deps(), hostnameDomain: 'substrat.test' })(
       ctx,
       intent('provision-tenant', { payload: p }),
     );
@@ -2608,7 +2608,7 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
     fresh();
     const { markingHost, marked, released } = marking();
     const p = { ...payloadFor(ulid(), ulid()), config: { 'app:theme': 'dark' } };
-    const outcome = await provisionTenantHandler({ askEarlierMajors, ...deps(), host: markingHost })(ctx, intent('provision-tenant', { payload: p }));
+    const outcome = await provisionTenantHandler({ ...deps(), host: markingHost })(ctx, intent('provision-tenant', { payload: p }));
     expect(outcome).toMatchObject({ status: 'done' });
     // The new scope for its provision, its config and its sign-in, and the manager's issuer for the client and then its addresses.
     const app = p.instance.scopeId;
