@@ -21703,7 +21703,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const holder = await options.resolveVerticalRef?.(ref, { tenantId, id: scopeId });
         const state = await holder?.facetMoveState(scopeId);
         if (!holder || !state || (state.class === 'object' && state.keptCopy === undefined)) unread += 1;
-        else if (state.registration || state.keptCopy === 'facet') copies += 1;
+        // The mark is set before a move loads anything into the facet. A move's registration outlasts the scope's leaving, and says nothing of rows.
+        else if (state.keptCopy === 'facet') copies += 1;
         // The object names the class that served the scope for good, so whether the facet was emptied is its own mark's to
         // say: an entry may outlast that, for the sign-in records the script still has.
         else if (state.class !== 'none' && state.class !== 'object' && (await storeMark(holder, scopeId)) !== 'wiped') copies += 1;

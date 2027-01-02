@@ -282,6 +282,10 @@ describe('a version without the supervisor class is refused while scopes live in
     const records = await leftCopy(w, 'retained');
     supervised.add(records);
     emptied.add(records);
+    // One that left from its object, with a move into the facet registered and never run: no later step drops that.
+    const left = await leftCopy(w, 'retained');
+    registered.add(left);
+    emptied.add(left);
     const res = await promote(w.slug, w.without.id);
     expect(res.status, await res.clone().text()).toBe(200);
   });
