@@ -110,6 +110,10 @@ describe('staff reads of storage and of erasures', () => {
     expect(await storageOnRecordOf(noHistory, staff, app, { rows, complete: true }, 10)).toMatchObject({ versions: 3 });
     const installs = { ...(noHistory as object), listScopes: async () => [{ verticalVersionId: versions[3] }] } as never;
     expect(await storageOnRecordOf(installs, staff, app, none, 10)).toEqual({ versions: 1, notOnRecord: 1, complete: true });
+    // A team's app: an install of the team under the short name may be of it, and another team's is not.
+    const of = (ownerTenant: typeof T) => storageOnRecordOf(host.admin, staff, { slug: 'acme/short', ownerTenant }, none, 10);
+    await provision(T, 'short');
+    expect([(await of(T)).complete, (await of(U)).complete]).toEqual([false, true]);
     expect((await apiOf().request(`/verticals/${slug}/storage-on-record`, { headers: { [BUILDER]: T } })).status).toBe(403);
   });
 

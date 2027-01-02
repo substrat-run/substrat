@@ -58,19 +58,20 @@ export function erasureCountsOf(
 export interface StorageOnRecord {
   readonly versions: number;
   readonly notOnRecord: number;
-  /** False when a read stopped at its cap: there may be more of both. */
+  /** False when a read stopped at its cap, or an install may be of this app: there may be more of both. */
   readonly complete: boolean;
 }
 
 /**
  * {@link StorageOnRecord} of one app, over every version a channel has named, an install is bound to or a release into an
  * earlier major served. Each version's manifest is read, newest first, at most `most` of them.
- * An install recorded under the app's name without its team is not counted, so for a team's app `versions` is at least this many.
+ * An install of a team's app may be recorded under the app's name without the team, where it may be of another app. It is not
+ * counted, and the answer is then not complete.
  */
 export async function storageOnRecordOf(
   admin: HostAdmin,
   actor: PlatformActorId,
-  app: Pick<Vertical, 'slug' | 'servingVersionId' | 'earlierMajors'>,
+  app: Pick<Vertical, 'slug' | 'servingVersionId' | 'earlierMajors' | 'ownerTenant'>,
   promotes: { readonly rows: readonly AdminLogEntry[]; readonly complete: boolean },
   most: number,
 ): Promise<StorageOnRecord> {
@@ -80,10 +81,13 @@ export async function storageOnRecordOf(
   for (const scope of await admin.listScopes(actor, { vertical: app.slug })) add(scope.verticalVersionId);
   for (const move of await admin.listStoredChannelHistory(actor, app.slug)) add(move.versionId, move.fromVersionId);
   for (const row of promotes.rows) add((row.after as { versionId?: unknown } | null)?.versionId);
+  const short = app.slug.split('/')[1];
+  const unsure = short !== undefined
+    && (await admin.listScopes(actor, { vertical: short, limit: 1, ...(app.ownerTenant ? { tenantId: app.ownerTenant } : {}) })).length > 0;
   const ids = [...used].sort().reverse().slice(0, most);
   let notOnRecord = 0;
   await sixAtOnce(ids, async (id) => {
     if (declaredStorageOf(await admin.versionManifest(actor, app.slug, id)).kind !== 'storage') notOnRecord += 1;
   });
-  return { versions: ids.length, notOnRecord, complete: promotes.complete && ids.length === used.size };
+  return { versions: ids.length, notOnRecord, complete: promotes.complete && !unsure && ids.length === used.size };
 }
