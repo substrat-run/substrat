@@ -136,6 +136,8 @@ describe('the relay holds a proven caller to its own scope', () => {
     ['/internal/connections/connect-links', '`requestConnectLink`', { provider: 'fortnox' }],
     ['/internal/connections/connect-links/revoke', '`requestConnectLinkRevoke`', { linkId: ulid() }],
     ['/internal/connections/upsert', '`requestConnectCredential`', { provider: PROVIDER, secret: { apiToken: 'PLANTED' }, grants: [], createdBy: admin }],
+    ['/internal/connections/bind', '`requestConnectionBind`', { connectionId: ulid(), options: {}, boundBy: admin }],
+    ['/internal/connections/unbind', '`requestConnectionUnbind`', { connectionId: ulid(), unboundBy: admin }],
   ];
 
   it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
@@ -353,8 +355,7 @@ describe('the relay holds a proven caller to its own scope', () => {
       ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'get' }],
     ];
     const writes = (t: string, s: string): [string, object][] => [
-      ['/internal/connections/bind', { tenantId: t, scopeId: s, connectionId: ulid(), options: {}, boundBy: admin }],
-      ['/internal/connections/unbind', { tenantId: t, scopeId: s, connectionId: ulid(), unboundBy: admin }],
+      ['/internal/connections/bind-entity', { tenantId: t, scopeId: s, connectionId: ulid(), entity: { entityType: 'folder', entityId: 'f1' }, options: {}, boundBy: admin }],
       ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'request', createdBy: admin }],
     ];
     /** No credential: only what the request itself carries. */
@@ -390,7 +391,7 @@ describe('the relay holds a proven caller to its own scope', () => {
 
     it('a write still needs the credential, proven or not; with it, the same proven write goes through to the relay', async () => {
       expect(await statuses(writes(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual(writes(tA, sA).map(() => 403));
-      const credentialed = await statuses(writes(tA, sA).slice(0, 2).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));
+      const credentialed = await statuses(writes(tA, sA).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));
       expect(credentialed).not.toContain(403);
     });
   });

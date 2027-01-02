@@ -10521,7 +10521,7 @@ export default {
         }
       };
     const bindingChange =
-      (run: typeof relayConnectionBind | typeof relayConnectionEntityBind | typeof relayConnectionUnbind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
+      (run: typeof relayConnectionEntityBind) => (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) =>
         run(host, CONNECTION_RELAY_ACTOR, body, {
           proven,
           landings: {
@@ -10678,10 +10678,12 @@ export default {
         throw e;
       }
     });
-    relayRoute('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
+    // Binding and unbinding a scope's own connection, retired with K-58 step 7: an operation writes each, and
+    // the drain runs the same core (`relayWriteIntentHandlers`).
+    retiredRelay('/internal/connections/bind', 'an app binds a connection by writing it from its operation (`requestConnectionBind`)');
     // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
     relayRoute('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
-    relayRoute('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
+    retiredRelay('/internal/connections/unbind', 'an app unbinds a connection by writing it from its operation (`requestConnectionUnbind`)');
     relayRoute(
       '/internal/connections/bindings',
       bindingRelay((env, host, body, proven) =>

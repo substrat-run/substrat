@@ -194,7 +194,6 @@ describe('the /internal relay routes answer problem documents', () => {
   it('403 forbidden on every relay without the platform credential', async () => {
     for (const path of [
       '/internal/drain-scope',
-      '/internal/connections/bind',
       '/internal/mail-in/address',
     ]) {
       const res = await relay(path, ids, {}, {});
@@ -367,7 +366,7 @@ describe("the relay classes' codes reach the wire", () => {
   });
 
   it.each([
-    ['/internal/connections/bind', 'invalid '],
+    ['/internal/connections/bind-entity', 'invalid '],
   ])("%s: a class refusal answers coded", async (path, prefix) => {
     const res = await direct(path, {});
     expect(res.status).toBe(400);
