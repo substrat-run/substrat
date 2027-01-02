@@ -148,6 +148,8 @@ describe('a done-here note', () => {
     ['notReachedUnread', { ...none, notReachedUnread: 'x' }, "what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)"],
     ['recordUnread', { ...none, recordUnread: 'x' }, 'what is left open is not known in full: the record was not read back far enough (recordUnread)'],
     ['stranded', { ...none, stranded: [{} as never, {} as never] }, 'it may still be held by 2 removed copies of this scope whose storage was left, which nothing retries (stranded)'],
+    ['notDeclared', { ...none, notDeclared: [{ module: 'm', tables: ['a'], more: 0, entityTypes: [], scopeId: s1 as never }] }, "'m' has records nothing was asked about and nothing declares: declare them, push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)"],
+    ['notDeclaredUnread', { ...none, notDeclaredUnread: [s1 as never] }, 'an app version at 1 scope could not say which of its tables it does not erase or keeps: push the app and erase again (notDeclaredUnread)'],
     ['strandedUnread', { ...none, strandedUnread: 'x' }, 'whether a removed copy of this scope still holds the person is not known (strandedUnread)'],
   ])('opens with what is still open: %s', (_name, stillOwed, part) => {
     expect(shredStillOwedNoteOf(stillOwed)).toBe(`${open}${part}.`);

@@ -982,6 +982,17 @@ export const subjectShredStillOwed = z.object({
   unreachedStores: z.array(unreachedStore).optional(),
   /** #37: the stores could not be read, so the status cannot tell; never `done` while present. */
   unreachedStoresUnread: z.string().min(1).optional(),
+  /**
+   * What the receipts of this scope, of the apps that take their people from it and of the copies of each name as not declared (`notDeclaredOf`):
+   * nothing asked it and nothing says whether it holds people. Never `done` while one is named: the app declares it, is
+   * pushed, and the erasure is asked again. Absent when there is none.
+   */
+  notDeclared: z.array(notDeclared.extend({ scopeId })).optional(),
+  /**
+   * The scopes among them whose receipt says that an app version could not say which tables it does not erase or keeps
+   * (`undeclared.partly`): never `done` while one is named. A receipt from before the tables were recorded is not one.
+   */
+  notDeclaredUnread: z.array(scopeId).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
@@ -1018,6 +1029,13 @@ export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   if (s.strandedUnread !== undefined) parts.push('whether a removed copy of this scope still holds the person is not known (strandedUnread)');
   if ((s.unreachedStores ?? []).length > 0) parts.push(`it does not reach ${s.unreachedStores!.map((u) => `${unreachedStoreName(u)} of ${u.vertical}`).join(', ')}, which may still hold the person and which nothing retries (unreachedStores)`);
   if (s.unreachedStoresUnread !== undefined) parts.push("whether a store kept for the tenant still holds the person is not known (unreachedStoresUnread)");
+  if ((s.notDeclared ?? []).length > 0) {
+    parts.push(`${[...new Set(s.notDeclared!.map((d) => `'${d.module}'`))].join(', ')} ${new Set(s.notDeclared!.map((d) => d.module)).size === 1 ? 'has' : 'have'} ` +
+      'records nothing was asked about and nothing declares: declare them, push the app and erase again. Those in a script the app has left stay until its copy is deleted (notDeclared)');
+  }
+  if ((s.notDeclaredUnread ?? []).length > 0) {
+    parts.push(`an app version at ${count(s.notDeclaredUnread!.length, 'scope', 'scopes')} could not say which of its tables it does not erase or keeps: push the app and erase again (notDeclaredUnread)`);
+  }
   return `This scope is done, but the erasure is not finished: ${parts.length > 0 ? parts.join('; ') : 'see stillOwed'}.`;
 }
 
