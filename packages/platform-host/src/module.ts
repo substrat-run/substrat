@@ -16,6 +16,13 @@ import { DurableObject } from 'cloudflare:workers';
 const host = definePlatformHost(JSON.parse(DATA as string));
 
 export const ScopeDO = host.ScopeDO;
+/**
+ * The same supervisor under the name a script with `scopes: "new-supervised"` has run it by. Cloudflare refuses a
+ * script that stops exporting a class it still has objects of. The name is no permission to run the host there: on
+ * such a script `ScopeDO` is the object form, whose scopes this module cannot serve, and the platform has to refuse
+ * the host while one is left.
+ */
+export const SupervisedScopeDO = host.ScopeDO;
 export const IdentityDO = host.IdentityDO;
 export const SweeperDO = host.SweeperDO;
 export const RoutesLiveDoor = host.RoutesLiveDoor;

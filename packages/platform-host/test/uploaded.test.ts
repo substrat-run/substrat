@@ -87,6 +87,10 @@ describe('the published host, as uploaded and run on workerd (RFC §6.4)', () =>
       compatibilityFlags: uploaded.compatibilityFlags,
       bindings: { ROUTER_SECRET: SECRET, SUBSTRAT_VERSION_ID: 'v1', SUBSTRAT_VERTICAL: 'widgets' },
       workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+      durableObjects: {
+        SCOPE: { className: 'ScopeDO', useSQLite: true },
+        SCOPE_SUPERVISED: { className: 'SupervisedScopeDO', useSQLite: true },
+      },
       outboundService: () => new Response('reached'),
     });
   });
@@ -106,5 +110,12 @@ describe('the published host, as uploaded and run on workerd (RFC §6.4)', () =>
     });
     // A path no route and no declared operation serves is the host's own to refuse.
     expect((await mf.dispatchFetch('https://acme.example/elsewhere', { headers: routed })).status).toBe(404);
+  });
+
+  it.each(['SCOPE', 'SCOPE_SUPERVISED'])('serves the scope supervisor through %s', async (binding) => {
+    const ns = await mf.getDurableObjectNamespace(binding);
+    const scope = ns.get(ns.idFromName('s')) as unknown as { releaseCalls(holdId: string): Promise<unknown> };
+    // A door only the supervisor has; the object form and the class the platform keeps in its place do not.
+    expect(await scope.releaseCalls('none')).toEqual({ released: false });
   });
 });
