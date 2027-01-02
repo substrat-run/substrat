@@ -314,6 +314,10 @@ describe('a script turned to the end form, and back', () => {
         // As a directory from before scopes were placed holds it.
         directory().prepare('UPDATE scopes SET serving_ref = NULL, vertical_version_id = NULL WHERE scope_id = ?').run(s);
       }],
+      ['an install that names the app without the team\'s prefix is on no script', 'no version names one', async (w) => {
+        const s = await scopeOn(w.slug.split('/')[1]!, w.ref);
+        directory().prepare('UPDATE scopes SET serving_ref = NULL, vertical_version_id = NULL WHERE scope_id = ?').run(s);
+      }],
       ['a scope of the app is on a version that names no script', 'no version names one', async (w) => {
         const s = await scopeOn(w.slug, w.ref);
         const lost = await push('unnamed-script', '0.1.0');
@@ -422,6 +426,15 @@ describe('a script turned to the end form, and back', () => {
     // Asked again, nothing is uploaded.
     expect((await change(w.slug, w.ref, 'supervised')).status).toBe(200);
     expect(puts).toEqual([w.ref]);
+  });
+
+  it('is turned past an install of another team that names an app as this team\'s is named without its prefix', async () => {
+    const w = await world('another-teams-bare');
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: other, slug: `o-${other.toLowerCase()}`, name: 'other' });
+    await host.provisionScope(staff, { tenantId: other, scopeId: scopeId.parse(ulid()), vertical: w.slug.split('/')[1]! });
+    const res = await change(w.slug, w.ref, 'supervised');
+    expect(res.status, await res.clone().text()).toBe(200);
   });
 
   it('keeps the end form on the next promote, and asks no scope', async () => {
