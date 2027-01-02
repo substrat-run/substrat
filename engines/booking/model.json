@@ -1,6 +1,66 @@
 {
-  "version": "0.0.1",
+  "version": "0.0.2",
   "entities": {
+    "booking-participant": {
+      "table": "booking_participants",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reservation_id": {
+            "type": "string"
+          },
+          "party_ref": {
+            "type": "string"
+          },
+          "share_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "share_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "joined_at": {
+            "type": "string"
+          },
+          "left_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "reservation_id",
+          "party_ref",
+          "share_amount",
+          "share_currency",
+          "joined_at",
+          "left_at"
+        ],
+        "additionalProperties": false
+      }
+    },
     "reservation": {
       "table": "booking_reservations",
       "fields": {
@@ -87,7 +147,13 @@
       },
       "parents": [
         "resource"
-      ]
+      ],
+      "erasable": [
+        "note"
+      ],
+      "erasure": {
+        "mode": "custom"
+      }
     },
     "resource": {
       "table": "booking_resources",

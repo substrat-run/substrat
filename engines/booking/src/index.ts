@@ -33,6 +33,7 @@ import {
   type EntityRef,
   type ListPage,
   type Money,
+  subjectErasureOf,
   type Page,
   substratError,
 } from '@substrat-run/contracts';
@@ -164,6 +165,7 @@ import {
   assertAllowed,
   ulid,
   type ModuleRegistration,
+  type OnSubjectErased,
   type OperationContext,
   type OperationHandler,
   type PageParams,
@@ -195,7 +197,7 @@ export const bookingManifest = moduleManifest.parse({
   id: '@substrat-run/engine-booking',
   // Versions the manifest SHAPE, not the package (#976): bumped only when this
   // declaration changes, and read by `src/model.ts`, which carries it into `model.json`.
-  version: '0.0.1',
+  version: '0.0.2',
   kernelContract: '^0.0.1',
   permissions: [
     { key: 'booking:create', description: 'Create reservations' },
@@ -214,6 +216,8 @@ export const bookingManifest = moduleManifest.parse({
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   attachmentTargets: [{ entityType: 'reservation', readPermission: 'booking:read' }],
   entityRelations: [{ entityType: 'reservation', parentType: 'resource' }],
+  // What a subject erasure reaches here (K-46), derived from the entities.
+  erasure: subjectErasureOf(bookingEntities),
   // #811: DERIVED from the operations' own `paged.over`, never written twice —
   // the index the kernel provisions and the vocabulary the operation offers are
   // one fact. `table` and `idColumn` come from the entity registry.
@@ -316,22 +320,12 @@ export class SlotUnavailable extends Error {
 const LIVE_STATES: ReservationState[] = ['held', 'confirmed', 'in_service'];
 
 /**
- * The stored shapes — the entity registry's row schemas for the two entities,
- * and a local one for `booking_participants`, which is a join row and not an
- * entity (entities.ts) so has no registry entry to borrow.
+ * The stored shapes — the entity registry's row schemas.
  */
 type ResourceRow = z.infer<typeof resourceRow>;
 type ReservationRow = z.infer<typeof reservationRow>;
 
-const participantRow = z.object({
-  id: z.string(),
-  reservation_id: z.string(),
-  party_ref: z.string(),
-  share_amount: z.string().nullable(),
-  share_currency: z.string().nullable(),
-  joined_at: z.string(),
-  left_at: z.string().nullable(),
-});
+const participantRow = bookingEntities['booking-participant'].fields;
 type ParticipantRow = z.infer<typeof participantRow>;
 
 /**
@@ -1350,9 +1344,22 @@ const OPERATIONS = {
   'booking/availability': availabilityOp,
 };
 
+/** Blank the notes that are about the person erased, as `entities.ts` says which those are. */
+const eraseNotes: OnSubjectErased = (ctx, { subjectId }) => {
+  ctx.sql.exec(
+    `UPDATE booking_reservations SET note = NULL
+      WHERE note IS NOT NULL AND (
+        id IN (SELECT reservation_id FROM booking_participants WHERE party_ref = ?)
+        OR (created_by = ? AND id NOT IN (SELECT reservation_id FROM booking_participants))
+      )`,
+    [subjectId, subjectId],
+  );
+};
+
 export const bookingModule: ModuleRegistration = {
   manifest: bookingManifest,
   migrations: bookingMigrations,
+  onSubjectErased: eraseNotes,
   // `booking/move` declares `concurrency` (#961), so the host compares its `If-Match` (#129).
   ...operationsFor(bookingOperations)(OPERATIONS),
 };

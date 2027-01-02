@@ -62,6 +62,12 @@ have lapsed and the slot been taken since.
 `party_ref` is a `DataSubjectId`, never a `PrincipalId`: a participant is a **customer**,
 not a staff principal, and the type says so because the value keys crypto-shredding.
 
+**A subject erasure** blanks a reservation's `note` when the person was ever a participant on
+it, or made it and nobody else was on it. A coming reservation keeps its slot and its state and
+loses only the note. Who took part, when, and their share stay: ids and facts. A resource's
+`name` is never erased, since nothing says it is a person's: name a resource for what is booked,
+or expect the name to stay.
+
 ## The invariants
 
 1. **No overallocation.** `SUM(quantity)` of live reservations overlapping any instant never
