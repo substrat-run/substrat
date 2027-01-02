@@ -118,6 +118,7 @@ export * from './connector-call-frame.js';
 export * from './outside-connector-release.js';
 export * from './connection-health.js';
 export * from './connection-person-wait.js';
+export * from './connector-state-limit.js';
 export * from './control-plane.js';
 export * from './lake.js';
 export * from './trace.js';

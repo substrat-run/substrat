@@ -1055,7 +1055,7 @@ export interface VerticalScopeHost {
     input?: unknown,
     options?: InvokeOptions,
     /**
-     * #3466: the router's envelope of the call, handed on unread while
+     * #3466: the envelope of the call, its sender's (the router, or the control plane on a queued one), handed on unread while
      * `SUBSTRAT_SUPERVISOR_SIGNED_PEER` is on, for a supervised scope's supervisor to verify.
      */
     signedPeer?: SignedRelayProof,
@@ -4106,7 +4106,7 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/vertical-invoke', async (c) => {
-    // #3466 (broker RFC §6.2): with the switch on, the door also hands the router's two wire headers
+    // #3466 (broker RFC §6.2): with the switch on, the door also hands the sender's two wire headers
     // and the exact body on, for a supervised scope's supervisor to verify itself before the call
     // reaches its facet. The door refuses nothing on it: a scope served as an object ignores it, and
     // a supervisor refuses a call that carries none. Off, the body is read exactly as before.

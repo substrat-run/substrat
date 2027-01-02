@@ -93,7 +93,7 @@ export const STORE_FENCE_DRAINING_CODE = 'store_fence_draining';
  * It is the formula the scope's own staged load (`scope-do.ts`) uses; a kernel test holds this value to
  * that formula over `SCOPE_COPY_LEASE_MS`, not to the scope's constant itself, which is private.
  */
-export const STORE_STAGE_MAX_AGE_MS = 6 * 3_600_000 + 3 * 30 * 60_000;
+export const STORE_STAGE_MAX_AGE_MS = 27_000_000; // 6 h + 3 × 30 min, a literal: see STORE_CALL_MAX_BYTES
 
 /**
  * The most bytes one store call's body may have (#2811): the number a caller checks before it signs,
@@ -103,14 +103,15 @@ export const STORE_STAGE_MAX_AGE_MS = 6 * 3_600_000 + 3 * 30 * 60_000;
  * 4 MiB, the limit #2832 shipped: a page needs far less, and a larger limit can come later where a
  * smaller one could not.
  */
-export const STORE_CALL_MAX_BYTES = 4 * 1024 * 1024;
+// A literal, as the platform entry's bundler keeps an unused computed value in every app's upload.
+export const STORE_CALL_MAX_BYTES = 4_194_304; // 4 MiB
 
 /**
  * The largest page of a store's dump the platform asks any driver for (D-69): 3 MiB, so a page and
  * the call around it stay under {@link STORE_CALL_MAX_BYTES}. A driver declares its own page size at
  * or under this (`dumpPageMaxBytes`).
  */
-export const STORE_DUMP_PAGE_MAX_BYTES = 3 * 1024 * 1024;
+export const STORE_DUMP_PAGE_MAX_BYTES = 3_145_728; // 3 MiB, a literal as above
 
 /** The number of bytes a store call's body has, in UTF-8: the unit {@link STORE_CALL_MAX_BYTES} and the digest count in. */
 export function scopeStoreBodyBytes(body: string): number {
