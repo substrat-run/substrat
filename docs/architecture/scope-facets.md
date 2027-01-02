@@ -1955,12 +1955,13 @@ workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, t
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
 - Switching the fence on. `GATED_FENCE=on` is set in one step on both workers of the environment: the egress
-  worker (`apps/vertical-egress/wrangler.jsonc`), which holds the calls, and the control plane
-  (`apps/control-plane/wrangler.jsonc`), which tells a team whether its own list of outside hosts is in effect.
+  worker (`apps/vertical-egress`), which holds the calls, and the control plane (`apps/control-plane`), which tells a team whether its own list of outside hosts is in effect.
   It says so for an app named in `FACET_EGRESS_APPS` whose scripts were all uploaded on a trusted host build. Push an
   app again after naming it there, since the exit is set at the upload: until then its facets reach no network,
   while the answer already counts it. The version pushed must declare its outbound hosts (an empty list counts),
   or the upload is refused and the answer stays `none`.
-  It is a var in both files, never a secret, and `pnpm lint:wrangler-config` refuses one without the other. A
+  It is a secret on both workers (`wrangler secret put GATED_FENCE`), the egress worker first, in TEST and in
+  production, so it goes on or off within a minute and needs no release. Neither config file states it; should one,
+  `pnpm lint:wrangler-config` refuses it without the other. Off, an app behind the gate has its outside calls refused, not sent round it. A
   list a team saved before that day holds from the app's next call, so every team that keeps one is told first,
   with the date: the teams are those whose `tenants` row has an `egress_policies`.
