@@ -7,6 +7,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { FORK_NOT_SEARCHED_NOTE, STRANDED_MOVE_ID, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { OWN_DATA_DOOR_ANSWERED, ownDataWaitReason } from '../src/dependent-people.js';
 
 /**
@@ -61,12 +62,13 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
     await host.admin.createTenant(staff, { id: t, slug: `forks-${t.toLowerCase()}`, name: 'Forks' });
     slug = `forks-${ulid().toLowerCase().slice(-8)}`;
+    await host.admin.registerVertical(staff, { slug: 'dep-app', name: 'Dep', source: 'cli' });
     await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
     const id = ulid();
     await host.admin.publishVersion(staff, {
       id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `${slug}-serving`,
-      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
+      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
     });
     await host.admin.admitVersion(staff, id);
     await host.admin.setVerticalServing(staff, slug, { ref: `${slug}-serving`, versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);
@@ -143,9 +145,9 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
         spy.mockRestore();
       }
     };
-    const kept = /^Done means that what the app declares for erasure and the platform's classified events are erased in this scope\. Some records are kept, and an address or text about the person can be among them: see the receipt's remainingNotes\./;
+    const kept = /^Done means that what the app declares for erasure and the platform's classified events are erased in this scope under this id\. Some records are kept, and an address or text about the person can be among them: see the receipt's remainingNotes\./;
     expect(await status(undefined)).toMatchObject({ state: 'done', note: expect.stringMatching(/this app's version cannot count them/) });
-    expect(await status(null)).toMatchObject({ state: 'done', note: expect.stringMatching(/the count could not be made\.$/) });
+    expect(await status(null)).toMatchObject({ state: 'done', note: expect.stringMatching(/the count could not be made\. An event/) });
     expect(await status(2)).toMatchObject({ state: 'done', note: expect.stringMatching(kept) });
     expect((await status(2) as { note: string }).note).not.toMatch(/not counted/);
   });
@@ -368,6 +370,32 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     const receipt = (await res.json()) as SubjectShredReceipt;
     expect(receipt.forks).toEqual([{ scopeId: archived, archived: true, outcome: 'erased' }]);
     expect(redacted).toContain(archived);
+  });
+
+  it("keeps what a fork's erasure said nothing declares when other people's erasures put its receipt past what is read, until the fork is deleted", async () => {
+    const target = await scope();
+    const fork = await scope(target);
+    const short = createControlPlaneApi({ ...apiOptions, erasureStatusLog: { page: 1, pages: 2 } });
+    const subject = dataSubjectId.parse(ulid());
+    const shred = (s: string, who: string) => app.request(`/tenants/${t}/scopes/${s}/subjects/${who}/shred`, { method: 'POST', headers: auth });
+    const status = async () => (await (await short.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect((await shred(target, subject)).status).toBe(200);
+    const notDeclared = [{ module: 'm', tables: ['drafts'], more: 0, entityTypes: [] }];
+    // As a fork whose version leaves a table undeclared is recorded: this host judges its own modules, which leave none.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      expect(db.prepare("UPDATE _substrat_admin_log SET after = json_set(after, '$.forks[0].notDeclared', json(?)) WHERE action = 'eraseAtForks' AND scope_id = ?").run(JSON.stringify(notDeclared), target).changes).toBe(1);
+    } finally {
+      db.close();
+    }
+    const near = await status();
+    expect(JSON.stringify(near)).not.toContain('drafts');
+    for (let i = 0; i < 3; i += 1) await shred(fork, dataSubjectId.parse(ulid()));
+    expect(await status()).toMatchObject({ receipt: { forks: [{ scopeId: fork, notDeclared }] }, stillOwed: { recordUnread: expect.stringContaining(fork) }, note: expect.stringContaining("drafts in 'm'") });
+    await host.deleteSnapshot(staff, t, fork);
+    const gone = await status();
+    expect(gone).toMatchObject({ receipt: { forks: [{ scopeId: fork }] } });
+    expect(JSON.stringify(gone)).not.toContain('drafts');
   });
 
   it('an erasure owed first keeps its forks on the status when it lands, and erases a fork made while it was owed', async () => {

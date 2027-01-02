@@ -210,6 +210,7 @@ describe('an erasure receipt says what stays in the scope', () => {
       keptText: [{ module: '@test/remainder', entityType: 'card', columns: ['notes', 'status', 'blobby', 'untyped', 'meta', 'kind', ...EXTRA.slice(0, 4)], more: 6 }],
       attachmentEvents: 10,
     });
+    expect(receipt.undeclared).toEqual({ modules: [], tables: [] });
     expect(w.fileEvents()).toBe(11);
     expect(receipt.remainingNotes).toEqual([
       "2 files on the person's card records were kept.",
