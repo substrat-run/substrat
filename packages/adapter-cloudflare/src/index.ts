@@ -181,6 +181,7 @@ export {
   connectorFacetId,
   connectorFacetTarget,
   type ConnectorFacetCallsLike,
+  type ConnectorIsolateOfLike,
   type LocalRoutesFacet,
   type LocalRoutesFacetOptions,
   type RoutesDoorProps,

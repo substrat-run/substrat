@@ -228,11 +228,11 @@ export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, u
         ROUTES_FACET_HOOKS_ENTRYPOINT,
       ),
   });
-  // The app's own connectors (D-91): the same text in an isolate of their own (`connectorFacetId`), holding
+  // The app's own connectors (D-91): the same text in an isolate per connection (`connectorFacetId`), holding
   // neither handle and no network. What a call may do is the target the app's entry makes for it.
   Object.defineProperty(globalThis, Symbol.for(PLATFORM_ROUTES_CONNECTORS_KEY), {
-    value: (tenantId: string | null) =>
-      isolate(ambientEnv as unknown as Record<string, unknown>, 'connectors', tenantId ?? `typed-${crypto.randomUUID()}`, '', () => ({}), () => null).getEntrypoint(
+    value: (of: { tenantId: string; connectionId: string } | null) =>
+      isolate(ambientEnv as unknown as Record<string, unknown>, 'connectors', of?.tenantId ?? `typed-${crypto.randomUUID()}`, of ? `:${of.connectionId}` : '', () => ({}), () => null).getEntrypoint(
         ROUTES_FACET_CONNECTORS_ENTRYPOINT,
       ),
   });

@@ -37,6 +37,7 @@ import {
   z,
   type ConnectionProbe,
   type ConnectorCallConnection,
+  type ConnectorHostRelease,
   type ConnectorCallRequest,
   type ConnectorCallFailure,
   type ConnectorCallResponse,
@@ -110,6 +111,8 @@ export interface VerticalConnectorTarget {
   connectionHost?: string;
   /** A typed credential's trial alone: that credential, sealed (`connectorCallTarget.candidate`). */
   candidate?: string;
+  /** D-91: this release runs on the platform's host (`connectorCallTarget.hostRelease`); the transport writes it. */
+  hostRelease?: ConnectorHostRelease;
 }
 
 export interface VerticalConnectorDeps {

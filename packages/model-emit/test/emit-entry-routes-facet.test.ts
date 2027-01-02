@@ -193,7 +193,7 @@ describe("an app's own connectors with every scope and the routes in their facet
     expect(out).not.toMatch(/'\.\/connectors\.js'|declareConnectorEvents/);
     expect(out).toContain(`const CONNECTORS = ${JSON.stringify(ROUTING, null, 2)};`);
     expect(out).toContain('  declareConnectorRouting(host, CONNECTORS);\n  return host;');
-    expect(out).toContain('  connectorCalls: facetConnectorCalls({\n    isolateFor: (tenant) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(tenant) as ConnectorFacetHandle,\n    target: connectorFacetTarget,\n  }),');
+    expect(out).toContain('  connectorCalls: facetConnectorCalls({\n    isolateFor: (of) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(of) as ConnectorFacetHandle,\n    target: connectorFacetTarget,\n  }),');
     expect(platformHostDataOf({ ...FACETS, connectors: './connectors.js', connectorRouting: ROUTING })).toMatchObject({ connectors: ROUTING });
     // A module that defines none is an app with none.
     expect(platformHostDataOf({ ...FACETS, connectors: './connectors.js', connectorRouting: [] })).not.toHaveProperty('connectors');

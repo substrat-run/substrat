@@ -10,14 +10,16 @@
  * - `send` makes one outward request HERE, in the request the router dispatched. The isolate has no network
  *   of its own, so this is the code's only way out, and the egress worker judges it as the router's caller:
  *   the scope or the connection, the typed host and the sealed candidate the router set, none of them the
- *   code's word.
+ *   code's word. Held here too, where code cannot get round it: how long a provider may take to answer,
+ *   that a connection answered from a recording sends nothing, and that no header of the platform's leaves but
+ *   the reference to a credential.
  *
  * A target acts only while its call runs: once the code has answered, every call on it is refused and a
  * request still open is ended, so a target the code kept acts for nobody.
  *
  * Node-loadable: nothing here imports `cloudflare:workers`.
  */
-import { attachmentRecord, substratError, type ConnectorCallRequest, type PlatformHostConnector, type TenantId } from '@substrat-run/contracts';
+import { attachmentRecord, CREDENTIAL_REF_HEADER, substratError, type ConnectorCallRequest, type PlatformHostConnector, type TenantId } from '@substrat-run/contracts';
 import { globalFetch, type ConnectorRequestInit, type ConnectorResponse, type FetchLike, type ScopeHost } from '@substrat-run/kernel';
 import { readConnectorCall, type ConnectorCallDeps, type ConnectorCallRun } from './connectors.js';
 import { refusalOf, type RoutesAnswer } from './routes-wire.js';
@@ -43,16 +45,25 @@ export interface ConnectorFacetHandle {
   call(target: ConnectorFacetTarget, request: ConnectorCallRequest): Promise<unknown>;
 }
 
+/** Whose isolate a call runs in. */
+export interface ConnectorIsolateOf {
+  readonly tenantId: TenantId;
+  readonly connectionId: string;
+}
+
 export interface ConnectorFacetDeps {
   /**
-   * The isolate of a tenant's connector code. `null` for a typed credential's trial, which names no tenant
+   * The isolate of one connection's code: two connections of a tenant share none, so code serving one never
+   * holds what a call of the other was handed. `null` for a typed credential's trial, which names no tenant
    * and no connection: an isolate no other call is ever given.
    */
-  readonly isolateFor: (tenant: TenantId | null) => ConnectorFacetHandle;
+  readonly isolateFor: (of: ConnectorIsolateOf | null) => ConnectorFacetHandle;
   /** The target as RPC carries it: the adapter's `connectorFacetTarget`, made for each call. */
   readonly target: (calls: ConnectorFacetTarget) => ConnectorFacetTarget;
   /** The script's own `fetch`, which a hosted dispatch sends through the egress worker. */
   readonly fetch?: FetchLike;
+  /** How long a provider may take to answer one request, as a connector's in the app's own script. */
+  readonly timeoutMs?: number;
 }
 
 const ENDED = 'the connector call this was handed to has ended, so it acts for nobody';
@@ -65,11 +76,21 @@ function scopeOf(request: ConnectorCallRequest): { scopeId: string; eventId?: st
   return null;
 }
 
+/** The code's headers, without any the platform reads, but the one that names a credential. */
+function appHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => {
+      const n = name.toLowerCase();
+      return !n.startsWith('x-substrat-') || n === CREDENTIAL_REF_HEADER;
+    }),
+  );
+}
+
 /** What `request` may do through `host`, until `open` says the call has ended. */
 export function connectorFacetTargetOf(
   request: ConnectorCallRequest,
   host: ConnectorCallDeps['host'],
-  call: { readonly open: () => boolean; readonly signal: AbortSignal; readonly fetch: FetchLike },
+  call: { readonly open: () => boolean; readonly signal: AbortSignal; readonly fetch: FetchLike; /** Called before anything that may write in the scope. */ readonly begins?: () => void },
 ): ConnectorFacetTarget {
   const connection = 'connection' in request ? request.connection : null;
   const scope = scopeOf(request);
@@ -87,8 +108,14 @@ export function connectorFacetTargetOf(
       return fn(connection.id, connection.tenantId, scope.scopeId, scope.eventId);
     });
   return {
-    invoke: (operation, input) => inScope((c, t, s) => host.connectorInvokeLocal(c as never, t as never, s as never, String(operation), input)),
-    upload: (upload) => inScope((c, t, s) => host.connectorAttachmentUploadLocal(c as never, t as never, s as never, upload)),
+    invoke: (operation, input) => inScope((c, t, s) => {
+        call.begins?.();
+        return host.connectorInvokeLocal(c as never, t as never, s as never, String(operation), input);
+      }),
+    upload: (upload) => inScope((c, t, s) => {
+        call.begins?.();
+        return host.connectorAttachmentUploadLocal(c as never, t as never, s as never, upload);
+      }),
     open: (attachmentId) =>
       inScope(async (c, t, s, event) => {
         const opened = await host.connectorAttachmentOpenLocal(c as never, t as never, s as never, String(attachmentId), event);
@@ -99,12 +126,29 @@ export function connectorFacetTargetOf(
       answer(() =>
         call.fetch(String(url), {
           ...(init.method === undefined ? {} : { method: init.method }),
-          ...(init.headers === undefined ? {} : { headers: init.headers }),
+          ...(init.headers === undefined ? {} : { headers: appHeaders(init.headers) }),
           ...(init.body === undefined ? {} : { body: init.body }),
           ...(init.redirect === undefined ? {} : { redirect: init.redirect }),
           signal: call.signal,
         } as ConnectorRequestInit),
       ),
+  };
+}
+
+/**
+ * `fetchImpl`, ended when nothing has answered in `ms`. Not the kernel's `deadlineFetch`, whose guarded response
+ * is an object of this isolate that RPC does not carry; a body still being read ends with the call, and the
+ * connector's own side bounds its silence.
+ */
+function answeredWithin(fetchImpl: FetchLike, ms: number): FetchLike {
+  return async (input, init) => {
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+    try {
+      return await fetchImpl(input, { ...init, signal: AbortSignal.any([init!.signal as AbortSignal, late.signal]) } as ConnectorRequestInit);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }
 
@@ -116,10 +160,30 @@ export function facetConnectorCalls(deps: ConnectorFacetDeps): ConnectorCallRun 
     const { request } = read;
     const ended = new AbortController();
     let open = true;
+    let begun = false;
     try {
-      const target = deps.target(connectorFacetTargetOf(request, host, { open: () => open, signal: ended.signal, fetch: deps.fetch ?? globalFetch }));
-      const isolate = deps.isolateFor('connection' in request ? (request.connection.tenantId as TenantId) : null);
-      return await isolate.call(target, request);
+      const recorded = 'connection' in request ? request.connection.recorded : undefined;
+      const network: FetchLike = recorded
+        ? async () => {
+            throw substratError('forbidden', 'this connection is answered from a recording, so nothing of it is sent');
+          }
+        : answeredWithin(deps.fetch ?? globalFetch, deps.timeoutMs ?? 30_000);
+      const target = deps.target(
+        connectorFacetTargetOf(request, host, {
+          open: () => open,
+          signal: ended.signal,
+          fetch: network,
+          begins: () => (begun = true),
+        }),
+      );
+      const isolate = deps.isolateFor('connection' in request ? { tenantId: request.connection.tenantId as TenantId, connectionId: request.connection.id } : null);
+      const answer = await isolate.call(target, request);
+      // "Nothing landed" is the platform's leave to run the sweep again elsewhere: never on the code's word alone.
+      if (begun && typeof answer === 'object' && answer !== null && 'nothingLanded' in answer) {
+        const { nothingLanded: _, ...rest } = answer;
+        return rest;
+      }
+      return answer;
     } finally {
       open = false;
       ended.abort();

@@ -1022,7 +1022,7 @@ export function renderEntry(config: EntryConfig): string {
   if (declaredConnectors) {
     line('  // Each call into one of them, run in the isolate that holds its code, with what this script made for that call.');
     line('  connectorCalls: facetConnectorCalls({');
-    line('    isolateFor: (tenant) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(tenant) as ConnectorFacetHandle,');
+    line('    isolateFor: (of) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(of) as ConnectorFacetHandle,');
     line('    target: connectorFacetTarget,');
     line('  }),');
   } else if (config.connectors !== undefined) line('  connectors,');

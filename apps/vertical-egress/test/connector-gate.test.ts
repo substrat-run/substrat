@@ -36,10 +36,12 @@ describe("the gate on a connector's call", () => {
   });
 
   it.each<[string, Parameters<typeof setup>, string, string | undefined]>([
-    ['what the directory could not say', [{ hostRelease: 'unknown' }], 'https://api.crm.example/', undefined],
+    ['a mark without its policy', [{ hostRelease: { digest: release.digest } as never }], 'https://api.crm.example/', 'tenant-policy-unavailable'],
     ['a revoked build', [{}, {}, [{ ...build, state: 'revoked', revoked: { on: '2027-01-01', reason: 'a hole' } }]], 'https://api.crm.example/', undefined],
     ['a list that could not be read', [{ hostRelease: { ...release, egressPolicy: 'unreadable' } }], 'https://api.crm.example/', 'tenant-policy-unavailable'],
     ["a host the team's list refuses", [{ hostRelease: { ...release, egressPolicy: { deny: ['api.crm.example'] } } }], 'https://api.crm.example/', 'tenant-denied'],
+    ["the platform's own line to another app, declared or not", [{ hosts: ['peer.substrat.internal'] }], 'https://peer.substrat.internal/', 'platform-denied'],
+    ["the platform's own line to a scope store", [{ hosts: ['store.substrat.internal'] }], 'https://store.substrat.internal/', 'platform-denied'],
     ["a platform host the version declares", [{ hosts: ['desk.substrat.run'] }], 'https://desk.substrat.run/', 'platform-denied'],
     ['every host of a call answered from a recording', [{ hosts: [] }], 'https://api.crm.example/', 'undeclared'],
   ])("refuses %s, in the platform's name, and sends nothing", async (_, args, url, verdict) => {

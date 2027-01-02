@@ -5,8 +5,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { substratError } from '@substrat-run/contracts';
-import type { ConnectorResponse, ScopedConnectionContext } from '@substrat-run/kernel';
-import { connectorFacetCalls, defineConnectors, type ConnectorDefinition } from '../src/connectors.js';
+import { ConnectorRefusal, ConnectorWaitsForPerson, type ConnectorResponse, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { connectorFacetCalls, defineConnectors, runConnectorCall, type ConnectorDefinition } from '../src/connectors.js';
 import { facetConnectorCalls, type ConnectorFacetTarget } from '../src/connector-facet.js';
 
 const [CONN, TENANT, SCOPE, OTHER] = ['01JZ0000000000000000CNX001', '01JZ0000000000000000TEN001', '01JZ0000000000000000SCP001', '01JZ0000000000000000SCP002'];
@@ -20,7 +20,7 @@ const EVENT = { id: '01JZ0000000000000000EVT001', type: 'docs.sent', schemaVersi
 const DISPATCH = { role: 'dispatch', provider: P, connection, scopeId: SCOPE, binding, event: EVENT, state: [] };
 
 /** One call through both sides; `direct` is code that reaches past its context, straight for the target. */
-function joined(code: Partial<ConnectorDefinition>, direct?: (target: ConnectorFacetTarget) => Promise<unknown>) {
+function joined(code: Partial<ConnectorDefinition>, direct?: (target: ConnectorFacetTarget) => Promise<unknown>, timeoutMs?: number) {
   const host = {
     connectorInvokeLocal: vi.fn(async (): Promise<unknown> => ({ ok: 1 })),
     connectorAttachmentUploadLocal: vi.fn(async () => null),
@@ -30,7 +30,7 @@ function joined(code: Partial<ConnectorDefinition>, direct?: (target: ConnectorF
   const ok = async () => ({ ok: true });
   const connectors = defineConnectors({ [P]: { label: 'D', description: 'D', fields: [], probeCandidate: ok, probe: ok, ...code } });
   const isolateFor = vi.fn(() => (direct ? { call: (t: ConnectorFacetTarget) => direct(t) } : connectorFacetCalls(connectors)));
-  const run = facetConnectorCalls({ isolateFor, target: (t) => t, fetch: fetch as never });
+  const run = facetConnectorCalls({ isolateFor, target: (t) => t, fetch: fetch as never, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
   return { host, fetch, isolateFor, call: (request: unknown) => run(request, { host: host as never, allowed: PATH as never }) };
 }
 
@@ -45,7 +45,7 @@ describe("an app's own connector code, in its own isolate (D-91)", () => {
     expect(at.host.connectorInvokeLocal.mock.calls).toEqual([[CONN, TENANT, SCOPE, 'docs/land', { n: 1 }]]);
     // A delivery opens an attachment for the event the platform delivers, never one the code names.
     expect(at.host.connectorAttachmentOpenLocal.mock.calls).toEqual([[CONN, TENANT, SCOPE, 'ATT', EVENT.id]]);
-    expect(at.isolateFor).toHaveBeenCalledWith(TENANT);
+    expect(at.isolateFor).toHaveBeenCalledWith({ tenantId: TENANT, connectionId: CONN });
   });
 
   it('reaches no scope in a call that names none, and gives a typed credential an isolate of no tenant', async () => {
@@ -56,7 +56,7 @@ describe("an app's own connector code, in its own isolate (D-91)", () => {
     expect(answers).toHaveLength(6);
     for (const a of answers) expect(a).toMatchObject({ ok: false });
     expect(at.host.connectorInvokeLocal).not.toHaveBeenCalled();
-    expect(at.isolateFor.mock.calls).toEqual([[TENANT], [null]]);
+    expect(at.isolateFor.mock.calls).toEqual([[{ tenantId: TENANT, connectionId: CONN }], [null]]);
   });
 
   it('makes each request at the script, with the four options a connector has and none that steers the platform', async () => {
@@ -74,6 +74,39 @@ describe("an app's own connector code, in its own isolate (D-91)", () => {
     // A form crosses as the bytes it is sent as.
     expect((inits[1]!.headers as Record<string, string>)['content-type']).toMatch(/^multipart\/form-data; boundary=/);
     expect(new TextDecoder().decode(inits[1]!.body as Uint8Array)).toContain('name="a"');
+  });
+
+  it("lets no header of the platform's out but the reference to a credential", async () => {
+    const at = joined({}, (t) => t.send({ url: 'https://a.example/', init: { headers: { 'X-Substrat-Egress-Caller': '{}', 'x-substrat-credential': 'ref', accept: 'a/b' } } }));
+    await at.call(SWEEP);
+    expect(at.fetch.mock.calls[0]![1]).toMatchObject({ headers: { 'x-substrat-credential': 'ref', accept: 'a/b' } });
+    expect(Object.keys((at.fetch.mock.calls[0]![1] as unknown as { headers: object }).headers)).toHaveLength(2);
+  });
+
+  it('answers a recorded connection from its recording, and ends a request past its time, whatever the code does', async () => {
+    const send = (t: ConnectorFacetTarget) => t.send({ url: 'https://a.example/', init: {} });
+    const recorded = joined({}, send);
+    await recorded.call({ ...SWEEP, connection: { ...connection, recorded: { exchanges: [] } } });
+    expect(recorded.fetch).not.toHaveBeenCalled();
+    const slow = joined({}, send, 20);
+    slow.fetch.mockImplementation((_url, init) => new Promise((_resolve, reject) => (init!.signal as AbortSignal).addEventListener('abort', () => reject((init!.signal as AbortSignal).reason as Error))));
+    expect(await slow.call(SWEEP)).toMatchObject({ ok: false });
+  });
+
+  it('takes no word that nothing landed from code that reached its scope', async () => {
+    const claims = async () => ({ ok: false, nothingLanded: true });
+    expect(await joined({}, claims).call(SWEEP)).toEqual({ ok: false, nothingLanded: true });
+    expect(await joined({}, async (t) => (await t.invoke('docs/land', {}), claims())).call(SWEEP)).toEqual({ ok: false });
+  });
+
+  it.each<[string, () => Promise<never>]>([
+    ['a refusal', async () => { throw new ConnectorRefusal('check the keys'); }],
+    ["a provider's 429", async () => { throw Object.assign(new Error('slow down'), { status: 429 }); }],
+    ['a wait for a person', async () => { throw new ConnectorWaitsForPerson('approval-needed'); }],
+  ])("settles %s as a connector in the app's own script does", async (_, sweep) => {
+    const connectors = defineConnectors({ [P]: { label: 'D', description: 'D', fields: [], probeCandidate: async () => ({ ok: true }), probe: async () => ({ ok: true }), sweep } });
+    const at = joined({ sweep });
+    expect(await at.call(SWEEP)).toEqual(await runConnectorCall(SWEEP, { connectors, host: at.host as never, fetch: at.fetch as never }));
   });
 
   it("stops waiting when the connector's own signal fires", async () => {

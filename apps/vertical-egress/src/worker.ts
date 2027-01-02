@@ -185,11 +185,10 @@ export interface OutboundPolicy {
   connectionHost?: string;
   /**
    * D-91: on a connector's call into a release that runs on the platform's host, the host build the directory
-   * records for it and the team's own egress policy for the app, both read by the router. Such a call goes
-   * through the gate first (`connector-gate.ts`). `'unknown'`: the directory could not say. Absent on every
-   * other dispatch, and on a connector's call into a script of the app's own, which the fence judges as before.
+   * records for it and the team's own egress policy for the app, both written by the control plane. Such a call
+   * goes through the gate first (`connector-gate.ts`). Absent on every other dispatch, and on a connector's call into a script of the app's own, which the fence judges as before.
    */
-  hostRelease?: { digest: string; egressPolicy: unknown } | 'unknown';
+  hostRelease?: { digest: string; egressPolicy: unknown };
   calls?: string[] | null;
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;
@@ -483,7 +482,8 @@ function relayHost(env: Env): string | null {
 /** The response header that says the PLATFORM refused a subrequest, not the destination. A
  *  vertical's code sees a bare 403 either way; this is what tells them apart (#2192). */
 const EGRESS_HEADER = 'x-substrat-egress';
-export { EGRESS_HEADER };
+/** The mark alone, for another module of this worker: an entry exports functions, never a constant. */
+export const refusedMark = (): Record<string, string> => ({ [EGRESS_HEADER]: 'refused' });
 
 /**
  * This worker's own refusals, as RFC 9457 problem documents (#113): the media type is the

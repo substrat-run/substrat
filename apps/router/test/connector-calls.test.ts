@@ -74,31 +74,27 @@ function dispatch(response: () => Response = () => Response.json({ ok: true, res
   return Object.assign(ns, { seen: () => seen });
 }
 
-/** The directory, as a connector call asks it: what the script runs on, and the team's own list for the app. */
-const directory = (host: () => unknown = () => undefined, policy: () => unknown = () => null) =>
-  ({ idFromName: (n: string) => n, get: () => ({ deploymentPlatformHost: async () => host(), egressPolicyOf: async () => policy() }) }) as unknown as DurableObjectNamespace;
-
 const call = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown) =>
-  handleConnectorCall({ PLATFORM_SECRET: SECRET, CONTROL_PLANE: directory(), ...env } as unknown as Env, t, r, context);
+  handleConnectorCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t, r, context);
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("a connector's call into a release on the platform's host (D-91)", () => {
   const digest = 'a'.repeat(64);
-  const fails = () => { throw new Error('away'); };
-  it.each<[string, DurableObjectNamespace, unknown]>([
-    ["names the build and the team's own list", directory(() => ({ verticalSlug: 'acme-crm', digest }), () => ({ deny: ['a.example'] })), { digest, egressPolicy: { deny: ['a.example'] } }],
-    ['names a team with no list as that', directory(() => ({ verticalSlug: 'acme-crm', digest })), { digest, egressPolicy: null }],
-    ['never reads a list that is not one as none', directory(() => ({ verticalSlug: 'acme-crm', digest }), () => undefined), { digest, egressPolicy: 'unreadable' }],
-    ["marks nothing on a script of the app's own", directory(() => ({ verticalSlug: 'acme-crm', digest: null })), undefined],
-    ['says it does not know for a record of another app', directory(() => ({ verticalSlug: 'acme-other', digest })), 'unknown'],
-    ['says it does not know when the record cannot be read', directory(fails), 'unknown'],
-    ['says it does not know when the list cannot be read', directory(() => ({ verticalSlug: 'acme-crm', digest }), fails), 'unknown'],
-  ])('%s', async (_, CONTROL_PLANE, hostRelease) => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it.each([
+    ["the build and the team's own list", { digest, egressPolicy: { deny: ['a.example'] } }],
+    ['a team with no list', { digest, egressPolicy: null }],
+    ['nothing, on a script of the app\'s own', undefined],
+  ])("carries what the control plane wrote on the target: %s", async (_, hostRelease) => {
     const ns = dispatch();
-    expect((await call({ DISPATCH: ns, CONTROL_PLANE }, target(), sweep())).status).toBe(200);
+    expect((await call({ DISPATCH: ns }, { ...target(), ...(hostRelease ? { hostRelease } : {}) }, sweep())).status).toBe(200);
     expect((ns.seen()[0]!.outbound!.OUTBOUND_POLICY as { hostRelease?: unknown }).hostRelease).toEqual(hostRelease);
+  });
+
+  it('dispatches nothing for a mark that came without its policy', async () => {
+    const ns = dispatch();
+    expect((await call({ DISPATCH: ns }, { ...target(), hostRelease: { digest } }, sweep())).status).toBe(400);
+    expect(ns.seen()).toEqual([]);
   });
 });
 

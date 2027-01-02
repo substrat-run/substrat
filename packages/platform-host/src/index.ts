@@ -309,7 +309,7 @@ export function definePlatformHost(raw: unknown, options: PlatformHostOptions = 
     ...(data.connectors !== undefined
       ? {
           connectorCalls: facetConnectorCalls({
-            isolateFor: (tenant) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(tenant) as ConnectorFacetHandle,
+            isolateFor: (of) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(of) as ConnectorFacetHandle,
             target: connectorFacetTarget,
           }),
         }

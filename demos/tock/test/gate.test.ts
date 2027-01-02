@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
-import { credentialBodyMarker, credentialRefHeader, principalId, scopeId, tenantId, verticalConnectorBindingKey, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
+import { connectionId, credentialBodyMarker, credentialRefHeader, principalId, scopeId, tenantId, verticalConnectorBindingKey, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createDevIssuer } from '@substrat-run/dev-issuer';
 import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
@@ -223,25 +223,33 @@ const cookies = (r: { headers: { getSetCookie(): string[] } }) => r.headers.getS
 let script: string;
 const onApp = async (path: string, init: Parameters<Miniflare['dispatchFetch']>[1]) => (await mf.getWorker(script)).fetch(`${APP}${path}`, init as never);
 
-/** A tenant with the app installed, its provider connected under its own secrets, and its owner signed in. */
-async function installed(): Promise<Install> {
-  const [t, s, owner] = [tenantId.parse(ulid()), scopeId.parse(ulid()), principalId.parse(ulid())];
+/** Connect the provider for `t`'s install `s`, under secrets that name the tenant. */
+async function connected(t: string, s: string, owner: string): Promise<string> {
   const secret = { apiKey: `key-of-${t}`, login: 'ann', pairSecret: `pair-of-${t}`, password: `password-of-${t}` };
+  return (await plane<{ connectionId: string }>(`/tenants/${t}/connections`, { scopeId: s, createdBy: owner, vertical: SLUG, provider: PROVIDER, label: 'CRM', secret })).connectionId;
+}
+
+/**
+ * A tenant with the app installed, its provider connected under its own secrets, and its owner signed in. With
+ * `of`, a preview beside that install instead: a scope of the same tenant on the same release, connected to nothing.
+ */
+async function installed(of?: Install): Promise<Install> {
+  const [t, s, owner] = [of ? tenantId.parse(of.t) : tenantId.parse(ulid()), scopeId.parse(ulid()), principalId.parse(ulid())];
   const seated = await post('https://console.test/__seat', [
-    ['admin', 'createTenant', STAFF, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' }],
-    ['host', 'provisionScope', STAFF, { tenantId: t, scopeId: s, vertical: SLUG, kind: 'served' }],
+    ...(of ? [] : [['admin', 'createTenant', STAFF, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' }]]),
+    ['host', 'provisionScope', STAFF, { tenantId: t, scopeId: s, vertical: SLUG, ...(of ? { kind: 'preview', forkedFrom: of.s, forkedAt: new Date().toISOString() } : { kind: 'served' }) }],
     ['admin', 'activateScope', STAFF, t, s],
   ], {});
   expect(seated.status, await seated.text()).toBe(200);
   // Stored once the app's own code found that the key works, through the gate.
-  const { connectionId: c } = await plane<{ connectionId: string }>(`/tenants/${t}/connections`, { scopeId: s, createdBy: owner, vertical: SLUG, provider: PROVIDER, label: 'CRM', secret });
+  const c = of ? '' : await connected(t, s, owner);
   const platform = async (path: string, body: unknown) => {
     const res = await onApp(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM_SECRET }, body: JSON.stringify(body) });
     expect(res.status, `${path}: ${await res.text()}`).toBeLessThan(300);
   };
   await platform('/internal/provision', { tenantId: t, scopeId: s, owner, ownerEmail: 'ines@fjord.test' });
   await platform('/internal/configure', { tenantId: t, scopeId: s, entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: origin, clientId: 'gate', clientSecret: 'unchecked' }) }] });
-  await platform('/internal/connector-grant', { connectionId: c, scopeId: s, tenantId: t, permission: 'gate:land' });
+  if (c) await platform('/internal/connector-grant', { connectionId: c, scopeId: s, tenantId: t, permission: 'gate:land' });
   const login = await onApp('/api/auth/login', { headers: routed({ t, s }), redirect: 'manual' });
   expect(login.status, await login.clone().text()).toBe(302);
   const authorize = new URL(login.headers.get('location')!);
@@ -410,6 +418,13 @@ describe.each(doors)("a %s's call out of an app on the platform's host", (door) 
     ]);
   });
 
+  it("is never the install's when a preview of the same tenant makes it, after the install has called", async () => {
+    expect(await tried(one, door, naming('apiKey'))).toEqual([SENT]);
+    sent.length = 0;
+    expect(await tried(await installed(one), door, naming('apiKey'))).toEqual(['403 forbidden']);
+    expect(sent).toEqual([]);
+  });
+
   it('is refused at a host the version does not declare, and at one it declares but the secret is not sent to', async () => {
     const elsewhere = { ...naming('apiKey'), url: 'https://api.second.example/orders' };
     expect(await tried(one, door, orders({}, 'api.undeclared.example'), elsewhere)).toEqual(['403 undeclared', '403 forbidden']);
@@ -477,6 +492,19 @@ describe("the app's own connector code, run by the platform for its connection",
     }
     expect((await got())[6]).toBe(SENT);
     expect(reached).toEqual([]);
+  });
+
+  it("shares no memory with another connection's, of the same tenant and scope", async () => {
+    const at = await installed();
+    await swept(at, {});
+    // The same connection again finds what its earlier call kept; the second one finds nothing.
+    expect((await swept(at, { afterEnd: true })).lines[0]).toMatch(/^kept fetch/);
+    const c = connectionId.parse(ulid());
+    const second = await post('https://console.test/__seat', [['admin', 'createConnection', STAFF, { id: c, tenantId: at.t, vertical: SLUG, provider: PROVIDER, label: 'CRM 2', externalAccountRef: 'b', secret: { apiKey: 'another' } }]], {});
+    expect(second.status, await second.text()).toBe(200);
+    const grant = await onApp('/internal/connector-grant', { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM_SECRET }, body: JSON.stringify({ connectionId: c, scopeId: at.s, tenantId: at.t, permission: 'gate:land' }) });
+    expect(grant.status, await grant.text()).toBeLessThan(300);
+    expect((await swept({ ...at, c }, { afterEnd: true })).lines).toEqual(['session key: 43', 'runs: 1']);
   });
 
   it('acts for nobody with what an ended call was handed', async () => {

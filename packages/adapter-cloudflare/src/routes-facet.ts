@@ -271,13 +271,19 @@ export function connectorFacetTarget<T extends ConnectorFacetCallsLike>(calls: T
   return new ConnectorFacetTargetRpc(calls) as unknown as T;
 }
 
+/** Whose connector isolate is asked for: one connection's (vertical-host's `ConnectorIsolateOf`). */
+export interface ConnectorIsolateOfLike {
+  readonly tenantId: TenantId;
+  readonly connectionId: string;
+}
+
 /**
- * The loader id of an isolate that runs an app's own connectors: one per (release, tenant, app), never the
- * routes' own, so a secret a connector is handed is in no isolate the app's pages run in. A typed
- * credential's trial names no tenant, and is given an id nothing else ever asks for.
+ * The loader id of an isolate that runs an app's own connectors: one per (release, tenant, app, connection),
+ * never the routes' own, so what a connector is handed is in no isolate the app's pages or another connection
+ * run in. A typed credential's trial names no connection, and is given an id nothing else ever asks for.
  */
-export function connectorFacetId(release: string, tenant: string | null, app: string): string {
-  return tenant === null ? `connectors:${release}:typed-${crypto.randomUUID()}:${app}` : `connectors:${release}:${tenant}:${app}`;
+export function connectorFacetId(release: string, of: ConnectorIsolateOfLike | null, app: string): string {
+  return of === null ? `connectors:${release}:typed-${crypto.randomUUID()}:${app}` : `connectors:${release}:${of.tenantId}:${app}:${of.connectionId}`;
 }
 
 /**
@@ -285,9 +291,9 @@ export function connectorFacetId(release: string, tenant: string | null, app: st
  * network and nothing in its env, so what a call may do is the target it is handed. Undefined in a script
  * the platform supplies no routes module to.
  */
-export function connectorCallsFrom(): ((tenant: TenantId | null) => ConnectorCallsLike) | undefined {
+export function connectorCallsFrom(): ((of: ConnectorIsolateOfLike | null) => ConnectorCallsLike) | undefined {
   const published = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_ROUTES_CONNECTORS_KEY)];
-  return typeof published === 'function' ? (published as (tenant: TenantId | null) => ConnectorCallsLike) : undefined;
+  return typeof published === 'function' ? (published as (of: ConnectorIsolateOfLike | null) => ConnectorCallsLike) : undefined;
 }
 
 /**
@@ -420,7 +426,7 @@ export interface LocalRoutesFacet {
    */
   hooks(tenant: TenantId, scope?: ScopeId): RoutesHooksLike;
   /** The app's own connectors from the same text, in an isolate of their own (`connectorCallsFrom`). */
-  connectors(tenant: TenantId | null): ConnectorCallsLike;
+  connectors(of: ConnectorIsolateOfLike | null): ConnectorCallsLike;
 }
 
 type Loopback = (options: { props: { tenantId: string } }) => Fetcher;
@@ -451,11 +457,11 @@ export function localRoutesFacet(options: LocalRoutesFacetOptions): LocalRoutesF
   return {
     fetcher: (tenant) => worker(tenant).getEntrypoint(),
     hooks: (tenant) => worker(tenant).getEntrypoint(ROUTES_FACET_HOOKS_ENTRYPOINT) as unknown as RoutesHooksLike,
-    connectors: (tenant) => {
+    connectors: (of) => {
       const env = ambient.env as unknown as Record<string, unknown>;
       const loader = env.SCOPE_LOADER as WorkerLoader | undefined;
       if (!loader) throw new Error('connectors: a local run needs the SCOPE_LOADER binding');
-      const id = connectorFacetId(String(env.SUBSTRAT_VERSION_ID ?? 'local'), tenant, options.app);
+      const id = connectorFacetId(String(env.SUBSTRAT_VERSION_ID ?? 'local'), of, options.app);
       return loader
         .get(id, () => ({ ...routesFacetCodeFrom(env), env: {}, globalOutbound: null }))
         .getEntrypoint(ROUTES_FACET_CONNECTORS_ENTRYPOINT) as unknown as ConnectorCallsLike;

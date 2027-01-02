@@ -8,4 +8,4 @@
 '@substrat-run/cli': minor
 ---
 
-An app whose scopes and routes all run in facets, the platform's host included, can now mount connectors of its own (`substrat.entry.connectors`). Their code runs in an isolate of its own with no network: call `ctx.fetch`, not the global `fetch`.
+An app whose scopes and routes all run in facets, the platform's host included, can now mount connectors of its own (`substrat.entry.connectors`). Each connection's code runs in an isolate of its own with no network: call `ctx.fetch`, not the global `fetch`.

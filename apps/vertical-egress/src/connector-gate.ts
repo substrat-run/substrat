@@ -2,7 +2,7 @@ import { platformHostBuildState } from '@substrat-run/contracts';
 import { gateEgress } from '@substrat-run/adapter-cloudflare/egress-gate';
 import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { GATED_FENCE_VAR } from './gated-caller.js';
-import fence, { byCode, EGRESS_HEADER, outboundRefused, problemResponse, type Env, type GatedTrust } from './worker.js';
+import fence, { byCode, outboundRefused, problemResponse, refusedMark, type Env, type GatedTrust } from './worker.js';
 
 /**
  * D-91 (`docs/architecture/vertical-connectors.md` §6.3): the gate in front of an app's own connector code,
@@ -20,7 +20,6 @@ export function gateConnectorCall(request: Request, env: Env, ctx?: ExecutionCon
   if (!policy || release === undefined || env[GATED_FENCE_VAR] !== 'on') return null;
   const host = new URL(request.url).hostname;
   const refuse = (detail: string) => Promise.resolve(outboundRefused(env, 'refused', host, policy.slug, `${detail} (D-91)`));
-  if (release === 'unknown') return refuse('the directory could not say what this connector call runs on, so nothing is sent');
   const state = platformHostBuildState(release.digest, trust?.builds);
   if (state === 'revoked') return refuse('this release runs on a platform host build the platform has revoked, so nothing it asks for is sent; it runs again once pushed on a trusted build');
   if (state !== 'trusted') return null;
@@ -57,5 +56,5 @@ async function gated(
   // Marked as the platform's, as every refusal here is, so the connector's host blames no provider for it.
   const { code, detail } = (await answer.json()) as { code: string; detail: string };
   const host = new URL(request.url).hostname;
-  return problemResponse(byCode('forbidden', detail), { [EGRESS_HEADER]: 'refused' }, { error: 'outbound refused', host, vertical: policy.slug, verdict: code });
+  return problemResponse(byCode('forbidden', detail), refusedMark(), { error: 'outbound refused', host, vertical: policy.slug, verdict: code });
 }
