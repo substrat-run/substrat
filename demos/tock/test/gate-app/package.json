@@ -1,0 +1,32 @@
+{
+  "name": "gate-app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The app demos/tock/test/gate.test.ts pushes. Not a workspace member",
+  "substrat": {
+    "slug": "gate-app",
+    "name": "Gate",
+    "permissions": "src/provision.ts",
+    "connectors": "src/connectors.ts",
+    "outbound": ["api.declared.example", "api.second.example"],
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": "gateOperations",
+      "ownerRole": "operator",
+      "routes": "src/routes.ts",
+      "scopes": "supervised",
+      "routesFacet": true,
+      "platformHost": true
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        { "binding": "SCOPE", "class": "ScopeDO" },
+        { "binding": "SWEEPER", "class": "SweeperDO" },
+        { "binding": "AUTH", "class": "IdentityDO" }
+      ]
+    }
+  }
+}

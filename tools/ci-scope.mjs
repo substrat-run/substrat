@@ -434,6 +434,13 @@ export const BUILD_READS = [
     packages: ['@substrat-run/adapter-cloudflare', '@substrat-run/platform-host'],
     suite: 'packages/control-plane-api/test/kernel-scope-bundle.test.ts',
   },
+  // The gate's suite bundles the three platform workers from their source, which import what they depend on
+  // built (D-91). Not devDependencies: an app does not depend on the platform it is pushed to.
+  {
+    reader: '@substrat-run/demo-tock',
+    packages: ['@substrat-run/control-plane', '@substrat-run/router', '@substrat-run/vertical-egress'],
+    suite: 'demos/tock/test/gate.test.ts',
+  },
   // The facet-move fixture's suite signs in at the dev issuer's built entry (#3466).
   {
     reader: '@substrat-run/adapter-cloudflare',
@@ -477,6 +484,12 @@ export function enclosingNames(names, all) {
  * a script under tools/ needs no entry: a change there already runs everything.
  */
 export const READS = [
+  // The gate's suite runs the three platform workers on the TEST settings of their own wrangler.jsonc (D-91).
+  {
+    reader: '@substrat-run/demo-tock',
+    paths: /^apps\/(?:control-plane|router|vertical-egress)\/(?:src\/|wrangler\.jsonc$)/,
+    suite: 'demos/tock/test/gate.test.ts',
+  },
   // Notes' module as a plugin's facet, built from its source by path: Notes depends on Todo, so the edge cannot be declared (#3535).
   {
     reader: '@substrat-run/demo-todo',
