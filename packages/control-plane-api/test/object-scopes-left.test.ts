@@ -335,7 +335,7 @@ describe('what the refusal reads', () => {
       now: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
       both: { entry: 'worker.js', doClasses: [...classes, SUPERVISED_SCOPE_CLASS], platformScopeFacet: true, platformBrokerFacet: true },
       supervised: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: true },
-      host: { entry: PLATFORM_HOST_MODULE, doClasses: classes, platformScopeFacet: true, platformBrokerFacet: true },
+      host: { entry: PLATFORM_HOST_MODULE, doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
     };
     const on = (tenantId: string, id: string) => ({ id, tenantId, servingRef: 'desk', status: 'active', vertical: 'desk' });
     const reads = (over: object = {}) => admin({
