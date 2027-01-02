@@ -2228,6 +2228,33 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(adopted?.status).toBe('active');
   });
 
+  it('a provisioning scope waits while its serving pointer cannot be read, and comes up on the script it names', async () => {
+    const served = `served-${ulid().toLowerCase()}`;
+    const vId = ulid();
+    await host.admin.registerVertical(staff, { slug: served, name: 'Served', source: 'cli' });
+    await host.admin.publishVersion(staff, {
+      id: vId, verticalSlug: served, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${served}-v1`,
+    });
+    await host.admin.admitVersion(staff, vId);
+    const ids = { tenant: ulid(), scope: ulid() };
+    const payload = payloadFor(ids.tenant, ids.scope);
+    payload.instance.vertical = served;
+    payload.tenant.slug = served;
+    const resolved: Array<string | null> = [];
+    const pass = () => provisionTenantHandler({
+      ...deps(),
+      resolveVerticalForScope: async (scope: { servingRef?: string | null }) => (resolved.push(scope.servingRef ?? null), fakeVertical),
+    })(ctx, intent('provision-tenant', { payload }));
+    // Born before its app serves in place, so the row inherited no script.
+    const unread = vi.spyOn(host.admin, 'verticalServing').mockRejectedValue(new Error('the directory is unavailable'));
+    const first = await pass().finally(() => unread.mockRestore());
+    expect([first.status, first.error, resolved]).toEqual(['pending', expect.stringContaining('the directory is unavailable'), []]);
+
+    await host.admin.setVerticalServing(staff, served, { ref: `${served}-serving`, versionId: vId, doClasses: [], migrationTag: 'g' });
+    expect((await pass()).status).toBe('done');
+    expect(new Set(resolved)).toEqual(new Set([`${served}-serving`]));
+  });
+
   it('a re-drain over the tenant it already activated runs no install without an owner of record', async () => {
     const req = intent('provision-tenant', { payload: payloadFor(ulid(), ulid()) });
     expect((await provisionTenantHandler(deps())(ctx, req)).status).toBe('done');

@@ -105,6 +105,7 @@ import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-mas
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
+import { servingIfAny } from './scope-deployment.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -1263,6 +1264,9 @@ const needsItsData = (scopeId: ScopeId): string =>
  * so its DO holds only re-derivable provisioning state (role/entitlement projections) and
  * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data. One that a move was to take there
  * with its data has some: it stays as it is, and its setting up ends with what this answers then, `needsItsData`.
+ *
+ * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
+ * request stays pending, and the next pass asks again.
  */
 async function adoptServingForProvisioning(
   host: ScopeHost,
@@ -1270,7 +1274,7 @@ async function adoptServingForProvisioning(
   scope: Scope | undefined,
 ): Promise<Scope | undefined | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
-  const serving = await host.admin.verticalServing(actor, scope.vertical).catch(() => null);
+  const serving = await servingIfAny(host.admin, actor, scope.vertical);
   if (!serving) return scope;
   if ((await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
   await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);

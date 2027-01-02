@@ -471,6 +471,11 @@ left in the old script is deleted by the platform's scheduled sweep, the same fo
 `substrat scope rebind` onto another lineage. If you want a way back, snapshot or back up the
 scope **before** the move; the old copy is not kept as one.
 
+An install the platform has no script on record for is served first. `substrat scope bind` and a `scope rebind`
+onto another app answer **409** for it and change nothing: a promote to prod serves the installs of
+the team that owns a private app, and platform staff serve any other with `substrat scope adopt-serving <scopeId>`.
+Then send the bind or the rebind again.
+
 A move to another script carries the scope's own database, and the scope's rows in the app's
 `IdentityDO`: who signs in, open invites, the owner's seat and the settings delivered to it. Where the
 version a scope runs declares any other Durable Object class of its own, or its manifest cannot be read,
