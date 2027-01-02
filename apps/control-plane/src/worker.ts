@@ -454,6 +454,7 @@ import {
   relayConnectLinkList,
   relayConnectLinkRevoke,
   ConnectUrlRelayError,
+  earlierMajorsQuestion,
   provisionSiblingHandler,
   provisionChildHandler,
   unreapedChildrenOf,
@@ -8366,12 +8367,16 @@ async function drainOneScope(
   // with a reason, where an absent handler would report the generic "no handler for kind".
   // Read by every create whose scope id this pass did not mint: a scope id is used once.
   const heldCopies = env.SCOPE_BACKUPS ? { scopeBackups: createR2BackupStore(env.SCOPE_BACKUPS) } : {};
+  const askEarlierMajors = earlierMajorsQuestion({
+    admin: host.admin, actor: SWEEP_ACTOR, resolveRef: resolveVerticalRefFor(env), listScripts: namespaceScriptsFor(env),
+  });
   const managedTenantDeps: ManagedTenantDeps = {
     host,
     actor: SWEEP_ACTOR,
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
     ...heldCopies,
+    askEarlierMajors,
     // Read only by a request that mints, so a bad setting fails that request and not the drain (#4245).
     get hostnameDomain() {
       return platformHostnameDomain(env);
@@ -8392,6 +8397,7 @@ async function drainOneScope(
         resolveVerticalForScope,
         patchScriptBindings: patchScriptBindingsFor(env),
         ...heldCopies,
+        askEarlierMajors,
       }),
       // #2995 (K-64): a child of the drained scope, of a type its type declares. The parent and the
       // tenant are the scope the intent was drained from, never the payload; the host judges the link.

@@ -13,6 +13,9 @@ import { deploymentRefFor } from '../src/deploy.js';
 import { TenantPlane } from '../src/tenant-plane.js';
 import { heldVersion } from './held-manifest.js';
 
+/** No app in this file publishes an earlier major, so there is no script to ask. `move-source-changed.test.ts` holds the question. */
+const askEarlierMajors = null;
+
 /** A new install gets its version with its activation, whichever path made it: no version while it never started, none active without. */
 describe('a new install is activated on the version its script serves', () => {
   let dir: string;
@@ -78,7 +81,7 @@ describe('a new install is activated on the version its script serves', () => {
       const { client, seated } = deployment();
       const seat = client.provisionInstance;
       client.provisionInstance = async (...args) => (await during?.(), seat(...args));
-      const pass = () => provisionTenantHandler({ host, actor: staff, resolveVerticalForScope: async () => client } as never)(
+      const pass = () => provisionTenantHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => client })(
         { tenantId: T, scopeId: scopeId.parse(ulid()), vertical: 'manager' } as never, req);
       return { ...at, seated, pass };
     };
@@ -125,7 +128,7 @@ describe('a new install is activated on the version its script serves', () => {
       };
       const req = request('provision-sibling', { slug: `s-${ulid().toLowerCase()}`, name: 'Second', owner });
       const pass = async () => {
-        const outcome = await provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => client })({ tenantId: T, scopeId: parent, vertical: slug } as never, req);
+        const outcome = await provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => client })({ tenantId: T, scopeId: parent, vertical: slug } as never, req);
         req.result = outcome.result ?? null;
         return outcome;
       };
@@ -149,7 +152,7 @@ describe('a new install is activated on the version its script serves', () => {
       await host.provisionScope(staff, { tenantId: T, scopeId: parent, vertical: slug });
       await host.admin.activateScope(staff, T, parent);
       const { client } = deployment();
-      const outcome = await provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => client })(
+      const outcome = await provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => client })(
         { tenantId: T, scopeId: parent, vertical: slug } as never, request('provision-sibling', { slug: `s-${ulid().toLowerCase()}`, name: 'Second', owner }));
       expect(outcome).toMatchObject({ status: 'done' });
       expect(await rowOf(scopeId.parse((outcome.result as { scopeId: string }).scopeId))).toMatchObject({ status: 'active', verticalVersionId: v1 });

@@ -52,6 +52,9 @@ import {
 } from '../src/index.js';
 import { PLATFORM_REQUEST_HOLD_CEILING, UNSETTLEABLE_IDS } from '../src/platform-drain.js';
 
+/** No app in this file publishes an earlier major, so there is no script to ask. `move-source-changed.test.ts` holds the question. */
+const askEarlierMajors = null;
+
 /** A primary install's kind and lineage, and a clean-room preview's (#2005). */
 const INSTALL = { kind: 'app', forkedFrom: null };
 const PREVIEW = { kind: 'preview', forkedFrom: null };
@@ -1248,7 +1251,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
   it('makes one scope of a request however often it runs, and none again once that scope is gone', async () => {
     let held = false;
     const slug = `once-${ulid().toLowerCase()}`;
-    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: { holds: async () => held } });
+    const handler = provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: { holds: async () => held } });
     const request = intent('provision-sibling', { payload: { slug, name: 'Once', owner } });
     const run = (over: Partial<PlatformRequest> = {}) => handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, { ...request, ...over });
     const made = async () => (await host.admin.listScopes(staff, { tenantId: t })).filter((x) => x.slug === slug).map((x) => x.id);
@@ -1278,7 +1281,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     if (status === 'active') await host.admin.activateScope(staff, t, taken);
     const before = await host.admin.getScopeRecord(staff, t, taken);
     const resolveVerticalForScope = vi.fn(async () => fakeVertical);
-    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope });
+    const handler = provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope });
     const req = intent('provision-sibling', { payload: { slug, name: 'Taken', owner }, result: { scopeId: taken } });
 
     expect(await handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, req)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
@@ -1287,7 +1290,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
   });
 
   it('makes a scope of its own for a fork that carries the same request', async () => {
-    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical });
+    const handler = provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical });
     const fork = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: fork, vertical: 'demo-vert', forkedFrom: parent });
     await host.admin.activateScope(staff, t, fork);
@@ -1306,6 +1309,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
 
   it('provisions + activates the sibling under the parent tenant, seating the owner', async () => {
     const handler = provisionSiblingHandler({
+      askEarlierMajors,
       host,
       actor: staff,
       resolveVerticalForScope: async () => fakeVertical,
@@ -1338,7 +1342,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     const before = (await host.admin.listScopes(staff, { tenantId: t })).length;
 
     const report = await drainScopePlatformRequests(client, { tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE }, {
-      'provision-sibling': provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
+      'provision-sibling': provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
     });
 
     // Terminal on the first pass: not left pending to be retried every pass up to the ceiling.
@@ -1362,7 +1366,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     ['any other throw', new Error('directory unavailable')],
   ] as const)('a sibling provision failing with %s stays pending, and the next pass finishes it', async (_case, thrown) => {
     const req = intent('provision-sibling', { payload: { slug: `site-${ulid().slice(-8).toLowerCase()}`, name: 'Site', owner } });
-    const handler = { 'provision-sibling': provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical }) };
+    const handler = { 'provision-sibling': provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical }) };
     const drainCtx = { tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE };
     const first = fakeTransport([req]);
     const provision = vi.spyOn(host, 'provisionScope').mockRejectedValueOnce(thrown);
@@ -1391,7 +1395,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
         return { tenantId: t, scopeId: input.scopeId, owner: input.owner };
       },
     } as unknown as VerticalClient;
-    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => vertical });
+    const handler = provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => vertical });
     const req = intent('provision-sibling', { payload: { slug: `held-${ulid().slice(-8).toLowerCase()}`, name: 'Held', owner } });
     const drained = { tenantId: t, scopeId: parent, vertical: 'demo-vert' };
     const first = await handler(drained, req);
@@ -1413,7 +1417,7 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
   });
 
   it.each(DELIVERY_PATHS)('a provisioned sibling records the drain context’s delivery path (%s) in its receipt', async (deliveryPath) => {
-    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical });
+    const handler = provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical });
     const req = intent('provision-sibling', { payload: { slug: `path-${ulid().slice(-8).toLowerCase()}`, name: 'Path', owner } });
     expectReceiptPath(await handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert', ...pathCtx(deliveryPath) }, req), deliveryPath);
   });
@@ -1438,7 +1442,7 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
   } as unknown as VerticalClient;
   const handlers = () => ({
     'provision-child': provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
-    'provision-sibling': provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
+    'provision-sibling': provisionSiblingHandler({ askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => fakeVertical }),
   });
 
   beforeAll(async () => {
@@ -1666,7 +1670,7 @@ describe('setting a scope up again after a move of it took its data to the scrip
 
     let calls = 0;
     const vertical = { provisionInstance: async () => { calls++; throw new ControlPlaneError(503, 'not yet'); } } as unknown as VerticalClient;
-    const deps = { host, actor: staff, resolveVerticalForScope: async () => vertical };
+    const deps = { askEarlierMajors, host, actor: staff, resolveVerticalForScope: async () => vertical };
     const payload = {
       'provision-sibling': { slug: 'next', name: 'Next', owner },
       'provision-child': { scopeType: 'record', slug: 'next', name: 'Next', owner },
@@ -1787,6 +1791,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
   } as unknown as VerticalClient;
 
   const deps = () => ({
+    askEarlierMajors,
     host,
     actor: staff,
     resolveVerticalForScope: async () => fakeVertical,
@@ -2444,6 +2449,7 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
     }) as unknown as VerticalClient;
 
   const deps = () => ({
+    askEarlierMajors,
     host,
     actor: staff,
     resolveVerticalForScope: async (rec: { scopeId?: string } & Record<string, unknown>) => verticalFor(String(rec.scopeId)),
@@ -2772,6 +2778,7 @@ describe('setEntitlementsHandler — reconcile a managed tenant to a plan\'s tar
   } as unknown as VerticalClient;
 
   const deps = () => ({
+    askEarlierMajors,
     host,
     actor: staff,
     resolveVerticalForScope: async () => fakeVertical,

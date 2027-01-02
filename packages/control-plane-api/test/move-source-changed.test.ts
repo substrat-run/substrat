@@ -23,7 +23,9 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { earlierMajorsQuestion } from '../src/earlier-major.js';
 import { LEFT_COPY_CALL_DEADLINE_MS } from '../src/left-copy.js';
+import { adoptServingForProvisioning, drainScopePlatformRequests, provisionSiblingHandler, provisionTenantHandler } from '../src/platform-drain.js';
 import { leftWithoutData, MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -1975,6 +1977,8 @@ describe('a move whose source changes after its copy was read', () => {
       expect(text).toContain(both ? `its rows are in '${w.earlier}' and '${w.current}'` : `its rows are in '${w.earlier}'. `);
       expect(text).toContain('Nothing was changed');
       expect(text).not.toContain('kept-copy');
+      // The bind it names is open only where one script has all of them.
+      expect([text.includes('scope bind'), text.includes('Platform staff have to look')]).toEqual([!both, both]);
       expect([storeOf(w.earlier, w.sid).ids, storeOf(w.current, w.sid).ids]).toEqual([OWN, both ? OWN : []]);
       await asItWas(w);
     });
@@ -1993,6 +1997,14 @@ describe('a move whose source changes after its copy was read', () => {
       hooks.listing = silent(w.current);
       const res = await w.adopt();
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
+      await asItWas(w);
+    });
+
+    it('is refused in words while one script cannot say now and another never can', async () => {
+      const w = await world();
+      hooks.listing = (ref) => { throw ref === w.earlier ? new ControlPlaneError(503, 'not now') : new ControlPlaneError(501, 'not implemented'); };
+      const res = await w.adopt();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`'${w.current}', which app`)]);
       await asItWas(w);
     });
 
@@ -2055,7 +2067,7 @@ describe('a move whose source changes after its copy was read', () => {
       const res = await plane.request(`/tenants/${t}/scopes/${w.sid}/adopt-serving`, { method: 'POST', headers, body: '{}' });
       const text = await res.text();
       expect([res.status, text]).toEqual([409, expect.stringMatching(says)]);
-      expect(text).toMatch(/sending this again does not change that.*Nothing was changed"/);
+      expect(text).toMatch(/sending this again does not change that.*Nothing was changed\. Platform staff have to look at it first"/);
       await asItWas(w);
     });
 
@@ -2138,7 +2150,7 @@ describe('a move whose source changes after its copy was read', () => {
     ])('no other door leaves those rows behind: %s', async (_, status, go) => {
       const w = await world({ status });
       w.fill(w.earlier);
-      for (const v of [w.v2, w.next]) {
+      for (const v of [w.v1, w.next]) {
         const res = await go(w, v);
         expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'. `)]);
         await asItWas(w);
@@ -2152,6 +2164,242 @@ describe('a move whose source changes after its copy was read', () => {
       const res = await post(`/tenants/${t}/scopes/${w.sid}/version`, { versionId: w.v2 });
       expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('ask them')]);
       await asItWas(w);
+    });
+
+    describe('an install still provisioning is asked about before its app is seated', () => {
+      /** A provisioning install with no script on record, whose seats are noted as `<script> <scope>`. */
+      const coming = async () => {
+        const w = await world({ status: 'provisioning' });
+        const seats: string[] = [];
+        const at = (ref: string) => ({
+          ...deployment(ref),
+          provisionInstance: async (i: { scopeId: string }) => (seats.push(`${ref} ${i.scopeId}`), { tenantId: t, scopeId: i.scopeId, owner: 'owner' }),
+        }) as unknown as VerticalClient;
+        return { ...w, seats, at };
+      };
+      const CASES = [['its rows in the earlier script', 409], ['an earlier script that cannot say', 503]] as const;
+      const arrange = (w: World, status: number) => { if (status === 409) w.fill(w.earlier); else hooks.listing = silent(w.earlier); };
+
+      it.each(CASES)('by the install route, with %s: %i, no seat and nothing on record', async (_, status) => {
+        const w = await coming();
+        arrange(w, status);
+        const plane = createControlPlaneApi({ ...options, resolveVerticalRef: async (ref: string) => w.at(ref), resolveVertical: async () => w.at(w.current) });
+        const install = (sid: ScopeId) => plane.request(`${w.app_}/instances`, {
+          method: 'POST', headers, body: JSON.stringify({ tenantId: t, scopeId: sid, owner: 'owner', slug: 'desk', name: 'Desk' }),
+        });
+        const res = await install(w.sid);
+        expect([res.status, await res.text()]).toEqual([status, expect.stringContaining(`'${w.earlier}'`)]);
+        expect(w.seats).toEqual([]);
+        await asItWas(w);
+
+        // A new install has its script on record from its insert, so no script is asked about it.
+        const fresh = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: fresh, vertical: w.slug });
+        const asked: string[] = [];
+        hooks.listing = (ref) => void asked.push(ref);
+        const ok = await install(fresh);
+        expect(ok.status, await ok.clone().text()).toBe(201);
+        expect([asked, w.seats, await routed(fresh)]).toEqual([[], [`${w.current} ${fresh}`], w.current]);
+      });
+
+      it('by the install route, also where its app would be seated through a client that is not the serving script', async () => {
+        const w = await coming();
+        w.fill(w.earlier);
+        const elsewhere = { ...w.at(w.current), scriptRef: undefined } as unknown as VerticalClient;
+        const plane = createControlPlaneApi({ ...options, verticals: { [w.slug]: elsewhere } });
+        const res = await plane.request(`${w.app_}/instances`, {
+          method: 'POST', headers, body: JSON.stringify({ tenantId: t, scopeId: w.sid, owner: 'owner', slug: 'desk', name: 'Desk' }),
+        });
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`its rows are in '${w.earlier}'`)]);
+        expect(w.seats).toEqual([]);
+        await asItWas(w);
+      });
+
+      it('also where it names its app without the team\'s prefix, and no script is recorded for it', async () => {
+        const w = await coming();
+        const bare = w.slug.split('/')[1]!;
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: bare });
+        hooks.scope = sid;
+        const ask = earlierMajorsQuestion({ admin: host.admin, actor: staff, resolveRef: async (ref) => w.at(ref) });
+        const go = async () => adoptServingForProvisioning(host, staff, await host.admin.getScopeRecord(staff, t, sid), { ask });
+        expect(await go()).toMatchObject({ id: sid });
+        w.fill(w.earlier, sid);
+        await expect(go()).rejects.toThrow(`its rows are in '${w.earlier}'`);
+        expect(await record(sid)).toEqual({ vertical: bare, servingRef: null, versionId: null });
+      });
+
+      it.each(CASES.flatMap(([what, status]) => (['sibling', 'tenant'] as const).map((kind) => [kind, what, status] as const)))(
+        'by the drain of a %s, with %s (%i): that intent alone stops, staff can read it, and the next one is done', async (kind, _, status) => {
+          const w = await coming();
+          arrange(w, status);
+          const parent = scopeId.parse(ulid());
+          await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: w.slug });
+          await host.admin.activateScope(staff, t, parent);
+          const owner = ulid();
+          const named = (sid: ScopeId) => (kind === 'sibling'
+            ? { kind: 'provision-sibling', payload: { slug: `s-${sid.toLowerCase()}`, name: 'Second', owner }, result: { scopeId: sid } }
+            : { kind: 'provision-tenant', result: null, payload: {
+              tenant: { id: ulid(), slug: `t-${sid.toLowerCase()}`, name: 'Customer' }, entitlements: [],
+              instance: { vertical: w.slug, scopeId: sid, owner, slug: 'main', name: 'Main' },
+            } });
+          const intent = (sid: ScopeId) => ({ id: ulid(), status: 'pending', attempts: 0, requestedAt: new Date().toISOString(), settledAt: null, lastError: null, ...named(sid) });
+          const stuck = scopeId.parse(ulid());
+          const first = intent(stuck);
+          const next = scopeId.parse(ulid());
+          const second = intent(next);
+          hooks.scope = stuck;
+          // The first one's row is from before its script was recorded.
+          const tenant = kind === 'sibling' ? t : tenantId.parse((first.payload as unknown as { tenant: { id: string } }).tenant.id);
+          if (kind === 'tenant') {
+            const { id, slug, name } = (first.payload as unknown as { tenant: { id: string; slug: string; name: string } }).tenant;
+            await host.admin.createTenant(staff, { id: tenantId.parse(id), slug, name, provisionedByTenant: t });
+            await host.admin.registerVertical(staff, { slug: 'manager', name: 'Manager', source: 'builtin', entitlements: [] });
+            await host.admin.setVerticalTenantProvisioner(staff, 'manager', true);
+          }
+          const row = (sid: ScopeId) => host.provisionScope(staff, {
+            tenantId: tenant, scopeId: sid, vertical: w.slug, slug: kind === 'sibling' ? `s-${sid.toLowerCase()}` : 'main', name: kind === 'sibling' ? 'Second' : 'Main',
+          });
+          await row(stuck);
+          if (kind === 'sibling') await row(next);
+          await host.admin.setScopeServingRef(staff, tenant, stuck, null);
+          if (status === 409) w.fill(w.earlier, stuck);
+
+          const settled = new Map<string, { status: string; lastError: string | null }>();
+          const failures: unknown[] = [];
+          const deps = {
+            host, actor: staff, resolveVerticalForScope: async (s: { servingRef?: string | null }) => w.at(s.servingRef ?? w.current),
+            askEarlierMajors: earlierMajorsQuestion({ admin: host.admin, actor: staff, resolveRef: async (ref) => w.at(ref) }),
+          };
+          const drain = () => drainScopePlatformRequests(
+            {
+              listPlatformRequests: async () => [first, second].filter((r) => (settled.get(r.id)?.status ?? 'pending') === 'pending'),
+              settlePlatformRequest: async (_t: string, _s: string, id: string, to: never) => void settled.set(id, to),
+            } as never,
+            { tenantId: t, scopeId: parent, vertical: kind === 'sibling' ? w.slug : 'manager', scope: { kind: 'app', forkedFrom: null }, lifecycle: { scope: 'active', tenant: 'active' } } as never,
+            { 'provision-sibling': provisionSiblingHandler(deps as never), 'provision-tenant': provisionTenantHandler(deps as never) },
+            { recordFailure: (f: never) => void failures.push(f) } as never,
+          );
+          await drain();
+          expect([settled.get(first.id)?.status, settled.get(second.id)?.status]).toEqual([status === 409 ? 'failed' : 'pending', 'done']);
+          expect(w.seats.filter((s) => s.endsWith(stuck))).toEqual([]);
+          const kept = await host.admin.getScopeRecord(staff, tenant, stuck);
+          expect([kept?.status, kept?.servingRef ?? null]).toEqual(['provisioning', null]);
+          if (status === 409) expect(failures).toEqual([expect.objectContaining({ stage: 'terminal', detail: expect.stringContaining(`its rows are in '${w.earlier}'`) })]);
+          else {
+            expect(settled.get(first.id)?.lastError).toEqual(expect.stringMatching(kind === 'sibling' ? /could not say/ : /did not complete while provisioning its scope/));
+            delete hooks.listing;
+            await drain();
+            expect(settled.get(first.id)?.status).toBe('done');
+          }
+        });
+    });
+
+    describe('the door its refusal names: a bind to the version the earlier script serves', () => {
+      const bind = (sid: ScopeId, versionId: string) => post(`/tenants/${t}/scopes/${sid}/version`, { versionId });
+
+      it.each(['provisioning', 'active'])('puts an install that is %s on record there, and it is up with its rows', async (status) => {
+        const w = await world({ status });
+        w.fill(w.earlier);
+        // Every door to the newest script is closed, and says which one is open.
+        for (const res of [await w.adopt(), await bind(w.sid, w.next)]) {
+          const text = await res.text();
+          expect(res.status, text).toBe(409);
+          expect(text).toContain(`substrat scope bind ${w.sid} --version ${w.v2}`);
+          expect(text.includes('delete the install')).toBe(status === 'provisioning');
+        }
+        await asItWas(w);
+
+        const res = await bind(w.sid, w.v2);
+        expect(res.status, await res.clone().text()).toBe(200);
+        if (status === 'provisioning') {
+          const up = await post(`/tenants/${t}/scopes/${w.sid}/activate`);
+          expect(up.status, await up.clone().text()).toBeLessThan(300);
+        }
+        expect(await host.admin.getScopeRecord(staff, t, w.sid)).toMatchObject({ status: 'active', servingRef: w.earlier, verticalVersionId: w.v2 });
+        expect([await routed(w.sid), storeOf(w.earlier, w.sid).ids, storeOf(w.current, w.sid).ids]).toEqual([w.earlier, OWN, []]);
+      });
+
+      it.each([
+        ['each of the two scripts has rows', (w: World) => { w.fill(w.earlier); w.fill(w.current); }, 409],
+        ['the serving script alone has them', (w: World) => w.fill(w.current), 409],
+        ['the serving script cannot say', (w: World) => { w.fill(w.earlier); hooks.listing = silent(w.current); }, 503],
+      ] as const)('is closed while %s', async (_, arrange, status) => {
+        const w = await world({ status: 'provisioning' });
+        arrange(w);
+        expect((await bind(w.sid, w.v2)).status).toBe(status);
+        await asItWas(w);
+      });
+
+      it.each(['parent', 'child'])('is closed where it would part a %s from its family', async (role) => {
+        const w = await world({ status: 'active' });
+        const other = scopeId.parse(ulid());
+        if (role === 'parent') {
+          await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: w.slug, scopeType: 'record', parentScopeId: w.sid });
+          await host.admin.activateScope(staff, t, other);
+          await host.admin.setScopeServingRef(staff, t, other, w.current);
+        }
+        const one = role === 'parent' ? w.sid : other;
+        if (role === 'child') {
+          await host.provisionScope(staff, { tenantId: t, scopeId: one, vertical: w.slug, scopeType: 'record', parentScopeId: w.sid });
+          await host.admin.activateScope(staff, t, one);
+          await host.admin.setScopeServingRef(staff, t, one, null);
+          hooks.scope = one;
+        }
+        w.fill(w.earlier, one);
+        const res = await bind(one, w.v2);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(role === 'parent' ? `its child scopes along (1, the first ${other})` : `its parent ${w.sid} is not on that script`)]);
+        expect(await record(one)).toEqual({ vertical: w.slug, servingRef: null, versionId: null });
+      });
+
+      it('is closed for an install in use while people sign in by records the serving script alone has', async () => {
+        const w = await world({ status: 'active' });
+        w.fill(w.earlier);
+        signIn.fill(w.current, t, w.sid);
+        const res = await bind(w.sid, w.v2);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining(`2 logins of it are in '${w.current}' alone`)]);
+        await asItWas(w);
+        signIn.before = (ref, op) => { if (ref === w.current && op === 'read') throw new ControlPlaneError(503, 'not now'); };
+        const soon = await bind(w.sid, w.v2);
+        expect([soon.status, await soon.text()]).toEqual([503, expect.stringContaining('Send this again')]);
+        signIn.before = undefined;
+        // A script that checks no signature answers the same each time.
+        signIn.without.set(w.current, () => Response.json({ status: 403, detail: 'not signed', reason: 'not-signed' }, { status: 403, headers: { 'content-type': 'application/problem+json' } }));
+        const never = await bind(w.sid, w.v2);
+        const said = await never.text();
+        expect([never.status, said]).toEqual([409, expect.stringContaining('Platform staff have to look at it first')]);
+        expect(said).not.toContain('Send this again');
+        signIn.without.delete(w.current);
+        await asItWas(w);
+        // The same people in both: nobody is left behind.
+        signIn.fill(w.earlier, t, w.sid);
+        expect((await bind(w.sid, w.v2)).status).toBe(200);
+        expect(await routed(w.sid)).toBe(w.earlier);
+      });
+
+      it('is open while the serving script holds only the mark of a copy whose data went there', async () => {
+        const w = await world({ status: 'provisioning' });
+        w.fill(w.earlier);
+        hooks.marks = { [w.current]: w.earlier };
+        expect((await bind(w.sid, w.v2)).status).toBe(200);
+        expect(await routed(w.sid)).toBe(w.earlier);
+      });
+
+      it('records the version alone where no script has rows, as before', async () => {
+        const w = await world({ status: 'provisioning' });
+        expect((await bind(w.sid, w.v2)).status).toBe(200);
+        expect(await record(w.sid)).toEqual({ vertical: w.slug, servingRef: null, versionId: w.v2 });
+      });
+
+      it('records nothing when rows came into the serving script before its write', async () => {
+        const w = await world({ status: 'active' });
+        w.fill(w.earlier);
+        let looks = 0;
+        hooks.listing = (ref) => { if (ref === w.current && ++looks === 2) w.fill(w.current); };
+        expect((await bind(w.sid, w.v2)).status).toBe(409);
+        expect(looks).toBe(2);
+        await asItWas(w);
+      });
     });
 
     it.each([['has its rows in the earlier script', 409], ['has a script that cannot say', 503]] as const)('for the whole app, one that %s is named and the others are adopted', async (_, status) => {

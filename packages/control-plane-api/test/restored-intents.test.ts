@@ -111,7 +111,7 @@ beforeAll(async () => {
   await admin.createConnection(staff, { id: conn, tenantId: t, vertical: APP, provider: 'planima', label: 'own', secret: { token: 'tok' }, ownerScopeId: app });
   const resolved = { reconcileInstance: async (i: { scopeId: string }) => ({ tenantId: customer, scopeId: i.scopeId, repaired: false }) } as unknown as VerticalClient;
   handlers = {
-    'set-entitlements': setEntitlementsHandler({ host, actor: staff, resolveVerticalForScope: async () => resolved }),
+    'set-entitlements': setEntitlementsHandler({ askEarlierMajors: null, host, actor: staff, resolveVerticalForScope: async () => resolved }),
     'archive-scope': archiveScopeHandler({ host, actor: staff }),
     [SET_PAYMENT_STANDING_KIND]: setPaymentStandingHandler({ admin, actor: staff, billingApp: APP }),
     ...relayWriteIntentHandlers({

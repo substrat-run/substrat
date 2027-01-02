@@ -378,6 +378,13 @@ export async function keepsSignInRecords(holder: VerticalClient, tenantId: Tenan
 export const onlyInKeptCopy = (kept: SignInRecords, live: SignInRecords | null): boolean =>
   !kept.empty && (live === null || live.empty || ((kept.rows[LOGINS_TABLE] ?? []).length > 0 && (live.rows[LOGINS_TABLE] ?? []).length === 0));
 
+/** How many people sign in by these records whom `known` does not have, as the same login of the same person. */
+export const loginsNotIn = (held: SignInRecords | null, known: SignInRecords | null): number => {
+  const named = (of: SignInRecords | null) => (of?.rows[LOGINS_TABLE] ?? []).map((row) => JSON.stringify([row['sub'], row['principal']]));
+  const there = new Set(named(known));
+  return named(held).filter((login) => !there.has(login)).length;
+};
+
 /** Whether these records name anyone who signs in. */
 export const signsInAnyone = (held: SignInRecords | null): boolean => (held?.rows[LOGINS_TABLE] ?? []).length > 0;
 

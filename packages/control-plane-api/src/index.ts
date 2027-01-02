@@ -315,6 +315,7 @@ export {
   type PlatformRequestOutcome,
   type PlatformDrainReport,
   type PeerInvokeDeps,
+  type ProvisionChildDeps,
   type ProvisionSiblingDeps,
   type ProvisionSiblingInput,
   type ProvisionChildInput,
@@ -1168,3 +1169,4 @@ export {
   type MintedConnectionInput,
 } from './minted-connections.js';
 export { readUnboundInstalls, SCOPE_PROVISION_FAILED_OPERATION, SWEEP_PROVISION_FAILED_OPERATION, type UnboundInstallsDeps } from './unbound-installs.js';
+export { earlierMajorsQuestion, type AskEarlierMajors, type EarlierMajorsDeps } from './earlier-major.js';
