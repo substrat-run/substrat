@@ -506,7 +506,7 @@ import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { MOVED_RECONCILE_MS, reconcileMovedScope } from './moved-scope-reconcile.js';
 import { SCOPE_END_FORM_REASON, withScriptForm } from './script-form-hold.js';
-import { SCOPE_END_FORM_SETTING, bornSince, bundleForScript, endFormBundle, formNowOf, judgeEndForm, END_FORM_ROWS_MAX, returnScript, turnScript, type ChangeFormDeps, type EndFormDeps, type FormNow, type ScopeFormChange } from './scope-end-form.js';
+import { SCOPE_END_FORM_SETTING, bornSince, unreachedRefusal, bundleForScript, endFormBundle, formNowOf, judgeEndForm, END_FORM_ROWS_MAX, returnScript, turnScript, type ChangeFormDeps, type EndFormDeps, type FormNow, type ScopeFormChange } from './scope-end-form.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { removeConnectionBinding } from './connection-binding-relay.js';
@@ -2154,7 +2154,7 @@ const OWED_REASONS: Readonly<Record<number, string>> = {
 const owedReasonOf = (err: unknown, status: number): string =>
   err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
-    : err instanceof RunningVersionNotOnRecord ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
+    : err instanceof RunningVersionNotOnRecord || (err instanceof SubstratError && err.extensions?.['reason'] === SCOPE_END_FORM_REASON) ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
 /** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
 const owedRung = (attempts: number): number => Date.parse(nextOwedErasureAt('2000-01-01T00:00:00.000Z', attempts)) - Date.parse('2000-01-01T00:00:00.000Z');
@@ -5393,6 +5393,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // scopes after it are still backed up (D-71).
         const marked = wantsBackup === true && (await c.var.admin.scopeStoresFencedAt(actor, tenantId, scope.id)) !== null;
         const backup = wantsBackup === true && !marked ? await backupScope(c, tenantId, scope) : null;
+        await refuseUnreached(c, scope, 'the deletion');
         // Before anything is destroyed, the claim over its copies, as one scope's reap takes it (#2285).
         if (options.resolveVerticalRef) await claimScopeScriptReap({ admin: c.var.admin, actor }, tenantId, scope.id);
         else await assertNoUnreachableScopeCopies(c.var.admin, actor, tenantId, scope.id);
@@ -14285,6 +14286,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /** Track B, the end form: refused where some of the scope's rows are out of reach on a script that may hold them (`unreachedRefusal`). */
+  const refuseUnreached = async (c: ReqCtx, scope: Scope, what: string, known?: { copies: Awaited<ReturnType<typeof listAllScopeScriptCopies>>; on: string | null }): Promise<void> => {
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    if (!deps.admin.scriptScopeForm) return;
+    const copies = known?.copies ?? (await listAllScopeScriptCopies(deps.admin, deps.actor, scope.tenantId, scope.id));
+    const on = known ? known.on : await routeOf(c, scope);
+    const refs = new Set([...(on ? [on] : []), ...copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef)]);
+    const why = await unreachedRefusal(deps, scope.id, [...refs], what);
+    if (why) throw why;
+  };
+
   /**
    * Delete a scope's storage in every script that may hold it, before the directory forgets it.
    * Answers whether some of it is stranded (a script that predates `/internal/delete-scope`).
@@ -14305,6 +14317,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<boolean> => {
     const actor = c.get('actor');
     const dispatch = options.resolveVerticalRef;
+    await refuseUnreached(c, scope, 'the deletion');
     // #2285: every refusal that can be decided up front comes before anything is destroyed, the
     // unroute included: a refused reap leaves the scope routed and whole. Then unroute, wipe, delete.
     if (dispatch) await claimScopeScriptReap({ admin: c.var.admin, actor }, scope.tenantId, scope.id);
@@ -15066,6 +15079,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const reach = await platformStoresOf(c, scope, running);
     // A store whose driver cannot erase a subject yet would answer `{ erased: 0 }` while it still
     // holds them. Refused before anything is erased, so the key is kept and a retry can converge.
+    await refuseUnreached(c, scope, 'the erasure', { copies, on: currentRef });
     const unerasable = reach?.stores.find((store) => {
       const registration = (options.storeDrivers ?? STORE_DRIVERS).find((k) => k.driver === store.driver);
       return registration !== undefined && !storeDriverErasesSubjects(registration);
@@ -25753,6 +25767,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<{ storageStranded: boolean }> => {
     const actor = c.get('actor');
     const dispatch = options.resolveVerticalRef;
+    await refuseUnreached(c, preview, 'the deletion');
     // #2285: every refusal that can be decided up front comes before anything is destroyed, so a
     // refused reap (a copy move in flight, a copy nothing can reach, stores that cannot be named)
     // leaves the preview routed, signing in, and whole.
@@ -30317,6 +30332,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const { ref, upload } = await endFormScriptOf(c, slug, script);
     const deps: ChangeFormDeps = { ...endFormDeps(admin, actor), upload, reconcile: (at, existing) => reconcileForWayBack(c, at, existing),
+      leftBehind: (scopes) => recordFailure({
+        actor, operation: 'scope-form.turn', stage: 'left-behind', vertical: slug,
+        message: `'${ref}' was turned again over ${scopes.length} scopes that its way back had begun again in the object form. Each has a second copy in its old object, out of reach of an erasure and a deletion, which are refused for it until staff clear the copy: ${scopes.join(', ')}`,
+      }),
       ...(born === undefined ? {} : { born }), ...(options.scopeFormSettleMs === undefined ? {} : { settleMs: options.scopeFormSettleMs }) };
     const answer = await (to === 'supervised' ? turnScript : returnScript)(deps, slug, ref);
     return c.json({ script: ref, ...answer }, answer.outcome === 'unfinished' ? 202 : 200);

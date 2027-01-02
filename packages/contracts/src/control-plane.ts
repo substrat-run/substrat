@@ -4036,6 +4036,12 @@ export const scriptScopeForm = z.object({
   state: z.enum(['turning', 'supervised', 'returning']),
   /** When the turn began, kept until the script is back: a scope that began later has no record in the object form. */
   at: instant,
+  /**
+   * Scopes a way back began again in the object form and a second turn left there, each with an object that holds its
+   * owner's record and whatever it took meanwhile. Nothing reaches it while `SCOPE` binds the supervisor, so it is
+   * named here, in every later state, until the object form answers for the scope's facet.
+   */
+  left: z.array(scopeId).optional(),
 });
 export type ScriptScopeForm = z.infer<typeof scriptScopeForm>;
 /** One step of it: written only where the script's record still holds `expected`. `next` null forgets it. */

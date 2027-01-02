@@ -87,6 +87,7 @@ describe('a script turned to the end form, and back', () => {
   const loaded: string[] = [];
   let putAnswers: 'ok' | 'lost' | 'refused' = 'ok';
 
+  const directory = () => (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
   const endForm = (ref: string) => live.get(ref)?.find((b) => b.name === 'SCOPE')?.class_name === 'SupervisedScopeDO';
   const deployment = (ref: string) => ({
     databaseSize: async () => 1024,
@@ -131,6 +132,8 @@ describe('a script turned to the end form, and back', () => {
       return ownerless ? { owner: null } : {};
     },
     connectorGrants: async () => [],
+    signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
+    redactSubject: async () => ({ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }),
     exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: '0' }),
     restoreScope: async (_t: string, s: string) => {
       loaded.push(`${ref} ${s}`);
@@ -215,6 +218,8 @@ describe('a script turned to the end form, and back', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    // No case meets another's installs, some of them broken on purpose: an erasure looks at every one of the team's.
+    directory().prepare("UPDATE scopes SET status = 'reaped'").run();
   });
 
   const push = async (name: string, version: string, opts: { entry?: string; bindings?: Binding[]; manifest?: object } = {}) => {
@@ -266,7 +271,6 @@ describe('a script turned to the end form, and back', () => {
   const change = (slug: string, script: string, to: 'supervised' | 'object', via = app, born?: number) =>
     via.request(`/verticals/${encodeURIComponent(slug)}/scope-form`, { method: 'POST', headers: json, body: JSON.stringify({ script, to, ...(born === undefined ? {} : { born }) }) });
   const read = async (slug: string, ref: string) => (await (await app.request(`/verticals/${encodeURIComponent(slug)}/scope-form?script=${ref}`, { headers: auth })).json()) as { born: number };
-  const directory = () => (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
   const recorded = async (ref: string) => (await host.admin.scriptScopeForm!(staff, ref))?.state ?? null;
   const boundTo = (ref: string) => live.get(ref)!.filter((b) => b.name.startsWith('SCOPE') && b.class_name).map((b) => `${b.name}=${b.class_name}`);
   const BOTH = ['SCOPE=ScopeDO', 'SCOPE_SUPERVISED=SupervisedScopeDO'];
@@ -629,13 +633,20 @@ describe('a script turned to the end form, and back', () => {
 
     it('with one scope born there first, and no other reconciled when the release begins that one again in the object form', async () => {
       const w = await turned('probe');
-      for (let i = 0; i < 2; i++) await scopeOn(w.slug, w.ref, { held: 'born' });
+      const born: ScopeId[] = [];
+      for (let i = 0; i < 2; i++) born.push(await scopeOn(w.slug, w.ref, { held: 'born' }));
       onPut = async () => { beginsEmpty = true; reconciled.length = 0; };
       const res = await change(w.slug, w.ref, 'object', app, 2);
       const { left } = (await res.json()) as { left: string[] };
       expect([res.status, left]).toEqual([202, [expect.stringContaining(`${reconciled[0]!.scopeId} (object: `)]]);
       expect(reconciled).toHaveLength(1);
       expect(await recorded(w.ref)).toBe('returning');
+      // Meanwhile no erasure or deletion there: the object form has not been told of the other one's facet.
+      const erase = (s: string) => app.request(`/tenants/${t}/scopes/${s}/subjects/${ulid()}/shred`, { method: 'POST', headers: json, body: '{}' });
+      const reap = (s: string) => app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: json, body: '{"backup":false}' });
+      // An erasure stays owed, with the reason, and is tried again.
+      const owedFor = async (s: string) => { const res = await erase(s); return [res.status, await res.text()]; };
+      for (const s of born) expect(await owedFor(s)).toEqual([202, expect.stringMatching(/the erasure was refused: .*on its way back/)]);
       // And the way out of that: turned again over the two, by name, and every one answers from its facet.
       puts.length = 0;
       await refusedWith(await change(w.slug, w.ref, 'supervised'), /2 scopes .*`born: 2`/);
@@ -650,6 +661,24 @@ describe('a script turned to the end form, and back', () => {
       const again = await change(w.slug, w.ref, 'supervised', unselected, 2);
       expect([again.status, await again.json()]).toEqual([200, { script: w.ref, outcome: 'supervised', scopes: 4, left: [] }]);
       expect([boundTo(w.ref), await recorded(w.ref)]).toEqual([END, 'supervised']);
+      // What is left in the old objects is named, on record and to staff, and nothing says it is gone.
+      const leftThere = async () => [...((await host.admin.scriptScopeForm!(staff, w.ref))?.left ?? [])].sort();
+      expect(await leftThere()).toEqual([...born].sort());
+      const failures = await host.admin.listOpsFailures(staff, { operation: 'scope-form.turn' });
+      expect(failures.map((f) => f.message)).toEqual([expect.stringContaining('2 scopes')]);
+      expect(await owedFor(born[0]!)).toEqual([202, expect.stringMatching(/the erasure was refused: .*a second copy of this scope/)]);
+      await host.admin.archiveScope(staff, t, born[1]!);
+      await refusedWith(await reap(born[1]!), /the deletion was refused: .*a second copy of this scope/);
+      expect(await owedFor(w.scopes[0]!)).toEqual([200, expect.not.stringContaining('refused')]);
+      // It stays through a way back, and a second turn cut short before its upload forgets neither.
+      beginsEmpty = false;
+      expect((await change(w.slug, w.ref, 'object', app, 2)).status).toBe(202);
+      putAnswers = 'refused';
+      expect((await change(w.slug, w.ref, 'supervised', app, 2)).status).toBeGreaterThanOrEqual(400);
+      putAnswers = 'ok';
+      expect([await recorded(w.ref), boundTo(w.ref), await leftThere()]).toEqual(['turning', BOTH, [...born].sort()]);
+      expect((await change(w.slug, w.ref, 'object')).status).toBe(202);
+      expect([await recorded(w.ref), await leftThere()]).toEqual(['returning', [...born].sort()]);
     });
 
     it('only once no isolate of the end form answers any more: one that took every call before it left no record', async () => {

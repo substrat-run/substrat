@@ -982,7 +982,11 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     form, nothing else is reconciled and the change stays unfinished. Asking for that again would meet the same, so
     the script may then be turned again over the scopes begun there that do not answer from their facets, asked with
     their number (`born`): their rows stand in the facets, and what one took in the object form meanwhile stays
-    behind there. No other scope may be in the object form for it. A scope that
+    behind there. No other scope may be in the object form for it. That copy holds the scope's owner and
+    sign-in links, and nothing reaches it while the class is unbound, so its scope is named in the state (`left`)
+    through every later one, staff get an operational failure naming it, and an erasure or a deletion of it is
+    refused, an erasure staying owed with that reason. Nothing clears such a copy yet. An erasure or a deletion is
+    refused for every scope on a script that is on its way back, too: the object form has not been told of them all. A scope that
     began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
     are and goes on when asked with that number (`born`). A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
   - the state goes with a deleted script, whose name may be used again;
