@@ -18161,10 +18161,10 @@ function scopeClass(
       carriedAway: CarriedAway,
       opts: WipeCarriedOptions = {},
     ): Promise<boolean> {
-      const { transitionFence } = opts;
       // A carry's wipe takes what a move left of the scope in the facet first, as an erasure and a deletion do, so the
-      // caller's entry ends only once nothing of the scope is left in either form. (A class move's own wipe has a fence.)
-      if (runtime === 'object' && transitionFence === undefined) {
+      // caller's entry ends only once nothing of the scope is left in either form. Never a class move's own wipe, told by
+      // the mark it writes: what the facet holds then is the copy the scope is about to be served from.
+      if (runtime === 'object' && !carriedAway.to.startsWith(CLASS_MOVE_PREFIX)) {
         // The scope was served from the facet, and no class is bound that reaches it: nothing is written over this object's
         // class mark, which is what the caller reads next.
         if (!this.env.SCOPE_SUPERVISED && (await this.scopeClassHere()) === 'supervised') return false;
