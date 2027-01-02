@@ -159,6 +159,8 @@ export async function judgeEndForm(
   /** Whether an unserved copy in a scope's old object refuses too: nothing reaches one once the class is unbound. Judged
    *  before a turn alone, since the supervisor class knows of no such mark. */
   marks = now === 'object',
+  /** Scopes that may answer from the object form ({@link emptyOnes}). */
+  empty: ReadonlySet<ScopeId> = new Set(),
 ): Promise<EndFormJudgement> {
   const refusals: string[] = [];
   let found: Awaited<ReturnType<typeof standingsOn>>;
@@ -168,7 +170,7 @@ export async function judgeEndForm(
     return { refusals: [`the scopes on it could not all be listed (${e instanceof Error ? e.message : String(e)})`], scopes: [] };
   }
   const scopes = await mapConcurrent(found.asked, ASKED_AT_ONCE, async (at) => ({ ...at, standing: await standingOf(deps, ref, at, marks) }));
-  const these = (standing: Answer) => scopes.filter((s) => s.standing === standing).map((s) => (s.copy ? `${s.scopeId} (a copy kept there)` : s.scopeId));
+  const these = (standing: Answer) => scopes.filter((s) => s.standing === standing && !(standing === 'object' && empty.has(s.scopeId))).map((s) => (s.copy ? `${s.scopeId} (a copy kept there)` : s.scopeId));
   for (const [standing, words] of [
     ['object', 'not in a facet, or not held there at all'],
     ['moving', 'on their way into a facet or out of one'],
@@ -195,8 +197,8 @@ export async function judgeEndForm(
 }
 
 /** {@link judgeEndForm}'s refusal as a throw. */
-export async function requireEndForm(deps: EndFormDeps, slug: string, ref: string, now: FormNow): Promise<EndFormJudgement> {
-  const judged = await judgeEndForm(deps, slug, ref, now);
+export async function requireEndForm(deps: EndFormDeps, slug: string, ref: string, now: FormNow, empty?: ReadonlySet<ScopeId>): Promise<EndFormJudgement> {
+  const judged = await judgeEndForm(deps, slug, ref, now, undefined, empty);
   if (judged.refusals.length > 0) throw refusal(`what '${ref}' binds as SCOPE was not changed: ${judged.refusals.join('; ')}. Nothing was uploaded`);
   return judged;
 }
@@ -283,7 +285,7 @@ export interface ChangeFormDeps extends EndFormDeps {
    * which a provision refuses where nothing is held, and never begins one.
    */
   readonly reconcile: (at: { tenantId: TenantId; scopeId: ScopeId }, existing: boolean) => Promise<'provisioned' | 'seated' | 'none'>;
-  /** On the way back: how many scopes the asker was told are down between the upload and their reconcile. */
+  /** How many scopes the asker was told of: on the way back, those down between the upload and their reconcile; on a turn that gives one up, {@link emptyOnes}. */
   readonly born?: number;
   /** {@link SCOPE_FORM_SETTLE_MS}, unless a test says less. */
   readonly settleMs?: number;
@@ -327,33 +329,57 @@ const notSettled = (form: FormNow) => `the script does not answer as the ${form}
 /** The scopes a judgement found that do not answer from a facet, each with where it stands. */
 const leftOf = (judged: EndFormJudgement) => judged.scopes.filter((s) => s.standing !== 'supervised').map((s) => `${s.scopeId} (${s.standing})`);
 
-/** Turn a script: `SCOPE` names the supervisor class from here on. Asked while a way back has uploaded nothing yet, it stays there. */
+/**
+ * The scopes a way back cannot go on with, after its upload: begun or arrived since the turn, and answering from the
+ * object form, where the release began them again or has not been told of them. Their rows stand in the facets: each
+ * scope answered from its facet right before that upload, and none begins while the state stands. So the script may
+ * be turned again over them, by name: what one took in the object form meanwhile stays behind there.
+ */
+async function emptyOnes(deps: ChangeFormDeps, slug: string, ref: string, form: ScriptScopeForm): Promise<ReadonlySet<ScopeId>> {
+  const { scopes } = await judgeEndForm(deps, slug, ref, 'object');
+  const empty = (await bornSince(deps, scopes.filter((s) => s.standing === 'object' && !s.copy), form)).map((s) => s.scopeId);
+  if (empty.length === 0) throw refusal(`'${ref}' is on its way back to both forms, and that has not finished: ask for that again first. Nothing was changed`);
+  if (deps.born !== empty.length) {
+    throw refusal(`'${ref}' is on its way back to both forms, and ${empty.length} scopes that began or arrived after it was turned do not answer from their facets there: ${named(empty)}. To turn it again, which serves them from their facets, ask with \`born: ${empty.length}\`; what they took since the upload back is left behind. Nothing was changed`);
+  }
+  return new Set(empty);
+}
+
+/**
+ * Turn a script: `SCOPE` names the supervisor class from here on. Asked while a way back has uploaded nothing yet, it
+ * stays there; after that upload, it is turned again only over what that way back cannot go on with ({@link emptyOnes}).
+ */
 export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string): Promise<ChangeFormAnswer> {
   const { admin, actor } = deps;
   return asHolder(deps, ref, async (renew) => {
     const form = await admin.scriptScopeForm!(actor, ref);
     // Kept through every later state: what began after it has no record in the object form (`bornHere`).
     const at = form?.at ?? ((deps.now?.() ?? new Date()).toISOString() as ScriptScopeForm['at']);
+    let state = form?.state ?? null;
+    const write = async (expected: typeof state, next: ScriptScopeForm['state']) => {
+      await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected, next: { state: next, at } });
+      state = next;
+    };
     const now = await formNowOf(deps, ref);
-    if (form?.state === 'returning' && now === 'object') throw refusal(`'${ref}' is on its way back to both forms, and that has not finished: ask for that again first. Nothing was changed`);
+    const empty = form?.state === 'returning' && now === 'object' ? await emptyOnes(deps, slug, ref, form) : undefined;
     // Read off the script and never off the record: an upload whose answer was lost may have landed.
     if (now === 'object') {
-      await requireEndForm(deps, slug, ref, 'object');
-      if (form?.state !== 'turning') await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected: form?.state ?? null, next: { state: 'turning', at } });
+      await requireEndForm(deps, slug, ref, 'object', empty);
+      if (state !== 'turning') await write(state, 'turning');
       await deps.upload({
         to: 'supervised',
         rightBefore: async () => {
-          await requireEndForm(deps, slug, ref, 'object');
+          await requireEndForm(deps, slug, ref, 'object', empty);
           await renew();
         },
       });
     } else if (!form) {
       throw refusal(`'${ref}' binds ${SUPERVISED_SCOPE_CLASS} as SCOPE and no record says the platform did it. Nothing was changed`);
     }
-    if (form?.state !== 'supervised' && !(await settlesAs(deps, ref, 'supervised'))) return { outcome: 'unfinished', scopes: 0, left: [notSettled('supervised')] };
+    if (state !== 'supervised' && !(await settlesAs(deps, ref, 'supervised'))) return { outcome: 'unfinished', scopes: 0, left: [notSettled('supervised')] };
     const after = await judgeEndForm(deps, slug, ref, 'supervised');
     if (after.refusals.length > 0) return { outcome: 'unfinished', scopes: after.scopes.length, left: after.refusals };
-    if (form?.state !== 'supervised') await admin.setScriptScopeForm!(actor, { deploymentRef: ref, verticalSlug: slug, expected: form?.state ?? 'turning', next: { state: 'supervised', at } });
+    if (state !== 'supervised') await write(state, 'supervised');
     return { outcome: 'supervised', scopes: after.scopes.length, left: [] };
   });
 }
@@ -427,7 +453,7 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
         shown = s.scopeId;
         break;
       }
-      first.push(`${s.scopeId} (${standing})`);
+      first.push(standing === 'object' ? `${s.scopeId} (object: this release begins it again, empty, and its rows stand in its facet; ask for 'supervised' to serve it from there again)` : `${s.scopeId} (${standing})`);
       if (standing === 'object') break;
     }
     if (first.length > 0) return unfinished(first);

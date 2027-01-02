@@ -979,7 +979,10 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     record, each is reconciled again with the word. Then the script is asked once more which class it runs, and every
     scope where it stands, since a late isolate may have answered for one and written nothing; only then does the
     script count as back. One scope begun there goes first, alone: if the release begins it again in the object
-    form, nothing else is reconciled and the change stays unfinished. A scope that
+    form, nothing else is reconciled and the change stays unfinished. Asking for that again would meet the same, so
+    the script may then be turned again over the scopes begun there that do not answer from their facets, asked with
+    their number (`born`): their rows stand in the facets, and what one took in the object form meanwhile stays
+    behind there. No other scope may be in the object form for it. A scope that
     began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
     are and goes on when asked with that number (`born`). A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
   - the state goes with a deleted script, whose name may be used again;
