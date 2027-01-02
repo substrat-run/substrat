@@ -6980,11 +6980,6 @@ export async function reapRetainedScope(
   // Before anything of the family is touched: no automatic removal while an erasure is owed at it. A tenant's teardown
   // is a person's deletion, and settles what it owes when its scopes are gone.
   if (!opts.whileTenantDeleting && !opts.owedChecked) await refuseWhileErasureOwed(host.admin, tenantId, scopeId);
-  // D-84: before a child of it goes. Staff delete the plugin's data, and the next pass goes on.
-  if (!opts.copiesChecked) {
-    const going = await host.admin.getScopeRecord(actor, tenantId, scopeId);
-    if (going) await assertNoPluginInside(host.admin, actor, [going], PLUGIN_DATA_FIRST);
-  }
   // #2995 (K-64): a child does not outlive its parent, and the directory refuses a parent's reap while
   // a child of it is not reaped. Archiving the parent archived its children, so each is past the same
   // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and
@@ -6998,6 +6993,8 @@ export async function reapRetainedScope(
       if ((await host.admin.scopeErasureEpoch(actor, tenantId, id as ScopeId)) !== counted) throw new RetentionNeedsCopy(id as ScopeId);
     }
   }
+  // D-84: before a child of it goes. Staff delete the plugin's data, and the next pass goes on.
+  if (!opts.copiesChecked) await assertNoPluginInside(host.admin, actor, [{ tenantId, id: scopeId, status: 'archived' }], PLUGIN_DATA_FIRST);
   for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
     await reapRetainedScope(deps, tenantId, child.id, { ...opts, owedChecked: true, copiesChecked: true }, epochs);
   }
