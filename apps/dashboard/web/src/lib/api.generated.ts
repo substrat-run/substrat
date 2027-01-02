@@ -925,7 +925,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/export` — `dashboard/export-installed-app`
    */
-  exportInstalledApp(input: { scopeId: string }): Promise<{ tenantId: string; scopeId: string; capturedAt: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; stores?: ({ binding: string; driver: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; kind?: never })[]; unreadableIndexes?: { name: string; contentTable: string; error: string }[]; masked: boolean }>;
+  exportInstalledApp(input: { scopeId: string }): Promise<{ tenantId: string; scopeId: string; capturedAt: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; stores?: ({ binding: string; driver: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; kind?: never })[]; unreadableIndexes?: { name: string; contentTable: string; error: string }[]; inside?: { home: string; plugin: string; version: string }; masked: boolean }>;
 
   /**
    * Counts of one app scope's events by a selected dimension
@@ -1557,7 +1557,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; openRewinds?: string[]; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number }; warnings?: string[] }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; openRewinds?: string[]; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; pluginNoCopy?: { scopeId: string; reason: string }[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number }; warnings?: string[] }>;
 
   /**
    * This team's public reads per app and host (D-86)

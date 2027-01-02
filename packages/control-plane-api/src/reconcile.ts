@@ -231,7 +231,7 @@ export async function switchCarryFor(
     ...(Object.keys(switchFences).length ? { switchFences } : {}),
     contractBindings,
     // One whose copy is being loaded back is shut, which is all the app is to know of it, and its version is the script's own to say.
-    ...(plugins.length ? { plugins: plugins.map(({ copy: _, version: __, ...p }) => (p.state === 'loading' ? { ...p, state: 'removed' as const } : p)) } : {}),
+    ...(plugins.length ? { plugins: plugins.map(({ copy: _, version: __, run: ___, noCopy: ____, ...p }) => (p.state === 'loading' ? { ...p, state: 'removed' as const } : p)) } : {}),
   };
 }
 

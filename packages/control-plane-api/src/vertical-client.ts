@@ -717,6 +717,9 @@ export interface PluginAt {
 /** What the plugin's own object says of its scope: `plugin` null where it was never made, `carried` whether the app's script has its code. */
 const pluginHeld = z.object({ plugin: z.string().nullable(), carried: z.string().nullable(), deleted: z.boolean() });
 export type PluginHeld = z.infer<typeof pluginHeld>;
+/** A plugin's store as its removal left it: a load that names it is refused once the store was loaded or written since. */
+const pluginMarker = z.object({ loadStamp: z.string().nullable(), revision: z.string().nullable() });
+export type PluginMarker = z.infer<typeof pluginMarker>;
 
 export interface ProvisionInstanceInput {
   installerSetup?: InstallerSetup;
@@ -2738,30 +2741,31 @@ export class VerticalClient {
     await this.postInternal<unknown>('/internal/delete-scope', input, 'delete-scope', opts.deadlineMs);
   }
 
-  /** D-84: the four calls for a plugin inside this app. Each is safe to repeat. */
+  /** D-84: the calls for a plugin inside this app. Each is safe to repeat, and given up after `AUDITED_CALL_DEADLINE_MS`. */
   async provisionPlugin(at: PluginAt, installed: PluginInstalled, opts: { version?: string; existing?: true }): Promise<void> {
-    await this.postInternal<unknown>('/internal/plugins/provision', { ...installed, ...at, ...opts }, 'plugins/provision');
+    await this.postInternal<unknown>('/internal/plugins/provision', { ...installed, ...at, ...opts }, 'plugins/provision', AUDITED_CALL_DEADLINE_MS);
   }
   async pluginState(at: PluginAt): Promise<PluginHeld> {
-    return pluginHeld.parse(await this.getInternal<unknown>(`/internal/plugins/state?scopeId=${encodeURIComponent(at.scopeId)}&plugin=${encodeURIComponent(at.plugin)}`));
+    return pluginHeld.parse(await this.getInternal<unknown>(`/internal/plugins/state?scopeId=${encodeURIComponent(at.scopeId)}&plugin=${encodeURIComponent(at.plugin)}`, AUDITED_CALL_DEADLINE_MS));
   }
-  async removePlugin(at: PluginAt): Promise<void> {
-    await this.postInternal<unknown>('/internal/plugins/remove', at, 'plugins/remove');
+  async removePlugin(at: PluginAt): Promise<{ marker?: PluginMarker }> {
+    const answer = await this.postInternal<{ marker?: unknown }>('/internal/plugins/remove', at, 'plugins/remove', AUDITED_CALL_DEADLINE_MS);
+    return answer.marker === undefined ? {} : { marker: pluginMarker.parse(answer.marker) };
   }
   /** Its data, whole, and the version of the plugin that read it. An app from before copies of a plugin refuses by name. */
   async exportPlugin(at: PluginAt): Promise<{ version: string; tables: ScopeDumpTable[] }> {
-    const answer = await this.postInternal<{ version: string; tables: ScopeDumpTable[] }>('/internal/plugins/export', at, 'plugins/export').catch((e: unknown) => {
+    const answer = await this.postInternal<{ version: string; tables: ScopeDumpTable[] }>('/internal/plugins/export', at, 'plugins/export', AUDITED_CALL_DEADLINE_MS).catch((e: unknown) => {
       if (e instanceof ControlPlaneError && (isRouteMiss(e) || e.status === 405)) throw new ControlPlaneError(409, 'the release of the app that runs is from before copies of a plugin: release it again with current @substrat-run packages');
       throw e;
     });
     return { version: z.string().min(1).parse(answer.version), tables: carriedWhole(answer.tables) };
   }
-  /** Replace its data with a copy's. It answers nobody until it is provisioned again. */
-  async restorePlugin(at: PluginAt, tables: ScopeDumpTable[], sourceScopeId: string): Promise<void> {
-    await this.postInternal<unknown>('/internal/plugins/restore', { ...at, sourceScopeId, tables: jsonTables(tables) }, 'plugins/restore');
+  /** Replace its data with a copy's, where its store is still as `expect` says. It answers nobody until it is provisioned again. */
+  async restorePlugin(at: PluginAt, tables: ScopeDumpTable[], sourceScopeId: string, expect: PluginMarker): Promise<void> {
+    await this.postInternal<unknown>('/internal/plugins/restore', { ...at, sourceScopeId, expect, tables: jsonTables(tables) }, 'plugins/restore', AUDITED_CALL_DEADLINE_MS);
   }
   async deletePluginScope(at: PluginAt): Promise<void> {
-    await this.postInternal<unknown>('/internal/plugins/delete-scope', at, 'plugins/delete-scope');
+    await this.postInternal<unknown>('/internal/plugins/delete-scope', at, 'plugins/delete-scope', AUDITED_CALL_DEADLINE_MS);
   }
 
   /**

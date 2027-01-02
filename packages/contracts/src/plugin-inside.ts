@@ -174,11 +174,15 @@ export type PluginInstalled = z.infer<typeof pluginInstalled>;
  * only the load opens it again, once it erased them: no install and no removal does, and its data may be deleted.
  * `version`: the plugin's version the data was last opened at. Another one may migrate it, so an upload that brings one
  * asks for a copy first. Absent is not known, which counts as another.
+ * `run`: the one call that may be loading the copy now, and until when. Until then no other load and no deletion starts.
+ * `noCopy`: why no copy could be taken of data that staff delete all the same.
  */
 export const scopePlugin = pluginInstalled.extend({
   state: z.enum(['installing', 'installed', 'removed', 'loading']),
   copy: z.string().min(1).optional(),
   version: z.string().min(1).optional(),
+  run: z.object({ id: z.string().min(1), until: z.string().min(1) }).optional(),
+  noCopy: z.string().min(1).optional(),
 });
 export type ScopePlugin = z.infer<typeof scopePlugin>;
 /** All of them: one entry a plugin. */

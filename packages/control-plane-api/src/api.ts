@@ -799,7 +799,7 @@ import {
   reservedModuleName,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
-import { copyBeforeVersion, copyPlugin, loadPlugin, PLUGIN_NO_COPY_REASON, type PluginCopies } from './plugin-copies.js';
+import { copyBeforeVersion, copyPlugin, earlierPluginVersion, loadPlugin, PLUGIN_NO_COPY_REASON, type PluginCopies } from './plugin-copies.js';
 import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
 import { deletePlugin, installPlugin, pluginOnOffer, pluginsHolding, recordPluginVersion, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
@@ -13652,7 +13652,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const now = (await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.id)) ?? scope;
       const vertical = await verticalForScope(c, now);
       if (!vertical) throw new ControlPlaneError(501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), now));
-      return run({ admin: c.var.admin, actor: c.get('actor'), scope: now, app: vertical });
+      return run({ admin: c.var.admin, actor: c.get('actor'), scope: now, app: vertical, ...(options.platformCopyClock ? { now: options.platformCopyClock } : {}) });
     });
   app.get('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
     const scope = await pluginScopeOf(c);
@@ -13694,11 +13694,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (withoutCopy !== undefined && withoutCopy !== words) {
       throw substratError('validation_failed', `\`withoutCopy\` names what is deleted though no copy can be taken: '${words}'. Nothing was deleted`);
     }
-    const copy = await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin, scopeId, (address) => copyPlugin(at, address, pluginCopiesFor(c, at.scope)).catch((e: unknown) => {
-      if (withoutCopy !== undefined) return undefined;
+    const { copy, noCopy } = await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin, scopeId, (address) => copyPlugin(at, address, pluginCopiesFor(c, at.scope)).catch((e: unknown) => {
+      if (withoutCopy !== undefined) return { noCopy: messageOfThrow(e).slice(0, 500) };
       throw substratError('conflict', `no copy of the data of '${plugin}' could be taken, so nothing was deleted: ${messageOfThrow(e)}. To delete it for good with no copy, write '${words}' as \`withoutCopy\``, { reason: PLUGIN_NO_COPY_REASON });
     })));
-    return c.json({ deleted: plugin, copy: copy ?? null });
+    return c.json({ deleted: plugin, copy: copy ?? null, ...(noCopy ? { noCopy } : {}) });
   });
   app.get('/tenants/:tenantId/scopes/:scopeId/plugins/copies', async (c) => {
     const plugin = z.string().min(1).parse(c.req.query('plugin'));
@@ -21679,6 +21679,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // Another version may migrate the data, a removed plugin's too, and nothing takes that back.
         const other = held.find((p) => p.plugin === plugin.name && p.state !== 'loading' && p.version !== plugin.facts.version);
         if (!other) continue;
+        // Newer data under older code: what a later version's migration did, an earlier one does not know.
+        if (other.version && earlierPluginVersion(plugin.facts.version, other.version)) {
+          throw pluginNotCarried(slug, pair, `its data in scope ${scope.id} was last used at ${other.version}, and ${plugin.facts.version} is an older version, which may not know that data: name ${other.version} or a later one`);
+        }
         if (script.changes) script.changes(scope);
         else if (!script.copied?.has(scope.id)) {
           throw pluginNotCarried(slug, pair, `its data in scope ${scope.id} was last used at ${other.version ?? 'a version that is not known'}: only a promote changes that, since it copies the data first, so promote '${slug}'`);
@@ -23408,6 +23412,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (acknowledge?.openRewinds && confinedTenant(p) !== null) {
       return refuse(c, 'forbidden', 'acknowledge.openRewinds is for staff: it moves an auth server that staff are taking back');
     }
+    if (acknowledge?.pluginNoCopy && confinedTenant(p) !== null) {
+      return refuse(c, 'forbidden', 'acknowledge.pluginNoCopy is for staff: it opens the data of the plugin inside an install at another version with no copy of it');
+    }
     const unnamedRewinds = async () => (await openRewindsOf(c, slug)).filter((id) => !acknowledge?.openRewinds?.includes(id));
     const rewindOpenAnswer = (ids: string[], nothing: string) => confinedTenant(p) !== null
       ? refuse(c, 'conflict', `${nothing}: the platform’s staff are working on an auth server that runs this app. Try again when they are done`)
@@ -23706,9 +23713,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const limit = options.platformCopyBudget ?? PLATFORM_COPY_BUDGET;
     const deadline = now() + limit.ms;
     let pages = 0;
-    // D-84: the plugin's data, before a version of it that may migrate it. A copy is tried whatever was acknowledged, and a
-    // person goes on without one for the app's own team alone.
+    // D-84: the plugin's data, before a version of it that may migrate it. A copy is tried whatever was acknowledged. A
+    // person goes on without one for the app's own team alone, and staff for any install they name, with a reason.
     const pluginCopied = new Set<string>();
+    const pluginUncopied: NonNullable<NonNullable<typeof acknowledge>['pluginNoCopy']> = [];
+    const byStaff = confinedTenant(p) === null;
     const owner = pluginMoves.length > 0 ? await ownerOf(c.var.admin, c.get('actor'), slug) : undefined;
     for (const scope of pluginMoves) {
       const why = now() >= deadline || pages >= limit.pages
@@ -23717,13 +23726,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (why) {
         recordFailure({ actor: c.get('actor'), operation: 'promote.serve', stage: 'pre-promote-plugin-copy', tenantId: scope.tenantId, scopeId: scope.id, vertical: slug, version: versionId, status: 412, message: why });
         const own = scope.tenantId === owner;
-        if (!own || !acknowledge?.withoutCopy) {
+        const given = acknowledge?.pluginNoCopy?.find((g) => g.scopeId === scope.id);
+        if (given) pluginUncopied.push(given);
+        else if (!own || !acknowledge?.withoutCopy) {
+          const [named, past] = [own || byStaff, own ? 'release it without a copy' : 'name the install and the reason in acknowledge.pluginNoCopy'];
           return refuse(
             c,
             'precondition_failed',
-            `nothing was changed: this release brings '${plugin!.name}' at ${plugin!.facts.version}, which may change its data, and that data in ${own ? `install ${scope.id}` : 'an install in another team'} ` +
-              `could not be copied${own ? ` (${why})` : ''}. Try again, or set ${PLUGINS_INSIDE_SETTING} back to the version before${own ? ', or release it without a copy' : ''}`,
-            { reason: PRE_PROMOTE_COPY_REASON, ...(own ? { scopeId: scope.id } : {}) },
+            `nothing was changed: this release brings '${plugin!.name}' at ${plugin!.facts.version}, which may change its data, and that data in ${named ? `install ${scope.id}` : 'an install in another team'} ` +
+              `could not be copied${named ? ` (${why})` : ''}. Try again, or set ${PLUGINS_INSIDE_SETTING} back to the version before${named ? `, or ${past}: the new version then opens the data with no copy of it` : ', or ask the platform’s staff'}`,
+            { reason: PRE_PROMOTE_COPY_REASON, ...(named ? { scopeId: scope.id } : {}) },
           );
         }
       }
@@ -23843,7 +23855,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const warningsAnswer = signIn ? { warnings: [signInStoreWarning(signIn)] } : {};
     // The audit row names the installs that were in fact skipped, not every id the caller sent.
     const skippedIds = safetyCopiesSkipped.map((s) => s.scopeId).filter((id) => acknowledgedSkips.has(id));
-    const { copySkipped: _sent, ...rest } = acknowledge ?? {};
+    const { copySkipped: _sent, pluginNoCopy: _given, ...given } = acknowledge ?? {};
+    const rest = { ...given, ...(pluginUncopied.length > 0 ? { pluginNoCopy: pluginUncopied } : {}) };
     const { noCopy: givenNoCopy, ...withoutNoCopy } = rest;
     // Both what the person acknowledged and what was counted, written by this control plane.
     const noCopyCounted = noCopyTaken ?? { installs: 0, teams: 0 };

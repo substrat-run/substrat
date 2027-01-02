@@ -2103,7 +2103,7 @@ call: the scope's object checks the export, the load and the deletion itself, an
   version. One that was taken out comes back with the data it had.
 - **`POST …/plugins/remove`** shuts it and keeps its data. **`POST …/plugins/delete-data`** deletes the data of one taken out,
   for good, and names both the plugin and its scope. A copy is taken first, and without one nothing is deleted. Where none can be taken
-  (below), a person may write both again as `withoutCopy` (`notes@0 <scope id>`), and then the data goes with no copy. One is tried all the same.
+  (below), a person may write both again as `withoutCopy` (`notes@0 <scope id>`), and then the data goes with no copy. One is tried all the same, and the answer and the admin log say that there is none and why.
 - **`GET …/plugins/copies?plugin=`** lists the copies, and **`POST …/plugins/load`** loads one back (below).
 - **The record is one column of the row of the scope it is installed into**, `scopes.plugins`: a list, each `installing`,
   `installed`, `removed`, or `loading` while a copy is loaded back. Today that scope is an app's home scope, and a child scope is refused. One plugin runs there at a time;
@@ -2136,16 +2136,22 @@ call: the scope's object checks the export, the load and the deletion itself, an
 - **A copy of a plugin's data** (`plugin-copies.ts`) is one whole export, sealed with the home scope's keys, since a person's
   erasure is the home scope's. It is filed under the home scope, apart from that scope's own copies, and says which plugin it is of, inside which
   scope and at which version. Where that and its place differ, it is not read. It ends after 30 days (`PLUGIN_COPY_TTL_MS`). Until then a row the plugin
-  declares no erasure for can be read in it, also of a person erased meanwhile. None can be taken of an app pinned to a jurisdiction, since the store is global, of data over
+  declares no erasure for can be read in it, also of a person erased meanwhile: an erasure does not reach a copy, and its receipt does not name one. So
+  what a copy holds of them stays until it ends, at most those 30 days, and they are erased again in what a load brings back before the plugin opens. None can be taken of an app pinned to a jurisdiction, since the store is global, of data over
   32 MiB, or while the script does not carry the plugin.
 - **A load brings nobody back.** It is refused while the plugin is installed, and for a copy taken at a later version than the script carries. What the plugin
   holds is copied first. Then the record says `loading` and which copy, the plugin is shut, the copy lands, everybody ever erased at the home scope is erased in it
   again, and only then is it open. An erasure under way asks the plugin again. A load that stopped leaves the plugin shut: the same call, with that copy or
   another, finishes it, or staff delete the data. An install and a removal are refused, and a reconcile keeps it shut.
+- **One load at a time.** The record names the run and until when (`PLUGIN_LOAD_MS`), and another load and a deletion of the data are refused before that.
+  A load starts no call it could not see end in its time, and gives the rest back once it has an answer. The removal right before it says what the plugin's store holds,
+  and the store takes the copy only while that is still so (`expect`): one that lands after another load's is refused there.
 - **A new version of a plugin may change its data, so the data is copied before one comes.** The record says at which version the data was last
   opened. Where an upload would open it at another, or that is not known, also the data of a plugin taken out, only a promote may: it copies each such scope before the channel
   moves, within the time its own copies have, and refuses with nothing changed when one cannot be copied. A person may go on without (`acknowledge.withoutCopy`) for the
-  installs of the app's own team. Any other upload of the app (a store attached, a re-wrap) is refused until that promote. So name a new version in the setting
+  installs of the app's own team. For any other install staff alone may, where the copy was tried and failed: they name it and the reason (`acknowledge.pluginNoCopy`), which
+  the admin log keeps with the promote. The new version then opens that data with no copy of it. An older version is never put over the data of a newer one: that upload is refused, and says which
+  version to name. Any other upload of the app (a store attached, a re-wrap) is refused until that promote. So name a new version in the setting
   and promote right after. A script that does not carry the plugin cannot copy its data: bring back the version the data has first.
 - **Install nothing before the control plane you would step back to has this code.**
 

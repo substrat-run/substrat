@@ -9766,6 +9766,29 @@
                         "additionalProperties": false
                       }
                     },
+                    "inside": {
+                      "type": "object",
+                      "properties": {
+                        "home": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "plugin": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "version": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "home",
+                        "plugin",
+                        "version"
+                      ],
+                      "additionalProperties": false
+                    },
                     "masked": {
                       "type": "boolean"
                     }
@@ -30637,6 +30660,31 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 64
+                        }
+                      },
+                      "pluginNoCopy": {
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "scopeId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "reason": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 500
+                            }
+                          },
+                          "required": [
+                            "scopeId",
+                            "reason"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "noCopy": {

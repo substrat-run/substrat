@@ -10,12 +10,18 @@
 import { mergeDumpPages, scopeId as scopeIdSchema, substratError, type PluginInstalled, type ScopeBackup, type ScopePlugin } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import type { ScopeBackupStore } from './backups.js';
-import { addressOf, entryOf, installedOf, write, type At, type PluginOnOffer } from './plugin-install.js';
+import { addressOf, entryOf, installedOf, refuseWhileLoadRuns, write, type At, type PluginOnOffer } from './plugin-install.js';
 import { openDump, sealDump, type SubjectSealer } from './seal.js';
-import type { PluginAt } from './vertical-client.js';
+import { answered } from './sign-in-record.js';
+import { AUDITED_CALL_DEADLINE_MS, type PluginAt } from './vertical-client.js';
 
 /** How long a copy of a plugin's data is kept: as a promote's safety copy (K-79), since nothing erases from it meanwhile. */
 export const PLUGIN_COPY_TTL_MS = 30 * 86_400_000;
+
+/** How long one load may run: no other load and no deletion starts before that. */
+export const PLUGIN_LOAD_MS = 5 * 60_000;
+/** What is left of it when a load starts its last call: the time that call is given, and as long again for the app to end it. */
+const PLUGIN_LAST_CALL_MS = 2 * AUDITED_CALL_DEADLINE_MS;
 
 /** The `reason` of a deletion refused because no copy of the data could be taken. */
 export const PLUGIN_NO_COPY_REASON = 'plugin_no_copy';
@@ -75,15 +81,41 @@ export function laterPluginVersion(a: string, b: string): boolean {
   return true;
 }
 
+/** Whether version `a` comes before `b`, in the order of semver. */
+export function earlierPluginVersion(a: string, b: string): boolean {
+  const parts = (v: string) => {
+    const [, core, pre] = /^([^-+]*)(?:-([^+]*))?/.exec(v)!;
+    return { core: core!.split('.').map(Number), pre: pre?.split('.') };
+  };
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return x.core[i]! < y.core[i]!;
+  if (!x.pre || !y.pre) return x.pre !== undefined && y.pre === undefined;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const [p, q] = [x.pre[i], y.pre[i]];
+    if (p === q) continue;
+    if (p === undefined || q === undefined) return p === undefined;
+    const [n, m] = [/^\d+$/.test(p), /^\d+$/.test(q)];
+    if (n && m) return Number(p) < Number(q);
+    return n === m ? p < q : n;
+  }
+  return false;
+}
+
 /**
  * Load a copy of the plugin's data back, and open the plugin with it. What it holds now is copied first. A call that
  * stopped half-way left it shut, and this call again, with this copy or another, finishes it.
+ *
+ * One load at a time: the record names the run and until when, and another is refused before that. A run starts no call
+ * it could not see end in its own time. One whose last call got an answer gives the time back. And the app's own store takes the
+ * copy only as the removal right before it left it, so a copy that lands late, after another load's, is refused there.
  */
 export async function loadPlugin(at: At, offer: PluginOnOffer, capturedAt: string, copies: PluginCopies): Promise<{ loaded: ScopePlugin; before?: ScopeBackup }> {
   const { actor, scope, app } = at;
   const refuse = (why: string) => substratError('conflict', `no copy of '${offer.plugin}' was loaded: ${why}`);
   if (offer.problems.length > 0) throw refuse(offer.problems.join('; '));
+  const now = at.now ?? Date.now;
   const was = await entryOf(at, offer.plugin);
+  refuseWhileLoadRuns(was, now);
   if (was && was.state !== 'removed' && was.state !== 'loading') throw refuse(`it is ${was.state} here, so remove it first`);
   const held = await copies.store?.get({ tenantId: scope.tenantId, scopeId: scope.id, inside: offer.plugin, capturedAt });
   if (!held) throw substratError('not_found', `this scope has no copy of '${offer.plugin}' from ${capturedAt}`);
@@ -113,25 +145,41 @@ export async function loadPlugin(at: At, offer: PluginOnOffer, capturedAt: strin
   const before = was?.state === 'removed' && there.plugin !== null ? await copyPlugin(at, address, copies) : undefined;
   if (before && before.inside!.version !== offer.version) throw refuse(`the app's script carries it at ${before.inside!.version}, not ${offer.version}`);
 
-  const loading: ScopePlugin = { ...installed, state: 'loading', copy: capturedAt };
-  if (JSON.stringify(was) !== JSON.stringify(loading)) await write(at, offer.plugin, was, loading);
-  // The plugin's object is made by a provision, and holds nothing of anybody until the load; then it is shut.
-  if (there.plugin === null) await app.provisionPlugin(address, installed, { version: offer.version });
-  await app.removePlugin(address);
-  await app.restorePlugin(address, tables, held.header.scopeId);
-  // After the data landed: an erasure that had asked the plugin before it did is refused its end, and asks again.
-  await copies.admin.bumpScopeErasureEpoch(actor, scope.tenantId, scope.id);
-  const done = new Set<string>();
-  const erase = async () => {
-    for (const subject of await erased(done)) {
-      await app.redactSubject(address.scopeId, subject, { inside: address });
-      done.add(subject);
-    }
+  const until = now() + PLUGIN_LOAD_MS;
+  const stopped: ScopePlugin = { ...installed, state: 'loading', copy: capturedAt };
+  const loading: ScopePlugin = { ...stopped, run: { id: ulid(), until: new Date(until).toISOString() } };
+  await write(at, offer.plugin, was, loading);
+  /** One call of this run's, in its time. */
+  const call = async <T>(run: () => Promise<T>): Promise<T> => {
+    if (now() > until - PLUGIN_LAST_CALL_MS) throw refuse('it took too long, and the plugin stays shut: load it again');
+    return run();
   };
-  await erase();
-  await app.provisionPlugin(address, installed, { version: offer.version, existing: true });
-  // Whose erasure ended between that read and the opening.
-  await erase();
+  let opened = false;
+  try {
+    // The plugin's object is made by a provision, and holds nothing of anybody until the load; then it is shut.
+    if (there.plugin === null) await call(() => app.provisionPlugin(address, installed, { version: offer.version }));
+    const { marker } = await call(() => app.removePlugin(address));
+    if (!marker) throw refuse('the release of the app that runs does not say what its store holds: release it again with current @substrat-run packages');
+    await call(() => app.restorePlugin(address, tables, held.header.scopeId, marker));
+    // After the data landed: an erasure that had asked the plugin before it did is refused its end, and asks again.
+    await copies.admin.bumpScopeErasureEpoch(actor, scope.tenantId, scope.id);
+    const done = new Set<string>();
+    const erase = async () => {
+      for (const subject of await erased(done)) {
+        await call(() => app.redactSubject(address.scopeId, subject, { inside: address, deadlineMs: AUDITED_CALL_DEADLINE_MS }));
+        done.add(subject);
+      }
+    };
+    await erase();
+    await call(() => ((opened = true), app.provisionPlugin(address, installed, { version: offer.version, existing: true })));
+    // Whose erasure ended between that read and the opening.
+    await erase();
+  } catch (e) {
+    if (opened) await call(() => app.removePlugin(address)).catch(() => undefined);
+    // Nothing of it is under way in the app, so the next load or a deletion need not wait.
+    if (answered(e)) await write(at, offer.plugin, loading, stopped).catch(() => undefined);
+    throw e;
+  }
   const loaded: ScopePlugin = { ...installed, state: 'installed', version: offer.version };
   await write(at, offer.plugin, loading, loaded);
   return { loaded, ...(before ? { before } : {}) };
