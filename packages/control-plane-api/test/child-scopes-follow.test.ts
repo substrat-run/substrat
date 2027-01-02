@@ -348,6 +348,41 @@ describe("a child scope follows an environment's preview onto the environment's 
     expect(deleted).toContain(`${script} ${record}`);
   });
 
+  it("reaps a child where it was seated per version too, once it was seated again on the serving script its parent was put on", async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const [v1, v2] = [await push('4.0.0', [], 'seated-twice'), await push('4.0.1', [], 'seated-twice')];
+    const slug = v1.verticalSlug;
+    const parent = await born(v1);
+    const before = await host.admin.verticalServing(staff, slug);
+    const serving = stableDeploymentRefFor(slug);
+    await host.admin.setVerticalServing(staff, slug, { ref: serving, versionId: v2.id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, before ?? undefined);
+    const script = await archiveOf(slug, v1.id);
+    const record = scopeId.parse(ulid());
+    const seatedIn: string[] = [];
+    const seat = () => provisionChildScope(
+      {
+        host, actor: staff,
+        resolveVerticalForScope: async (s) => {
+          seatedIn.push(s.servingRef ?? (await archiveOf(slug, s.verticalVersionId!)));
+          return deployment(seatedIn.at(-1)!);
+        },
+      },
+      { tenantId: t, parentScopeId: parent, scopeId: record, slug: `r-${record.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record', asker: { kind: 'pass' } },
+    );
+    const activate = vi.spyOn(host.admin, 'activateScope').mockRejectedValueOnce(new Error('not now'));
+    await expect(seat()).rejects.toThrow('could not be activated').finally(() => activate.mockRestore());
+    // Written directly: each route that puts the parent there refuses while a child of it is not active, so only a pass
+    // that read the parent before the move comes this way.
+    await host.admin.setScopeServingRef(staff, t, parent, serving);
+    await seat();
+    expect([seatedIn, await refOf(record)]).toEqual([[script, serving], serving]);
+
+    expect((await post(`/tenants/${t}/scopes/${record}/archive`, {})).status).toBe(200);
+    const reaped = await post(`/tenants/${t}/scopes/${record}/reap`, { backup: false });
+    expect(reaped.status, JSON.stringify(reaped.body)).toBe(200);
+    expect(deleted).toEqual(expect.arrayContaining([`${script} ${record}`, `${serving} ${record}`]));
+  });
+
   it('refuses a first serve while the preview, or the child that follows it, holds state the move does not carry, before anything is uploaded', async () => {
     const uploads: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {

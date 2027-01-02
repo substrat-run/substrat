@@ -1488,6 +1488,7 @@ export interface AuditLogQuery {
   limit?: number;
   cursor?: string;
   order?: 'asc' | 'desc';
+  level?: boolean;
 }
 
 /**
@@ -12277,7 +12278,11 @@ export class ControlPlaneDO extends DurableObject {
     return readOutsideConnectorReleases(this.kernelSql, filter);
   }
 
-  auditLog(query: AuditLogQuery): AdminLogEntry[] {
+  auditLog(query: AuditLogQuery): AdminLogEntry[] | Promise<AdminLogEntry[]> {
+    return query.level && query.tenantId ? this.whenLevel(query.tenantId, () => this.auditLogHere(query)) : this.auditLogHere(query);
+  }
+
+  private auditLogHere(query: AuditLogQuery): AdminLogEntry[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (query.tenantId) {

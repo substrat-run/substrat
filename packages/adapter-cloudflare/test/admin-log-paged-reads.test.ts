@@ -30,7 +30,7 @@ describe("an erasure status's paged reads of the admin log seek an index", () =>
         return cursor;
       }) as typeof sql.exec;
       try {
-        const rows = (instance as unknown as ControlPlaneDO).auditLog(query);
+        const rows = await (instance as unknown as ControlPlaneDO).auditLog(query);
         expect(seen).toHaveLength(1);
         const one = seen[0]!;
         const plan = exec(`EXPLAIN QUERY PLAN ${one.query}`, ...(one.bindings as SqlStorageValue[])).toArray().map((r) => String(r['detail'])).join(' | ');

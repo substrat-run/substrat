@@ -15247,6 +15247,7 @@ export class CloudflareScopeHost implements ScopeHost {
           limit: filter?.limit,
           cursor: filter?.cursor,
           order: filter?.order,
+          level: filter?.level,
         });
         // Reading the audit trail is itself audited.
         await this.recordAccess(
