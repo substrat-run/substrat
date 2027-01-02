@@ -20453,6 +20453,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (await notOwned(c.get('principal'), slug)) return refuse(c, 'not_found', 'not found');
     const admin = c.var.admin;
     const actor = c.get('actor');
+    // D-84: a plugin may run in no install of its own, and then nothing else here knows that an app holds it.
+    const holder = [...(options.pluginPairs ?? [])].find(([, pair]) => pair.app === slug)?.[0];
+    if (holder !== undefined) {
+      return refuse(c, 'conflict', `'${slug}' is the plugin '${holder}' is uploaded with (PLUGINS_INSIDE), and without it no release of '${holder}' could be served: nothing was deleted. Take the pair out first`);
+    }
     const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
     const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
     // Staff read which team a refusal waits for; the app's owner reads that one does.
@@ -21048,6 +21053,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest' | 'deploymentRef'>,
     door: 'promote' | 'listing',
+    earlierMajor?: number,
   ): Promise<Response | null> => {
     if (!options.deployVertical || !options.fetchVerticalModules || !version.deploymentRef) return null;
     const actor = c.get('actor');
@@ -21071,10 +21077,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await judgeUploadBytes(c.var.admin, actor, slug, version, { entry, modules }, door);
     // D-84: what the serve would refuse for its plugin is refused before the channel moves.
     if (door === 'promote') {
+      const into = earlierMajor !== undefined;
       const serving = await c.var.admin.verticalServing(actor, slug);
-      const ran = serving?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
+      const script = into ? (await verticalOf(c.var.admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) : serving;
+      const ran = script?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
       if (ran || options.pluginPairs?.has(slug)) {
-        await pluginToCarry(c.var.admin, actor, slug, { entry, modules, bindings }, { ran, newMajor: (await newMajorOf(c.var.admin, actor, slug, version.id, serving)) !== null, first: true });
+        const newMajor = !into && (await newMajorOf(c.var.admin, actor, slug, version.id, serving)) !== null;
+        await pluginToCarry(c.var.admin, actor, slug, { entry, modules, bindings }, { ran, newMajor, first: !into });
       }
     }
     return null;
@@ -22823,7 +22832,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #3612: the bytes the serve will read back are judged now, before a copy is taken or the channel moves; the
     // serve judges them again right before its upload. One that is not admitted is the host's to refuse, below.
     if (channel === 'prod' && incoming?.admission === 'admitted') {
-      const unread = await judgeArchivedBytes(c, slug, incoming, 'promote');
+      const unread = await judgeArchivedBytes(c, slug, incoming, 'promote', earlierMajor);
       if (unread) return unread;
     }
     // #2351: a version whose bundle was never read is read now, before anything moves.

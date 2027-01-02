@@ -4,7 +4,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { MOVED_FROM_NAMES_PER_READ, movedFromHolds, movedFromRefusal, unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { settleRecordsGoneWithScript } from './scope-copy-cleanup.js';
 import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
-import type { PluginPairs } from './plugin-in-upload.js';
+import type { PluginPairSelection } from './plugin-in-upload.js';
 import { classesHeldRefusal, scriptClassesHeld, type ReadScriptBindingsFn } from './uncarried-state.js';
 import { ScriptMissingError } from './wfp.js';
 
@@ -274,11 +274,13 @@ export async function pruneArchiveScripts(
     readonly deletesPerPass?: number;
     readonly graceDays?: number;
     readonly subrequests?: number;
-    readonly pluginPairs?: PluginPairs | undefined;
+    /** D-84: which versions apps are uploaded with. One that cannot be read may name any version, so that pass deletes none. */
+    readonly plugins?: PluginPairSelection | undefined;
   },
 ): Promise<ArchiveScriptPass> {
   const { actor } = deps;
-  const pass: ArchiveScriptPass = { mode: opts.mode, visited: [], candidates: 0, unread: 0, deleted: [], failed: [], held: [], skipped: [], subrequests: 0 };
+  const mode = opts.plugins?.state === 'refused' ? 'report' : opts.mode;
+  const pass: ArchiveScriptPass = { mode, visited: [], candidates: 0, unread: 0, deleted: [], failed: [], held: [], skipped: [], subrequests: 0 };
   // Every directory call the pass makes is counted against its budget.
   const admin = new Proxy(deps.admin, {
     get(target, key, receiver) {
@@ -313,7 +315,7 @@ export async function pruneArchiveScripts(
   const graceOpt = opts.graceDays !== undefined ? { graceDays: opts.graceDays } : {};
   const graceMs = (opts.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
   const retryMs = ARCHIVE_SCRIPT_RETRY_DAYS * 86_400_000;
-  const insideOf = (slug: string, version: string) => [...(opts.pluginPairs ?? [])].find(([, p]) => p.app === slug && p.version === version)?.[0];
+  const insideOf = (slug: string, version: string) => [...(opts.plugins?.state === 'selected' ? opts.plugins.pairs : [])].find(([, p]) => p.app === slug && p.version === version)?.[0];
   // The guard judged as if unmarked: a marked version is retried here only within its retry window.
   const refusal = (slug: string, version: VerticalVersion, holds: ArchiveScriptHolds) =>
     archiveScriptDeleteRefusal({ slug, version: { ...version, bundlePrunedAt: null }, holds, now: deps.now, ...graceOpt, insideOf: insideOf(slug, version.version) });
@@ -339,7 +341,7 @@ export async function pruneArchiveScripts(
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     const read = live + 3;
     const named = Math.ceil(reading / MOVED_FROM_NAMES_PER_READ) + 1;
-    const cost = read + named + 2 * reading + (opts.mode === 'delete' ? read + 2 + named + 3 * room + reading : 0);
+    const cost = read + named + 2 * reading + (mode === 'delete' ? read + 2 + named + 3 * room + reading : 0);
     if (pass.subrequests + cost > budget) {
       pass.skipped.push(vertical.slug);
       continue;
@@ -364,7 +366,7 @@ export async function pruneArchiveScripts(
     const free: VerticalVersion[] = [];
     for (const version of page) {
       const ref = version.deploymentRef!;
-      const marked = opts.mode === 'delete' ? version.bundlePrunedAt : null;
+      const marked = mode === 'delete' ? version.bundlePrunedAt : null;
       let why = moved.get(ref) ?? null;
       let there = false;
       if (why === null || marked) {
@@ -387,7 +389,7 @@ export async function pruneArchiveScripts(
       pass.held.push({ ref, reason: `the archive script '${ref}' of version ${version.id} is kept: ${why}` });
     }
     pass.candidates += free.length;
-    if (opts.mode !== 'delete') continue;
+    if (mode !== 'delete') continue;
     const batch = free.slice(0, room);
     if (!batch.length) continue;
     // The mark is the fence: from here a promote, backout, bind, environment serve or preview of the

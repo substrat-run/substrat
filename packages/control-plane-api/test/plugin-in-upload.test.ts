@@ -225,6 +225,14 @@ describe('an app\'s serving script and the plugin it holds', () => {
     expect([await prod(), deployVertical.mock.calls.length]).toEqual([todo.id, 0]);
   });
 
+  it('keeps the plugin\'s own app from being deleted while a pair names it', async () => {
+    const away = (setting?: string) => plane(setting).request('/verticals/acme%2Fspare', { method: 'DELETE', headers: auth });
+    await push('spare', '1.0.0', 'export default {}');
+    const res = await away('acme/todo=acme/spare@1.0.0');
+    expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/the plugin 'acme\/todo' is uploaded with/)]);
+    expect((await away()).status).toBe(200);
+  });
+
   it('is never given the class\'s name by an app\'s own push', async () => {
     const res = await sent('todo', '1.9.0', CAN_HOLD, {}, 'acme', { doClasses: ['ScopeDO', PLATFORM_PLUGIN_SCOPE_CLASS] });
     expect([res.status, await res.text()]).toEqual([403, expect.stringContaining(`the class '${PLATFORM_PLUGIN_SCOPE_CLASS}' is the platform's`)]);
@@ -248,6 +256,9 @@ describe('an app\'s serving script and the plugin it holds', () => {
     expect((await promote(two, SHELF)).status).toBe(200);
     expect(uploaded()).toMatchObject({ plugin: 'FACET ONE' });
     const three = await push('shelf', '3.0.0', CAN_HOLD);
+    // The older major's script has none, so what the current one's would refuse is nothing to it.
+    const clash = await push('shelf', '1.0.2', CAN_HOLD, {}, 'acme', LOADER);
+    expect((await promote(clash, 'acme/shelf=acme/notes@1.0.9', { earlierMajor: 1 })).status).toBe(200);
     deployVertical.mockClear();
     expect(await moved(three)).toEqual([409, expect.stringMatching(/has held a plugin, and this release starts a new major/)]);
     expect([await prod('acme/shelf'), deployVertical.mock.calls.length]).toEqual([two.id, 0]);

@@ -2011,7 +2011,8 @@ scope and its host run one kernel. The app's release and its digest do not chang
 - **The version is exact, so nothing but the setting changes it.** A release of the plugin's own app reaches no host, and cannot
   stand in the way of a host's step back. Another version, newer or older, is in the script from the app's first upload after the
   setting names it, whatever that upload is for: a promote, or one that only repairs the script (a store attached, a
-  re-wrap). Promoting the version the app already runs is the direct way. The clean-up of stored releases keeps the named one.
+  re-wrap). Promoting the version the app already runs is the direct way. The clean-up of stored releases keeps the named one,
+  and deletes none while the setting cannot be read. The plugin's own app cannot be deleted while a pair names it.
   Another major of a plugin does not open the scopes of this one.
 - **A script that ran the class keeps it**, with no plugin too: then the plugin is shut and its data stays. So it is when the
   pair leaves the setting, and when the app goes back to a release from before plugins. The second is recorded as an

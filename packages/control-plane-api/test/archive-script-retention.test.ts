@@ -19,6 +19,7 @@ import {
   recentlyPromotedVersions,
   UNSAFE_devPlatformActorAuth,
   type ArchiveScriptHolds,
+  pluginPairs,
 } from '../src/index.js';
 
 const DAY = 86_400_000;
@@ -136,8 +137,10 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
   it('reports and deletes nothing inside the grace, nor in report mode', async () => {
     const young = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: Date.now() }, { mode: 'delete', rotation: 0 });
     const report = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'report', rotation: 0 });
-    const held = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'report', rotation: 0, pluginPairs: new Map([['acme/todo', { app: slug, version: '1.0.1' }]]) });
-    expect([young.candidates, report.candidates, report.deleted, held.candidates]).toEqual([0, 2, [], 1]);
+    const held = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'report', rotation: 0, plugins: pluginPairs(`acme/todo=${slug}@1.0.1`) });
+    // A setting nobody can read may name any of them.
+    const mistyped = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() }, { mode: 'delete', rotation: 0, plugins: pluginPairs(`acme/todo=${slug}@1`) });
+    expect([young.candidates, report.candidates, report.deleted, held.candidates, mistyped.mode]).toEqual([0, 2, [], 1, 'report']);
     expect(deleteScript).not.toHaveBeenCalled();
   });
 
