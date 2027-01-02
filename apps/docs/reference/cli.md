@@ -1207,6 +1207,12 @@ is refused unless the scope is a preview. The preview of a named environment is 
 environment's checkpoints, and `scope bind` sends no acknowledgement, so a bind that changes its
 permissions or migrations is refused: push it with `preview create --tag <name>` instead.
 
+A scope and its [child scopes](/concepts/tenancy) run on one deployment. A bind that takes a scope to another one copies
+each child with it, and the answer names them (`movedChildren`). Every child has to be active: a suspended child, or one
+still being set up, refuses the bind by name. Make that child active, or archive it, then bind again. If a child's copy
+fails, the answer says which ones moved. The same bind, sent again, moves the rest. A child is not bound to another
+deployment than its parent's: bind the parent.
+
 ### `scope rebind`
 
 ```bash

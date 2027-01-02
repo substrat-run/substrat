@@ -197,6 +197,12 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   - A move that died says nothing: a store it held lets itself go 60 seconds after, by its own clock.
   - An end whose script does not answer the call is read right before the route changes and not held.
     The move's answer and the bind's row in the admin log say so (`sourceNotSealed`, `targetNotHeld`).
+  - A parent and its children run on one script (K-64). A write that changes the script of one of them names the
+    script and version of the scope itself, of its parent and of every child that is not archived, and the store that
+    writes compares them in that step (`packages/kernel/src/scope-family.ts`): one that changed, was not named or is
+    still being set up refuses it. A child is made active the same way, beside the parent its maker read. A bind or a
+    preview push onto another version's script takes the children along, each with its own copy and seal, after the
+    scope itself. A directory from before this rule compares nothing, and the move's answer says so (`familyNotJudged`).
   - A copy that took a write after the move is kept for staff when the clean-up finds it.
   - An event the broker delivers to a scope held this way waits a few seconds, and that is no attempt.
 
