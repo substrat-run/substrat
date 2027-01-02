@@ -1,5 +1,65 @@
 # @substrat-run/control-plane-api
 
+## 0.313.0
+
+### Minor Changes
+
+- 6779798: An install is moved between scripts by one move at a time: a second move while one is open is refused with nothing changed. That one rule is for installs: previews and forks are not held to it. `recordScopeScriptCopy` takes `unlessMoving` and answers `movingUntil`.
+- 483fbdd: The lake pass's compare line says how many rows the two prunes compared (`withRows`, `passRows`, `alarmRows`), and `LAKE_PASS_NET=on` needs one whole UTC day of compare figures instead of seven.
+- dfd74fc: An app's copy in the script it is moved to takes no call and runs no schedule until the app is served from it. An install is refused a move to a version released with an older kernel, with nothing changed: release it again with a current one. A move without its data is refused while either end holds a move that did not finish, and onto a script the app has been on before, or that a move took its data to. That holds for installs, previews and forks: move it there with its data. The clean-up of the old copy repeats its message to both copies, and reads where the app is served again, before it changes anything.
+- 3c33def: `GET /scope-visits` says why a scope could not be visited, as a code, and a scope's storage attempt keeps it.
+- c92e349: A scope whose app binds no sweeper now runs all of its recurring work from its own alarm: schedules, purges, job runs, executor retries and freshness checks. `VERTICAL_SWEEP_NET=retired:<apps>` on the control plane does the same for an app that still binds one. Without it, an app that binds a sweeper works as before.
+- 4b125f4: Staff can list the installs with no version bound and what each one serves (`GET /unbound-installs`), a read only.
+
+### Patch Changes
+
+- c92e349: Adopting an install whose script is not on record is refused (409) while an earlier major's script holds its rows, while a script holds only the mark of a copy moved elsewhere, and while a script never can say what it holds; the answer names the script. A script that cannot say just now is a 503. Nothing is written in any of these cases, and the other installs of a whole-app adopt or a promote still move. A bind and a rebind of such an install are refused in the same way. An install still provisioning with a script on its record is provisioned in that script, also where the host has a static client for its app.
+- 4c84389: An app connector stopped by a state limit says so on the connection, in the tenant's words: which limit (a state name's length, the number of entries, the size), whether it is the connection's state or one app's, and the numbers against the cap. Nothing in it is taken from a key.
+- 4c84389: An app connector's state from 80 percent of a limit is noted on the connection, and the connection list carries it as `stateUsage`.
+- c92e349: An erasure and a reap ask every other script of the install's app that may hold it with nothing on record to say so: each earlier major's the app still serves, and the own script of each version that was prod since the install was made and before the app was first served in place (of every one since, where that is on no record), and, for an install older than the platform's record of moves, the own script of each version the admin log says it may have run in. That is so for an install with a script on record too, whose app's serving script and the scripts a move landed in are then asked as well, except where the copy ledger says the copy there was wiped. Each first asks such a script what it holds, and is not sent to one that holds nothing. An erasure takes the serving data first, goes on past a script that does not answer, and stays owed, and a reap does not end, while one of them has not answered, and its reason names that script. Staff are told at once of one that can never answer. A copy asked for before such a reap, delete or archive is refused while one of them holds rows, events, files, runs or stored requests of the install, since a copy reads the serving script alone. Of an app with very many versions, an erasure asks 500 such scripts in one request or scheduled pass, and the scheduled pass goes on from there until all have answered. Each such script has 30 seconds for a call, one try of an erasure two minutes for them, and one request or pass six. A reap with more than 1,000 to ask (a team's installs together) is refused with the reason `too_many_scripts` before anything is copied or deleted, and one with a copy is refused by name where a script does not say what it holds.
+- c92e349: An erasure that names no sign-in asks every script of the install for the person's logins before it tells that script of the erasure, keeps the store actors they give with the owed erasure, apart from any the request named, and erases them from the app's scope stores at each try, also while a script has not answered. `HostAdmin.holdOwedErasure` takes the actors found so far, and an owed erasure answers them as `found`.
+- c92e349: Every door that moves, copies or replaces a scope's data follows the class that serves the scope. A move onto a script whose version cannot serve the scope from where that script keeps it is refused (409), and so is a move into a facet of a scope with no version on record; each says what to do first. What staff are shown of a kept copy on such a script says so too, and nothing there is let go. A scope that has left a script is not rolled back there.
+- c92e349: A new install gets the version its script serves on its record in the same write that activates it, from the platform drain and the activate route (app installs and the console go through it), and stays `provisioning` where that fails. `POST /verticals/:slug/instances` answers `boundVersionId`, and `notBound` with the reason where no version is on record. An install archived before it was ever activated, with no version on record, is not restored: the unarchive route answers 409. An app install sent again after it was bound finishes on that version, whatever prod names by then. A child of a scope that is served per version has that version on its record before it is provisioned.
+- 420f6db: A drain can say apart how many requests a scope's own wake has left unasked for too long, and since when.
+- c92e349: A version without the scope supervisor's class can again be served on a script that has run it, once the app has served a version built on this release: the platform keeps the class exported, as a stub that answers no call. A scope that lives in a facet, or has a copy left in one, still refuses such a version, and an erasure or a deletion is refused rather than finished while the scope has rows in a facet the running version cannot reach.
+- f970ddb: A version the platform cannot add its own entry to is refused before its channel moves when the app's script has run a class the platform keeps there.
+- f970ddb: A version without schedules can be served from a script whose earlier version had a sweeper: the platform keeps the class exported there.
+- 483fbdd: A scope takes its outbox prune over from the platform's pass only after its own alarm has judged it once with the subscribers it has now; until then the pass prunes it. A push records whether an app's code does this (`platformLakePruneJudged`), and an older version stays with the pass.
+- dfd74fc: A move asks platform staff first in one more case where the script it goes to holds data of the app, and staff can settle that before the app has come up.
+- c92e349: Binding an install with no script on record to a version, or rebinding it onto another app, answers 409 and says how to serve it first. A failed read of an app's serving script, prod channel or manifest reaches the caller.
+  A first install is bound before it comes up. `adopt-serving` serves an install that names its app without the team's prefix, and puts the registered name on its record.
+- 85fb96e: A request to provision a child or a sibling scope makes one scope however often the platform runs it: the scope's id follows from the request. A request run again whose scope was suspended since is settled as done, and one whose scope was archived since as failed, with the scope's id; neither scope is set up again. A request for a child scope that runs on another script than its parent stays pending and says so, until both run on one.
+- c92e349: The class a plugin's scopes run in inside its host app (`definePluginScopeDO`, the host's `pluginScope` option and `forPlugin`). Off: nothing defines it yet. A scope's standing can read `plugin`.
+- ec75087: The old copy a preview left is cleaned up while no other move of it can begin.
+- c92e349: A promote of a private app leaves the version on record of an install served from an earlier major's script as it is.
+- cdc0570: A scope supervisor that checks signed peer calls also admits the one the control plane delivers from a queue, on the platform's own signature, so the setting can name an app. It stays off by default.
+- 7170da2: A reap asks at most 1,000 other scripts of an install's app in one go, a team's installs together. One with a copy reads a script's schema where its tables' names do not say whether the rows in them are the app's own.
+- dfd74fc: A request an app left for the platform waits while the app is moved to another script, and runs at the script it is served from then. No attempt is counted while it waits.
+- dfd74fc: Setting up a scope ends with a refusal, and changes nothing, where an earlier move of it took its data to the script its app is served from, or from it. Platform staff move it there with its data.
+- 6779798: Where the app did not answer a move's load, the copy it was to load stays on record until the move's lease is over. The next move can begin at once.
+- 9042a1a: An unfinished installation is completed only for its initiator, or by platform staff.
+- 6332552: The wire readiness report also counts the up-calls a script makes on a value of its own (`upCallsOnOwnValue`), so a route a script still calls on a value of its own no longer reads as uncalled. Calls let in on the gateway's proof are not listed.
+- Updated dependencies [c92e349]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [b1defe7]
+- Updated dependencies [6779798]
+- Updated dependencies [c92e349]
+- Updated dependencies [483fbdd]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [c92e349]
+- Updated dependencies [cdc0570]
+- Updated dependencies [e9d0958]
+- Updated dependencies [3c33def]
+- Updated dependencies [c92e349]
+- Updated dependencies [6779798]
+- Updated dependencies [4b125f4]
+  - @substrat-run/kernel@0.313.0
+  - @substrat-run/contracts@0.301.0
+
 ## 0.312.0
 
 ### Minor Changes

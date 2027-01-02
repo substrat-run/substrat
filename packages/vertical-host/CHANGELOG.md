@@ -1,5 +1,37 @@
 # @substrat-run/vertical-host
 
+## 0.313.0
+
+### Minor Changes
+
+- dfd74fc: A sign-out the issuer sends is taken where the app is served: a copy that is not served answers that the app moved, and the router sends the request on.
+- dfd74fc: An app's copy in the script it is moved to takes no call and runs no schedule until the app is served from it. An install is refused a move to a version released with an older kernel, with nothing changed: release it again with a current one. A move without its data is refused while either end holds a move that did not finish, and onto a script the app has been on before, or that a move took its data to. That holds for installs, previews and forks: move it there with its data. The clean-up of the old copy repeats its message to both copies, and reads where the app is served again, before it changes anything.
+
+### Patch Changes
+
+- cdc0570: A scope supervisor that checks signed peer calls also admits the one the control plane delivers from a queue, on the platform's own signature, so the setting can name an app. It stays off by default.
+- c92e349: A scope whose app binds no sweeper now runs all of its recurring work from its own alarm: schedules, purges, job runs, executor retries and freshness checks. `VERTICAL_SWEEP_NET=retired:<apps>` on the control plane does the same for an app that still binds one. Without it, an app that binds a sweeper works as before.
+- Updated dependencies [c92e349]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [b1defe7]
+- Updated dependencies [6779798]
+- Updated dependencies [c92e349]
+- Updated dependencies [483fbdd]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [c92e349]
+- Updated dependencies [cdc0570]
+- Updated dependencies [e9d0958]
+- Updated dependencies [3c33def]
+- Updated dependencies [c92e349]
+- Updated dependencies [6779798]
+- Updated dependencies [4b125f4]
+  - @substrat-run/kernel@0.313.0
+  - @substrat-run/contracts@0.301.0
+
 ## 0.312.0
 
 ### Minor Changes

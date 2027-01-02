@@ -1,5 +1,60 @@
 # @substrat-run/control-plane
 
+## 0.22.54
+
+### Patch Changes
+
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [cf86b2f]
+- Updated dependencies [c92e349]
+- Updated dependencies [18c0356]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [b1defe7]
+- Updated dependencies [eb6b926]
+- Updated dependencies [c92e349]
+- Updated dependencies [6779798]
+- Updated dependencies [420f6db]
+- Updated dependencies [eeca1b3]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [c92e349]
+- Updated dependencies [f970ddb]
+- Updated dependencies [f970ddb]
+- Updated dependencies [483fbdd]
+- Updated dependencies [483fbdd]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [c92e349]
+- Updated dependencies [85fb96e]
+- Updated dependencies [c92e349]
+- Updated dependencies [ec75087]
+- Updated dependencies [c92e349]
+- Updated dependencies [eeca1b3]
+- Updated dependencies [cdc0570]
+- Updated dependencies [7170da2]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [e9d0958]
+- Updated dependencies [3c33def]
+- Updated dependencies [c92e349]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [6779798]
+- Updated dependencies [4b125f4]
+- Updated dependencies [9042a1a]
+- Updated dependencies [6332552]
+- Updated dependencies [e9d0958]
+- Updated dependencies [e9d0958]
+  - @substrat-run/kernel@0.313.0
+  - @substrat-run/adapter-cloudflare@0.313.0
+  - @substrat-run/control-plane-api@0.313.0
+  - @substrat-run/contracts@0.301.0
+  - @substrat-run/vertical-host@0.313.0
+
 ## 0.22.53
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @substrat-run/contracts
 
+## 0.301.0
+
+### Minor Changes
+
+- 4c84389: An app connector stopped by a state limit says so on the connection, in the tenant's words: which limit (a state name's length, the number of entries, the size), whether it is the connection's state or one app's, and the numbers against the cap. Nothing in it is taken from a key.
+- 4c84389: A connector state key may be up to 1,024 UTF-8 bytes, what an object key may have, where it was 200 characters. Every key that fit before still fits.
+- 4c84389: An app connector's state from 80 percent of a limit is noted on the connection, and the connection list carries it as `stateUsage`.
+- c92e349: An erasure's receipt may name `scriptsGone`: scripts of the app that are gone from the platform, with nothing left in them to erase.
+- 483fbdd: A scope takes its outbox prune over from the platform's pass only after its own alarm has judged it once with the subscribers it has now; until then the pass prunes it. A push records whether an app's code does this (`platformLakePruneJudged`), and an older version stays with the pass.
+- c92e349: The class a plugin's scopes run in inside its host app (`definePluginScopeDO`, the host's `pluginScope` option and `forPlugin`). Off: nothing defines it yet. A scope's standing can read `plugin`.
+- c92e349: A scope whose app binds no sweeper now runs all of its recurring work from its own alarm: schedules, purges, job runs, executor retries and freshness checks. `VERTICAL_SWEEP_NET=retired:<apps>` on the control plane does the same for an app that still binds one. Without it, an app that binds a sweeper works as before.
+- 4b125f4: Staff can list the installs with no version bound and what each one serves (`GET /unbound-installs`), a read only.
+
+### Patch Changes
+
+- c92e349: A version without the scope supervisor's class can again be served on a script that has run it, once the app has served a version built on this release: the platform keeps the class exported, as a stub that answers no call. A scope that lives in a facet, or has a copy left in one, still refuses such a version, and an erasure or a deletion is refused rather than finished while the scope has rows in a facet the running version cannot reach.
+- cdc0570: A scope supervisor that checks signed peer calls also admits the one the control plane delivers from a queue, on the platform's own signature, so the setting can name an app. It stays off by default.
+
 ## 0.300.0
 
 ### Minor Changes
