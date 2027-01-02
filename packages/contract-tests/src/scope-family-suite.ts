@@ -131,5 +131,19 @@ export function scopeFamilyContractSuite(
       expect((await rowOf(child)).status).toBe('active');
       expect(await pairOf(parent)).toEqual(at(v.a));
     });
+
+    it('judges a first activation alone: a family that stands apart already comes back as it was', async () => {
+      const { parent, child } = await pair();
+      await bind(child, v.b, { parent: at(v.a) });
+      for (const s of [child, parent]) {
+        await host.admin.suspendScope(staff, t, s);
+        await host.admin.unsuspendScope(staff, t, s);
+        await host.admin.activateScope(staff, t, s);
+      }
+      await host.admin.archiveScope(staff, t, child);
+      await host.admin.unarchiveScope(staff, t, child);
+      expect([(await rowOf(parent)).status, (await rowOf(child)).status]).toEqual(['active', 'active']);
+      expect([await pairOf(parent), await pairOf(child)]).toEqual([at(v.a), at(v.b)]);
+    });
   });
 }
