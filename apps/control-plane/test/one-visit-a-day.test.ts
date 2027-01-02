@@ -39,7 +39,7 @@ beforeAll(async () => {
   await host.admin.publishVersion(staff, {
     id: versionId, verticalSlug: app, version: `1.0.${versionId.toLowerCase()}`, manifestDigest: `m-${versionId}`, permissionDigest: 'p', migrationDigest: 'g',
     deploymentRef: `one-visit-${versionId.toLowerCase()}`,
-    manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true, platformLakePruneHandOff: true }),
+    manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true, platformLakePruneHandOff: true, platformLakePruneJudged: true }),
   });
   await host.admin.setVerticalServing(staff, app, { versionId, ref: 'one-visit', doClasses: [], migrationTag: 'v1' });
   await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: app });

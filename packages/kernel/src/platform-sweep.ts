@@ -47,7 +47,7 @@ import {
   type OwnedReapsOptions,
 } from './owned-reaps.js';
 import type { FindingPruneReport } from './findings.js';
-import { STORAGE_GAUGE_PRUNE_BATCH, STORED_SCOPE_STATUSES, holdsStore, type ScopeStorageReadingInput } from './storage-gauge.js';
+import { STORAGE_GAUGE_PRUNE_BATCH, STORED_SCOPE_STATUSES, holdsStore, ScopeVisitFailed, scopeVisitFailureOf, type ScopeStorageReadingInput, type ScopeVisitFailure } from './storage-gauge.js';
 import { BILLING_ROLLUP_RETENTION_MONTHS, billingRollupHorizon, utcDayOf } from './billing-retention.js';
 import { METER_DAYS_PRUNE_BATCH, METER_SNAPSHOT_TIMEOUT_MS } from './meter-days.js';
 import { STALE_SCOPES_TIMEOUT_MS, assertIdleDays, type StaleScopeThresholds } from './stale-scopes.js';
@@ -1245,7 +1245,7 @@ const isUnsupported = (err: unknown): boolean =>
 async function withinDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
+    timer = setTimeout(() => reject(new ScopeVisitFailed('timed-out', `${what} took longer than ${ms} ms`)), ms);
   });
   try {
     return await Promise.race([work, deadline]);
@@ -2418,6 +2418,8 @@ async function runPlatformSweepPass(
   let gaugeTried: ReadonlyMap<string, string> | undefined;
   // The canary's scopes (see `netCanaryOf`): the gauge reads each its drain reached and records a declined attempt for the rest.
   const canaryScopes = new Map<string, Scope>();
+  /** Why a scope's drain did not reach it, for that declined attempt. */
+  const unreachedFor = new Map<string, ScopeVisitFailure>();
   if (drain) {
     const scopes = await listScopes({ status: 'active' });
     let leftToNet = options.platformRequestsLeftToNet;
@@ -2451,9 +2453,10 @@ async function runPlatformSweepPass(
         if (!r.unreachable) {
           reachedThisPass.set(s.id, s);
           drainedThisPass.set(s.id, r);
-        }
+        } else unreachedFor.set(s.id, 'no-deployment');
         tallyPlatformDrain(report, s, r);
       } catch (err) {
+        unreachedFor.set(s.id, scopeVisitFailureOf(err));
         if (isNotHeld(err)) {
           (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
           return;
@@ -2475,7 +2478,7 @@ async function runPlatformSweepPass(
     // attempt, and would be the stalest again on every pass, holding a slot from the rest. The gauge records a declined
     // attempt for it (no size, no error, as for a scope it cannot measure), so it waits its day like any other. The
     // gauge never reads an unreached active scope, so no reading is lost.
-    const unreached = [...canaryScopes.values()].filter((s) => !reachedThisPass.has(s.id));
+    const unreached = [...canaryScopes.values()].filter((s) => !reachedThisPass.has(s.id)).map((scope) => ({ scope, code: unreachedFor.get(scope.id) }));
     if (unreached.length > 0) report.platformRequestNetCanaryUnreached = unreached.length;
     report.storage = await sweepStorageGauge(
       host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried, unreached, new Set(canaryScopes.keys()),
@@ -4277,7 +4280,7 @@ async function sweepStorageGauge(
   /** The attempts the intent drain's canary already read this pass (`netCanaryOf`), so they are read once. */
   triedRead?: ReadonlyMap<string, string>,
   /** The canary's scopes its drain did not reach: each gets a declined attempt, so it waits its day. */
-  canaryUnreached: readonly Scope[] = [],
+  canaryUnreached: readonly { scope: Scope; code?: ScopeVisitFailure }[] = [],
   /** The canary's scopes, judged due by it (an hour early where `platformRequestsCanaryWhen` named them). */
   canaryDue?: ReadonlySet<string>,
 ): Promise<StorageGaugeSweepReport> {
@@ -4312,7 +4315,9 @@ async function sweepStorageGauge(
       out.deferred = due.length - take.length;
       // The canary's unreached scopes: a declined attempt each (no size, no error), in the gauge's own write.
       const declinedAt = now();
-      const declined: ScopeStorageReadingInput[] = canaryUnreached.map((s) => ({ tenantId: s.tenantId, scopeId: s.id, bytes: null, readAt: declinedAt }));
+      const declined: ScopeStorageReadingInput[] = canaryUnreached.map(({ scope: s, code }) => ({
+        tenantId: s.tenantId, scopeId: s.id, bytes: null, readAt: declinedAt, ...(code ? { code } : {}),
+      }));
       out.skipped += declined.length;
       if (gauge.owner) {
         // K-69 (#3540): the tenant's alarm reads them; no attempt is recorded here (see `owner`). A
@@ -4394,13 +4399,13 @@ export async function readScopeStorage(
       read: ((scope: Scope) => Promise<T | null>) | undefined,
       label: string,
       keep: (value: T) => void,
-    ): Promise<{ error: string; facts: FailureFacts } | undefined> => {
+    ): Promise<{ error: string; code: ScopeVisitFailure; facts: FailureFacts } | undefined> => {
       if (!read) return undefined;
       try {
         const value = await withinDeadline(read.call(gauge, s), timeoutMs, `${label} of ${s.id}`);
         if (value !== null) keep(value);
       } catch (err) {
-        if (!isUnsupported(err)) return { error: message(err), facts: factsOf(err) };
+        if (!isUnsupported(err)) return { error: message(err), code: scopeVisitFailureOf(err), facts: factsOf(err) };
         unsupported += 1;
       }
       return undefined;
@@ -4419,13 +4424,14 @@ export async function readScopeStorage(
     ).filter((failure) => failure !== undefined);
     if (failures.length > 0) {
       const error = failures.map((f) => f.error).join('; ');
-      return { attempt: { ...attempt, bytes, ...beside, error }, outcome: 'failed', unsupported, error, failure: failures[0]!.facts };
+      return { attempt: { ...attempt, bytes, ...beside, error, code: failures[0]!.code }, outcome: 'failed', unsupported, error, failure: failures[0]!.facts };
     }
     return { attempt: { ...attempt, bytes, ...beside }, outcome: 'read', unsupported };
   } catch (err) {
     const error = message(err);
-    if (isUnsupported(err)) return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported: unsupported + 1 };
-    return { attempt: { ...attempt, bytes: null, error }, outcome: 'failed', unsupported, error, failure: factsOf(err) };
+    const code = scopeVisitFailureOf(err);
+    if (isUnsupported(err)) return { attempt: { ...attempt, bytes: null, error, code }, outcome: 'failed', unsupported: unsupported + 1 };
+    return { attempt: { ...attempt, bytes: null, error, code }, outcome: 'failed', unsupported, error, failure: factsOf(err) };
   }
 }
 

@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
@@ -293,7 +293,7 @@ import type {
   PlatformActorId,
   PlatformRequestBacklog,
   PromotionReviewBinding,
-  Scope,
+  Scope, Vertical,
   ScopeDump,
   ScopeId,
   ScopeLineage,
@@ -318,7 +318,7 @@ import type { DumpObjectRow } from '@substrat-run/contracts';
 import { ERASE_MARK_OWED_REASON, owedForTheMarkAlone, rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertNoSignInRecordsLeft, assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
-import { SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
+import { type ScopeCopyRole, SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
 import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
@@ -365,7 +365,7 @@ import {
   migrationProgress,
   ulid,
   auditWarningOf,
-  type SubjectErasureFence,
+  type ScopeScriptCopy, type SubjectErasureFence,
   REQUEST_ROLLUP_LIMIT_DEFAULT,
   REQUEST_ROLLUP_LIMIT_MAX,
   COST_ROLLUP_LIMIT_DEFAULT,
@@ -408,7 +408,7 @@ import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRe
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { isRouteMiss, AUDITED_CALL_DEADLINE_MS, COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -420,7 +420,7 @@ import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-s
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
-import { EraseMarkOwed, markErasedSignIns, unmarkedSignIn, type SignInStores } from './erased-in-old-copies.js';
+import { EraseMarkOwed, markErasedSignIns, unmarkedSignIn, type SignInMarks, type SignInStores } from './erased-in-old-copies.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   bindingsIntoFamily,
@@ -469,8 +469,8 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
+import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -499,9 +499,13 @@ import type { PersonaIssuerSeam } from './persona-issuer.js';
 import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
-import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
-import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
-import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
+import { registeredSlugOf, scopeDeployment, servingIfAny, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { storeHoldsOwnRows, LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
+import { readUnboundInstalls } from './unbound-installs.js';
+import { askedOnce, askedSoFar, inParts, OTHER_SCRIPTS_PER_RUN, OTHER_SCRIPTS_RUN_MS, OTHER_SCRIPTS_TRY_MS, ScriptsInParts, scriptsForTry, sixAtOnce, unplaced, andMore } from './other-scripts.js';
+import { askedOnceFor, asking, carriedAwayTo, earlierMajorScriptsOf as namesOfOtherScripts, goneFrom, otherScriptHoldingRows, OtherScriptSilent, ReapRun, scriptOf, storeIn, TooManyScripts, type KnownCopies } from './scope-scripts.js';
+import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, SPINE_PAYLOAD_TABLES, storeHoldsData, UNVERIFIED } from './scope-held.js';
+import { activateInstall, activationOf, neverStartedRefusal, notBoundBecause } from './activate-install.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { MOVED_RECONCILE_MS, reconcileMovedScope } from './moved-scope-reconcile.js';
@@ -515,7 +519,7 @@ import { mintConnectorReconnect } from './connector-oauth-reconnect.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON, type InstallNotMoved } from '@substrat-run/control-plane-client';
-import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
+import { adoptServingForProvisioning, provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
@@ -609,8 +613,16 @@ function problem(c: Context, answer: ApiError, carried?: Readonly<Record<string,
 
 /** The most sign-ins one subject erasure may name (K-67): each is one actor per held key, in every store. */
 const SUBJECT_SIGN_INS_MAX = 8;
-/** The most person actors one store erasure names (`storeEraseInput`'s `actors`). */
+/** The most person actors one store erasure names (`storeEraseInput`'s `actors`). More are named over several. */
 const STORE_ERASE_ACTORS_MAX = 64;
+
+/** What finds the store actors of a person whose erasure named no sign-in (`storeActorFinder`). */
+interface StoreActorFinder {
+  /** Those of the logins the script on record binds to them, and for a child scope its parent's. */
+  onRecord(ref: string | null, subjectId: string): Promise<string[]>;
+  /** Those of logins another script of the scope binds to them. Absent where no sign-in is recorded for the scope. */
+  of?(subs: readonly string[]): Promise<string[]>;
+}
 
 /**
  * A subject erasure's optional body (K-67): the person's sign-ins, each the issuer and the `sub` the
@@ -751,6 +763,7 @@ import { tenantDueEvidenceRange, tenantDueObjectsOf, type DirectoryArmedWorkRead
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
+  keepsSupervisorClass,
   platformBrokerDecision,
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
@@ -763,10 +776,13 @@ import {
   SCOPE_STATUSES_WITH_ROWS,
   INSTALLS_READ,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
   platformHostDecision,
+  hasSweeper,
+  platformSelfVisitDecision,
   platformSweeperDecision,
   ownReservedModule,
   reservedModuleName,
@@ -1024,6 +1040,8 @@ export interface ControlPlaneApiOptions {
    * rows send their calls through AI Gateway. Unset: the route answers 501.
    */
   modelReconciliation?: { readonly reader: ModelCostReader; readonly gatewayProviders: readonly string[] };
+  /** K-69: whether an app's sweeper is retired by `VERTICAL_SWEEP_NET`, so its scopes write no pulse. Unset: none is. */
+  sweeperRetired?: (app: string) => boolean;
   /**
    * K-69's safety net (#3540): what `GET /tenant-due/evidence` reads, the tallies the tenant due index
    * keeps of the reserve's rescues and the nudge's re-checks. Unset: the route answers 501.
@@ -1244,6 +1262,14 @@ export interface ControlPlaneApiOptions {
   /** #1722: how long a copy move owns its ledger entries, and so how long its restore may land
    *  (`CopyRestoreFence`). `SCOPE_COPY_LEASE_MS` unless a test needs a lease it can outlive. */
   copyLeaseMs?: number;
+  /** How many scripts of earlier versions one request, or one scheduled pass, asks for its erasures. `OTHER_SCRIPTS_PER_RUN` unless a test needs fewer. */
+  otherScriptsPerRun?: number;
+  /** How many of an app's other scripts one reap asks, how long each has for a call, and how long one try of an erasure, and
+   *  one request or scheduled pass, asks them. `REAP_SCRIPTS_PER_RUN`, and the times in `other-scripts.ts`, unless a test needs less. */
+  reapScriptsPerRun?: number;
+  otherScriptDeadlineMs?: number;
+  otherScriptsTryMs?: number;
+  otherScriptsRunMs?: number;
   /** How long a move holds its two stores still, and how long within that its route may change. `MOVE_SEAL_TIMES`
    *  unless a test needs times it can outlive. */
   moveSealTimes?: MoveSealTimes;
@@ -2127,8 +2153,16 @@ const OWED_REASONS: Readonly<Record<number, string>> = {
   503: "a store or a copy's deployment is unavailable",
   504: "a copy's deployment did not answer in time",
 };
+/** The app has more such scripts than one run asks. Nothing failed: the next try goes on where this one stopped. */
+class OtherScriptsLeft extends ControlPlaneError {
+  constructor(readonly left: number) {
+    super(503, `${left} more scripts, which may hold some of the app's data, are still to be asked`);
+  }
+}
 const owedReasonOf = (err: unknown, status: number): string =>
-  err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof z.ZodError
+  err instanceof OtherScriptsLeft ? `${status}: ${err.left} more scripts of the app are still to be asked` :
+  err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` :
+  err instanceof OtherScriptSilent ? `${status}: script '${err.ref}' ${err.why}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
     : err instanceof RunningVersionNotOnRecord ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
@@ -2278,6 +2312,27 @@ const anotherMoveUnderWay = (scopeId: ScopeId): InstallLeft => new InstallLeft(
   `another move of scope ${scopeId} is changing where it is served, so this one moved and bound nothing. Try again in a minute`,
   'another move of it was under way; promote this version again',
 );
+
+/**
+ * Record a move's first entry, and refuse it (409) while another move of the install is open. `own`: the earlier moves
+ * of the same request, which this one replaces. A preview or a fork is a copy, and its moves are not held to this.
+ */
+async function beginInstallMove(
+  admin: HostAdmin, actor: PlatformActorId, scope: Scope, script: string, moveId: string,
+  opts: { role: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number }, own: readonly string[] = [],
+): Promise<void> {
+  const recorded = await admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, script, moveId,
+    { ...opts, ...(isPrimaryScope(scope) ? { unlessMoving: own } : {}) });
+  if (!recorded) return;
+  // The minute after: a try sent in the minute the other one's time ends could still be refused.
+  const at = new Date(Date.parse(recorded.movingUntil) + 60_000).toISOString().slice(11, 16);
+  throw new InstallLeft(
+    409,
+    `This app is already being moved, so this second move was not started and nothing was changed by it. ` +
+      `Try again in a few minutes, at the latest after ${at} UTC`,
+    `it was already being moved, so it was left to that move; if it still runs the version before this one, promote this version again in a few minutes, at the latest after ${at} UTC`,
+  );
+}
 
 /** What a route answers beside the sentence of an `ExportBreakRefused`: the listing. */
 function exportBreaksOf(e: ControlPlaneError): { exportBreaks?: { affected: ExportBreak[] } } {
@@ -3035,21 +3090,9 @@ const OVERTAKEN_REASON =
   'the app was promoted again, or the install itself was changed, while this promote was moving it, so it was left to that change. ' +
   'If the app was promoted again, do not promote this version to retry: that would take the app back to it';
 
-/**
- * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
- * names a script (a script name holds no colon), so a carry's mark (#1722) is never read as one.
- */
-const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
-
 /** Where a copy's data went, by its `carried_away` mark's stored value: into the scope's facet, or another script. */
 function carriedAwayPhrase(mark: string | null): string {
-  let to: unknown;
-  try {
-    to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
-  } catch {
-    to = null;
-  }
-  return typeof to === 'string' && to.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
+  return carriedAwayTo(mark)?.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
 }
 
 const reapScopeBody = z
@@ -4262,6 +4305,14 @@ export type ControlPlaneApi = Hono<{ Variables: Vars }> & {
 export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlPlaneApi {
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
+  const otherScriptsPerRun = options.otherScriptsPerRun ?? OTHER_SCRIPTS_PER_RUN;
+  /** The scripts of earlier versions each run of an erasure has asked: a request's own, or a scheduled pass's over all its rows. */
+  const otherScriptsAsked = new WeakMap<ReqCtx, number>();
+  /** The time each spent on them, and when a try that begins on them now has to stop. */
+  const otherScriptsTook = new WeakMap<ReqCtx, number>();
+  const otherScriptsTimeLeft = (c: ReqCtx): number => (options.otherScriptsRunMs ?? OTHER_SCRIPTS_RUN_MS) - (otherScriptsTook.get(c) ?? 0);
+  const otherScriptsUntil = (c: ReqCtx): number => Date.now() + Math.min(options.otherScriptsTryMs ?? OTHER_SCRIPTS_TRY_MS, otherScriptsTimeLeft(c));
+  const tookOnOtherScripts = (c: ReqCtx, from: number): void => void otherScriptsTook.set(c, (otherScriptsTook.get(c) ?? 0) + Date.now() - from);
   const moveSealTimes = options.moveSealTimes ?? MOVE_SEAL_TIMES;
   const moveRetryWaitsMs = options.moveRetryWaitsMs ?? MOVE_RETRY_WAITS_MS;
   const moveMarkWaitMs = options.moveMarkWaitMs ?? MOVE_WAIT_MS;
@@ -5081,7 +5132,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /** A caught `ControlPlaneError` answered as itself — its status and sentence, `about:blank` — and marked for the backstop. */
   const relayRefusal = (c: Context<{ Variables: Vars }>, e: ControlPlaneError, carried?: Readonly<Record<string, unknown>>): Response =>
-    refuseStatus(c, failedWith(c, e), e.message, carried);
+    refuseStatus(c, failedWith(c, e), e.message, e instanceof TooManyScripts ? { ...carried, reason: 'too_many_scripts', scripts: e.together, most: e.most } : carried);
 
   // Rides out a transient downstream window: the install path's binding-attach →
   // script-settings propagation race (#424 case 2), and a one-shot DO storage blip
@@ -5093,17 +5144,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // delays, well inside a Worker request budget; a persistent fault still exhausts
   // and surfaces (and lands an ops-failure row via the paths that record).
   const PROVISION_RETRY_DELAYS_MS: readonly number[] = [750, 2500];
-  const retryTransient = async <T>(fn: () => Promise<T>): Promise<T> => {
+  // `waits`: what the installs of one request have left to wait together (`MoveWaits`).
+  const retryTransient = async <T>(fn: () => Promise<T>, waits?: { leftMs: number }): Promise<T> => {
     const delays = options.provisionRetryDelaysMs ?? PROVISION_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
         return await fn();
       } catch (e) {
         const transient =
-          e instanceof ControlPlaneError && (e.status === 0 || (e.status >= 500 && e.status !== 501));
+          e instanceof ControlPlaneError && !(e instanceof OtherScriptSilent) && (e.status === 0 || (e.status >= 500 && e.status !== 501));
         const delay = delays[attempt];
         if (!transient || delay === undefined) throw e;
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        const wait = Math.min(delay, waits?.leftMs ?? Infinity);
+        if (waits) waits.leftMs -= wait;
+        await new Promise((resolve) => setTimeout(resolve, wait));
       }
     }
   };
@@ -5327,9 +5381,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     try {
       // #2995: every child before any parent, whose reap is refused while a child of it is not reaped.
       const scopes = childrenFirst(await c.var.admin.listScopes(actor, { tenantId }));
+      await refuseTooManyScripts(c, scopes);
       // Before anything of any scope goes: a kept copy is someone's decision to keep it, and the reap would wipe it.
       for (const scope of scopes) {
-        if (scope.status !== 'reaped') await refuseKeptCopies(c, tenantId, scope, undefined, 'tenant');
+        if (scope.status === 'reaped') continue;
+        // With a copy asked for, what no copy would hold is found here too, before any scope's data goes. One whose wipe has
+        // begun takes no copy any more.
+        const copied = wantsBackup === true && (await c.var.admin.scopeStoresFencedAt(actor, tenantId, scope.id)) === null;
+        await refuseKeptCopies(c, tenantId, scope, undefined, 'tenant', copied);
       }
       for (const scope of scopes) {
         if (scope.status === 'reaped') continue;
@@ -6681,6 +6740,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         latest: takes.at(-1) ?? null,
       }),
     );
+  });
+
+  // The installs with no version bound, and what each serves (`unbound-installs.ts`). Reads only. Staff only:
+  // on no tenant or builder allowlist.
+  app.get('/unbound-installs', async (c) => {
+    const status = c.req.queries('status');
+    const q = unboundInstallsQuery.parse({ ...c.req.query(), ...(status ? { status } : {}) });
+    const actor = c.get('actor');
+    // The ladder every call climbs, with nothing on the record. Its one forgiving read is made strict here: a
+    // tenant that cannot be read must not read as an app that resolves to nothing.
+    const ladder = {
+      ...deploymentLadder(c),
+      tenantSlugOf: async (a: PlatformActorId, t: TenantId) => (await c.var.admin.getTenant(a, t))?.slug ?? null,
+    };
+    return c.json(await readUnboundInstalls({
+      admin: c.var.admin,
+      actor,
+      routeOf: (scope) => routeOf(c, scope),
+      slugScript: async (scope) => {
+        if (!options.resolveVertical && !options.verticals?.[scope.vertical!]) throw new Error('this control plane resolves no app by name');
+        const reached = await scopeDeployment(ladder, actor, { ...scope, verticalVersionId: null, servingRef: null });
+        if (reached && !reached.client.scriptRef) throw new Error('the deployment reached names no script');
+        return reached?.client.scriptRef ?? null;
+      },
+      ...(options.listNamespaceScripts ? { listScripts: options.listNamespaceScripts } : {}),
+    }, q));
   });
 
   // -- per-tenant stores (#301, #473) ----------------------------------------
@@ -8127,9 +8212,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
+    // A signed-in builder is the owner it names (`ownerNamingRefusal`), so the scope's first row records that
+    // person, whose retry completes the install. A team credential's view names its person already.
+    const as = p.kind === 'builder' && host.attributed
+      ? host.attributed({ principal: principalIdSchema.parse(input.owner), tenantId })
+      : c.var.host;
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
+        { host: as, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -8203,50 +8293,51 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<VerticalClient | undefined> => (await deploymentForScope(c, scope))?.client;
 
   /**
-   * K-67: the store actors a subject erasure that names no sign-in erases (`storePersonActors`), found
-   * rather than named: the issuer the directory records for the scope, and each login (`sub`) the
-   * scope's deployment (`ref`, the script it runs, as the erasure's redaction reaches it) binds to the subject, under every actor key held. Undefined when there is
-   * nothing to find: no key held, or no sign-in recorded, so the router signed no person for the scope
-   * under it. Refuses (503), before anything is erased, when the keys are unusable, the deployment
-   * cannot be reached or answers no logins, or there are more actors than one store erasure takes.
+   * K-67: what finds the store actors a subject erasure that names no sign-in erases (`storePersonActors`):
+   * the issuer the directory records for the scope, and each login (`sub`) the scope's deployment (`ref`, the
+   * script it runs, as the erasure's redaction reaches it) binds to the subject, under every actor key held.
+   * Undefined when no key is held, and it finds nothing where no sign-in is recorded, since the router signed
+   * no person for the scope under it. Refuses (503), before anything is erased, when the keys are unusable, or the deployment
+   * cannot be reached or answers no logins.
    * The logins are used here and kept nowhere: not on the receipt, the audit or a log line.
    *
    * A child scope's store (K-64) is called by host code of its parent, so the router signed the person
    * by the parent's recorded sign-in and the parent holds their login, for the same principal: for a
    * child both are read at the parent too.
+   *
+   * `of` is the same for the logins any other script of the scope had, which its mark removes (`SignInMarks.logins`).
    */
-  const foundStoreActors = async (c: ReqCtx, scope: Scope, ref: string | null, subjectId: string): Promise<string[] | undefined> => {
+  const storeActorFinder = async (c: ReqCtx, scope: Scope): Promise<StoreActorFinder | undefined> => {
     const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
     if (keys === null) throw new ControlPlaneError(503, 'the store actor keys this control plane holds are not usable; nothing was erased');
     const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
     if (!keys || keys.length === 0 || !scopeSignIn) return undefined;
     const unfound = (why: string) =>
       new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); nothing was erased. Name them in the body ({ signIns }) to erase without the lookup`);
+    const actorsOf = async (issuer: string, subs: readonly string[]) => (await Promise.all(subs.map((sub) => storePersonActors(keys, issuer, sub)))).flat();
+    const own = await scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
     /** The person's actors as the router signs them for a call dispatched to `at`. */
-    const actorsAt = async (at: Scope, atRef: string | null): Promise<string[]> => {
-      const signIn = await scopeSignIn(c.get('actor'), at.tenantId, at.id);
+    const actorsAt = async (at: Scope, atRef: string | null, signIn: { issuer: string } | null, subjectId: string): Promise<string[]> => {
       if (!signIn) return [];
       // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
       const deployment = atRef ? await options.resolveVerticalRef?.(atRef, at) : await verticalForScope(c, at);
       if (!deployment) throw unfound('no deployment resolves for the scope');
-      let subs: string[];
       try {
-        subs = await deployment.personLogins({ tenantId: at.tenantId, scopeId: at.id, principal: subjectId });
+        return await actorsOf(signIn.issuer, await deployment.personLogins({ tenantId: at.tenantId, scopeId: at.id, principal: subjectId }));
       } catch (e) {
         throw unfound(e instanceof Error ? e.message : String(e));
       }
-      return (await Promise.all(subs.map((sub) => storePersonActors(keys, signIn.issuer, sub)))).flat();
     };
-    const found = await actorsAt(scope, ref);
-    if (scope.parentScopeId) {
-      const parent = await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.parentScopeId);
-      if (!parent) throw unfound('its parent scope has no record');
-      found.push(...(await actorsAt(parent, await routeOf(c, parent))));
-    }
-    if (found.length === 0) return undefined;
-    const actors = [...new Set(found)];
-    if (actors.length > STORE_ERASE_ACTORS_MAX) throw unfound(`${actors.length} store actors, more than one store erasure takes`);
-    return actors;
+    return {
+      onRecord: async (ref, subjectId) => {
+        const found = await actorsAt(scope, ref, own, subjectId);
+        if (!scope.parentScopeId) return found;
+        const parent = await c.var.admin.getScopeRecord(c.get('actor'), scope.tenantId, scope.parentScopeId);
+        if (!parent) throw unfound('its parent scope has no record');
+        return [...found, ...(await actorsAt(parent, await routeOf(c, parent), await scopeSignIn(c.get('actor'), parent.tenantId, parent.id), subjectId))];
+      },
+      ...(own ? { of: (subs) => actorsOf(own.issuer, subs) } : {}),
+    };
   };
 
   /** The deployment of `scope` as a call under a mark finds it (`followBinding`). */
@@ -8361,6 +8452,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
   ): Promise<ScopeDeployment | undefined> => scopeDeployment(deploymentLadder(c), c.get('actor'), scope);
 
+  // A tenant that cannot be read leaves the slug as the scope names it: no app is registered under that one, so it picks no script.
   const deploymentLadder = (c: ReqCtx) => ({
     verticals: options.verticals,
     resolveVertical: options.resolveVertical,
@@ -8406,6 +8498,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `or rebind the install to the slug the versions live under.`
       );
     }
+    // Kept: this words a refusal already made, and picks no script.
     const serving = await admin.verticalServing(actor, slug).catch(() => null);
     if (!serving) {
       return `app '${slug}' has ${versions.length} version(s) but none is promoted to a serving channel — promote one to prod.`;
@@ -8589,6 +8682,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *  the carry read from `dest`, so a store that moved since is never overwritten. */
     source: {
       scopeId: ScopeId; exact: boolean; loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence;
+      /** The move the load is for, where its target can stay shut until it is served (`keepsShut`). */
+      awaits?: string;
       /** The erasure epoch moves around this load (`oweEpochBeforeLoad`). Default: when the load is not exact; a kept copy
        *  is an older store's data, so its resolve says it moves, though nothing fences an epoch there. */
       epochMoves?: boolean;
@@ -8597,6 +8692,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       textFrom?: Pick<VerticalClient, 'exportAttachmentTextPage'>;
       /** A person's way past the deployment's schema guard, for a governed restore only. */
       acceptSchemaLoss?: AcceptSchemaLoss;
+      /** Whether the load may still land: told `true` when an attempt got no answer, `false` once one was answered as loaded. */
+      mayLand?: (late: boolean) => void;
     },
   ): ReturnType<VerticalClient['restoreScope']> => {
     // #2005: every carry, reuse, adopt and governed restore lands here. When the directory says
@@ -8612,20 +8709,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The erasures the load may undo, owed at the deployment before it loads.
     const owed = await owedErasuresFor(admin, actor, tenantId, scopeId, source.scopeId);
     await oweEpochBeforeLoad(admin, actor, tenantId, scopeId, owed, !(source.epochMoves ?? !source.exact));
-    const loaded = await retryTransient(async () =>
-      dest.restoreScope(tenantId, scopeId, tables, {
-        ...(await switchCarryFor(admin, actor, { tenantId, scopeId })),
+    const loaded = await retryTransient(async () => {
+      const carried = await switchCarryFor(admin, actor, { tenantId, scopeId });
+      return dest.restoreScope(tenantId, scopeId, tables, {
+        ...carried,
         sourceScopeId: source.scopeId,
         exact: source.exact,
         loadStamp: source.loadStamp,
         expect: source.expect,
         ...(source.fence ? { fence: source.fence } : {}),
+        ...(source.awaits ? { awaits: source.awaits } : {}),
         ...(markCopy ? { markCopy } : {}),
         ...(textFirst ? { carriesAttachmentText: true } : {}),
         ...(owed.length > 0 ? { owedErasures: owed } : {}),
         ...(source.acceptSchemaLoss ? { acceptSchemaLoss: source.acceptSchemaLoss } : {}),
-      }),
-    );
+      }).then((answer) => {
+        source.mayLand?.(false);
+        return answer;
+      }, (e: unknown) => {
+        // A refusal is an answer, and changes nothing of an earlier attempt that got none.
+        if (!(e instanceof ControlPlaneError) || (e.status !== 501 && (e.status < 400 || e.status >= 500))) source.mayLand?.(true);
+        throw e;
+      });
+    });
     const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId, epochMoves: source.epochMoves ?? !source.exact }, dest, scopeId, owed, loaded);
     if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
     return restored;
@@ -8668,12 +8774,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     (await routeOf(c, scope)) === null && (await verticalForScope(c, scope))?.scriptRef === ref;
 
   /**
-   * A scope with no script on record has its data where its app resolves by slug, and nothing names that store once
-   * the scope runs on `to`. Refused while the store holds data (`holdsData`), and while it cannot be asked.
-   * Asked by a version's bind and by a rebind, before anything is written.
+   * A scope with no script on record, asked by a version's bind and by a rebind before anything is written.
+   *
+   * An install that has come up is refused, whatever its app's script holds: where its app resolves by slug is not a
+   * record of where it runs. Adopting the serving script makes that record. A rebind within its own app is such an
+   * adoption (`withinApp`), so it is not refused for this.
+   *
+   * One still provisioning, a preview and a fork go on as their app resolves by slug: refused while that store holds
+   * data (`holdsData`), and while it cannot be asked, since nothing names it once the scope runs on `to`. Any
+   * install's rows may be in an earlier major's script, which is asked first (`refuseDataInEarlierMajor`).
    */
-  const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string): Promise<void> => {
+  const refuseLeavingUnrecordedStore = async (c: ReqCtx, scope: Scope, to: string, withinApp = false): Promise<void> => {
     if ((await routeOf(c, scope)) !== null) return;
+    // First, so that the answer says where the rows are: an adopt, which the next refusal names, is refused for them too.
+    if (scope.vertical && isPrimaryScope(scope)) {
+      const slug = await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical);
+      const serving = await servingIfAny(c.var.admin, c.get('actor'), slug);
+      if (serving) await refuseDataInEarlierMajor(c, scope, slug, serving, to);
+    }
+    if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
+      throw new ControlPlaneError(
+        409,
+        `the platform has no record of the script scope ${scope.id} runs on. Nothing was changed. Serve it first: ` +
+          // A promote lists its installs by the name the app is registered under.
+          `${(await registeredSlugOf(deploymentLadder(c), c.get('actor'), scope.tenantId, scope.vertical)) === scope.vertical
+            ? `a promote of app '${scope.vertical}' to prod does that for the installs of the team that owns a private app, and platform staff do it for any `
+            : 'platform staff do it for an '}` +
+          `install of a promoted app with \`substrat scope adopt-serving ${scope.id}\` (POST /tenants/${scope.tenantId}/scopes/${scope.id}/adopt-serving). Then send this again`,
+      );
+    }
     let held: boolean;
     try {
       const holder = await verticalForScope(c, scope);
@@ -8729,6 +8858,74 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (refusal) throw refusal;
   };
 
+  /**
+   * Asked by an adopt, a bind and a rebind before anything is written. A scope with no script on record resolves to the script
+   * its app is served from now, and its rows may be in an earlier major's: moved to `to`, it would be served without them. So every script
+   * the app is served from is asked for rows, and one with none for the mark of a copy whose data went elsewhere. One
+   * that cannot say, or is gone, is never read as empty. An app with no earlier major has one such script, and nothing is
+   * asked. Sign-in records are not asked for: an install nobody used yet has an open owner seat and no rows.
+   */
+  const scriptsListed = new WeakMap<ReqCtx, { listScripts?: ListNamespaceScriptsFn | undefined }>();
+  const refuseDataInEarlierMajor = async (
+    c: ReqCtx, scope: Scope, slug: string, serving: { ref: string; earlier?: readonly { ref: string }[] }, to: string, waits?: MoveWaits,
+  ): Promise<void> => {
+    if (!serving.earlier?.length || !options.resolveVerticalRef || (await routeOf(c, scope)) !== null) return;
+    const unrecorded = `the platform has no record of the script scope ${scope.id} runs on`;
+    const refused = (status: 409 | 503, says: string, why: string) => new DataNotWhereServed(
+      status, scope.id, `${unrecorded}, and ${says}. Nothing was changed${status === 503 ? '. Send this again' : ''}`,
+      `the platform has no record of the script it runs on, and ${why}, so it is as it was; ${status === 503 ? 'try again' : 'platform staff have to look at it first'}`,
+    );
+    const holding: string[] = [];
+    const left: { ref: string; mark: string }[] = [];
+    // Thrown once every script was asked: rows that another one has say more. One that never can say comes before one that cannot now.
+    let unsaid: DataNotWhereServed | undefined;
+    const silent = (e: DataNotWhereServed): void => { if (!unsaid || unsaid.status === 503) unsaid = e; };
+    for (const ref of [...serving.earlier.map((m) => m.ref), serving.ref]) {
+      try {
+        const holder = await options.resolveVerticalRef(ref, scope);
+        if (!holder) throw new ControlPlaneError(404, 'no deployment resolves for it');
+        if (await storeHoldsOwnRows(holder, scope, (fn) => retryTransient(fn, waits))) holding.push(ref);
+        else {
+          const mark = await sealedMarkOf(holder, scope, waits);
+          if (mark !== null) left.push({ ref, mark });
+        }
+      } catch (e) {
+        const script = `'${ref}', which app '${slug}' is served from,`;
+        // The list is read once for all the installs of a request.
+        const listed = scriptsListed.get(c) ?? listingOnce({ listScripts: options.listNamespaceScripts });
+        scriptsListed.set(c, listed);
+        if (await noLongerThere(listed, ref, e)) {
+          silent(refused(409, `${script} is gone: the dispatch namespace has no such script, so nobody can say whether it held rows of the scope, and sending this again does not change that`,
+            'a script of the app that may have held its data is gone'));
+          continue;
+        }
+        const said = e instanceof Error ? e.message : String(e);
+        // What `retryTransient` tries again is what may pass; any other answer is the same the next time.
+        if (!(e instanceof ControlPlaneError) || e.status === 0 || e.status === 408 || e.status === 429 || (e.status >= 500 && e.status !== 501)) {
+          silent(refused(503, `${script} could not say whether it holds rows of it (${said})`, 'a script of the app could not say whether it holds its data'));
+          continue;
+        }
+        const tooOld = e.status === 501 || isRouteMiss(e);
+        silent(refused(409, `${script} ${tooOld ? 'was built before it could say' : 'does not say'} whether it holds rows of it (${said}), and sending this again does not change that. ` +
+          'A release onto that script, built with a current kernel, can say', 'a script of the app cannot say whether it holds its data'));
+      }
+    }
+    if (holding.some((ref) => ref !== to && ref !== serving.ref)) {
+      throw refused(409, `its rows are in ${holding.map((ref) => `'${ref}'`).join(' and ')}. App '${slug}' is served from '${serving.ref}' now, and moved to '${to}' the ` +
+        "scope would be served without the rows an earlier major's script holds", "an earlier major's script holds its data");
+    }
+    if (unsaid) throw unsaid;
+    // A copy whose data went to the serving script, and is there, is what a move leaves.
+    const astray = left.filter(({ mark }) => !(holding.length > 0 && carriedAwayTo(mark) === serving.ref));
+    if (astray.length === 0) return;
+    const went = ({ ref, mark }: { ref: string; mark: string }): string => {
+      const to = carriedAwayTo(mark);
+      return `the copy in '${ref}' was ${to === null || to.startsWith(CLASS_MOVE_MARK_PREFIX) ? carriedAwayPhrase(mark) : `carried to '${to}'`} and wiped`;
+    };
+    throw refused(409, `${astray.map(went).join(', and ')}. Moved to '${to}', the scope may be served without its data`,
+      'a script of the app holds only the mark of a copy whose data went elsewhere');
+  };
+
   const adoptScopeOntoServing = async (
     c: ReqCtx,
     tenantId: TenantId,
@@ -8754,13 +8951,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(409, 'scope has no app — nothing to adopt onto');
     }
     await refuseWhileTakenBack(c, tenantId, scopeId);
-    const serving = await c.var.admin.verticalServing(actor, scope.vertical);
+    // An install may name its app without the team's prefix (#417). The bind below puts the registered name on its record.
+    const slug = await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical);
+    const serving = await c.var.admin.verticalServing(actor, slug);
     if (!serving) {
       throw new ControlPlaneError(
         409,
-        `app '${scope.vertical}' has no serving script yet — promote a version to prod first`,
+        `app '${slug}' has no serving script yet — promote a version to prod first`,
       );
     }
+    await refuseDataInEarlierMajor(c, scope, slug, serving, serving.ref, opts.waits);
     // #1756: onto the serving script, the scope runs the served version from the moment routing
     // flips — whatever its own version exported. Asked before the export below moves anything.
     await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, serving.versionId, {
@@ -8768,12 +8968,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       acknowledge: opts.acknowledge,
     });
     // One that runs there already leaves no script, so it leaves nothing behind.
-    if (!(await runsUnrecordedIn(c, scope, serving.ref))) await refuseUncarriedState(c, scope);
+    const thereAlready = await runsUnrecordedIn(c, scope, serving.ref);
+    if (!thereAlready) await refuseUncarriedState(c, scope);
     await refuseSplitFamily(c, scope, serving.ref);
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
       throw new ControlPlaneError(501, 'adopt-serving needs dispatch resolution for both ends');
+    }
+    // The name on its record changes, and the tenant's stores are kept by that name: asked as a rebind asks.
+    if (slug !== scope.vertical) {
+      const runs = thereAlready ? { ...scope, verticalVersionId: serving.versionId } : scope;
+      const stores = storesNotMovedRefusal(scope, slug, await storesNotMoved(c.var.admin, actor, runs, source, { slug, versionId: serving.versionId }));
+      if (stores) throw new ControlPlaneError(409, `${stores.message}. Platform staff decide what becomes of that: ask them`);
     }
     // #1742: the recorded OFF positions ride the restore, applied in the replay's own event.
     // Data landed — only then do the route and the version pointer move, in one write: a failure between
@@ -8785,13 +8992,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       bind: {
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
-        expectedServing: { vertical: scope.vertical, ref: serving.ref, versionId: serving.versionId },
+        expectedServing: { vertical: slug, ref: serving.ref, versionId: serving.versionId },
       },
     }).catch((e: unknown) => {
       // The host words a lost race for a rebind's review; nobody read one here.
       if (rebindReviewRefusalOf(e) !== 'stale') throw e;
       throw new AdoptionOvertaken(
-        `scope ${scopeId}, or the version '${scope.vertical}' serves, changed while it was being moved onto the serving script. ` +
+        `scope ${scopeId}, or the version '${slug}' serves, changed while it was being moved onto the serving script. ` +
           'It is still served as it was, and nothing was moved. Try again');
     });
     return { servingRef: serving.ref, tables: restored.tables, ...moveUnheldOf(restored) };
@@ -9417,8 +9624,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * After a prod in-place serve, own the owned-scope adopt+rebind the host cascade
    * delegated to us for a dispatch-backed vertical (#321): adopt any still-legacy scope
-   * onto the serving script (data survives), and advance every owned scope's version
-   * pointer to the promoted version so Update stops offering a crossing already made.
+   * onto the serving script (data survives), and advance the version pointer of every owned
+   * scope on that script to the promoted version, so Update stops offering a crossing already
+   * made. One served from another script (an earlier major's, K-65) does not run the promoted
+   * version, and its record is left as it is.
    *
    * Gated exactly where the host cascade would have run: PRIVATE (owned, unlisted) only,
    * active non-fork, non-preview scopes only. Runs only when a serving script exists —
@@ -9466,8 +9675,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // then bind to the serving version. Data-first, so a failure here leaves the
           // scope intact on its old script for the next promote to retry.
           unheld.push(...unheldInstall(s.id, await adoptScopeOntoServing(c, s.tenantId, s.id, { acknowledge, waits })));
-        } else if (s.verticalVersionId !== versionId) {
-          // Already on the serving script (born there, or adopted earlier): routing is
+        } else if (s.servingRef === serving.ref && s.verticalVersionId !== versionId) {
+          // Already on the script this promote serves (born there, or adopted earlier): routing is
           // pinned to servingRef, so advancing the version pointer only affects Update
           // offers. Its copy was taken before the serve (K-79, `copyBeforePromote`).
           const outgoing = s.verticalVersionId
@@ -9626,7 +9835,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (opts.leaveClasses && scope.vertical === target) {
       throw new ControlPlaneError(400, '`leaveClasses` is for a move onto another app: one within the app names what it left in its answer. Nothing was moved');
     }
-    await refuseLeavingUnrecordedStore(c, scope, serving.ref);
+    // One in use never moves without its data, served first or not: `refuseInUse` below says so.
+    if (!opts.abandonData || scope.status === 'provisioning') await refuseLeavingUnrecordedStore(c, scope, serving.ref, scope.vertical === target);
     // Judged before anything is copied, and again right before the route flips.
     let approval = await opts.approve(scope, serving.versionId);
     // #2347: the review binding is the rebind's own; what the host's bind takes is the rest.
@@ -9669,11 +9879,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         );
       };
       refuseInUse(scope.status);
+      await refuseOntoEarlierLoad({ admin: c.var.admin, actor }, scope, serving.ref);
       // Directory-only crossing: no bytes move, so the frontier gate has nothing to
       // protect — the target provisions its own schema from scratch. The source script's
-      // copy is the only copy of the scope's data, and its deployment predates the export a
-      // fenced wipe needs, so it is kept (`retained`), never swept, and reap and erasure still
-      // reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it.
+      // copy is the only copy of the data left behind, so it is `retained`: no clean-up takes it, a
+      // move back does not load over it (`leftWithoutData`), and staff may let it go. Reap and erasure
+      // still reach it. The scope serves nothing until `/verticals/:slug/instances` re-provisions it.
       // A move all the same: named in the ledger, marked from the last look to its one bind, so an install under way
       // finishes first and is seen. Where the scope runs on no other script, the destination alone names the move.
       const sourceRef = await routeOf(c, scope);
@@ -9684,12 +9895,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ];
       let marked: MoveMark | null | undefined;
       try {
-        for (const { ref, role } of ends) await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, { role });
+        for (const { ref, role } of ends) await beginInstallMove(c.var.admin, actor, scope, ref, moveId, { role });
+        // Again, now that no other move of the install begins: one may have come and gone since.
+        await refuseOntoEarlierLoad({ admin: c.var.admin, actor }, scope, serving.ref);
         // Again, and before the mark: it waits on another service.
         approval = await opts.approve(scope, serving.versionId);
         marked = (await markMove({ admin: c.var.admin, actor }, tenantId, scopeId, moveId, moveMarkWaitMs)).mark;
         if (marked === null) throw deliveredTo(scopeId);
         await refuseWhileTakenBack(c, tenantId, scopeId);
+        for (const { ref, role } of ends) {
+          const holder = await options.resolveVerticalRef?.(ref, scope);
+          if (!holder) continue;
+          if (role === 'source') await openSource(c, scope, ref, holder);
+          // A source that does not answer has nothing to refuse: its copy is kept whatever it holds.
+          await refuseAwaited(scope, ref, holder, retryTransient).catch((e: unknown) => {
+            if (role === 'destination' || (e instanceof ControlPlaneError && e.status === 409)) throw e;
+          });
+        }
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
         refuseInUse((await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.status);
         await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, {
@@ -9875,12 +10097,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const beginCopy = async () => {
       const move = { moveId: sourceRef !== servingRef ? ulid() : null, restoredStamp: ulid(), recordedAt: Date.now() };
       if (!move.moveId) return move;
+      const own = [...open];
       open.add(move.moveId);
-      if (sourceRef) {
-        await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, sourceRef, move.moveId, { role: 'source', leaseMs: copyLeaseMs });
-      }
-      await c.var.admin.recordScopeScriptCopy(actor, tenantId, scopeId, servingRef, move.moveId,
-        { role: 'destination', loadStamp: move.restoredStamp, leaseMs: copyLeaseMs });
+      if (sourceRef) await beginInstallMove(c.var.admin, actor, scope, sourceRef, move.moveId, { role: 'source', leaseMs: copyLeaseMs }, own);
+      await beginInstallMove(c.var.admin, actor, scope, servingRef, move.moveId,
+        { role: 'destination', loadStamp: move.restoredStamp, leaseMs: copyLeaseMs }, own);
       await (signIn ? setAside : settleReplaced)(move.moveId);
       return move;
     };
@@ -9899,6 +10120,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let marked: MoveMark | null | undefined;
     /** The copy whose stores this call sealed. */
     let held: MoveCopy | undefined;
+    /**
+     * The move whose load got no answer, so that it may still land. Its target's entry then stays pending until its lease
+     * has run out, when the store takes that load no more, and the clean-up then empties the target.
+     */
+    let lateLoad: string | undefined;
     const routeNow = async (): Promise<string | null> => {
       const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
       return now ? routeOf(c, now) : null;
@@ -9926,9 +10152,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const destMarker = attempt === 1 && judged ? judged : await retryTransient(() => dest.loadMarker(scopeId));
         if (landedStamp && (destMarker === 'unfenced' ? judged : destMarker.loadStamp !== landedStamp)) {
           // Another load. Data no move accounts for is refused there, and told to staff; the rest is another move's.
-          await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, servingRef, dest);
+          await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient, own: [...open] }, scope, servingRef, dest);
           throw changed();
         }
+        if (moveId && sourceRef && attempt === 1) await openSource(c, scope, sourceRef, source);
         // #2450: a page at a time into the destination's stage, so a scope of any size moves.
         const { dump, loadStamp: sourceStamp, revision: sourceRevision, meta } = await transferScope(
           source, dest, { from: scopeId }, { retry: retryTransient, maxBytes: copyMaxBytes },
@@ -9939,6 +10166,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
         /** One store at both ends: a version with no script of its own is served by the script the move goes to. */
         let oneStore = !moveId;
+        /** The destination stays shut from its load until the route names it. One store at both ends is served throughout. */
+        const shuts = () => !oneStore && keepsShut(destMarker);
         const land = async () => {
           if (mark !== null) {
             throw new CarriedAwaySource(
@@ -9965,7 +10194,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
             scopeId, exact: true, loadStamp: restoredStamp,
             ...(expected === 'unfenced' ? {} : { expect: expected }),
-            ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source } : {}),
+            ...(moveId ? {
+              ...(shuts() ? { awaits: moveId } : {}),
+              fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source,
+              mayLand: (late: boolean) => void (lateLoad = late && isPrimaryScope(scope) ? moveId : undefined),
+            } : {}),
           }).catch(async (e: unknown) => {
             if (expected === 'unfenced' || !(e instanceof ControlPlaneError) || e.status !== 412) throw e;
             // A 412 is the store's word for several refusals; this one is that it no longer holds what was read.
@@ -10013,7 +10246,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         let approval: PublishApproval | undefined;
         let sealed: Exclude<Awaited<ReturnType<typeof sealMove>>, { refused: unknown }> | undefined;
         const copy: MoveCopy | undefined = moveId && !oneStore
-          ? { scopeId, moveId, source, dest, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision }, restoredStamp }
+          ? { scopeId, moveId, source, dest, sourceMarker: { loadStamp: sourceStamp, revision: sourceRevision }, restoredStamp, ...(shuts() ? { shut: true as const } : {}) }
           : undefined;
         if (restored !== null && !changedSince) {
           // Before the mark and the seal: it waits on another service.
@@ -10086,7 +10319,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await marked?.release();
       // Only what is still pending: a bind that landed and lost its answer has settled its move already.
       const settled = await Promise.all([...open].map(async (id) => {
-        const [dest] = await Promise.allSettled([settle(servingRef, id, 'retained'), ...(sourceRef ? [settle(sourceRef, id, 'retained')] : [])]);
+        const [dest] = await Promise.allSettled([
+          id === lateLoad ? undefined : settle(servingRef, id, 'retained'), ...(sourceRef ? [settle(sourceRef, id, 'retained')] : []),
+        ]);
         return { id, wasPending: dest!.status === 'fulfilled' ? dest!.value : undefined };
       }));
       // Not pending any more: the bind settled it, whatever the route says by now.
@@ -10104,7 +10339,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         route = await routeNow().catch(() => undefined);
         if (binding.copy && route !== undefined) {
           const read = route;
-          await endMove(binding.copy, sourceRef, async () => read, retryTransient, sourceNotLeft(c, scope, binding.copy.moveId));
+          await endMove(binding.copy, { from: sourceRef, to: servingRef }, async () => read, retryTransient, sourceNotLeft(c, scope, binding.copy.moveId));
         }
       }
       // What this call wrote beside the scope's data goes, unless the scope may run on it: the route says so, as it does
@@ -10209,6 +10444,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     sourceRevision: string | null;
     /** The stamp the restore left on `dest` (a deployment that predates it keeps none, and cannot fence). */
     restoredStamp: string;
+    /** `dest` has been shut since that restore (`MoveCopy.shut`). */
+    shut?: true;
   };
 
   /** #2450 step 2: what the preview route answers while a job copies: 202, and how far it got. */
@@ -10604,7 +10841,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!ends) return null;
     const { source, dest, from, to, signIn } = ends;
     const actor = c.get('actor');
-    const destMarker = await judgeMoveTarget({ admin: c.var.admin, actor, retry: retryTransient }, scope, to, dest);
+    const destMarker = await judgeMoveTarget(
+      { admin: c.var.admin, actor, retry: retryTransient, ...(opts.replaces ? { own: [opts.replaces] } : {}) }, scope, to, dest,
+    );
     // Before exporting or restoring anything, retain the script identity in the directory, so a
     // failed carry stays named for reap and erasure. Both entries are leased to this move: if this
     // request dies, a sweep settles them once the lease runs out, and the move can then no longer
@@ -10615,13 +10854,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // destination's entry names before the restore so a crash-recovery sweep can fence on it.
     const restoredStamp = ulid();
     const recordedAt = Date.now();
-    await c.var.admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, from, moveId, { role: 'source', leaseMs: copyLeaseMs });
+    await beginInstallMove(c.var.admin, actor, scope, from, moveId, { role: 'source', leaseMs: copyLeaseMs }, opts.replaces ? [opts.replaces] : []);
     try {
       // The unbound destination can also survive a refused bind or a failed best-effort
       // cleanup. Name it before any bytes are restored so reap and erasure can find it.
       await c.var.admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, to, moveId,
         { role: 'destination', loadStamp: restoredStamp, leaseMs: copyLeaseMs });
       const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
+      await openSource(c, scope, from, source);
       return {
         moveId, erasureEpoch, from, to, source, dest, ...(signIn ? { signIn } : {}), restoredStamp, leasedAt: recordedAt, ...(destMarker ? { destMarker } : {}),
         expected: { versionId: scope.verticalVersionId ?? null, servingRef: scope.servingRef ?? null },
@@ -10632,15 +10872,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /**
+   * The store a move copies from, opened first where the move that brought the scope there could not: shut, it is no
+   * move's source. Best effort: one still shut refuses the seal, and nothing is moved.
+   */
+  const openSource = (c: ReqCtx, scope: Scope, script: string, source: VerticalClient): Promise<boolean> =>
+    openServedStore({ admin: c.var.admin, actor: c.get('actor') }, { tenantId: scope.tenantId, scopeId: scope.id }, script, source).catch(() => false);
+
   /** Neither script of an unconfirmed move can be discarded: a retry or reap can still reach both. */
   const settleCarryRetained = async (
     c: ReqCtx, scope: Scope, versionId: string, move: { moveId: string; from: string; to: string },
+    /** Its load got no answer, so the target's entry stays pending until its lease has run out (`moveOntoServing`, `lateLoad`). */
+    lateLoad = false,
   ): Promise<void> => {
     const actor = c.get('actor');
     // A crash leaves them pending and blocks key finalization.
     const settled = await Promise.allSettled([
       c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, move.from, move.moveId, 'retained'),
-      c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, move.to, move.moveId, 'retained'),
+      ...(lateLoad ? [] : [c.var.admin.settleScopeScriptCopy(actor, scope.tenantId, scope.id, move.to, move.moveId, 'retained')]),
     ]);
     for (const result of settled) {
       if (result.status === 'rejected') recordCarryCleanup(c, scope, versionId, 'copy-ledger', result.reason);
@@ -10658,16 +10907,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     move: CarryMove,
     transfer: () => Promise<TransferredScope>,
   ): Promise<Carried> => {
+    let lateLoad = false;
     try {
-      return await carryFinish(c, scope, move, await transfer());
+      return await carryFinish(c, scope, move, await transfer(), (late) => void (lateLoad = late && isPrimaryScope(scope)));
     } catch (error) {
-      await settleCarryRetained(c, scope, versionId, move);
+      await settleCarryRetained(c, scope, versionId, move, lateLoad);
       await move.signIn?.undo(); // no bind was asked for yet
       throw error;
     }
   };
 
-  const carryFinish = async (c: ReqCtx, scope: Scope, move: CarryMove, transferred: TransferredScope): Promise<Carried> => {
+  const carryFinish = async (
+    c: ReqCtx, scope: Scope, move: CarryMove, transferred: TransferredScope, mayLand: (late: boolean) => void,
+  ): Promise<Carried> => {
     const actor = c.get('actor');
     const { moveId, erasureEpoch, from, to, source, dest, restoredStamp } = move;
     const { dump, loadStamp: sourceStamp, revision: sourceRevision, meta } = transferred;
@@ -10705,14 +10957,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
         throw e;
       });
+      const shut = keepsShut(destMarker);
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, scope.tenantId, scope.id, dump, {
         scopeId: scope.id,
         exact: true,
         loadStamp: restoredStamp,
         ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
+        ...(shut ? { awaits: moveId } : {}),
         // The store refuses this load once the move's lease can have run out (#1722).
         fence: copyRestoreFence(moveId, move.leasedAt, copyLeaseMs, erasureEpoch),
         textFrom: source,
+        mayLand,
       });
       if (!isPrimaryScope(scope)) await markPeopleLeft(source, { tenantId: scope.tenantId, scopeId: scope.id, moveId });
       return {
@@ -10728,6 +10983,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         sourceStamp,
         sourceRevision,
         restoredStamp,
+        ...(shut ? { shut: true as const } : {}),
       };
     }
   };
@@ -10751,21 +11007,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     carriedTo: string,
     /** The scope was read routing elsewhere: a copy changed in any way since is kept (#1722 r8). */
     protectIfChanged = false,
+    /** The move whose load is to go, where it left the store shut: one opened since was served, and stays. */
+    expectAwaits?: string,
+    /** Sent under the scope's mark (`whileRoutedTo`): once, since a call that gave no answer may still run. `notAfter`, where the store judges one. */
+    underMark?: { notAfter?: string },
   ): Promise<'wiped' | 'refused' | 'unfenced'> => {
     const at = new Date().toISOString();
     // #2005 (Codex #2008 r10): the directory's word that the scope is not primary goes with the
     // wipe, so a copy made before the marker leaves it marked — tombstoned or kept.
     const markCopy = copyLineageOf(scope);
-    const fenced = await retryTransient(() =>
+    const fenced = await (underMark ? <T>(send: () => Promise<T>) => send() : retryTransient)(() =>
       holder.wipeCarriedCopy({
         scopeId: scope.id,
         expectLoadStamp: expect.loadStamp,
         ...(expect.revision !== undefined ? { expectRevision: expect.revision } : {}),
         ...(protectIfChanged ? { protectIfChanged: true } : {}),
+        ...(expectAwaits ? { expectAwaits } : {}),
+        ...(underMark?.notAfter ? { notAfter: underMark.notAfter } : {}),
         carriedTo,
         at,
         ...(markCopy ? { markCopy } : {}),
-      }),
+      }, ...(underMark ? [{ deadlineMs: AUDITED_CALL_DEADLINE_MS }] : [])),
     );
     if (fenced === 'unfenced') return 'unfenced';
     return fenced.wiped ? 'wiped' : 'refused';
@@ -10812,10 +11074,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * from part of one, reads as no mark, as before this check. Any other failure is thrown: the door
    * fails, and never reads it as a copy to skip.
    */
-  const sealedMarkOf = async (holder: VerticalClient, scope: Scope): Promise<string | null> => {
+  const sealedMarkOf = async (holder: VerticalClient, scope: Scope, waits?: MoveWaits): Promise<string | null> => {
     if (typeof holder.readTombstoneTable !== 'function') return null;
     try {
-      const page = await retryTransient(() => holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 }));
+      const page = await retryTransient(() => holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 }), waits);
       return metaValueIn(page.rows, page.columns, CARRIED_AWAY_KEY);
     } catch (e) {
       if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
@@ -11023,7 +11285,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   const moveCopyOf = (scope: Scope, carried: Carried): MoveCopy => ({
     scopeId: scope.id, moveId: carried.moveId, source: carried.source, dest: carried.dest, restoredStamp: carried.restoredStamp,
-    sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision },
+    sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision }, ...(carried.shut ? { shut: true as const } : {}),
   });
 
   /** Settle a carry that a fresh carry into the same script replaced. Best effort, recorded. */
@@ -11058,7 +11320,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (opts.unanswered && wasPending) await outlastBind(opts.unanswered);
       route = await currentRoute(c, scope, versionId, carried);
       const read = route;
-      if (!opts.bound) await endMove(moveCopyOf(scope, carried), carried.from, async () => read, retryTransient, sourceNotLeft(c, scope, carried.moveId));
+      if (!opts.bound) await endMove(moveCopyOf(scope, carried), { from: carried.from, to: carried.to }, async () => read, retryTransient, sourceNotLeft(c, scope, carried.moveId));
       if (route === carried.to || opts.bound) {
         // The bind settled this entry `done` already; a destination the route reached is the
         // concern of the move that left it, which names it as its own source.
@@ -11074,7 +11336,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // The target is emptied only where the copy in it is this carry's own (its stamp) and no other move is going there.
       const wiped = await anotherMoveGoesTo(c.var.admin, c.get('actor'), { tenantId: scope.tenantId, scopeId: scope.id }, carried.to, [carried.moveId])
         ? 'refused'
-        : await wipeCarriedCopy(carried.dest, scope, { loadStamp: carried.restoredStamp }, route ?? carried.from);
+        : await wipeCarriedCopy(carried.dest, scope, { loadStamp: carried.restoredStamp }, route ?? carried.from, false, carried.shut ? carried.moveId : undefined);
       // Refused (a load since) or pre-fence (#3230): the copy stays, named for reap and erasure. So do sign-in records
       // that are still there, which `retained` tells the next move are of one that was never made.
       if (wiped === 'wiped' && undone) await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.to, carried.moveId, 'done');
@@ -11153,6 +11415,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The source wipe, fenced on what the export read. Refused means the copy changed after the
    * export: a write from a request still routed there before the bind, which the carry never
    * copied. The copy is then kept, holding that write, and recorded so it can be recovered.
+   *
+   * Under the scope's mark, as the clean-up's own wipe is (`whileRoutedTo`), so no move brings the scope back while it is
+   * under way. Where the scope has no mark to give, or is routed elsewhere by now, the entry stays as it is, for the clean-up.
    */
   const keepOrWipeSource = async (
     c: ReqCtx,
@@ -11161,14 +11426,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     carried: Carried,
     expect: { loadStamp: string | null; revision: string | null },
   ): Promise<void> => {
+    const ids = { tenantId: scope.tenantId, scopeId: scope.id };
+    const underMark = <T>(act: (until: number) => Promise<T>) => whileRoutedTo({ admin: c.var.admin, actor: c.get('actor') }, ids, carried.to, act);
     const wipedNow = async (): Promise<void> => {
-      if (!isPrimaryScope(scope)) await dropPeopleLeft(carried.source, { tenantId: scope.tenantId, scopeId: scope.id, moveId: carried.moveId });
+      if (!isPrimaryScope(scope)) {
+        const gone = await underMark(async () => { await dropPeopleLeft(carried.source, { ...ids, moveId: carried.moveId }); return true; });
+        if (gone === null) return;
+      }
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
     };
     // The caller read the route elsewhere, so a copy that changed in any way since the export (a
     // load as much as a write: a staff restore-forward into it racing this carry, Codex #2008 r8)
     // is kept in the store rather than left an unmarked orphan.
-    const wiped = await wipeCarriedCopy(carried.source, scope, expect, carried.to, true);
+    const at = await retryTransient(() => carried.source.loadMarker(scope.id));
+    const judgesTime = at !== 'unfenced' && at.shutSince !== undefined;
+    const wiped = await underMark((until) => wipeCarriedCopy(carried.source, scope, expect, carried.to, true, undefined,
+      judgesTime ? { notAfter: new Date(until).toISOString() } : {}));
+    if (wiped === null) return;
     if (wiped === 'wiped') {
       await wipedNow();
       return;
@@ -11648,7 +11922,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // serving script, the pointer is read BEFORE the call, as the sweep reads it, so a
     // promote landing mid-call cannot have its version recorded by a hook that ran as the
     // one before. Best-effort: without it the receipt falls back to the bound version, the
-    // pre-#1653 answer, which costs at most one more reconcile.
+    // pre-#1653 answer, which costs at most one more reconcile. It picks no script: `vertical` is reached already.
     const serving =
       reached.via === 'serving-script' && scope.vertical
         ? await c.var.admin.verticalServing(actor, scope.vertical).catch(() => null)
@@ -12249,7 +12523,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * the reason a move into a facet is refused; null when every one of them declares it. Read from the
    * records a serving door moves first: the app's serving record and its prod channel (a promote moves
    * the channel before it uploads), an earlier major's or an environment's record, or the version the
-   * scope is bound to.
+   * scope is bound to. Where none of them names a version, that is the reason.
    */
   const facetMoveIntentRefusal = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<string | null> => {
     if (!scope.vertical) return null;
@@ -12271,6 +12545,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     } else if (scope.verticalVersionId) {
       versions.add(scope.verticalVersionId);
+    }
+    if (versions.size === 0) {
+      return 'no version is on record as serving this scope, so nothing says whether one with the supervisor class (SupervisedScopeDO) would: ' +
+        'serve the scope first (promote a version of its app, or adopt the scope onto the serving script), then ask again';
     }
     for (const versionId of versions) {
       if (!declaresSupervisedClass(await versionClassesOf(admin, actor, slug, versionId))) {
@@ -12640,7 +12918,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!vertical) return { ...at, standing: 'unreachable' };
       const state = await vertical.facetMoveState(scope.id).catch(() => null);
       if (!state || state.class === 'none') return { ...at, standing: 'unreachable' };
-      if (state.class === 'supervised') {
+      if (state.class === 'supervised' || state.class === 'plugin') {
         const back = state.rollback?.registration;
         return {
           ...at,
@@ -13348,7 +13626,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // status the transition graph forbids. The graph is enforced below the seam;
   // an illegal transition surfaces as a 409.
   const transitions = {
-    activate: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.activateScope(a, t, s),
+    activate: activateInstall,
     suspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.suspendScope(a, t, s),
     unsuspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy) => admin.unsuspendScope(a, t, s, { copy }),
     archive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.archiveScope(a, t, s),
@@ -13429,6 +13707,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!body.success) return refuseStatus(c, 400, `the ${action} body is not one: nothing was changed`);
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         if (rec?.status === heldAs && (await c.var.admin.scopeStoresFencedAt(c.get('actor'), tenantId, scopeId)) === null) {
+          const neverStarted = neverStartedRefusal(rec);
+          if (neverStarted) return refuse(c, 'conflict', neverStarted);
           const acked = body.data.acknowledge ?? {};
           const deployment = await deploymentForScope(c, rec).catch(() => undefined);
           const noMigrations = () => hasNoMigrations(c.var.admin, c.get('actor'), rec, deployment);
@@ -13657,14 +13937,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * The script a slug-resolved scope lives in, by the hosted resolver's rule: the vertical's
    * stable serving script, else its prod channel's version script (control-plane worker
-   * `resolveVerticalFor`). Null unless the platform can also reach that script by ref.
+   * `resolveVerticalFor`). Null unless the platform can also reach that script by ref. A read that failed is thrown.
    */
   const slugRefOf = async (c: ReqCtx, slug: string): Promise<string | null> => {
     const actor = c.get('actor');
-    const serving = await c.var.admin.verticalServing(actor, slug).catch(() => null);
+    const serving = await servingIfAny(c.var.admin, actor, slug);
     let ref = serving?.ref ?? null;
     if (!ref) {
-      const prod = (await c.var.admin.listChannels(actor, slug).catch(() => [])).find((ch) => ch.channel === 'prod');
+      const prod = (await c.var.admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod');
       ref = prod ? ((await c.var.admin.getVersion(actor, prod.versionId, slug))?.deploymentRef ?? null) : null;
     }
     return ref && (await options.resolveVerticalRef?.(ref, null)) ? ref : null;
@@ -14192,6 +14472,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  const scriptDeps = (c: ReqCtx) => ({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef, listScripts: options.listNamespaceScripts, deadlineMs: options.otherScriptDeadlineMs });
+
+  /** Refuses a reap of `scopes` with more other scripts to ask than one request can, before anything of it is claimed, copied or wiped. */
+  const refuseTooManyScripts = async (c: ReqCtx, scopes: readonly Scope[]): Promise<void> => {
+    if (!options.resolveVerticalRef) return;
+    const run = new ReapRun(options.reapScriptsPerRun);
+    const admin = askedOnce(c.var.admin);
+    for (const scope of scopes) {
+      if (scope.status === 'reaped') continue;
+      const copies = await listAllScopeScriptCopies(admin, c.get('actor'), scope.tenantId, scope.id);
+      run.take(scope.id, (await namesOfOtherScripts({ ...scriptDeps(c), admin }, scope, { route: await routeOf(c, scope), copies })).size);
+    }
+  };
+
+  /** `earlierMajorScriptsOf` (`scope-scripts.ts`), as this request reaches the scripts. */
+  const earlierMajorScriptsOf = (c: ReqCtx, scope: Scope, known?: KnownCopies): Promise<Map<string, VerticalClient>> =>
+    namesOfOtherScripts(scriptDeps(c), scope, known);
+
+  const earlierScriptGone = (earlier: ReadonlyMap<string, unknown>, found?: Set<string>) => goneFrom({ listScripts: options.listNamespaceScripts }, earlier, found);
+
+  /** The stores a script said it does not hold, by what one request asked (`askedOnceFor`). */
+  const notHeldSaid = new WeakMap<ReqCtx, Map<string, unknown>>();
+  const askedStore = (c: ReqCtx, ref: string | undefined, script: VerticalClient) => {
+    const said = notHeldSaid.get(c) ?? new Map<string, unknown>();
+    notHeldSaid.set(c, said);
+    return askedOnceFor(said, ref, script);
+  };
+
+  /**
+   * Whether an erasure has rows of the scope to redact in a script of `earlierMajorScriptsOf`, asked before it is sent one: a
+   * redaction migrates the store it meets, so one sent where the scope never was would make a store of it. `asked` is
+   * every script this erasure asks. A store wiped once its data had gone elsewhere holds nothing, and is passed over
+   * only where the script the data went to is one of them. No answer is thrown, never read as nothing.
+   */
+  const earlierHoldsRows = async (script: VerticalClient, ref: string, scope: Scope, asked: ReadonlySet<string>): Promise<boolean> => {
+    if (await storeHoldsData(script, scope.id, retryTransient, SPINE_PAYLOAD_TABLES)) return true;
+    const mark = await sealedMarkOf(script, scope);
+    if (mark === null || asked.has(carriedAwayTo(mark) ?? '')) return false;
+    // The mark is read from the app's store, so only what can be a script's name is repeated.
+    const to = /^[a-z0-9_-]{1,255}$/i.exec(carriedAwayTo(mark) ?? '')?.[0];
+    throw new OtherScriptSilent(ref, 409, `says its data was ${carriedAwayPhrase(mark)}${to ? ` ('${to}')` : ''}, which this erasure does not reach`, true);
+  };
+
   /**
    * Delete a scope's storage in every script that may hold it, before the directory forgets it.
    * Answers whether some of it is stranded (a script that predates `/internal/delete-scope`).
@@ -14199,18 +14522,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * #1722: with per-script resolution, the ledger names every copy a move or a fork wrote, and
    * the route names the live store; `reapScopeScriptCopies` reaches both, under the reap claim.
    * A scope nothing routes (no pin, no bound version) may still keep its store where its vertical
-   * resolves by slug, which is where it was provisioned, so that deployment is reached too, as
-   * it was before the ledger. Without per-script resolution there is only that deployment, and
-   * a ledgered copy the platform cannot reach refuses the reap.
+   * resolves by slug, or in a script of `earlierMajorScriptsOf`, so those deployments are reached too. Without
+   * per-script resolution there is only the first, and a ledgered copy or another script, which the
+   * platform cannot reach, refuses the reap.
    */
   const reapScopeStorage = async (
     c: ReqCtx,
     scope: Scope,
     row: { outlives: boolean } = { outlives: false },
     /** #3261: also remove a managed tenant's sign-in at its manager's auth-servers (throws `ManagedSignInIncomplete`). */
-    signIn: { managed?: boolean } = {},
+    { counted = false, ...signIn }: { managed?: boolean; /** `refuseTooManyScripts` was asked for all that goes with it. */ counted?: boolean } = {},
   ): Promise<boolean> => {
     const actor = c.get('actor');
+    if (!counted) await refuseTooManyScripts(c, [scope]);
     const dispatch = options.resolveVerticalRef;
     // #2285: every refusal that can be decided up front comes before anything is destroyed, the
     // unroute included: a refused reap leaves the scope routed and whole. Then unroute, wipe, delete.
@@ -14241,7 +14565,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * The wipe itself, once the reap is committed: the scope's store and its sign-in records, in every script the copy
-   * ledger names and in the one that serves it. Answers whether some of the scope's storage is stranded.
+   * ledger names, in the one that serves it, and in each other one of its app that may hold it unnamed. Answers
+   * whether some of the scope's storage is stranded.
    */
   const wipeScopeScripts = async (c: ReqCtx, scope: Scope, opts: { refuseUndeletable?: boolean } = {}): Promise<boolean> => {
     const actor = c.get('actor');
@@ -14250,13 +14575,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // as stranded storage, as `reapScopeScriptCopies` records its own.
     // #5537: and, where the client names its script, a stranded entry for it in the copy ledger. A script already
     // recorded stranded for the scope (the drain above, or a reap tried again) is not asked or recorded again.
-    const viaDeployment = async (): Promise<boolean> => {
-      const client = await verticalForScope(c, scope);
-      const ref = client?.scriptRef;
-      const copies = ref ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : [];
+    // Read after the claim, as each script's own question would be.
+    const team = askedOnce(c.var.admin);
+    const through = async (client: VerticalClient | undefined, ref = client?.scriptRef, ledger?: readonly ScopeScriptCopy[], unnamed = false): Promise<boolean> => {
+      const copies = ledger ?? (ref ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : []);
       if (ref && strandedOnly(copies, ref)) return true;
-      if (opts.refuseUndeletable) await client?.deleteScope({ tenantId: scope.tenantId, scopeId: scope.id });
-      const stranded = !opts.refuseUndeletable && await deleteScopeStorageOrStrand(c, client, scope);
+      const there = !client || !dispatch || (await storeIn(askedStore(c, ref, client), scope.id, retryTransient)).held;
+      if (there && opts.refuseUndeletable) await client?.deleteScope({ tenantId: scope.tenantId, scopeId: scope.id });
+      const stranded = there && !opts.refuseUndeletable && await deleteScopeStorageOrStrand(c, client, scope);
       if (stranded) {
         await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
         if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, copies);
@@ -14264,16 +14590,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // A script whose storage is stranded is named by that entry. Without per-script resolution no sweep reaches
       // one by name, so there the ops record is all that names it.
       if (client && !stranded) {
-        await reapSignInRecords({ admin: c.var.admin, actor }, scope.tenantId, scope.id, client, ref ?? null, copies, !!dispatch);
+        await reapSignInRecords({ admin: c.var.admin, actor, team, unnamed }, scope.tenantId, scope.id, client, ref ?? null, copies, !!dispatch);
       }
       return stranded;
     };
-    if (!dispatch) return viaDeployment();
-    const noScript = (await routeOf(c, scope)) === null;
+    const route = dispatch ? await routeOf(c, scope) : null;
+    const noScript = route === null;
+    // Every script is named before any is wiped.
+    const own = noScript ? await verticalForScope(c, scope) : undefined;
+    // One the ledger names is drained with its copies.
+    const copies = await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id);
+    const earlier = await earlierMajorScriptsOf(c, scope, { route, copies, own: own?.scriptRef });
+    if (!dispatch) return through(own);
     const { storageStranded } = await drainScopeScriptCopies(
-      { admin: c.var.admin, actor, resolveRef: dispatch }, scope.tenantId, scope.id, opts);
-    const bySlug = noScript ? await viaDeployment() : false;
-    return storageStranded || bySlug;
+      { admin: c.var.admin, actor, resolveRef: dispatch }, scope.tenantId, scope.id, { ...opts, copies });
+    let stranded = storageStranded;
+    if (noScript && await through(own)) stranded = true;
+    const gone = earlierScriptGone(earlier);
+    // Three calls a script with nothing of the scope, and none of the directory, of the 10,000 one request can make:
+    // `refuseTooManyScripts` counted them. Read once for all of them, since none changes another's entries.
+    const ledger = earlier.size > 0 ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : [];
+    await sixAtOnce(earlier, ([ref, script]) => asking(ref, async () => {
+      const left = await through(script, ref, ledger, true).catch(async (e: unknown) => {
+        if (await gone(ref, e)) return false;
+        throw e;
+      });
+      if (left) stranded = true;
+    }));
+    return stranded;
   };
 
   /**
@@ -14444,12 +14788,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return taken.backup;
   };
 
-  /** A kept copy in another script (#1722) holds writes a backup does not: refuse, whatever copy stands. */
-  const refuseKeptCopies = async (c: ReqCtx, tenantId: TenantId, scope: Scope, route?: string | null, of: CopyFor = 'reap'): Promise<void> => {
+  /** A kept copy (#1722), or another script of the app, holds writes a backup does not: refuse, whatever copy stands. */
+  const refuseKeptCopies = async (c: ReqCtx, tenantId: TenantId, scope: Scope, route?: string | null, of: CopyFor = 'reap', copied = true): Promise<void> => {
     route ??= await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
+    const copies = await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id);
     const candidates = new Set(
-      (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
+      copies
         .filter((copy) => copy.state === 'kept' && copy.scriptRef !== route)
         .map((copy) => copy.scriptRef),
     );
@@ -14463,6 +14808,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
           `(${kept.join(', ')}), which a ${of === 'delete' ? 'delete' : 'reap'} wipes and a backup does not hold. ${copyRefusal[of].not} ` +
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or ${copyRefusal[of].without} to lose it`,
+      );
+    }
+    // The wipe reaches the app's other scripts too (`wipeScopeScripts`), and a backup reads the one the scope runs on, or
+    // its app resolves to, alone. A copy a move left on purpose is on the ledger and holds nothing up. Nothing is to be said of them where no copy
+    // is taken (`copied`).
+    if (!copied) return;
+    // With none on record, one the ledger names may hold rows a backup does not, so only what landed is told of it.
+    const landed = copies.filter((copy) => copy.role === 'destination' && copy.state === 'done' && landedByLedger(copies, copy.scriptRef));
+    const majors = await earlierMajorScriptsOf(c, scope, { route, copies: route === null ? landed : copies });
+    const gone = earlierScriptGone(majors);
+    const ref = await otherScriptHoldingRows([...majors].map(([at, script]) => [at, askedStore(c, at, script)] as const), scope.id, gone, retryTransient).catch((e: unknown) => {
+      const from = scriptOf(e);
+      if (from === undefined || !(e instanceof ControlPlaneError) || (e.status !== 501 && (e.status < 400 || e.status >= 500))) throw e;
+      throw new ReapBackupRefused(
+        'kept_copy',
+        `'${from}', another script of the app of scope ${scope.id}, does not say what it holds, as one from an old version of the app cannot, and a backup would not hold that. ${copyRefusal[of].not} ` +
+          `Ask staff to look there first. To go on without it, ${copyRefusal[of].without}: that deletes what '${from}' has of it too, and no copy of it is left`,
+      );
+    });
+    if (ref !== undefined) {
+      throw new ReapBackupRefused(
+        'kept_copy',
+        `scope ${scope.id} has data in '${ref}', another script of its app, and a backup does not hold it. ${copyRefusal[of].not} ` +
+          `Ask staff to keep it first. To go on without it, ${copyRefusal[of].without}: that deletes the data in '${ref}' too, and no copy of it is left`,
       );
     }
   };
@@ -14882,7 +15251,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * store resolved and checked before anything is erased, then the erasure, and the receipt. Throws
    * a refusal with nothing erased past what an earlier try did, which a later try converges on. The
    * route and the scheduled pass's retry both run it, so a retry reads what a request reads.
-   * `actors` are the store actors the request's sign-ins gave; absent, the person's own are found.
+   * `given` are the store actors the request's sign-ins gave; absent, the person's own are found.
    */
   const shredOnce = async (
     c: ReqCtx,
@@ -14898,23 +15267,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *   again, which also ends two apps naming each other.
      * - `none`: none, for the try at a dependent made from its master's erasure, which reached the whole chain itself.
      */
-    { walk = 'all', unmarked }: {
+    { walk = 'all', unmarked, part, found = [], keepFound }: {
       walk?: 'all' | 'new' | 'none';
       /**
        * Filled with each script that has not taken the person's mark in its sign-in records, for the caller to keep
        * the erasure owed. Everything else of it lands: such a script holds nothing else back.
        */
       unmarked: string[];
+      /** Of the scripts of earlier versions, those this try asks. All of them where nothing can remember which were. */
+      part?: ScriptsInParts;
+      /** The store actors the tries before this one found. */
+      found?: readonly string[];
+      /** Keeps those this try finds on the owed row, and answers all the row has, another try's too. */
+      keepFound?: (found: readonly string[]) => Promise<readonly string[]>;
     },
   ): Promise<SubjectShredReceipt> => {
     const tenantId = scope.tenantId;
     const scopeId = scope.id;
-    let actors: string[] | undefined = given ? [...given] : undefined;
+    const actors = new Set([...(given ?? []), ...found]);
+    /** What a script's mark removes is on the owed row before it does: a later try cannot ask that script again. */
+    const keepActors = async (more: readonly string[]): Promise<void> => {
+      const fresh = more.filter((actor) => !actors.has(actor));
+      if (fresh.length === 0) return;
+      for (const actor of await keepFound?.(fresh) ?? []) actors.add(actor);
+      for (const actor of fresh) actors.add(actor);
+    };
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     // They are held as owed only once every check that may refuse has passed (below).
     /** The apps a past link named that the walk did not follow (`dependentsOf`), for the receipt. */
     const notReached: DependentNotReached[] = [];
+    /** The scripts of the app that are gone, with whatever they held, for the receipt. */
+    const scriptsGone = new Set<string>();
     const chain = walk === 'none' ? [] : await dependentsOf(c.var.admin, c.get('actor'), scope, notReached);
     // `dependents`: the apps whose door this try holds and asks. `ownDataOf`: the apps whose own data it holds as owed.
     // A request holds both for every app of the chain; the pass only what an app is missing (`stillToHold`).
@@ -14933,6 +15317,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const withDependents = async (receipt: SubjectShredReceipt): Promise<SubjectShredReceipt> => ({
       ...receipt,
       ...(notReached.length > 0 ? { notReached } : {}),
+      ...(scriptsGone.size > 0 ? { scriptsGone: [...scriptsGone].sort() } : {}),
       // #5537: the removed copies whose storage was left, which the erasure did not reach, and what could not be read.
       ...(await strandedCopiesOf(c, tenantId, scopeId)),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
@@ -14989,9 +15374,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // child scope at its parent too. Only
     // with a store to ask, a key held and a sign-in recorded; otherwise the erasure is as it was. A
     // lookup that fails refuses before anything is erased: naming the sign-ins in the body skips it.
-    if (!actors && reach && reach.stores.length > 0) {
-      actors = await foundStoreActors(c, scope, currentRef, subjectId);
-    }
+    const finder = !given && reach && reach.stores.length > 0 ? await storeActorFinder(c, scope) : undefined;
+    if (finder) await keepActors(await finder.onRecord(currentRef, subjectId));
+    const actorsOfLogins = finder?.of && (async (subs: readonly string[]) => keepActors(await finder.of!(subs)));
     // K-79: an erasure migrates a suspended or archived app, so its data is copied first. A copy that fails
     // stops no erasure: the admin row says so, and the reason is on an ops-failure row.
     const copy = scope.status !== 'suspended' && scope.status !== 'archived' ? undefined : await copyHeldIfBehind(c, scope).catch((cause: unknown) => {
@@ -15038,58 +15423,140 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     };
     // Not asked is `undefined`, not `[]` (#2242): with no platform path the host's own stores
     // (the pure adapter's co-located runners) are erased in its shred or its finalize.
-    const eraseStores = async (): Promise<StoreErasure[] | undefined> =>
-      reach
-        ? reach.caller.eraseSubject({ tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores, ...(actors ? { actors } : {}) })
-        : undefined;
+    const eraseStores = async (): Promise<StoreErasure[] | undefined> => {
+      if (!reach) return undefined;
+      // Another try of the same erasure may have found some, and its mark removed the logins they came from.
+      if (finder?.of) for (const actor of await keepFound?.([]) ?? []) actors.add(actor);
+      const all = [...actors];
+      const erased = new Map<string, number>();
+      for (let i = 0; i === 0 || i < all.length; i += STORE_ERASE_ACTORS_MAX) {
+        const some = all.slice(i, i + STORE_ERASE_ACTORS_MAX);
+        const answers = await reach.caller.eraseSubject({
+          tenantId, scopeId, vertical: reach.vertical, subjectId, stores: reach.stores, ...(some.length > 0 ? { actors: some } : {}),
+        });
+        for (const { binding, erased: count } of answers) erased.set(binding, (erased.get(binding) ?? 0) + count);
+      }
+      return [...erased].map(([binding, count]) => ({ binding, erased: count }));
+    };
+    /**
+     * An erasure some script still holds up erases the person from the stores now, as far as they are found, and again
+     * once every script has answered. A store that fails here is met then, so what the script did stays what is said.
+     */
+    const eraseStoresMeanwhile = async (): Promise<void> => {
+      if (actors.size === 0) return;
+      await eraseStores().catch((e) => console.error('subject erasure: the stores were not erased yet', { tenantId, scopeId, status: mapError(e).status }));
+    };
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
       const storeErasures = await eraseStores();
       const receipt = await c.var.admin.shredSubject(c.get('actor'), tenantId, scopeId, subjectId, fence).catch(relayHostRefusal);
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
     };
+    // A scope nothing routes may still keep its store where its vertical resolves by slug, and any scope in another
+    // script of it that nothing on record names, so erasure reaches those deployments too, as reap does (`reapScopeStorage`).
+    const reached = currentRef || !options.resolveVerticalRef ? undefined : await deploymentForScope(c, scope);
+    const earlier = await earlierMajorScriptsOf(c, scope, { route: currentRef, copies, own: reached?.client.scriptRef, part });
     if (!options.resolveVerticalRef) {
       if (currentRef || copies.some((copy) => isLiveCopyState(copy.state))) {
         throw new ControlPlaneError(502, `scope ${scopeId} has script copies, but this control plane cannot reach their deployments`);
       }
       return withDependents(await shredHere());
     }
-    // A scope nothing routes may still keep its store where its vertical resolves by slug (where
-    // it was provisioned), so erasure reaches that deployment too, as reap does (`reapScopeStorage`).
-    const reached = currentRef ? undefined : await deploymentForScope(c, scope);
     const bySlug = reached?.client;
-    if (!currentRef && !bySlug && !copies.some((copy) => isLiveCopyState(copy.state))) {
+    if (!currentRef && !bySlug && earlier.size === 0 && !copies.some((copy) => isLiveCopyState(copy.state))) {
       return withDependents(await shredHere());
     }
     // A stranded entry (#5537) belongs to a reaped scope, and its script cannot be reached: not asked.
-    const refs = new Set(copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef));
-    if (currentRef) refs.add(currentRef);
+    const refs = new Set(currentRef ? [currentRef] : []);
+    for (const copy of copies) if (isLiveCopyState(copy.state)) refs.add(copy.scriptRef);
+    for (const ref of earlier.keys()) refs.add(ref);
+    // Data that went to a script the ledger names is accounted for by that entry.
+    const asked = new Set([...refs, ...copies.map((copy) => copy.scriptRef)]);
+    if (bySlug?.scriptRef) asked.add(bySlug.scriptRef);
+    const gone = earlierScriptGone(earlier, scriptsGone);
     const redactions: Awaited<ReturnType<VerticalClient['redactSubject']>>[] = [];
     /**
      * Each script's sign-in records are marked just before its rows are redacted: the one the scope runs on stops
      * letting the person in before anything of theirs is removed, so they write nothing between.
      */
     const markedIn = async (ref: string, script: VerticalClient) => {
-      const missed = await unmarkedSignIn({ admin: c.var.admin, actor: c.get('actor') }, scope, subjectId, ref, script);
+      const missed = await unmarkedSignIn({ admin: c.var.admin, actor: c.get('actor'), gone, logins: actorsOfLogins }, scope, subjectId, ref, script);
       if (missed) unmarked.push(missed);
     };
-    for (const ref of refs) {
-      const script = await options.resolveVerticalRef(ref, { tenantId, id: scopeId });
+    const redactIn = async (ref: string) => {
+      const script = earlier.get(ref) ?? await options.resolveVerticalRef!(ref, { tenantId, id: scopeId });
       if (!script) throw new ControlPlaneError(502, `scope ${scopeId}'s copy in '${ref}' cannot be reached for erasure`);
       await markedIn(ref, script);
+      if (earlier.has(ref)) {
+        otherScriptsAsked.set(c, (otherScriptsAsked.get(c) ?? 0) + 1);
+        try {
+          if (await earlierHoldsRows(script, ref, scope, asked)) redactions.push(await script.redactSubject(scopeId, subjectId));
+        } catch (e) {
+          if (await gone(ref, e)) return;
+          if (e instanceof OtherScriptSilent) throw e;
+          const { status } = mapError(e);
+          // Refused, or too old to be asked: no retry changes that.
+          throw new OtherScriptSilent(ref, status, 'could not say what it holds, or did not take the erasure', status === 501 || ERASURE_REAL_NO.has(status));
+        }
+        return;
+      }
       // A wiped store that is still named holds none of the scope's data and refuses the redaction, so it is not asked:
       // unless the scope is routed to it, a move is open to it, or its mark cannot be read. A move that begins after the
       // ledger was read adds an entry, which the fence refuses. This skips the scope's data alone; the sign-in rows have their own step.
       const open = copies.some((copy) => copy.scriptRef === ref && copy.state === 'pending');
-      if (ref !== currentRef && !open && (await isCarriedAway(script, scope).catch(() => false))) continue;
+      if (ref !== currentRef && !open && (await isCarriedAway(script, scope).catch(() => false))) return;
       const redact = () => script.redactSubject(scopeId, subjectId);
       redactions.push(ref === currentRef ? await redact()
         : await redactingLeftCopy({ admin: c.var.admin, actor: c.get('actor') }, copies, ref, script, redact));
-    }
+    };
+    // The live store first, and one that fails holds none of the others up: what can be erased is, at the first try.
+    const failures: unknown[] = [];
     if (bySlug) {
-      await markedIn(bySlug.scriptRef ?? scope.vertical!, bySlug);
-      redactions.push(await bySlug.redactSubject(scopeId, subjectId));
+      try {
+        await markedIn(bySlug.scriptRef ?? scope.vertical!, bySlug);
+        redactions.push(await bySlug.redactSubject(scopeId, subjectId));
+      } catch (e) {
+        failures.push(e);
+      }
     }
+    // Those a next try can go on with come last, for as long as this one has: one of them is always asked.
+    // A script the ledger names is not one of them, though it be a version's own: it is asked in every try.
+    const own = new Set(part?.own(earlier));
+    let until: number | undefined;
+    for (const ref of [...[...refs].filter((r) => !own.has(r)), ...own]) {
+      if (own.has(ref)) {
+        if (until !== undefined && Date.now() >= until) {
+          part!.later(ref);
+          break;
+        }
+        until ??= otherScriptsUntil(c);
+      }
+      const from = Date.now();
+      try {
+        await redactIn(ref);
+      } catch (e) {
+        failures.push(e);
+        part?.silent(ref);
+      }
+      if (earlier.has(ref)) tookOnOtherScripts(c, from);
+    }
+    // Where the scripts are asked in parts, one that has not taken the mark is asked again by name.
+    for (const ref of own) {
+      const missed = part!.isPart(ref) && !failures.some((e) => e instanceof OtherScriptSilent && e.ref === ref) ? unmarked.find((of) => of.startsWith(`'${ref}' `)) : undefined;
+      if (!missed) continue;
+      failures.push(new OtherScriptSilent(ref, 502, `has not taken the person's mark${missed.slice(ref.length + 2)}`, !missed.endsWith('(not reached)')));
+      part!.silent(ref);
+    }
+    part?.passed();
+    if (failures.length > 0 || (part && part.left > 0)) await eraseStoresMeanwhile();
+    if (failures.length > 0) {
+      // A script on record before one that only may hold the data, and one no retry changes before one that may answer yet.
+      const other = failures.find((e) => !(e instanceof OtherScriptSilent));
+      const silent = failures.filter((e) => e instanceof OtherScriptSilent);
+      const named = silent.find((e) => e.lasting) ?? silent[0];
+      throw other ?? (silent.length === 1 ? named : new OtherScriptSilent(named!.ref, named!.status, `${named!.why}${andMore(silent.length - 1)}`, named!.lasting));
+    }
+    if (part && part.left > 0) throw new OtherScriptsLeft(part.left);
     const storeErasures = await eraseStores();
     return withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
       storeErasures).catch(relayHostRefusal));
@@ -15160,15 +15627,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const key = [actor, scope.tenantId, scope.id, before.subjectId] as const;
     let receipt: SubjectShredReceipt;
     const unmarked: string[] = [];
+    const part = new ScriptsInParts(askedSoFar(before.reason), scriptsForTry(otherScriptsPerRun, otherScriptsAsked.get(c) ?? 0));
     try {
-      receipt = await shredOnce(c, scope, before.subjectId, actors, { ...shredOptions, unmarked });
+      receipt = await shredOnce(c, scope, before.subjectId, actors, {
+        ...shredOptions, unmarked, part, found: before.found,
+        keepFound: async (found) => (await admin.holdOwedErasure?.(...key, actors ?? null, found))?.found ?? [],
+      });
       await beforeSettle?.();
       // A round keeps the reason that counts it (`ownDataRoundsOf`): the row stays owed by it, and a later round asks again.
       if (unmarked.length > 0 && !stayOwed) throw new EraseMarkOwed(scope.id, unmarked);
     } catch (err) {
       const { status } = mapError(err);
-      const reason = owedReasonOf(err, status);
-      console.error('owed erasure: a try did not finish', { tenantId: scope.tenantId, scopeId: scope.id, status });
+      const reason = err instanceof EraseMarkOwed ? owedReasonOf(err, status) : part.says(owedReasonOf(err, status));
+      console.error('owed erasure: a try did not finish', { tenantId: scope.tenantId, scopeId: scope.id, status, ...(err instanceof OtherScriptSilent ? { script: err.ref } : {}) });
       // A ledger that cannot take the try leaves the hold standing, which the pass finds: the request is
       // answered the refusal it met, rather than the ledger's.
       const owed = await admin.recordOwedErasure!(...key, { outcome: 'owed', reason, actors: actors ?? null, ...(claimed ? { claimed } : {}) }).catch((e) => {
@@ -15176,11 +15647,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return undefined;
       });
       if (!owed) return { refused: err };
-      if (ERASURE_REAL_NO.has(status)) await alertRefused(c, before, owed, status);
+      if (err instanceof OtherScriptSilent ? err.lasting && !part.told(err.ref) && unplaced(before.reason) !== unplaced(owed.reason) : ERASURE_REAL_NO.has(status) && !ERASURE_REAL_NO.has(Number.parseInt(before.reason, 10))) {
+        await alertRefused(c, owed, status);
+      }
       // A script that cannot take the mark does not change with time, so staff are told at once, and at a week again.
       if (err instanceof EraseMarkOwed) await alertMarkOwed(c, before, owed, err);
       await alertLongOwed(c, before, owed);
       return { owed };
+    }
+    if (receipt.scriptsGone) {
+      console.warn('owed erasure: scripts of the app are gone, with whatever they held', { tenantId: scope.tenantId, scopeId: scope.id, scriptsGone: receipt.scriptsGone });
     }
     if (stayOwed) {
       const owed = await admin.recordOwedErasure!(...key, { outcome: 'owed', reason: stayOwed(receipt), actors: actors ?? null, ...(claimed ? { claimed } : {}) }).catch((e) => {
@@ -15353,8 +15829,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * staff look at why. Filed again only after some other answer came between, so a run of the same
    * refusal is one row.
    */
-  const alertRefused = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure, status: number): Promise<void> => {
-    if (ERASURE_REAL_NO.has(Number.parseInt(before.reason, 10))) return;
+  const alertRefused = async (c: ReqCtx, after: DueOwedErasure, status: number): Promise<void> => {
     await c.var.admin.recordOpsFailure({
       actor: c.get('actor'),
       operation: 'subject-erasure',
@@ -15549,7 +16024,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * ones `shredOnce` redacts, one that cannot be reached named with no client. A move in flight keeps the row owed,
    * as it refuses a whole try: it can restore records into a script nothing names yet.
    */
-  const signInStoresOf = async (c: ReqCtx, scope: Scope): Promise<SignInStores> => {
+  const signInStoresOf = async (c: ReqCtx, scope: Scope): Promise<{ stores: SignInStores; gone: NonNullable<SignInMarks['gone']> }> => {
     const copies = await listAllScopeScriptCopies(c.var.admin, c.get('actor'), scope.tenantId, scope.id);
     if (copies.some((copy) => copy.state === 'pending')) throw new ControlPlaneError(412, `scope ${scope.id} has a copy move in flight`);
     const currentRef = await routeOf(c, scope);
@@ -15559,7 +16034,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     for (const ref of refs) stores.set(ref, await options.resolveVerticalRef?.(ref, { tenantId: scope.tenantId, id: scope.id }));
     const bySlug = currentRef ? undefined : (await deploymentForScope(c, scope))?.client;
     if (bySlug) stores.set(bySlug.scriptRef ?? scope.vertical!, bySlug);
-    return stores;
+    const part = new ScriptsInParts(askedSoFar(''), scriptsForTry(otherScriptsPerRun, otherScriptsAsked.get(c) ?? 0));
+    const earlier = await earlierMajorScriptsOf(c, scope, { route: currentRef, copies, own: bySlug?.scriptRef, part });
+    // More than one try asks: the whole erasure, run once these have taken the mark, takes it there in parts and keeps its place.
+    if (part.left > 0) return { stores, gone: earlierScriptGone(earlier) };
+    for (const [ref, script] of earlier) stores.set(ref, script);
+    otherScriptsAsked.set(c, (otherScriptsAsked.get(c) ?? 0) + earlier.size);
+    return { stores, gone: earlierScriptGone(earlier) };
   };
 
   /**
@@ -15569,7 +16050,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const lateMarkTaken = async (c: ReqCtx, scope: Scope, row: DueOwedErasure, claimed: boolean): Promise<boolean> => {
     try {
-      await markErasedSignIns({ admin: c.var.admin, actor: c.get('actor') }, scope, row.subjectId, await signInStoresOf(c, scope));
+      const { stores, gone } = await signInStoresOf(c, scope);
+      // A login made since the erasure asked goes with the mark. Kept first, which also owes the whole erasure again.
+      const finder = row.actors || !options.storeActorKeys || !(await platformStoresOf(c, scope)) ? undefined : await storeActorFinder(c, scope);
+      const logins = finder?.of && (async (subs: readonly string[]) => {
+        const found = await finder.of!(subs);
+        // Those the row has are of an erasure that ran with them: a script that never takes the mark has them every time.
+        if (found.every((actor) => row.found?.includes(actor))) return;
+        await c.var.admin.holdOwedErasure?.(c.get('actor'), scope.tenantId, scope.id, row.subjectId, null, found);
+      });
+      const from = Date.now();
+      const until = otherScriptsUntil(c);
+      await markErasedSignIns({ admin: c.var.admin, actor: c.get('actor'), gone, logins }, scope, row.subjectId, stores, { timeUp: () => Date.now() >= until, silent: row.reason })
+        .finally(() => tookOnOtherScripts(c, from));
       return true;
     } catch (err) {
       // Any other failure to ask leaves the row saying what it said: still only the mark.
@@ -15620,7 +16113,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const doorsWaiting = async (row: DueOwedErasure): Promise<string[]> =>
       doorsOwed.has(row.tenantId) ? (await doorsOwed.get(row.tenantId)!).filter((d) => d.subjectId === row.subjectId).map((d) => d.scopeId) : [];
     for (const row of due) {
+      // The time it has for them is spent. Those it has tried come later the next time, so the rest, due as they were, are next.
+      if (otherScriptsTimeLeft(c) <= 0) break;
       try {
+        // What this pass may ask of earlier versions' scripts is spent. A row that waits for more of them stays due for
+        // the next, and holds no other up: where such rows fill the page read, each goes behind the rows not read yet.
+        if ((otherScriptsAsked.get(c) ?? 0) >= otherScriptsPerRun && inParts(row.reason)) {
+          if (due.length >= (input.limit ?? DEPENDENT_ERASURE_PASS_MAX)) {
+            await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
+              { outcome: 'owed', reason: row.reason, actors: row.actors ?? null, deferredTo: nextOwedErasureAt(now, 1) });
+          }
+          continue;
+        }
         const claimed = await claimOwedRow(c, row, now);
         if (claimed === false) continue;
         const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
@@ -17120,6 +17624,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
       }
     }
+    try {
+      await refuseTooManyScripts(c, family);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
     // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
     // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
     const workspaces = new Map<string, ReapedWorkspace>();
@@ -17270,7 +17780,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // explicitly declined one), so stranding is a bookkeeping fact, not data loss.
       let storageStranded = false;
       for (const member of family) {
-        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true })) storageStranded = true;
+        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true, counted: true })) storageStranded = true;
         const copy = backups.get(member.id);
         await workspaces.get(member.id)?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, member.id));
         // The copy this reap took and every earlier one: kept 30 days at most, never for good (K-84).
@@ -18351,7 +18861,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const adopted: string[] = [];
     const alreadyAdopted: string[] = [];
     // An install a move would leave something of behind stays where it is, and the rest still move.
-    const left: (InstallNotMovable | TargetHoldsData)[] = [];
+    const left: (InstallNotMovable | TargetHoldsData | DataNotWhereServed)[] = [];
     const unheld: InstallMovedUnheld[] = [];
     const waits: MoveWaits = { leftMs: moveWaitsCapMs };
     try {
@@ -18361,12 +18871,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           (r.alreadyAdopted ? alreadyAdopted : adopted).push(s.id);
           unheld.push(...unheldInstall(s.id, r));
         } catch (e) {
-          if (!(e instanceof InstallNotMovable || e instanceof TargetHoldsData)) throw e;
+          if (!(e instanceof InstallNotMovable || e instanceof TargetHoldsData || e instanceof DataNotWhereServed)) throw e;
           left.push(e);
         }
       }
       if (left.length > 0) {
-        return refuse(c, 'conflict', left.map((e) => e.message).join('\n'),
+        // 503, so sent again, only where every one of them waits for a script that could not say.
+        return refuse(c, left.every((e) => e.status === 503) ? 'unavailable' : 'conflict', left.map((e) => e.message).join('\n'),
           { adopted, alreadyAdopted, installsNotMoved: left.map((e) => ({ scopeId: e.scopeId, reason: e.why, intact: true })) });
       }
     } catch (e) {
@@ -18766,7 +19277,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Best effort: the list above and the reap ask the store either way.
     const settleLedger = async (): Promise<void> => {
       try {
-        for (const copy of owed) await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
+        // With its marker, which is what says that the move that left it landed.
+        for (const copy of owed) {
+          await c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done', { loadStamp: copy.loadStamp, revision: copy.revision });
+        }
       } catch (err) {
         console.error('kept copy: resolved, but its ledger entry could not be settled', { scopeId, err });
       }
@@ -18996,11 +19510,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // A version whose archive script the retention deleted routes nowhere: refused after the
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
+    let unrecordedTo: string | undefined;
     {
-      const target = await c.var.admin.getVersion(actor, versionId, scope?.vertical ?? undefined);
+      // By the registered name: an install may name its app without the team's prefix (#417).
+      const target = await c.var.admin.getVersion(actor, versionId,
+        scope?.vertical ? await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical) : undefined);
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
-      if (scope && target?.deploymentRef && options.resolveVerticalVersion) await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
+      if (scope && target?.deploymentRef && options.resolveVerticalVersion) {
+        await refuseLeavingUnrecordedStore(c, scope, target.deploymentRef);
+        if (scope.status === 'provisioning') unrecordedTo = target.deploymentRef;
+      }
     }
     // Judged before anything moves, and again right before the bind when something was copied in between.
     let approval = scope ? await approveInstallMove(c, scope, versionId) : undefined;
@@ -19031,6 +19551,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (carried) await dropUnboundCopy(c, scope, versionId, carried);
           throw e;
         }
+      }
+      // Asked again as the scope is now: one that came up since is judged as an install that is up.
+      if (unrecordedTo && !carried) {
+        const now = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+        if (now) await refuseLeavingUnrecordedStore(c, now, unrecordedTo);
       }
       moved = await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
@@ -19232,18 +19757,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (row.vertical !== slug) return refuse(c, 'conflict', `scope ${input.scopeId} is not an install of '${slug}'`);
     // A first install has no deployment of its own yet, so it goes to the app's: static binding first
     // (milestone-one shape), then the dispatch resolver. A scope already in use goes to the one it runs
-    // on, which on an earlier version or in a named environment is another script with its own records.
-    const vertical = row.status === 'provisioning'
-      // For no scope: provisioning is the one call made through it, and names its own.
-      ? options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null))
-      : await verticalForScope(c, row);
+    // on, which on an earlier version or in a named environment is another script with its own records. So does a
+    // first install sent again after it was bound: its store is in the script on its record, whatever prod is now,
+    // and no other client stands in where that script resolves to none, since the receipt names the recorded version.
+    const recorded = row.status === 'provisioning' ? await routeOf(c, row) : null;
+    const vertical = row.status !== 'provisioning' || (recorded !== null && !options.resolveVerticalRef)
+      ? await verticalForScope(c, row)
+      : recorded !== null
+        ? await options.resolveVerticalRef?.(recorded, row)
+        // For no scope: provisioning is the one call made through it, and names its own.
+        : options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null));
     if (!vertical) {
-      return refuseStatus(c, 501, row.status === 'provisioning'
-        ? `no deployment is bound for app '${slug}'`
-        : await diagnoseUnboundScope(c.var.admin, c.get('actor'), row));
+      return refuseStatus(c, 501, row.status !== 'provisioning'
+        ? await diagnoseUnboundScope(c.var.admin, c.get('actor'), row)
+        : recorded !== null
+          ? `no deployment resolves for the script '${recorded}' on the record of scope ${input.scopeId}`
+          : `no deployment is bound for app '${slug}'`);
     }
-    // A scope already in use is provisioned again only over its owner of record. A first install, and a
-    // retry of one, asks nothing.
+    // A scope already in use is provisioned again only over its owner of record. An unfinished install is
+    // completed only for its initiator.
     try {
       const established = await retryTransient(() =>
         establishedInstall(
@@ -19258,6 +19790,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
+    // An app may have begun to serve in place after the row was written. Only the script the app is seated in below.
+    const seated = await adoptServingForProvisioning(c.var.host, c.get('actor'), row, { ref: vertical.scriptRef });
+    if (typeof seated === 'string') return refuse(c, 'conflict', seated);
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
@@ -19329,7 +19864,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // retry moments later heals. `provisionInstance` is idempotent at the far end
       // (K-31), so ride the window out on a short backoff.
       let at: ScopeMark | null = null;
-      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), row, 'provision', (opts, mark) => {
+      const instance = await retryTransient(() => seatInstance(deliveryDeps(c), seated, 'provision', (opts, mark) => {
         at = mark;
         return vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
@@ -19344,13 +19879,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...switches,
         }, opts);
       }));
-      // #1172: the hook has just run, so record what it ran against — WHEN the scope is
-      // already bound to a version. Often it is not: this route does not bind, and the
-      // usual install order binds afterwards (adopt-serving), in which case there is
-      // nothing truthful to record yet and the sweep's first pass reconciles once. That
-      // is the right trade — a receipt written before a bind would name no version, and
-      // one guessed from the serving pointer would claim a hook ran against code this
-      // scope was not running.
+      // #1172: the hook has just run, so record what it ran against — WHEN the scope was already bound to a
+      // version. A first install gets its version with its activation, and no receipt: a release may land
+      // between the two, and a receipt would name a guess. The sweep's first pass reconciles it once.
       const provisioned = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
       // #1674: this route is idempotent (K-31), so an already-bound scope that was wiped can
       // come back through it, re-seated live by the deployment — and the receipt below means
@@ -19384,7 +19915,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { ...outcome, ...(at ? { routedBy: { ref: (at as ScopeMark).servingRef } } : {}) },
         );
       }
-      return c.json(instance, 201);
+      const now = provisioned ?? seated;
+      const boundVersionId = now.verticalVersionId ?? null;
+      return c.json({
+        ...instance, boundVersionId,
+        ...(boundVersionId ? {} : { notBound: notBoundBecause(now, await activationOf(c.var.admin, c.get('actor'), now)) }),
+      }, 201);
     } catch (e) {
       // Propagate the vertical's own status rather than collapsing it to a 500. A
       // 403 means the platform secrets do not match — a deployment error someone
@@ -20050,7 +20586,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const parsed = json ? storedDeployManifest.parse(JSON.parse(json)) : null;
     // #1232: freshness rides the same read — the manifest is already in hand, and a
     // sibling route would cost a second full parse for a field sitting beside this one.
-    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null });
+    // K-69: and whether a sweeper passes its scopes. With none, each scope runs its own work and writes no
+    // pulse, so a quiet sweep record says nothing of it.
+    return c.json({ schedules: parsed?.schedules ?? null, freshness: parsed?.freshness ?? null, ...(parsed ? { sweeper: hasSweeper(parsed, options.sweeperRetired?.(slug)) } : {}) });
   });
 
   /**
@@ -21016,8 +21554,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   // -- Track B: a version without the supervisor class never serves a scope a facet holds ----------
   // The serving record keeps the union of every class a script has run, and an upload declares only
-  // the classes it adds, so serving a version whose bundle does not export `SupervisedScopeDO` deletes
-  // nothing: the scopes a facet holds simply stop answering. So every door that changes what serves a
+  // the classes it adds and asks for none to be deleted. A version whose bundle does not export
+  // `SupervisedScopeDO` is uploaded with a class of that name that answers no call (`keepSupervisorClass`),
+  // so the scopes a facet holds would stop answering. So every door that changes what serves a
   // scope asks, before it uploads, binds or copies anything, where those scopes stand, and refuses
   // (409, `FACET_SCOPES_NEED_CLASS_REASON`) while any is supervised, moving into a facet or rolling
   // back out of one, or cannot be read (fail closed). There is no override. A target that declares the
@@ -21110,7 +21649,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         .then((d) => (d ? d.client.facetMoveState(scope.id) : null))
         .catch(() => null);
       if (!state || state.class === 'none') unread += 1;
-      else if (state.class === 'supervised' || state.registration) inFacets += 1;
+      // A copy marked in the facet counts: a version without the class could not reach it, so an erasure would miss it.
+      else if (state.class !== 'object' || state.registration || state.keptCopy === 'facet') inFacets += 1;
+      // A deployment from before the mark was read does not say, which is not that there is none.
+      else if (state.keptCopy === undefined) unread += 1;
     });
     return { inFacets, unread };
   };
@@ -21530,6 +22072,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #3491: what a request the broker relays may target, held by the relay binding's props.
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(keepsSupervisorClass(prior?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
@@ -21945,6 +22488,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #3491: what a request the broker relays may target, held by the relay binding's props.
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(keepsSupervisorClass(base?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
@@ -23104,8 +23648,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, beforeUpload: noRewindOpened, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
         served = true;
-        // Adopt any still-legacy owned scope onto the serving script and advance every
-        // owned scope's version — the rebind the host cascade delegated to us for a
+        // Adopt any still-legacy owned scope onto the serving script and advance the version of every
+        // owned scope on it — the rebind the host cascade delegated to us for a
         // dispatch-backed vertical (#321), in the correct order (serve → adopt → rebind),
         // so a legacy scope's data survives the promote instead of being stranded on a
         // fresh per-version script. Retry-safe: nothing rebound these scopes yet.
@@ -23706,6 +24250,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // K-74: and whether they ask for it themselves, so the pass may leave them for good.
     const lakePruneAsk = platformLakePruneAskDecision(brokerSupply, { modules });
+    // K-69 (#3540): and whether, either way, only once their own alarm has judged it; without it the pass keeps them.
+    const lakePruneJudged = platformLakePruneJudgedDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
     // Read off every uploaded module, re-decided at each push and never inherited from the version before it.
     const kernelScope = platformKernelScopeDecision({ modules });
@@ -23985,7 +24531,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply,
+            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply, platformLakePruneJudged: lakePruneJudged.supply,
+            platformSelfVisit: platformSelfVisitDecision({ modules }),
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
             platformScopeFacet: facetSupply.supply, platformBrokerFacet: brokerFacetSupply.supply }),

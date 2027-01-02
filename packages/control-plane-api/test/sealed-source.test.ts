@@ -18,6 +18,9 @@ import { CopyNotCarried } from '../src/vertical-client.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { heldManifest } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * A scope moved into its facet leaves its object copy sealed: wiped, holding only the `carried_away`
@@ -72,7 +75,7 @@ describe('a copy marked as carried away is refused as a source', () => {
   let landing: (() => Promise<void>) | undefined;
 
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => (exportGate(sc), read(ref, sc)),
       exportScopeStamped: async (sc: string) => (exportGate(sc), { tables: read(ref, sc), loadStamp: null, revision: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
@@ -116,7 +119,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-sealed-source-'));
@@ -295,7 +298,7 @@ describe('a copy marked as carried away is refused as a source', () => {
     });
 
     // Promote B lands while promote A copies an install. A must not answer "promote again to retry": that would roll B back.
-    it('a promote overtaken by a later one leaves its installs to it, names them, and does not ask to be run again', async () => {
+    it('a promote overtaken by a later one names its installs, and does not ask to be run again', async () => {
       const w = await world();
       const legacy = await w.install('plain', { legacy: true });
       const pinned = await w.install('plain');
@@ -305,7 +308,10 @@ describe('a copy marked as carried away is refused as a source', () => {
       landing = async () => void (later = await w.promote(b.id));
       const res = await w.promote(a.id);
       expect(later?.status, await later?.clone().text()).toBe(200);
-      expect(await later!.json()).not.toHaveProperty('installsNotMoved');
+      // B leaves the one A is moving where it is, and says when to promote B again.
+      expect(await later!.json()).toMatchObject({
+        installsNotMoved: [{ scopeId: legacy.s, intact: true, reason: expect.stringMatching(/already being moved.*promote this version again in a few minutes, at the latest after \d\d:\d\d UTC/) }],
+      });
       expect(res.status, await res.clone().text()).toBe(200);
       const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean }[] };
       expect(body.installsNotMoved?.map((x) => [x.scopeId, x.overtaken])).toEqual([[legacy.s, true], [pinned.s, true]]);
@@ -313,9 +319,11 @@ describe('a copy marked as carried away is refused as a source', () => {
       // Everything stands as B left it.
       expect(await host.admin.verticalServing(staff, w.slug)).toMatchObject({ ref: w.stable, versionId: b.id });
       expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(b.id);
-      for (const { s } of [legacy, pinned]) {
-        expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ servingRef: w.stable, verticalVersionId: b.id });
-      }
+      expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ servingRef: w.stable, verticalVersionId: b.id });
+      expect(await host.admin.getScopeRecord(staff, w.t, legacy.s)).toMatchObject({ verticalVersionId: w.v1.id });
+      // A's move has ended, so B's takes it along at once.
+      expect(await (await w.promote(b.id)).json()).not.toHaveProperty('installsNotMoved');
+      expect(await host.admin.getScopeRecord(staff, w.t, legacy.s)).toMatchObject({ servingRef: w.stable, verticalVersionId: b.id });
     });
 
     it('a promote overtaken before the later one reached an install does not bind it back to its own version', async () => {
@@ -377,6 +385,44 @@ describe('a copy marked as carried away is refused as a source', () => {
         expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ servingRef: w.stable });
         expect(of(objects, w.stable).get(s)).toEqual(notes(`${s} rows`));
       }
+    });
+  });
+
+  describe('a move onto a script that keeps the scope in a facet', () => {
+    it('is refused while that script runs a version without the supervisor class, and nothing is loaded there or routed', async () => {
+      const w = await world();
+      const { s, ref } = await w.install('plain', { legacy: true });
+      of(objects, w.stable).set(s, sealedMark());
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await detailOf(res)).toMatch(/Serve a version with the supervisor class \(SupervisedScopeDO\)/);
+      const after = await host.admin.getScopeRecord(staff, w.t, s);
+      expect(after?.servingRef ?? null).toBeNull();
+      expect(after?.verticalVersionId).toBe(w.v1.id);
+      expect(isSealed(of(objects, w.stable).get(s))).toBe(true);
+      expect(of(objects, ref).get(s)).toEqual(notes(`${s} rows`));
+    });
+
+    it('is refused where the script cannot say, and nothing is loaded there', async () => {
+      const w = await world();
+      const { s } = await w.install('plain', { legacy: true });
+      markFails.set(s, [403]);
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await detailOf(res)).toContain('could not say whether a facet holds scope');
+      expect(of(objects, w.stable).has(s)).toBe(false);
+    });
+
+    it('loads the facet where that script serves both classes', async () => {
+      const w = await world();
+      const { s } = await w.install('plain', { legacy: true });
+      of(objects, w.stable).set(s, sealedMark());
+      of(facets, w.stable).set(s, []);
+      twoClass.add(w.stable);
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(of(facets, w.stable).get(s)).toEqual(notes(`${s} rows`));
+      expect(isSealed(of(objects, w.stable).get(s))).toBe(true);
     });
   });
 

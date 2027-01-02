@@ -178,6 +178,31 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     });
   });
 
+  // #4795: a scope's gate reads the entitlements its last reconcile left, so a revoke that reached only the
+  // directory would leave the key honoured. The caller's own delivery is not the only path to the install.
+  it('makes every install of the tenant due when an entitlement changes, and nothing when none did', async () => {
+    const [s, other] = [await install(), await install()];
+    const preview = await install({ kind: 'preview' });
+    const suspended = await install();
+    await host().admin.suspendScope(staff, t, suspended);
+    await inDirectory(async (plane, due) => {
+      const armedBy = async (write: () => unknown): Promise<string[]> => {
+        due.length = 0;
+        await write();
+        expect(due.every((item) => item.kind === 'reconcile' && item.fresh === true && item.dueAt > Date.now())).toBe(true);
+        return due.map((item) => item.unit);
+      };
+      const grant = () => plane.grantEntitlement(t, 'owed:extra', { value: null, expiresAt: null } as never, staff);
+      const granted = await armedBy(grant);
+      expect(granted).toEqual(expect.arrayContaining([s, other]));
+      expect(granted).not.toContain(preview);
+      expect(granted).not.toContain(suspended);
+      expect(await armedBy(grant)).toEqual([]);
+      expect((await armedBy(() => plane.revokeEntitlement(t, 'owed:extra'))).sort()).toEqual([...granted].sort());
+      expect(await armedBy(() => plane.revokeEntitlement(t, 'owed:extra'))).toEqual([]);
+    });
+  });
+
   // D-83 with D-89: a named environment's scope is bound from its app's install's contract bindings
   // (`scopeContractBindingsIn`), so whatever moves them makes it due beside the install, and its alarm seats it
   // as an environment's: an environment never keeps a contract, personal data or a person production let go.

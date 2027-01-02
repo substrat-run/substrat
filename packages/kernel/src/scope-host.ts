@@ -327,6 +327,7 @@ import type { AccessSummaryResult } from './access-summary.js';
 import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-together.js';
 import type { SupersedeMajor } from './release-within-major.js';
 import type { ArchiveScopeOutcome, HostnameUnbindOutcome, KeptAddresses } from './held-hostnames.js';
+import type { ScopeActivationVersion } from './promote-review.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -3788,9 +3789,12 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     /** Which end of the move this script is, and for a destination the load stamp its restore
      *  will leave: what a crash-recovery sweep fences its wipe on. The entry is leased to the
-     *  recording move for `leaseMs` (default `SCOPE_COPY_LEASE_MS`). */
-    opts?: { role?: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number },
-  ): Promise<void>;
+     *  recording move for `leaseMs` (default `SCOPE_COPY_LEASE_MS`).
+     *  `unlessMoving`: record nothing while another move of the scope may still land, judged in the write itself.
+     *  It lists the caller's own earlier moves, which do not count. Absent, the entry is recorded whatever is open. */
+    opts?: { role?: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number; unlessMoving?: readonly string[] },
+    /** `movingUntil`: nothing was recorded, and the other move has ended by then at the latest. */
+  ): Promise<{ movingUntil: string } | undefined>;
   /**
    * Renew the lease of every entry `moveId` recorded for this scope (#2450), to `leaseMs` from now
    * (default `SCOPE_COPY_LEASE_MS`): all of them, or none. Only while each is still pending,
@@ -5291,8 +5295,13 @@ export interface HostAdmin {
    * Deliberately a separate call rather than a flag on `provisionScope`: the two
    * happen against DIFFERENT systems, and the gap between them is a real state that
    * something has to be able to observe and retry.
+   *
+   * `opts.version` records the version the scope runs in the same write that activates it, so a scope has no version
+   * while it has never started, and none comes up without the one it was given. The write lands only while the scope
+   * and what its app serves are what the caller read (`ScopeActivationVersion`). Otherwise nothing is written and the
+   * refusal is `isActivationRace`. A scope that is active already is left as it is, its version too.
    */
-  activateScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  activateScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { version?: ScopeActivationVersion }): Promise<void>;
 
   /** active → suspended. Reversible containment (incident, dispute). */
   suspendScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
@@ -5568,7 +5577,7 @@ export interface HostAdmin {
    * Hold a subject erasure as owed BEFORE anything is erased (`owed-erasure.ts`), and answer the row
    * as it stands: a new one, or the one already owed for the same tenant, scope and subject, with
    * its attempts and first ask kept. `actors` are the keyed store actor ids the request's sign-ins
-   * gave, or null. Not audited: the erasure's receipt, or the owed try `recordOwedErasure` writes,
+   * gave, or null; `found`, those an erasure that named none has found, are kept with the row's. Not audited: the erasure's receipt, or the owed try `recordOwedErasure` writes,
    * is. Optional so a host without the ledger still compiles; the route then answers as it did.
    */
   holdOwedErasure?(
@@ -5577,6 +5586,7 @@ export interface HostAdmin {
     scopeId: ScopeId,
     subjectId: string,
     actors: readonly string[] | null,
+    found?: readonly string[],
   ): Promise<DueOwedErasure>;
   /**
    * Record one try at an owed erasure, in one transaction with its admin row: `done` and `refused`

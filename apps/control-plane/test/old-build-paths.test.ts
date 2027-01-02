@@ -14,7 +14,7 @@ const version = (id: string, createdAt: string, build?: string) =>
     origin: build ? { source: 'cli', packages: [{ name: '@substrat-run/adapter-cloudflare', version: build }] } : null,
   }) as unknown as VerticalVersion;
 const manifest = (extra: Record<string, unknown> = {}) =>
-  JSON.stringify({ version: '1', entry: 'worker.js', compatibilityDate: '2026-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...extra });
+  JSON.stringify({ version: '1', entry: 'worker.js', compatibilityDate: '2026-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, platformSelfVisit: true, ...extra });
 const record = (envelope: 1 | 2 | null, upCalls?: string[]) => ({ deploymentRef: 'x', record: { envelope, ...(upCalls ? { upCalls } : {}) } }) as unknown as DeploymentWireAuth;
 
 function readers(world: {
@@ -46,7 +46,7 @@ describe('oldBuildPaths', () => {
       new Map(),
       readers({
         versions: { old: version('old', '2026-01-01T00:00:00Z', '0.210.0') },
-        manifests: { old: manifest({ schedules: [{ moduleId: 'm', operation: 'm/op', cadence: { everyMinutes: 60 } }], calls: ['crm'] }) },
+        manifests: { old: manifest({ schedules: [{ moduleId: 'm', operation: 'm/op', cadence: { everyMinutes: 60 } }], calls: ['crm'], platformSelfVisit: undefined }) },
         verdicts: { old: 'withoutBroker' },
         records: { 'script-old': record(1, ['drain-prompt']) },
       }),
@@ -58,6 +58,7 @@ describe('oldBuildPaths', () => {
       ['unwoken', 'packages'],
       ['reconcile', 'packages'],
       ['sweeper', 'packages'],
+      ['self-visit', 'manifest'],
       ['old-spelling', 'manifest'],
       ['shared-credential', 'capability-record'],
       ['envelope-v1', 'capability-record'],
@@ -86,7 +87,7 @@ describe('oldBuildPaths', () => {
       readers({ versions: { bare: version('bare', '2026-06-01T00:00:00Z') }, manifests: { bare: '{not json' }, verdicts: { bare: 'unreadable' } }),
     );
     expect(result.versions[0]!.holds).toEqual([]);
-    expect(result.versions[0]!.unknown.map((m) => m.path)).toEqual(['drain', 'unwoken', 'reconcile', 'sweeper', 'old-spelling', 'shared-credential', 'envelope-v1', 'peer-write']);
+    expect(result.versions[0]!.unknown.map((m) => m.path)).toEqual(['drain', 'unwoken', 'reconcile', 'sweeper', 'self-visit', 'old-spelling', 'shared-credential', 'envelope-v1', 'peer-write']);
     expect(result.clear).toBe(false);
   });
 

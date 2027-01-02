@@ -17,6 +17,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   VerticalClient,
 } from '../src/index.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 
 /**
  * Track B (scope-facets.md §6): staff move one scope into a facet and back. The scope's own deployment
@@ -134,8 +135,21 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
       [t2, named2, 'acme/named', undefined],
       [t2, preview2, 'acme/named', 'preview'],
     ] as const;
+    // Each scope runs a version that has the supervisor class, as every scope a move is registered on does.
+    const versions = new Map<string, string>();
+    for (const slug of ['acme/named', 'acme/other']) {
+      const id = ulid();
+      versions.set(slug, id);
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: null, manifestJson: JSON.stringify({ doClasses: ['ScopeDO', 'SupervisedScopeDO'], bindings: [SCOPE_STORE_BINDING] }),
+      });
+      await host.admin.admitVersion(staff, id);
+    }
     for (const [tenant, s, vertical, kind] of scopes) {
       await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical, ...(kind ? { kind } : {}) });
+      await host.admin.bindScopeVersion(staff, tenant, s, versions.get(vertical)!);
       await host.admin.activateScope(staff, tenant, s);
     }
   });
@@ -424,5 +438,17 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('registers nothing on a scope with neither a script nor a version on record, and asks it nothing', async () => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'acme/named' });
+    await host.admin.activateScope(staff, t, s);
+    calls.length = 0;
+    const refused = await post(s, 'facet-move');
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).detail).toMatch(/no version is on record as serving this scope.*serve the scope first.*nothing was registered/);
+    expect(calls).toEqual([]);
+    expect(await audited(s)).toEqual([]);
   });
 });

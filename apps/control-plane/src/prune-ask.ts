@@ -13,7 +13,7 @@ export interface PruneAskDeps {
   selected(rec: Scope): boolean;
   /** Whether the broker owns this scope's lake: the census verdict of its running version. */
   lakeOwned(rec: Scope): Promise<boolean>;
-  /** The running version's id when it was recorded at push as one whose scopes ask; false otherwise. */
+  /** The running version's id when it was recorded at push as one whose scopes ask once their alarm has judged; false otherwise. Throws where it cannot be read. */
   askMark(rec: Scope): Promise<{ versionId: string } | false>;
   /** The admin row for what the scope deleted; `refused` writes nothing. */
   recordReport(rec: Scope, report: PruneReport): Promise<'written' | 'repeat' | 'refused'>;
@@ -54,9 +54,11 @@ export async function answerPruneAsk(deps: PruneAskDeps, rec: Scope, raw: unknow
   // full: plain visits for every owned scope that day). One the switch does not select, or whose lake is not the broker's, the pass
   // never left, so its ask is refused without a trace.
   if (!(await deps.lakeOwned(rec))) return { refused: 'not owned' };
+  // Nor one whose version is not marked (an older bundle that asks): the pass visits all of its scopes as it is.
+  const mark = await deps.askMark(rec).catch(() => null);
+  if (mark === false) return { refused: 'its version is not marked for this' };
   if (typeof ask.cannot === 'string') return refuse('the scope cannot delete under a hand-over');
   if (typeof ask.versionId !== 'string') return refuse('no version named');
-  const mark = await deps.askMark(rec);
   if (!mark || mark.versionId !== ask.versionId) return refuse('the version is not the one running');
   const report = reportOf(ask.report);
   // A refused report never holds back the grant: it is only not acknowledged, and the scope keeps it.

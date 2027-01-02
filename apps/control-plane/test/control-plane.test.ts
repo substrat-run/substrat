@@ -706,6 +706,28 @@ describe('router kick — /internal/drain-scope', () => {
       expect(spy.asked).toEqual([]);
     });
 
+    it('a store asking to be opened has the one the scope is routed to opened, by the move that one names, and asks for no drain', async () => {
+      const sent: string[] = [];
+      const script = {
+        fetch: async (input: Request | string, init?: RequestInit) => {
+          const req = new Request(input, init);
+          const path = new URL(req.url).pathname;
+          if (path !== '/internal/move-seal') return path === '/internal/kept-copy' ? Response.json({ kept: null }) : new Response(null, { status: 404 });
+          const { act, moveId } = (await req.json()) as { act: string; moveId: string | null };
+          const opened = sent.some((call) => call === `${act} m1`);
+          sent.push(`${act} ${moveId}`);
+          return Response.json(moveId === null ? { refused: 'changed', ...(opened ? {} : { left: 'm1' }) } : { done: true });
+        },
+      };
+      const asked: string[] = [];
+      const spy = spyNamespace();
+      const ask = { tenantId: t, scopeId: leaving, platformRequests: false, events: false, source: 'scope', awaits: true };
+      const res = await kickRoute({ DISPATCH: { get: (ref: string) => (asked.push(ref), script) }, PLATFORM_DRAIN_KICK: spy.ns }, ask);
+      expect([res.status, await res.json()]).toEqual([200, { opened: true }]);
+      expect([sent, new Set(asked), spy.asked]).toEqual([['open null', 'open m1', 'open null'], new Set([`kick-${t.toLowerCase()}`]), []]);
+      expect((await kickRoute({ DISPATCH: undefined }, ask)).status).toBe(503);
+    });
+
     it("K-69: a scope's own wake asking for its lake is answered `pass` and ships nothing, whatever SCOPE_WAKE_PHASES says", async () => {
       const asks: (readonly string[] | undefined)[] = [];
       const ns = {

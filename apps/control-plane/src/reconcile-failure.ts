@@ -17,11 +17,11 @@
  * No row carries a word of what the app answered or threw (`failureInOurWords`): that text is the app's and may
  * name its customers. The alarm's log line has it.
  */
-import { ControlPlaneError, problemReasonOf } from '@substrat-run/control-plane-api';
+import { ControlPlaneError, problemReasonOf, SWEEP_PROVISION_FAILED_OPERATION } from '@substrat-run/control-plane-api';
 import { errorCodeOf, type PlatformActorId, type ScopeId } from '@substrat-run/contracts';
 import { ROLE_NOT_ON_SCOPE_TYPE, type HostAdmin } from '@substrat-run/kernel';
 
-export const RECONCILE_FAILURE_OPERATION = 'sweep.provision-reconcile';
+export const RECONCILE_FAILURE_OPERATION = SWEEP_PROVISION_FAILED_OPERATION;
 /** Its own operation, so neither kind of row holds back the other. */
 export const CANNOT_RECONCILE_OPERATION = 'sweep.provision-cannot-reconcile';
 /** Tries in a row that threw before staff are told. */
