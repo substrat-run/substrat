@@ -1686,7 +1686,9 @@ describe('setting a scope up again after a move of it took its data to the scrip
       ? { t: tenantId.parse(managed), s: scopeId.parse(proposed) }
       : { t, s: scopeId.parse((first.result as { scopeId: string }).scopeId) };
     await host.admin.setVerticalServing(staff, 'demo-vert', { ref: SERVING, versionId: version, doClasses: [], migrationTag: 'g' });
-    await host.admin.setScopeServingRef(staff, t, parent, SERVING);
+    // Behind the platform's moves: none of them leaves a parent apart from a child that is being set up.
+    (host as unknown as { directory: { prepare(q: string): { run(...a: string[]): unknown } } }).directory
+      .prepare('UPDATE scopes SET serving_ref = ? WHERE scope_id = ?').run(SERVING, parent);
     const moveId = ulid();
     await host.admin.recordScopeScriptCopy(staff, at.t, at.s, SERVING, moveId, { role, ...(role === 'destination' ? { loadStamp: ulid() } : {}) });
     await host.admin.settleScopeScriptCopy(staff, at.t, at.s, SERVING, moveId, ...(role === 'source' ? ['eligible', { loadStamp: ulid(), revision: '1' }] as const : ['retained'] as const));

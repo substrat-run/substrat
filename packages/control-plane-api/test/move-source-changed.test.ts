@@ -1,3 +1,4 @@
+import { besideParent, familyNow } from './support/family.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -221,9 +222,11 @@ describe('a move whose source changes after its copy was read', () => {
   const scopeOn = async (slug: string, versionId: string, more: Record<string, unknown> = {}): Promise<ScopeId> => {
     const sid = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug, ...more });
+    await besideParent(host, staff, t, sid);
     await host.admin.activateScope(staff, t, sid);
-    await host.admin.setScopeServingRef(staff, t, sid, null);
-    await host.admin.bindScopeVersion(staff, t, sid, versionId);
+    const family = await familyNow(host, staff, t, sid);
+    await host.admin.setScopeServingRef(staff, t, sid, null, { family });
+    await host.admin.bindScopeVersion(staff, t, sid, versionId, { family });
     storeOf(await refOf(slug, versionId), sid).ids = ['first'];
     return sid;
   };
@@ -2336,14 +2339,16 @@ describe('a move whose source changes after its copy was read', () => {
         const other = scopeId.parse(ulid());
         if (role === 'parent') {
           await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: w.slug, scopeType: 'record', parentScopeId: w.sid });
+          await besideParent(host, staff, t, other);
           await host.admin.activateScope(staff, t, other);
-          await host.admin.setScopeServingRef(staff, t, other, w.current);
+          await host.admin.setScopeServingRef(staff, t, other, w.current, { family: await familyNow(host, staff, t, other) });
         }
         const one = role === 'parent' ? w.sid : other;
         if (role === 'child') {
           await host.provisionScope(staff, { tenantId: t, scopeId: one, vertical: w.slug, scopeType: 'record', parentScopeId: w.sid });
+          await besideParent(host, staff, t, one);
           await host.admin.activateScope(staff, t, one);
-          await host.admin.setScopeServingRef(staff, t, one, null);
+          await host.admin.setScopeServingRef(staff, t, one, null, { family: await familyNow(host, staff, t, one) });
           hooks.scope = one;
         }
         w.fill(w.earlier, one);

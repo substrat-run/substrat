@@ -1,3 +1,4 @@
+import { besideParent } from './support/family.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -248,6 +249,7 @@ describe('the install binding a dependent to its master (K-63)', () => {
     const parent = await todo(childTenant.t);
     const child = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: childTenant.t, scopeId: child, vertical: 'todo', parentScopeId: parent, scopeType: 'record' });
+    await besideParent(host, staff, childTenant.t, child);
     await host.admin.activateScope(staff, childTenant.t, child);
     const childJot = await jot(childTenant.t);
     await host.admin.setPeerBinding(staff, childTenant.t, childJot, 'todo', child, ['@todo/lists@1']);

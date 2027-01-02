@@ -1,3 +1,4 @@
+import { besideParent, familyNow } from './support/family.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -183,7 +184,7 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     // A reaped child holds nothing: here one that never ran a version, off its parent's script.
     const gone = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: gone, vertical: slug, scopeType: 'record', parentScopeId: parent });
-    await host.admin.setScopeServingRef(staff, t, gone, null);
+    await host.admin.setScopeServingRef(staff, t, gone, null, { family: await familyNow(host, staff, t, gone) });
     await host.admin.archiveScope(staff, t, gone);
     await host.admin.reapScope(staff, t, gone, { force: true });
     const reaped = await scope(gone);
@@ -282,9 +283,8 @@ describe("a child scope follows an environment's preview onto the environment's 
     // A child of the preview, beside it on v1's script.
     const record = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: record, vertical: slug, scopeType: 'record', parentScopeId: stage });
+    await besideParent(host, staff, t, record);
     await host.admin.activateScope(staff, t, record);
-    await host.admin.setScopeServingRef(staff, t, record, null);
-    await host.admin.bindScopeVersion(staff, t, record, v1.id);
     storeOf(v1Script).set(record, rows('r'));
 
     expect((await app.request(`${base}/environments`, { method: 'POST', headers, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
@@ -304,9 +304,11 @@ describe("a child scope follows an environment's preview onto the environment's 
   const born = async (v: { id: string; verticalSlug: string }, extra: { kind?: 'preview'; slug?: string; scopeType?: string; parentScopeId?: ScopeId } = {}): Promise<ScopeId> => {
     const s = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: v.verticalSlug, ...extra });
+    await besideParent(host, staff, t, s);
     await host.admin.activateScope(staff, t, s);
-    await host.admin.setScopeServingRef(staff, t, s, null);
-    await host.admin.bindScopeVersion(staff, t, s, v.id);
+    const family = await familyNow(host, staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, null, { family });
+    await host.admin.bindScopeVersion(staff, t, s, v.id, { family });
     storeOf(await archiveOf(v.verticalSlug, v.id)).set(s, rows('a'));
     return s;
   };
