@@ -25,6 +25,8 @@ async function putToUse(admin: HostAdmin, actor: PlatformActorId, scope: Scope, 
   const uses: PutToUse[] = rows.map((row) => ({ id: row.id, versionIds: versionsIn(row) }));
   const named = new Set([scope.vertical, ...rows.map((row) => (row.after as Said)?.vertical)].filter((slug): slug is string => typeof slug === 'string'));
   const team = [...named].some((slug) => !slug.includes('/')) ? (await admin.getTenant(actor, scope.tenantId))?.slug : undefined;
+  // Both apps where a listed one has the team's short name: which of them a row meant depends on what was registered when
+  // it was written. An erasure may then stay open for a store the scope never used, and never closes over one it did.
   const slugs = new Set([...named].flatMap((slug) => (team === undefined || slug.includes('/') ? [slug] : [slug, `${team}/${slug}`])));
   const ranOn = new Set([scope.servingRef, ...copies.map((copy) => copy.scriptRef)]);
   for (const slug of slugs) {
@@ -46,6 +48,7 @@ async function putToUse(admin: HostAdmin, actor: PlatformActorId, scope: Scope, 
     // A release into an earlier major moves no channel. It matters to a scope that has run on that major's script.
     if (serving?.earlier?.some((script) => ranOn.has(script.ref))) {
       const majors = ((await admin.listVerticals(actor)).find((app) => app.slug === slug)?.earlierMajors ?? []).filter((major) => ranOn.has(major.ref));
+      // The registry says what each runs now, so a release the log does not show yet is in it. `level` is for a tenant's rows alone.
       now.push(...majors.map((major) => major.versionId));
       for (let cursor: string | undefined, read = ROWS_PAGE; read === ROWS_PAGE;) {
         const page = await admin.auditLog(actor, { vertical: slug, action: 'promoteVersion', since: scope.createdAt, limit: ROWS_PAGE, ...(cursor ? { cursor } : {}) });
