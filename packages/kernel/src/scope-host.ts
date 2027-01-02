@@ -328,6 +328,7 @@ import type { ReadTogetherOptions, TogetherAnswer, TogetherRead } from './read-t
 import type { SupersedeMajor } from './release-within-major.js';
 import type { ArchiveScopeOutcome, HostnameUnbindOutcome, KeptAddresses } from './held-hostnames.js';
 import type { ScopeActivationVersion } from './promote-review.js';
+import type { ScopeFamily, ScopeMoved, ScopePair } from './scope-family.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -3316,8 +3317,10 @@ export interface HostAdmin {
       environmentAcknowledge?: EnvironmentServeAcknowledgement;
       /** Who approved this version for the scope, and why that was needed. Recorded on the admin row as given. */
       approval?: PublishApproval;
+      /** K-64: the scope, its parent and its children as the caller judged them (`ScopeFamily`). Judged in the write where it changes the scope's script. */
+      family?: ScopeFamily;
     },
-  ): Promise<void>;
+  ): Promise<ScopeMoved>;
   /**
    * Which apps in the scope's tenant binding `versionId` would break (#1756): the answer
    * `bindScopeVersion` refuses on, as a read, so a route can ask it BEFORE it moves any data
@@ -3613,8 +3616,8 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
     servingRef: string | null,
-    opts?: { acknowledge?: BindAcknowledgement; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation },
-  ): Promise<void>;
+    opts?: { acknowledge?: BindAcknowledgement; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation; family?: ScopeFamily },
+  ): Promise<ScopeMoved>;
 
   /**
    * Move a fork's GC deadline (preview-and-snapshots.md §9). The reap sweep deletes any
@@ -5300,8 +5303,11 @@ export interface HostAdmin {
    * while it has never started, and none comes up without the one it was given. The write lands only while the scope
    * and what its app serves are what the caller read (`ScopeActivationVersion`). Otherwise nothing is written and the
    * refusal is `isActivationRace`. A scope that is active already is left as it is, its version too.
+   *
+   * A child comes up on its parent's script only (K-64), where the parent is still what `opts.parent` read before the
+   * child was seated. Left out, it is read here.
    */
-  activateScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { version?: ScopeActivationVersion }): Promise<void>;
+  activateScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { version?: ScopeActivationVersion; parent?: ScopePair }): Promise<ScopeMoved>;
 
   /** active → suspended. Reversible containment (incident, dispute). */
   suspendScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;

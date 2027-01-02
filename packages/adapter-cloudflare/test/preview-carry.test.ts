@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type ScopeTable, type TenantId } from '@substrat-run/contracts';
-import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, moveMarkOf, type CopyRestoreFence, type KeptCopy, type MoveSealCall, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, moveMarkOf, previewScopeSlug, type CopyRestoreFence, type KeptCopy, type MoveSealCall, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   createControlPlaneApi,
@@ -16,7 +16,7 @@ import {
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { heldVersion } from '@substrat-run/contract-tests';
+import { heldVersion, SCOPE_TYPE_PERMISSIONS } from '@substrat-run/contract-tests';
 import { STAGE_IDLE_MS } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -2951,6 +2951,43 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(done.status).toBe(200);
       expect(await served(hostname)).toEqual({ ref: refOf.get(version.v2), bodies: review });
       expect(await noStage('v2', preview)).toEqual([]);
+    });
+
+    // K-64: a preview that is no copy may hold children, and they run on its script.
+    it("a preview's child goes with it, judged again once the job has copied, and a copy that waits for it is not lost", async () => {
+      const typed = new CloudflareScopeHost({ scope: env.SCOPE_TYPES_SCOPE, controlPlane: env.PC_CONTROL_PLANE, permissions: SCOPE_TYPE_PERMISSIONS });
+      const [parent, child] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+      const on = { servingRef: null, verticalVersionId: version.v1 };
+      await typed.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'bg-kids') });
+      // Both served per version, whatever the app is served from by now.
+      await dir.admin.setScopeServingRef(staff, t, parent, null);
+      await dir.admin.bindScopeVersion(staff, t, parent, version.v1);
+      await dir.admin.activateScope(staff, t, parent);
+      await typed.provisionScope(staff, { tenantId: t, scopeId: child, vertical: slug, scopeType: 'record', parentScopeId: parent });
+      await dir.admin.setScopeServingRef(staff, t, child, null, { family: { parent: on } });
+      await dir.admin.bindScopeVersion(staff, t, child, version.v1, { family: { parent: on } });
+      await dir.admin.activateScope(staff, t, child, { parent: on });
+      const data = many(30, 'kids');
+      await hostFor('v1').restoreScopeLocal(parent, notes(...data));
+      await hostFor('v1').restoreScopeLocal(child, notes('of the child'));
+
+      expect((await pushBg('bg-kids', 'v2')).status).toBe(202);
+      await pumpToDone();
+      await dir.admin.suspendScope(staff, t, child);
+      const held = await pushBg('bg-kids', 'v2');
+      expect([held.status, held.body.detail ?? held.body.error]).toEqual([409, expect.stringContaining(`the child ${child} of scope ${parent} is suspended`)]);
+      for (const s of [parent, child]) expect((await dir.admin.getScopeRecord(staff, t, s))?.verticalVersionId).toBe(version.v1);
+      await dir.admin.unsuspendScope(staff, t, child);
+
+      const done = await pushBg('bg-kids', 'v2');
+      expect(done.status, JSON.stringify(done.body)).toBe(200);
+      expect((done.body as unknown as { notes: string[] }).notes).toContainEqual(`Its child scopes were copied with it: ${child}.`);
+      for (const [s, rows_] of [[parent, data], [child, ['of the child']]] as const) {
+        expect((await dir.admin.getScopeRecord(staff, t, s))?.verticalVersionId).toBe(version.v2);
+        expect(bodiesIn(await hostFor('v2').exportScopeLocal(s))).toEqual(rows_);
+      }
+      expect(jobs.jobs.size).toBe(0);
+      await typed.close();
     });
 
     it('a carry a job copied does not load over data that reached its target while it ran', async () => {

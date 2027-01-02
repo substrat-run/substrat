@@ -85,8 +85,8 @@ describe('a request that waits in a held app runs once when the app returns whil
   });
 });
 
-it('a request the platform took up just before the seal runs again after the move, and makes the one scope', async () => {
-  const { a, n, from, ran, taken, drain, made } = await asking();
+it('a request the platform took up just before the seal makes its one scope, and the app stays beside it', async () => {
+  const { n, from, ran, taken, drain, made } = await asking();
   let releaseIt = () => {};
   const sealed = new Promise<void>((r) => { releaseIt = r; });
   let first: Promise<unknown> | undefined;
@@ -107,14 +107,14 @@ it('a request the platform took up just before the seal runs again after the mov
     expect((await made()).children).toHaveLength(1);
   };
   const moved = await w.adopt(n);
-  expect(moved.status, moved.text).toBe(200);
-  // The scope is on the script it was made on, so the request is not done until it runs where the app does.
   const [child] = (await made()).children;
-  expect([await drain(), await made()]).toMatchObject([{ done: 0 }, { status: 'pending', named: child, children: [child] }]);
-  const app = await w.recordOf(n);
-  await w.dir.admin.setScopeServingRef(w.staff, n.t, scopeId.parse(child!), a.live);
-  await w.dir.admin.bindScopeVersion(w.staff, n.t, scopeId.parse(child!), app.verticalVersionId!);
-  expect([await drain(), ran]).toMatchObject([{ done: 1 }, [from, a.live, a.live]]);
+  // The move did not know of the scope, so it moves nothing and names it.
+  expect([moved.status, await w.refOf(n)], moved.text).toEqual([409, from]);
+  expect(moved.text).toContain(child);
+  const { servingRef } = (await w.dir.admin.getScopeRecord(w.staff, n.t, scopeId.parse(child!)))!;
+  expect(servingRef ?? from).toBe((await w.recordOf(n)).servingRef ?? from);
+  // The app is open again where it was, and the request is done there.
+  expect([await drain(), ran]).toMatchObject([{ done: 1 }, [from, from]]);
   expect(await made()).toEqual({ status: 'done', named: child, children: [child] });
 });
 

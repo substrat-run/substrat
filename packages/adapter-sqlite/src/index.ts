@@ -1247,6 +1247,14 @@ import {
   servedFromRow,
   servesAsFrom,
   type ExpectedServing,
+  activationAsNamedIn,
+  childApartRefusal,
+  samePair,
+  scopeFamilyRefusalIn,
+  type NamedFamily,
+  type ScopeFamily,
+  type ScopeMoved,
+  type ScopePair,
   type ReviewedVersion,
   bindExportBreaksOf,
   bindExportBreakRefusal,
@@ -12512,6 +12520,19 @@ export class SqliteScopeHost implements ScopeHost {
     };
     // The (version, scope) pair a bind and its impact read both start from, and the refusals
     // that come before any export-break question, in the order the bind makes them (#1756).
+    /** The script a scope with this pair runs on (K-64), or null where none is on record. */
+    const scriptOf = async (pair: ScopePair): Promise<string | null> =>
+      pair.servingRef ?? (pair.verticalVersionId ? (await readVersion(pair.verticalVersionId))?.deploymentRef ?? null : null);
+    const pairOfRow = (row: { serving_ref?: string | null; vertical_version_id?: string | null }): ScopePair =>
+      ({ servingRef: row.serving_ref ?? null, verticalVersionId: row.vertical_version_id ?? null });
+    /** What is compared in the write: the scope and its family as named, and whether the script changes at all. */
+    const namedFamily = async (scope: ScopeRow, set: Partial<ScopePair>, family: ScopeFamily | undefined): Promise<NamedFamily> => {
+      const own = family?.own ?? pairOfRow(scope);
+      const to = { ...own, ...set };
+      return { ...family, own, sameScript: samePair(own, to) || (await scriptOf(own)) === (await scriptOf(to)) };
+    };
+    const judged: ScopeMoved = { family: 'judged' };
+
     const bindTarget = async (tenantId: string, scopeId: string, versionId: string) => {
       const v = await readVersion(versionId);
       if (!v) throw substratError('not_found', `unknown version ${versionId}`);
@@ -14896,9 +14917,16 @@ export class SqliteScopeHost implements ScopeHost {
               expiresAt: prePromoteSnapshotExpiresAt(Date.parse(this.clock())),
             });
           }
-          this.directoryWriteAndAudit(() => this.directory
-            .prepare('UPDATE scopes SET vertical_version_id = ?, vertical = ? WHERE scope_id = ?')
-            .run(versionId, verticalSlug, s.scope_id).changes > 0,
+          // K-64: an install with no script before and after moves nowhere. One that leaves a script takes its children
+          // along in this same pass, so they are named as the pass has left them so far.
+          const parent = s.parent_scope_id
+            ? this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(s.parent_scope_id) as ScopeRow | undefined
+            : undefined;
+          const family = await namedFamily(s, { verticalVersionId: versionId }, {
+            ...(parent ? { parent: pairOfRow(parent) } : {}),
+            children: owned.filter((o) => o.parent_scope_id === s.scope_id).map((o) => ({ id: o.scope_id, status: o.status, ...pairOfRow(o) })),
+          });
+          const moved = this.moveScopeRow({ versionId, vertical: verticalSlug }, s.tenant_id as TenantId, s.scope_id as ScopeId, { family },
             () => this.recordAdmin(
               actor,
               'bindScopeVersion',
@@ -14906,6 +14934,8 @@ export class SqliteScopeHost implements ScopeHost {
               prev ? { versionId: prev.id, version: prev.version } : null,
               { versionId, vertical: verticalSlug, version: incoming.version, via: 'promoteVersion' },
             ));
+          if (!moved) throw substratError('precondition_failed', `scope ${s.scope_id} moved while the version was being promoted. Promote it again`);
+          s.vertical_version_id = versionId;
         }
       },
       listChannels: async (actor, verticalSlug: string, page) => {
@@ -15049,9 +15079,9 @@ export class SqliteScopeHost implements ScopeHost {
           const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
           if (refusal) throw refusal;
         };
-        const moved = servingRef === undefined
-          ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, v.verticalSlug], tenantId, scopeId, opts, audit, judge)
-          : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, v.verticalSlug, servingRef], tenantId, scopeId, opts, audit, judge);
+        const route = servingRef === undefined ? {} : { servingRef };
+        const family = await namedFamily(scope, { verticalVersionId: versionId, ...route }, opts?.family);
+        const moved = this.moveScopeRow({ versionId, vertical: v.verticalSlug, ...route }, tenantId, scopeId, { ...opts, family }, audit, judge);
         if (!moved) {
           // The erasure and copy-move conditions keep their own refusal: only a moved binding or a
           // moved serving version is the race a rebind's review answers.
@@ -15063,6 +15093,7 @@ export class SqliteScopeHost implements ScopeHost {
         }
         // D-83 with D-89: the caller's running version names what its bindings take, its environments' pairs' too.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+        return judged;
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
@@ -15524,12 +15555,14 @@ export class SqliteScopeHost implements ScopeHost {
           const breaks = await this.bindBreaks(actor, mapScope(scope), bound, servingRef);
           if (breaks.length > 0) throw substratError('precondition_failed', bindExportBreakRefusal(breaks));
         }
-        if (!this.moveScopeRow('serving_ref = ?', [servingRef], tenantId, scopeId, opts,
+        const family = await namedFamily(scope, { servingRef }, opts?.family);
+        if (!this.moveScopeRow({ servingRef }, tenantId, scopeId, { ...opts, family },
           () => this.recordAdmin(actor, 'setScopeServingRef', { tenantId, scopeId },
             { servingRef: scope.serving_ref },
             { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }))) {
-          throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
+          throw substratError('precondition_failed', 'scope erasure, reap or binding changed; reload and retry');
         }
+        return judged;
       },
       recordKeptCopyResolution: async (actor, tenantId, scopeId, r) => {
         const scope = this.directory
@@ -16862,19 +16895,42 @@ export class SqliteScopeHost implements ScopeHost {
         // Every OTHER state still refuses: reviving a suspended scope through here
         // would route around unsuspend and its audit entry.
         const current = this.directory
-          .prepare('SELECT status FROM scopes WHERE scope_id = ? AND tenant_id = ?')
-          .get(scopeId, tenantId) as { status: string } | undefined;
-        if (current?.status === 'active') return;
+          .prepare('SELECT * FROM scopes WHERE scope_id = ? AND tenant_id = ?')
+          .get(scopeId, tenantId) as ScopeRow | undefined;
+        if (current?.status === 'active') return judged;
         const on = opts?.version;
-        if (!on) return transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
-        const { v, scope } = await bindTarget(tenantId, scopeId, on.versionId);
+        const target = on && await bindTarget(tenantId, scopeId, on.versionId);
+        const row = target?.scope ?? current;
+        const own = row && pairOfRow(row);
+        // K-64: a child comes up on its parent's script, where the parent is what its maker read before seating it.
+        let family: ScopeFamily | undefined = own && { own };
+        if (own && row.parent_scope_id && row.status === 'provisioning') {
+          const held = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(row.parent_scope_id) as ScopeRow | undefined;
+          const parent = opts?.parent ?? (held && pairOfRow(held));
+          if (parent && (await scriptOf(parent)) !== (await scriptOf({ ...own, ...(on ? { verticalVersionId: on.versionId } : {}) }))) {
+            throw childApartRefusal(scopeId, row.parent_scope_id);
+          }
+          family = { own, ...(parent ? { parent } : {}) };
+        }
+        const activate = () => {
+          const still = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
+          if (still?.status === 'provisioning' && !activationAsNamedIn(switchSqlOf(this.directory), scopeId, family)) throw activationRaceRefusal(scopeId);
+          return transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
+        };
+        if (!on || !target) {
+          this.directory.transaction(activate)();
+          return judged;
+        }
+        const { v, scope } = target;
         if (scope.vertical !== v.verticalSlug) throw substratError('conflict', activationAppRefusal(scopeId, on.versionId));
         const { expectedVersionId, servingRef } = on;
         const expectedServing = on.expectedServing && { vertical: v.verticalSlug, ...on.expectedServing };
+        const named = await namedFamily(scope, { verticalVersionId: on.versionId }, family);
         // One directory transaction: the version, the status and their two admin rows.
         this.directory.transaction(() => {
-          const moved = this.moveScopeRow('vertical_version_id = ?', [on.versionId], tenantId, scopeId,
-            { expectedVersionId, onScript: servingRef, onApp: v.verticalSlug, ...(expectedServing ? { expectedServing } : {}) },
+          if (!activationAsNamedIn(switchSqlOf(this.directory), scopeId, named)) throw activationRaceRefusal(scopeId);
+          const moved = this.moveScopeRow({ versionId: on.versionId }, tenantId, scopeId,
+            { expectedVersionId, onScript: servingRef, onApp: v.verticalSlug, family: named, ...(expectedServing ? { expectedServing } : {}) },
             () => this.recordAdmin(actor, 'bindScopeVersion', { tenantId, scopeId }, null, {
               versionId: on.versionId, vertical: v.verticalSlug, version: v.version, expectedVersionId, ...(expectedServing ? { expectedServing } : {}),
             }),
@@ -16883,6 +16939,7 @@ export class SqliteScopeHost implements ScopeHost {
           transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
         })();
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
+        return judged;
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
@@ -19380,30 +19437,39 @@ export class SqliteScopeHost implements ScopeHost {
    * the same transaction as the row. False when any condition failed and nothing was written.
    */
   private moveScopeRow(
-    set: string, setArgs: (string | null)[], tenantId: TenantId, scopeId: ScopeId,
+    set: { versionId?: string; vertical?: string; servingRef?: string | null }, tenantId: TenantId, scopeId: ScopeId,
     cond?: {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
       /** An activation's: the script and the app the scope has to be on still. */
       onScript?: string | null; onApp?: string;
+      /** K-64: the scope and its family as the caller judged them (`scopeFamilyRefusalIn`). */
+      family?: NamedFamily;
     }, audit?: () => void,
     /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
     judge?: () => void,
   ): boolean {
     const now = new Date().toISOString();
+    const cols: [string, string | null][] = [];
+    if (set.versionId !== undefined) cols.push(['vertical_version_id', set.versionId]);
+    if (set.vertical !== undefined) cols.push(['vertical', set.vertical]);
+    if (set.servingRef !== undefined) cols.push(['serving_ref', set.servingRef]);
     return this.directoryWriteAndAudit(() => {
       judge?.();
+      const apart = scopeFamilyRefusalIn(switchSqlOf(this.directory), scopeId, set, cond?.family);
+      if (apart === 'moved') return false;
+      if (apart) throw apart;
       // A move onto another script takes the reconcile receipt with it: it says what was seated in the copy left.
       const route = (this.directory.prepare('SELECT serving_ref FROM scopes WHERE scope_id = ?').get(scopeId) as { serving_ref: string | null } | undefined)?.serving_ref;
       const moved = this.directory.prepare(
-        `UPDATE scopes SET ${set} WHERE scope_id = ?
+        `UPDATE scopes SET ${cols.map(([c]) => `${c} = ?`).join(', ')} WHERE scope_id = ?
          ${cond?.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
          ${cond?.onScript === undefined ? '' : 'AND serving_ref IS ?'}
          ${cond?.onApp === undefined ? '' : 'AND vertical IS ?'}
          ${cond?.expectedErasureEpoch === undefined ? '' : 'AND COALESCE(erasure_epoch, 0) = ? AND reap_claimed_at IS NULL'}
          ${cond?.confirmMove === undefined ? '' : COPY_MOVE_LIVE_PREDICATE}
          ${cond?.expectedServing === undefined ? '' : SERVES_NOW_PREDICATE}`,
-      ).run(...setArgs, scopeId,
+      ).run(...cols.map(([, v]) => v), scopeId,
         ...(cond?.expectedVersionId === undefined ? [] : [cond.expectedVersionId]),
         ...(cond?.onScript === undefined ? [] : [cond.onScript]),
         ...(cond?.onApp === undefined ? [] : [cond.onApp]),

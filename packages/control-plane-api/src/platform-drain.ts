@@ -106,6 +106,8 @@ import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { activateSeated, activationOf } from './activate-install.js';
+import { pairOfScope } from './child-scopes.js';
+import { mapError } from './errors.js';
 import { appNamesIn, registeredSlugOf, servingIfAny } from './scope-deployment.js';
 import type { AskEarlierMajors } from './earlier-major.js';
 import { DataNotWhereServed } from './scope-move-seal.js';
@@ -1299,6 +1301,12 @@ export async function adoptServingForProvisioning<S extends Scope | undefined>(
   return { ...scope, servingRef: serving.ref };
 }
 
+/** A refused placing of a child, as what asks for another pass: the request keeps the scope it made. */
+function placedAgain(cause: unknown): never {
+  const { status } = mapError(cause);
+  throw new ControlPlaneError(status < 500 ? status : 503, cause instanceof Error ? cause.message : String(cause), undefined, { cause });
+}
+
 /**
  * K-64: a still-provisioning child onto its parent's script, and with its activation onto its version, so the two are one
  * deployment from the child's first request: host code reaches a child only in its own deployment,
@@ -1325,9 +1333,14 @@ async function placeBesideParent(
     return scope;
   }
   if (to && from !== to && (await hasBeenOn(host.admin, actor, scope, to))) return needsItsData(scope.id);
-  if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
+  // Each write names both as they were read: a parent moved since, or a child another pass placed, refuses it, and the
+  // request stays pending for the next pass to read them again.
+  const named = { own: pairOfScope(scope), parent: pairOfScope(parent) };
+  if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref, { family: named }).catch(placedAgain);
   const version = ref === null ? parent.verticalVersionId : null;
-  if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
+  if (version && scope.verticalVersionId !== version) {
+    await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version, { family: { ...named, own: { ...named.own, servingRef: ref } } }).catch(placedAgain);
+  }
   return { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
 }
 
@@ -1492,16 +1505,20 @@ async function provisionScopeBeside(
     throw e;
   }
   const born = await admin.getScopeRecord(actor, input.tenantId, input.scopeId);
-  const created = child
-    ? await placeBesideParent(host, actor, born, parent)
+  // K-64: read after the child's row is there, which keeps the parent from moving, and on every pass anew. This one
+  // reading serves the child's placing, its seat and its activation.
+  const beside = child ? await admin.getScopeRecord(actor, input.tenantId, input.parentScopeId) : undefined;
+  if (child && !beside) throw new ControlPlaneError(503, `the parent ${input.parentScopeId} of scope ${input.scopeId} could not be read. The request is run again`);
+  const created = beside
+    ? await placeBesideParent(host, actor, born, beside)
     : await adoptServingForProvisioning(host, actor, born, { ask: deps.askEarlierMajors });
   if (typeof created === 'string') return { ok: false, status: 409, error: created };
-  const seatedIn = child && created ? { ...created, verticalVersionId: parent.verticalVersionId ?? created.verticalVersionId } : created;
+  const seatedIn = beside && created ? { ...created, verticalVersionId: beside.verticalVersionId ?? created.verticalVersionId } : created;
   const vertical = seatedIn ? await deps.resolveVerticalForScope(seatedIn) : undefined;
   if (!vertical) {
     return { ok: false, status: 501, error: `no deployment is bound for app '${parent.vertical}'` };
   }
-  const activation = await activationOf(admin, actor, created!, child ? parent : undefined);
+  const activation = await activationOf(admin, actor, created!, beside);
   const entitlements = await admin.listEntitlements(actor, input.tenantId);
   // #301: a sibling's provision callback carries the tenant's store handles like a first
   // install's does — the stores are per (tenant, vertical), so this re-resolves what the
@@ -1549,8 +1566,11 @@ async function provisionScopeBeside(
       ...carry,
     }, opts),
   );
-  await activateSeated(admin, actor, input.tenantId, input.scopeId, activation);
-  return { ok: true, scopeId: input.scopeId };
+  const came = await activateSeated(admin, actor, input.tenantId, input.scopeId, activation, beside);
+  return {
+    ok: true, scopeId: input.scopeId,
+    ...(beside && came?.family === 'not_judged' ? { note: 'the scope is active, and the directory did not say that it looked at where its parent runs: look at both' } : {}),
+  };
 }
 
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';

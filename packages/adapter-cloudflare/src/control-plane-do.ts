@@ -409,6 +409,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
+import { FAMILY_JUDGED, scopeFamilyRefusalIn, type FamilyAnswer, type NamedFamily, type ScopeFamily } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
 import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning, STANDING_ALARM_STALE_MS } from '@substrat-run/kernel/alarm';
@@ -2592,6 +2593,8 @@ export const REPLIED_METHODS = [
   // #3638: a bind judged by a named environment's checkpoints in its write. New, so a DO from before
   // refuses it rather than commit the bind unjudged with the acknowledgement dropped.
   'bindScopeVersionJudged',
+  // K-64: a move that would part a family is refused in its write, with its code.
+  'setScopeServingRef',
   // New, so a DO from before refuses it rather than activate a scope without the version it was sent.
   'activateScopeOn',
   'recordStoreDriverReleaseAndAudit',
@@ -6703,6 +6706,8 @@ export class ControlPlaneDO extends DurableObject {
     from: string[],
     to: ScopeStatus,
     action: string,
+    /** K-64: for a scope made active for the first time, itself and its parent as the host read them. */
+    family?: ScopeFamily,
   ): TransitionOutcome | Promise<TransitionOutcome> {
     const at = new Date().toISOString();
     // K-69: an install that became active may have been bound before it was, or have slept through promotes.
@@ -6711,11 +6716,11 @@ export class ControlPlaneDO extends DurableObject {
         to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId]), ...this.environmentsBoundFrom(tenantId, [scopeId]),
       ], { wrote: (o) => o.ok });
     if (this.scopesCutOver(tenantId)) {
-      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, ...ownedOnWire(this.besideScope(tenantId)) })));
+      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, ...(family ? { family } : {}), ...ownedOnWire(this.besideScope(tenantId)) })));
     }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
-    return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
+    return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at, family)));
   }
 
   /**
@@ -6725,12 +6730,12 @@ export class ControlPlaneDO extends DurableObject {
   activateScopeOn(
     tenantId: string, scopeId: string, versionId: string, vertical: string,
     expected: { versionId: string | null; servingRef: string | null; serving?: ExpectedServing },
-    audit: AdminEntryInput,
+    audit: AdminEntryInput, family?: NamedFamily,
   ): Promise<ActivationOutcome> {
     const at = new Date().toISOString();
     const on = {
       set: { versionId, vertical },
-      cond: { expectedVersionId: expected.versionId, onScript: expected.servingRef, onApp: vertical },
+      cond: { expectedVersionId: expected.versionId, onScript: expected.servingRef, onApp: vertical, ...(family ? { family } : {}) },
       audit: audit as unknown as ScopeAdminEntry,
       // #4134: as a move does, since the version now served may still take a detached delivery's late write.
       clearSignIn: { audit: detachedClearEntry(audit) as unknown as ScopeAdminEntry, ifDetached: { flipUntil: this.signInFlipUntil(tenantId) } },
@@ -8672,8 +8677,8 @@ export class ControlPlaneDO extends DurableObject {
    *  conditional move lost its compare-and-set: the host throws, since a refusal thrown here
    *  would cross the RPC boundary without its code. */
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number,
-    confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntryInput): Promise<boolean> {
-    return this.moveScopeRow({ servingRef }, scopeId, { expectedErasureEpoch, confirmMove }, audit);
+    confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntryInput, family?: NamedFamily): Promise<FamilyAnswer> {
+    return this.moveScopeRow({ servingRef }, scopeId, { expectedErasureEpoch, confirmMove, family }, audit);
   }
 
   /** Move a fork's GC deadline forward, or pin it (`null`) — preview-and-snapshots.md §9. False
@@ -9081,7 +9086,7 @@ export class ControlPlaneDO extends DurableObject {
    * `servingRef` moves the route in the same write, and `expectedServing` holds it to what the
    * target lineage's serving script runs, read in this same synchronous transaction.
    */
-  bindScopeVersionJudged(...args: Parameters<ControlPlaneDO['bindScopeVersion']>): Promise<boolean> {
+  bindScopeVersionJudged(...args: Parameters<ControlPlaneDO['bindScopeVersion']>): Promise<FamilyAnswer> {
     return this.bindScopeVersion(...args);
   }
 
@@ -9093,7 +9098,9 @@ export class ControlPlaneDO extends DurableObject {
     expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string,
     expectedServing?: ExpectedServing, audit?: AdminEntryInput,
     /** #3638: what this bind acknowledges if the scope is a named environment's preview. */
-    environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean> {
+    environmentAcknowledge?: EnvironmentServeAcknowledgement,
+    /** K-64: the scope and its family as the caller judged them, compared in this write. */
+    family?: NamedFamily): Promise<FamilyAnswer> {
     // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
@@ -9113,7 +9120,7 @@ export class ControlPlaneDO extends DurableObject {
     };
     return this.moveScopeRow(
       servingRef === undefined ? { versionId, vertical: verticalSlug } : { versionId, vertical: verticalSlug, servingRef },
-      scopeId, { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge,
+      scopeId, { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing, family }, audit, judge,
     );
   }
 
@@ -9142,14 +9149,14 @@ export class ControlPlaneDO extends DurableObject {
     set: ScopeMoveSet, scopeId: string,
     cond: {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
-      expectedServing?: ExpectedServing;
+      expectedServing?: ExpectedServing; family?: NamedFamily;
     }, audit?: AdminEntryInput,
     /**
      * Judged first, in the write's own transaction, with the scope's tenant: a throw refuses the move with nothing
      * written. A promise only for a tenant whose scopes are cut over, which is judged in a scope step.
      */
     judge?: (tenantId: string | undefined) => void | Promise<void>,
-  ): Promise<boolean> {
+  ): Promise<FamilyAnswer> {
     // K-68 step 3f, option A: a move onto an app the row is not of yet is registered in that app's index
     // first. A move within the app (every version bind of an install) adds nothing to it and registers nothing.
     const vertical = set.vertical;
@@ -9200,7 +9207,7 @@ export class ControlPlaneDO extends DurableObject {
    * the write before anything is written: what is already installed runs and moves within its app as
    * before, since none of that registers anything.
    */
-  private async withInstallIntent<T extends ScopeCreated>(vertical: string, write: (register: InstallIntentRegister) => T | Promise<T>): Promise<T> {
+  private async withInstallIntent<T extends ScopeCreated | FamilyAnswer>(vertical: string, write: (register: InstallIntentRegister) => T | Promise<T>): Promise<T> {
     const ns = appInstallIndexNamespaceOf(this.env);
     const registered: string[] = [];
     const index = ns ? appInstallIndexStub(ns, vertical) : null;
@@ -9247,14 +9254,14 @@ export class ControlPlaneDO extends DurableObject {
     set: ScopeMoveSet, scopeId: string,
     cond: {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
-      expectedServing?: ExpectedServing;
+      expectedServing?: ExpectedServing; family?: NamedFamily;
     }, audit?: AdminEntryInput,
     judge?: (tenantId: string | undefined) => void | Promise<void>,
-  ): Promise<boolean> {
+  ): Promise<FamilyAnswer> {
     const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
     // D-83 with D-89: the scope's version names what its contract bindings take, its environments' pairs' too.
     if (cut !== null) {
-      return this.armingReconciles(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), [scopeId, ...this.environmentsBoundFrom(cut, [scopeId])], { wrote: (moved) => moved });
+      return this.armingReconciles(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), [scopeId, ...this.environmentsBoundFrom(cut, [scopeId])], { wrote: (moved) => moved !== false });
     }
     const now = new Date().toISOString();
     const { sql: setSql, args: setArgs } = scopeMoveSetSql(set, cond.confirmMove !== undefined);
@@ -9264,6 +9271,9 @@ export class ControlPlaneDO extends DurableObject {
       judge?.(tenant);
       const marked = cond.confirmMove?.marked ? cond.confirmMove.moveId : undefined;
       if (marked !== undefined && !moveMarkStandsIn(this.sql, tenant ?? '', scopeId, marked, Date.now())) return false;
+      const apart = scopeFamilyRefusalIn(this.kernelSql, scopeId, set, cond.family);
+      if (apart === 'moved') return false;
+      if (apart) throw apart;
       const moved = this.sql.exec(
         `UPDATE scopes SET ${setSql} WHERE scope_id = ?
          ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -9299,7 +9309,7 @@ export class ControlPlaneDO extends DurableObject {
       await this.handOverScopeCopy(confirmedTenant, Date.parse(now));
     }
     const tenant = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id;
-    return this.armingReconciles(written, [scopeId, ...(tenant ? this.environmentsBoundFrom(tenant, [scopeId]) : [])], { wrote: (moved) => moved });
+    return this.armingReconciles<FamilyAnswer>(written && FAMILY_JUDGED, [scopeId, ...(tenant ? this.environmentsBoundFrom(tenant, [scopeId]) : [])], { wrote: (moved) => moved !== false });
   }
 
   /**
@@ -9310,9 +9320,9 @@ export class ControlPlaneDO extends DurableObject {
    */
   private async moveScopeRowFirst(
     tenantId: string, set: ScopeMoveSet, scopeId: string,
-    cond: { expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation; expectedServing?: ExpectedServing },
+    cond: { expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation; expectedServing?: ExpectedServing; family?: NamedFamily },
     audit: AdminEntryInput | undefined, judge: ((tenantId: string | undefined) => void | Promise<void>) | undefined,
-  ): Promise<boolean> {
+  ): Promise<FamilyAnswer> {
     let now = '';
     const moved = await this.scopeStep(tenantId, async () => {
       await judge?.(tenantId);
@@ -9334,11 +9344,12 @@ export class ControlPlaneDO extends DurableObject {
       const clearSignIn = set.versionId !== undefined
         ? { audit: (audit ? detachedClearEntry(audit) : null) as unknown as ScopeAdminEntry | null, ifDetached: { flipUntil: this.signInFlipUntil(tenantId) } }
         : undefined;
-      return this.scopeFirst<boolean>(tenantId, {
+      return this.scopeFirst<FamilyAnswer>(tenantId, {
         kind: 'move', scopeId, set, ...(clearSignIn === undefined ? {} : { clearSignIn }),
         cond: {
           ...(cond.expectedVersionId === undefined ? {} : { expectedVersionId: cond.expectedVersionId }),
           ...(cond.expectedErasureEpoch === undefined ? {} : { expectedErasureEpoch: cond.expectedErasureEpoch }),
+          ...(cond.family === undefined ? {} : { family: cond.family }),
         },
         confirm: cond.confirmMove ? { move: cond.confirmMove, at: now, ...(this.copiesCutOver(tenantId) ? { copies: true as const } : {}) } : null,
         audit: (audit ?? null) as unknown as ScopeAdminEntry | null,

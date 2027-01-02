@@ -294,8 +294,9 @@ it("the router's link read answers a child's parent, app, status and script, and
   const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
   const plant = async (id: typeof parent, link: object = {}) => {
     await dir.provisionScope(tenant, id, { ...resolveScopeRecord({ tenantId: tenant, scopeId: id, vertical: 'acme/clinic' }), ...link }, new Date().toISOString());
+    // Before it is active, and with the parent named: a child comes up on its parent's script.
+    await host.admin.setScopeServingRef(actor, tenant, id, 'clinic-serving', id === child ? { family: { parent: { servingRef: 'clinic-serving', verticalVersionId: null } } } : {});
     await host.admin.activateScope(actor, tenant, id);
-    await dir.setScopeServingRef(id, 'clinic-serving');
   };
   await plant(parent);
   await plant(child, { scopeType: 'record', parentScopeId: parent });

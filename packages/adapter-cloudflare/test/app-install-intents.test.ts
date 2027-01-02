@@ -183,7 +183,7 @@ describe('install intents (K-68 step 3f, option A)', () => {
       // The installed scope is still read, and a version bind within its app registers nothing and lands.
       expect(await instance.getScopeRecord(tenantId, installed)).toMatchObject({ scope_id: installed, vertical });
       const versionId = ulid();
-      expect(await instance.bindScopeVersion(installed, versionId, vertical)).toBe(true);
+      expect(await instance.bindScopeVersion(installed, versionId, vertical)).toBe('judged');
       expect(state.storage.sql.exec('SELECT vertical_version_id FROM scopes WHERE scope_id = ?', installed).one()).toEqual({ vertical_version_id: versionId });
     });
   });

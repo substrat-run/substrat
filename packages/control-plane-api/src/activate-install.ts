@@ -1,6 +1,7 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { isActivationRace, isPrimaryScope, runningVersionOf, type HostAdmin, type ScopeActivationVersion } from '@substrat-run/kernel';
+import { isActivationRace, isPrimaryScope, runningVersionOf, type HostAdmin, type ScopeActivationVersion, type ScopeMoved } from '@substrat-run/kernel';
+import { pairOfScope } from './child-scopes.js';
 import { mapError } from './errors.js';
 import { servingIfAny } from './scope-deployment.js';
 
@@ -36,11 +37,11 @@ export async function activationOf(admin: Admin, actor: PlatformActorId, scope: 
 /**
  * Activate an install the drain just seated, on what `activationOf` read before the seat. Every failure is a
  * `ControlPlaneError`: the drain keeps its request's scope id over one, where any other throw would make the next
- * pass mint a second scope. The host's own refusal is relayed. A lost race and a broken directory ask for another pass.
+ * pass mint a second scope. `parent`: a child's, as it was read before the child was placed and seated. The host's own refusal is relayed. A lost race and a broken directory ask for another pass.
  */
-export async function activateSeated(admin: Admin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, version: ScopeActivationVersion | null): Promise<void> {
+export async function activateSeated(admin: Admin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, version: ScopeActivationVersion | null, parent?: Scope): Promise<ScopeMoved> {
   try {
-    await admin.activateScope(actor, tenantId, scopeId, version ? { version } : undefined);
+    return await admin.activateScope(actor, tenantId, scopeId, { ...(version ? { version } : {}), ...(parent ? { parent: pairOfScope(parent) } : {}) });
   } catch (cause) {
     const { status } = mapError(cause);
     throw status < 500 && !isActivationRace(cause)
@@ -50,12 +51,13 @@ export async function activateSeated(admin: Admin, actor: PlatformActorId, tenan
 }
 
 /** Activate an install its caller seated in a request of its own: on what it is on now, read again when that moved. */
-export async function activateInstall(admin: Admin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+export async function activateInstall(admin: Admin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<ScopeMoved> {
   for (let attempt = 1; ; attempt++) {
     const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
-    const version = scope ? await activationOf(admin, actor, scope) : null;
+    const parent = scope?.parentScopeId ? await admin.getScopeRecord(actor, tenantId, scope.parentScopeId) : undefined;
+    const version = scope ? await activationOf(admin, actor, scope, parent) : null;
     try {
-      return await admin.activateScope(actor, tenantId, scopeId, version ? { version } : undefined);
+      return await admin.activateScope(actor, tenantId, scopeId, { ...(version ? { version } : {}), ...(parent ? { parent: pairOfScope(parent) } : {}) });
     } catch (e) {
       if (attempt >= ATTEMPTS || !isActivationRace(e)) throw e;
     }

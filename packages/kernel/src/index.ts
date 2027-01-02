@@ -2107,6 +2107,22 @@ export {
   type ExpectedServing,
   type ReviewedVersion,
 } from './promote-review.js';
+// K-64: a family moves whole. Both adapters judge a move of a scope's script with it, in the step that writes.
+export {
+  CHILD_WAYS,
+  FAMILY_JUDGED,
+  activationAsNamedIn,
+  childApartRefusal,
+  samePair,
+  scopeFamilyRefusalIn,
+  scopeMovedOf,
+  type FamilyAnswer,
+  type FamilyChild,
+  type NamedFamily,
+  type ScopeFamily,
+  type ScopeMoved,
+  type ScopePair,
+} from './scope-family.js';
 // K-65 (#3539): a listed app's promote ranked major is refused within its major, one into an earlier
 // major is refused, and one to a new major is served beside the old where the promote can serve it so.
 // Both adapters judge with it.

@@ -325,6 +325,8 @@ export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './m
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
 export { scopeTypesContractSuite, untypedScopeTypeContractSuite } from './scope-types-suite.js';
 export { childScopesContractSuite } from './child-scopes-suite.js';
+// K-64: a parent and its children run on one script, judged in the write that moves one of them.
+export { scopeFamilyContractSuite } from './scope-family-suite.js';
 export { verticalScopeTypesContractSuite } from './vertical-scope-types-suite.js';
 export {
   SCOPE_TYPE_CLINIC_MODULE_ID,

@@ -1,3 +1,4 @@
+import { besideParent } from './support/family.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -681,8 +682,9 @@ describe('a version without the supervisor class is refused while scopes live in
     const ids = { parent: scopeId.parse(ulid()), child: scopeId.parse(ulid()) };
     for (const s of [ids.parent, ids.child]) {
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(s === ids.child ? { scopeType: 'record', parentScopeId: ids.parent } : {}) });
+      await besideParent(host, staff, t, s);
+      if (s === ids.parent) await host.admin.setScopeServingRef(staff, t, s, stem);
       await host.admin.activateScope(staff, t, s);
-      await host.admin.setScopeServingRef(staff, t, s, stem);
     }
     standing.add(ids[which]);
     const res = await app.request(`/tenants/${t}/scopes/${ids.parent}/adopt-major`, { method: 'POST', headers: json, body: JSON.stringify({ major: 2 }) });

@@ -46,6 +46,13 @@ import {
   unjudgedBindingRefusal,
   type JudgedBinding,
   moveMarkOf,
+  FAMILY_JUDGED,
+  activationAsNamedIn,
+  activationRaceRefusal,
+  scopeFamilyRefusalIn,
+  type FamilyAnswer,
+  type NamedFamily,
+  type ScopeFamily,
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import { confirmCopyMoveIn } from './directory-tenant-copies.js';
@@ -312,7 +319,10 @@ export function setMigrationStateIn(
 
 // -- transitions ------------------------------------------------------------
 
-export type TransitionOutcome = { ok: true; status: string; vertical: string | null } | { ok: false; code: ErrorCode; message: string };
+export type TransitionOutcome =
+  /** `family`: set by a store that judges a first activation beside the scope's parent (K-64). */
+  | { ok: true; status: string; vertical: string | null; family?: typeof FAMILY_JUDGED }
+  | { ok: false; code: ErrorCode; message: string };
 
 export type FamilyArchiveOutcome =
   | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[];
@@ -397,11 +407,17 @@ export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: 
   store.carry({ kind: 'scopeTransitioned', tenantId, scopeId, to, ...ownOf(store) });
 }
 
-/** Judge, then move: one unit. */
-export function transitionScopeIn(store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], to: ScopeStatus, action: string, at: string): TransitionOutcome {
+/** Judge, then move: one unit. `family` (K-64): for a scope made active for the first time, itself and its parent as the caller read them. */
+export function transitionScopeIn(
+  store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], to: ScopeStatus, action: string, at: string, family?: ScopeFamily,
+): TransitionOutcome {
   const judged = judgeTransitionIn(store.sql, tenantId, scopeId, from, to, action);
-  if (judged.ok) applyTransitionIn(store, tenantId, scopeId, judged.status, to, at);
-  return judged;
+  if (!judged.ok) return judged;
+  if (to === 'active' && judged.status === 'provisioning' && !activationAsNamedIn(switchSqlOf(store.sql), scopeId, family)) {
+    return { ok: false, code: 'precondition_failed', message: activationRaceRefusal(scopeId).message };
+  }
+  applyTransitionIn(store, tenantId, scopeId, judged.status, to, at);
+  return { ...judged, family: FAMILY_JUDGED };
 }
 
 /**
@@ -634,6 +650,8 @@ export interface ScopeMoveCondition {
   onScript?: string | null;
   onApp?: string;
   expectedErasureEpoch?: number;
+  /** K-64: the scope's own pair and its family, judged with the write. A store from before it ignores this and answers `true`. */
+  family?: NamedFamily;
 }
 
 /** The copy move a scope's move confirms. `copies`: the ledger is the object's too (the fourteenth family), so the unit settles it. */
@@ -649,7 +667,8 @@ export interface CopyConfirm {
  * same exclusive step; a move that confirms a copy names the confirmation (`confirm`), written beside the
  * row, here or by the directory. The confirmation's own time limit is judged here again, and so is the copy
  * move's lease where this store holds the ledger (`copies`): a move settled meanwhile, or one that arrives late,
- * changes no route. False when a condition failed and nothing was written.
+ * changes no route. False when a condition failed and nothing was written. Throws where the move would part the scope
+ * from its family (`scopeFamilyRefusalIn`), before it writes.
  */
 export function moveScopeIn(
   store: ScopeStore,
@@ -666,13 +685,16 @@ export function moveScopeIn(
    * says one may: the cut-over tenant's holds are its object's (K-68 step 3e).
    */
   clearSignIn?: SignInClear,
-): boolean {
+): FamilyAnswer {
   // Judged here, since time passes between the caller's own reading and this write.
   if (confirm?.move.marked && !moveMarkStandsIn(store.sql, tenantId, scopeId, confirm.move.moveId, Date.now())) return false;
   const { sql: setSql, args } = scopeMoveSetSql(set, confirm !== null);
   // Judged by this object's clock as it writes, since the directory's own reading of both came before the call here.
   const at = new Date().toISOString();
   if (confirm?.move.notAfter !== undefined && at >= confirm.move.notAfter) return false;
+  const apart = scopeFamilyRefusalIn(switchSqlOf(store.sql), scopeId, set, cond.family);
+  if (apart === 'moved') return false;
+  if (apart) throw apart;
   const moved = store.sql.exec(
     `UPDATE scopes SET ${setSql} WHERE scope_id = ? AND tenant_id = ?
      ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
@@ -707,7 +729,7 @@ export function moveScopeIn(
       if (clearSignIn.audit) store.admin({ ...clearSignIn.audit, before: { signIn: before }, after: { signIn: null } });
     }
   }
-  return true;
+  return FAMILY_JUDGED;
 }
 
 /** An activation that records the scope's version with it: the move of its version, and its admin row. */
@@ -729,9 +751,10 @@ export type ActivationOutcome = TransitionOutcome | null;
 export function activateScopeOnIn(store: ScopeStore, tenantId: string, scopeId: string, on: ScopeActivation, at: string): ActivationOutcome {
   const judged = judgeTransitionIn(store.sql, tenantId, scopeId, ['provisioning'], 'active', 'activateScope');
   if (!judged.ok) return judged;
+  if (!activationAsNamedIn(switchSqlOf(store.sql), scopeId, on.cond.family)) return null;
   if (!moveScopeIn(store, tenantId, scopeId, on.set, on.cond, null, on.audit, on.clearSignIn)) return null;
   applyTransitionIn(store, tenantId, scopeId, judged.status, 'active', at);
-  return judged;
+  return { ...judged, family: FAMILY_JUDGED };
 }
 
 // -- fencing, reaping, erasure ----------------------------------------------
@@ -907,7 +930,7 @@ export type ScopeOp =
   // `audit` is ignored by an object that predates it, which answers `true` (`provisionScopeIn`).
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null; audit?: ScopeAdminEntry | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
-  | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
+  | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string; family?: ScopeFamily } & OwnedOnWire)
   // New, so an object from before refuses it rather than activate the scope without its version.
   | ({ kind: 'activateOn'; scopeId: string; on: ScopeActivation; at: string } & OwnedOnWire)
   // `judged` (#4401): sent where the object holds the bindings; one that predates it archives as before. `release`
@@ -973,7 +996,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       setMigrationStateIn(store, op.scopeId, op.schemaVersion, op.failure, op.at);
       return null;
     case 'transition':
-      return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
+      return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at, op.family);
     case 'activateOn':
       return activateScopeOnIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.on, op.at);
     case 'archiveFamily':

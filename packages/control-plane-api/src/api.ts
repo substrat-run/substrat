@@ -313,12 +313,12 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, MoveUnheld, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeCopyMoveConfirmation, ScopeHost } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, MoveUnheld, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeCopyMoveConfirmation, ScopeFamily, ScopeHost, ScopeMoved } from '@substrat-run/kernel';
 import type { DumpObjectRow } from '@substrat-run/contracts';
 import { ERASE_MARK_OWED_REASON, owedForTheMarkAlone, rebindRaceRefusal, rebindReviewRefusalOf, schemaObjectsGone, setSweepFailing, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertNoSignInRecordsLeft, assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
-import { type ScopeCopyRole, SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
+import { CHILD_WAYS, type ScopeCopyRole, SCOPE_COPY_LEASE_MS, ulidTime, COPY_RESTORE_FENCE_LAPSED, copyRestoreFence, moveUnheldOf, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
 import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
@@ -471,7 +471,7 @@ import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedM
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
-import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
+import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyAlreadyOn, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import {
@@ -521,7 +521,7 @@ import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON, type InstallNotMoved } from '@substrat-run/control-plane-client';
 import { adoptServingForProvisioning, provisionSiblingScope, routeDueFailed } from './platform-drain.js';
-import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
+import { childrenFirst, followingChildrenOf, namedChildren, pairOfScope, unreapedChildrenOf } from './child-scopes.js';
 import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskConnections, maskDump, maskRecords } from './mask.js';
@@ -8796,7 +8796,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const refuseLeavingUnrecordedStore = async (
     c: ReqCtx, scope: Scope, to: string, { withinApp = false, versionId }: { withinApp?: boolean; versionId?: string } = {},
-  ): Promise<string | undefined> => {
+  ): Promise<{ ref: string; family: ScopeFamily } | undefined> => {
     if ((await routeOf(c, scope)) !== null) return undefined;
     // First, so that the answer says where the rows are: an adopt, which the next refusal names, is refused for them too.
     if (scope.vertical && isPrimaryScope(scope)) {
@@ -8805,11 +8805,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const major = versionId === undefined ? undefined : serving?.earlier?.find((m) => m.versionId === versionId);
       const holding = serving ? await earlierMajorsOf(c)(scope, slug, serving, major?.ref ?? to) : [];
       if (serving && major && holding.length === 1 && holding[0] === major.ref) {
-        await refuseSplitFamily(c, scope, major.ref);
+        const family = await refuseSplitFamily(c, scope, major.ref);
         if (scope.status !== 'provisioning') {
           await refuseLoginsLeft({ admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef, retry: retryTransient }, { ...scope, vertical: slug }, serving.ref, major.ref);
         }
-        return major.ref;
+        return { ref: major.ref, family };
       }
     }
     if (scope.vertical && scope.status !== 'provisioning' && isPrimaryScope(scope) && !withinApp) {
@@ -8872,11 +8872,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     });
   };
 
-  /** Asked beside {@link refuseUncarriedState} by the two moves that take one scope alone, adopt and rebind, and by a bind that puts one on record in an earlier major's script. */
-  const refuseSplitFamily = async (c: ReqCtx, scope: Scope, to: string): Promise<void> => {
-    const refusal = await familyRefusal(c.var.admin, c.get('actor'), scope, to);
-    if (refusal) throw refusal;
-  };
+  /** Asked beside {@link refuseUncarriedState} by the two moves that take one scope alone, adopt and rebind, and by a bind that puts one on record in an earlier major's script. Answers the family as the move names it. */
+  const refuseSplitFamily = (c: ReqCtx, scope: Scope, to: string): Promise<ScopeFamily> => familyAlreadyOn(c.var.admin, c.get('actor'), scope, to);
 
   /** `earlierMajorsQuestion` for this request, which reads the list of scripts once for all its installs. */
   const earlierMajorsAsked = new WeakMap<ReqCtx, AskEarlierMajors>();
@@ -8932,7 +8929,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // One that runs there already leaves no script, so it leaves nothing behind.
     const thereAlready = await runsUnrecordedIn(c, scope, serving.ref);
     if (!thereAlready) await refuseUncarriedState(c, scope);
-    await refuseSplitFamily(c, scope, serving.ref);
+    const family = await refuseSplitFamily(c, scope, serving.ref);
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
@@ -8951,6 +8948,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const restored = await moveOntoServing(c, scope, source, dest, serving.ref, {
       acknowledge: opts.acknowledge,
       waits: opts.waits,
+      family,
       bind: {
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
@@ -9118,7 +9116,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const makeMajorMove = async (
     c: ReqCtx,
     move: MajorMove,
-    opts: { acknowledge?: BindAcknowledgement },
+    opts: { acknowledge?: BindAcknowledgement; family: ScopeFamily },
   ): Promise<{ snapshot?: ScopeId; tables: number } & MoveUnheld> => {
     const actor = c.get('actor');
     const { scope, slug, current, newest, on, source, dest } = move;
@@ -9135,6 +9133,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     try {
       restored = await moveOntoServing(c, scope, source, dest, current.ref, {
         acknowledge: opts.acknowledge,
+        family: opts.family,
         bind: {
           versionId: current.versionId,
           expectedVersionId: scope.verticalVersionId ?? null,
@@ -9253,12 +9252,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       own = { alreadyOnMajor: true };
     } else {
       const { on } = judged;
-      own = { from: { major: on.major, ref: on.entry.ref, versionId: on.versionId }, ...(await makeMajorMove(c, judged, opts)) };
+      own = { from: { major: on.major, ref: on.entry.ref, versionId: on.versionId }, ...(await makeMajorMove(c, judged, { ...opts, family: { own: pairOfScope(scope), children: namedChildren(children) } })) };
     }
     const followed: ({ scopeId: ScopeId; snapshot?: ScopeId; tables?: number } & MoveUnheld)[] = [];
+    // Each child goes where its parent is now, and nowhere else (K-64).
+    const parent = 'already' in judged ? pairOfScope(scope) : { servingRef: current.ref, verticalVersionId: current.versionId };
     for (const move of childMoves) {
       if ('already' in move) continue;
-      followed.push({ scopeId: move.scope.id, ...(await makeMajorMove(c, move, opts)) });
+      followed.push({ scopeId: move.scope.id, ...(await makeMajorMove(c, move, { ...opts, family: { own: pairOfScope(move.scope), parent } })) });
     }
     return {
       vertical: slug,
@@ -9819,7 +9820,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return left;
     };
     const classesLeft = await classesStaying();
-    await refuseSplitFamily(c, scope, serving.ref);
+    const family = await refuseSplitFamily(c, scope, serving.ref);
     // An install moved onto another app keeps nothing in the tenant's stores under the old one. One moved without its data has none.
     const from = scope.vertical !== target && !opts.abandonData ? await verticalForScope(c, scope) : undefined;
     const storesStayEmpty = async (): Promise<void> => {
@@ -9856,6 +9857,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         { ref: serving.ref, role: 'destination' as const },
       ];
       let marked: MoveMark | null | undefined;
+      let familyJudged: ScopeMoved;
       try {
         for (const { ref, role } of ends) await beginInstallMove(c.var.admin, actor, scope, ref, moveId, { role });
         // Again, now that no other move of the install begins: one may have come and gone since.
@@ -9876,8 +9878,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, tenantId, scopeId);
         refuseInUse((await c.var.admin.getScopeRecord(actor, tenantId, scopeId))?.status);
-        await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, {
-          ...move, servingRef: serving.ref, expectedErasureEpoch: erasureEpoch,
+        familyJudged = await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, serving.versionId, {
+          ...move, servingRef: serving.ref, expectedErasureEpoch: erasureEpoch, family,
           expectedVersionId: scope.verticalVersionId ?? null,
           expectedServing: { vertical: target, ref: serving.ref, versionId: serving.versionId },
           ...(approval ? { approval } : {}),
@@ -9891,7 +9893,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           c.var.admin.settleScopeScriptCopy(actor, tenantId, scopeId, ref, moveId, role === 'source' ? 'retained' : 'done')));
         throw error;
       }
-      return { servingRef: serving.ref, versionId: serving.versionId, dataAbandoned: true, ...moveUnheldOf({ classesLeft }) };
+      return { servingRef: serving.ref, versionId: serving.versionId, dataAbandoned: true, ...moveUnheldOf({ classesLeft, ...familyNotJudged(familyJudged) }) };
     }
     // The frontier gate. Digest equality proves the target's migration set is exactly
     // what this DO has already applied plus whatever a same-lineage update would have
@@ -9931,6 +9933,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // promote on either lineage since then is refused as stale, and the move settles `retained`.
     const restored = await moveOntoServing(c, scope, source, dest, serving.ref, {
       ...move,
+      family,
       bind: {
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
@@ -9969,6 +9972,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The scope's sign-in records go with it (`sign-in-move.ts`): written once its data has landed, looked at
    * again beside the source, and the sweep compares both before it removes the old copy.
    */
+  const familyNotJudged = (moved: ScopeMoved | undefined): MoveUnheld => (moved?.family === 'judged' ? {} : { familyNotJudged: true });
+
   /** One install of several, moved with an end that was read and not held still. */
   type InstallMovedUnheld = { scopeId: ScopeId } & MoveUnheld;
   const unheldInstall = (scopeId: ScopeId, moved: MoveUnheld): InstallMovedUnheld[] => {
@@ -9989,6 +9994,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx, scope: Scope, source: VerticalClient, dest: VerticalClient, servingRef: string,
     routeOpts: {
       acknowledge?: BindAcknowledgement;
+      /** K-64: the scope, its parent and its children as its caller judged them: compared in the write that flips the route. */
+      family: ScopeFamily;
       /** #2347: bind the scope in the SAME write that flips its route, conditional on both sides. */
       bind?: {
         versionId: string; expectedVersionId: string | null; expectedServing?: ExpectedServing;
@@ -10249,7 +10256,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         const unheld = moveUnheldOf({ ...sealed, classesLeft: routeOpts.classesLeft });
         const flip = {
-          acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
+          acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch, family: routeOpts.family,
           ...(moveId ? { confirmMove: {
             moveId, ...(marked ? { marked: true as const } : {}), ...(sealed ? { notAfter: sealed.notAfter } : {}), ...unheld,
             ...(sourceStamp
@@ -10257,10 +10264,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               : { source: 'retained' as const }),
           } } : {}),
         };
-        binding = { moveId, restored, ...(copy ? { copy } : {}), ...(sealed ? { notAfter: sealed.notAfter } : {}), ...unheld };
+        binding = { moveId, restored, ...(copy ? { copy } : {}), ...(sealed ? { notAfter: sealed.notAfter } : {}), ...unheld, familyNotJudged: true };
         /** Past the first of these the directory may have refused the bind for that alone. */
         const until = Math.min(recordedAt + copyLeaseMs, marked?.until ?? Infinity, sealed ? Date.parse(sealed.notAfter) : Infinity);
-        await (bind
+        const answered = await (bind
           ? c.var.admin.bindScopeVersion(actor, tenantId, scopeId, bind.versionId, {
             ...flip, servingRef, expectedVersionId: bind.expectedVersionId, expectedServing: bind.expectedServing,
             ...(approval ? { approval } : {}),
@@ -10271,6 +10278,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           if (moveId && errorCodeOf(e) === 'precondition_failed' && Date.now() >= until) throw leaseLapsed(e as Error);
           return relayHostRefusal(e);
         });
+        // Until the directory said so, nobody is known to have looked at the family.
+        if (answered?.family === 'judged') delete binding.familyNotJudged;
         bound = binding;
         if (moveId) await settleReplaced(moveId);
         break;
@@ -10769,6 +10778,108 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return { source, dest, from, to, ...(signIn ? { signIn } : {}) };
   };
 
+  /** A carry's family (K-64), as `judgeCarriedFamily` read it. */
+  type CarriedFamily = {
+    /** What the bind of the scope itself names. */
+    family: ScopeFamily;
+    /** The children that run elsewhere than the version's script, which the carry takes along once the scope is there. */
+    follow: Scope[];
+  };
+
+  /**
+   * Who moves with a scope served per version, and whether they all can (K-64: a parent and its children run on one
+   * script). Asked before anything is copied, and by the request that finishes a copy a job made before it binds: every
+   * child must be active, its script reached, and its data of a size that moves. A scope whose bind leaves it on its
+   * script takes nobody, but one that is there already still takes the children an earlier request left behind.
+   *
+   * A child asked for alone goes to where its parent is, and nowhere else.
+   */
+  const judgeCarriedFamily = async (
+    c: ReqCtx, scope: Scope, versionId: string, opts: { dropServingRef?: boolean; acknowledge?: BindAcknowledgement; approve?: (child: Scope) => Promise<unknown> } = {},
+  ): Promise<CarriedFamily> => {
+    const { admin } = c.var;
+    const actor = c.get('actor');
+    const own = pairOfScope(scope);
+    const alone: CarriedFamily = { family: { own }, follow: [] };
+    if (!scope.vertical || (scope.servingRef && !opts.dropServingRef)) return alone;
+    const incoming = await admin.getVersion(actor, versionId, scope.vertical);
+    if (!incoming) return alone; // the carry and the bind refuse it
+    const to = incoming.deploymentRef ?? null;
+    const from = await routeOf(c, scope);
+    if (scope.parentScopeId) {
+      const parent = await admin.getScopeRecord(actor, scope.tenantId, scope.parentScopeId);
+      if (from !== to && (!parent || (await routeOf(c, parent)) !== to)) {
+        throw new InstallNotMovable(scope.id, `its parent ${scope.parentScopeId} does not run on that version's script. Bind the parent, and its children go with it`);
+      }
+      return { ...alone, family: { own, ...(parent ? { parent: pairOfScope(parent) } : {}) } };
+    }
+    const children = await followingChildrenOf(admin, actor, scope.tenantId, scope.id);
+    const follow: Scope[] = [];
+    for (const child of children) {
+      const at = await routeOf(c, child);
+      if (from === to && at === to) continue;
+      if (child.status !== 'active') {
+        throw new ControlPlaneError(409,
+          `the child ${child.id} of scope ${scope.id} is ${child.status}, and a child goes to another script with its parent only while it is active. ${CHILD_WAYS}. Nothing was moved`);
+      }
+      if (at === to) continue;
+      if (from === null || at === null) {
+        throw new ControlPlaneError(409,
+          `the platform has no record of the script ${from === null ? `scope ${scope.id}` : `the child ${child.id} of scope ${scope.id}`} runs on, so the two cannot be moved together. ` +
+            'Platform staff look at where its data is first: ask them. Nothing was moved');
+      }
+      await refuseOnBreaks(admin, actor, child.tenantId, child.id, versionId, { acknowledge: opts.acknowledge });
+      const ends = await carryEnds(c, child, versionId, { dropServingRef: true });
+      if (ends) await assertCopyFits(ends.source, child.id, copyMaxBytes, retryTransient);
+      await opts.approve?.(child);
+      follow.push(child);
+    }
+    if (follow.length > 0 && options.brokerHandOffRequired === true) await kernelFreeGate(admin, actor, { slug: scope.vertical, versionId }, follow);
+    return { family: { own, children: namedChildren(children) }, follow };
+  };
+
+  /**
+   * The children a carry takes along, each moved as their parent was once it runs on the version: a copy, a seal and a
+   * bind of its own, out of the script that child is on. The first that fails stops it. The parent stays on the version,
+   * and the answer names who moved and who did not: the same request sent again goes on from there.
+   */
+  const carryChildren = async (
+    c: ReqCtx, scope: Scope, versionId: string, { follow }: CarriedFamily,
+    opts: {
+      acknowledge?: BindAcknowledgement;
+      /** Asked of each child right before its bind, as of the scope itself: who approved the version. A throw stops it. */
+      beforeBind?: (child: Scope, copied: boolean) => Promise<PublishApproval | undefined>;
+    } = {},
+  ): Promise<ChildMoved[]> => {
+    const moved: ChildMoved[] = [];
+    const parent = { servingRef: null, verticalVersionId: versionId };
+    for (const child of follow) {
+      try {
+        const recarry = (replaces?: string) => carryOntoVersion(c, child, versionId, { dropServingRef: true, replaces });
+        const carried = await recarry();
+        const approval = await opts.beforeBind?.(child, carried !== null).catch(async (e: unknown) => {
+          if (carried) await dropUnboundCopy(c, child, versionId, carried);
+          throw e;
+        });
+        const unheld = await bindAfterCarry(c, child, versionId, carried, {
+          family: { own: pairOfScope(child), parent }, clearServingRef: true, recarry,
+          ...(opts.acknowledge ? { acknowledge: opts.acknowledge } : {}), ...(approval ? { approval } : {}),
+        });
+        moved.push({ scopeId: child.id, ...(carried ? { tables: carried.tables } : {}), ...unheld });
+      } catch (e) {
+        throw new ControlPlaneError(
+          mapError(e).status,
+          `scope ${scope.id} runs version ${versionId} now, and its child ${child.id} was not moved with it: ${(e instanceof Error ? e.message : String(e)).replace(/\.$/, '')}. ` +
+            `${moved.length > 0 ? `Moved with it: ${moved.map((m) => m.scopeId).join(', ')}. ` : ''}Send this again to move the rest`,
+          undefined, { cause: e },
+        );
+      }
+    }
+    return moved;
+  };
+  /** A child that went to another script with its parent. */
+  type ChildMoved = { scopeId: ScopeId; tables?: number } & MoveUnheld;
+
   /**
    * A carry's move, recorded (#2450): what `carryBegin` ledgered, and what `carryFinish` needs to
    * finish it, from this request or (a copy too large for one) a later one after a job moved it.
@@ -11091,6 +11202,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     carried: Carried | null,
     opts: {
+      /** K-64: the scope and its family as judged before the carry (`judgeCarriedFamily`): compared in the write that changes the route. */
+      family: ScopeFamily;
       acknowledge?: BindAcknowledgement;
       /** #3638: what the bind acknowledges when the scope is a named environment's preview. */
       environmentAcknowledge?: EnvironmentServeAcknowledgement;
@@ -11103,7 +11216,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       recarry?: (replaces?: string) => Promise<Carried | null>;
       /** Who approved the version for this scope, for the bind's admin row. */
       approval?: PublishApproval;
-    } = {},
+    },
   ): Promise<MoveUnheld> => {
     const actor = c.get('actor');
     // 0. The source, sealed right before the bind in the step that reads it last (`sealMove`). A store that changed since
@@ -11179,10 +11292,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           sourceMarker: { loadStamp: carried.sourceStamp, revision: carried.sourceRevision } } }
       : {};
     const unanswered = (e: unknown) => (sealed && mapError(e).status >= 500 ? { unanswered: sealed } : {});
+    let answered: ScopeMoved;
     try {
-      await c.var.admin
+      answered = await c.var.admin
         .bindScopeVersion(actor, scope.tenantId, scope.id, versionId, {
-          acknowledge: opts.acknowledge,
+          acknowledge: opts.acknowledge, family: opts.family,
           ...(opts.environmentAcknowledge ? { environmentAcknowledge: opts.environmentAcknowledge } : {}),
           ...(opts.approval ? { approval: opts.approval } : {}),
           ...(opts.snapshot ? { snapshot: true } : {}),
@@ -11199,8 +11313,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     if (unpins) {
       try {
-        await c.var.admin.setScopeServingRef(actor, scope.tenantId, scope.id, null,
-          carried ? { expectedErasureEpoch: carried.erasureEpoch, ...confirmMove } : undefined).catch(relayHostRefusal);
+        // The bind above changed the version, and this changes the script.
+        answered = await c.var.admin.setScopeServingRef(actor, scope.tenantId, scope.id, null, {
+          family: { ...opts.family, own: { servingRef: scope.servingRef!, verticalVersionId: versionId } },
+          ...(carried ? { expectedErasureEpoch: carried.erasureEpoch, ...confirmMove } : {}),
+        }).catch(relayHostRefusal);
       } catch (e) {
         if (carried) await dropUnbound(carried, unanswered(e));
         throw e;
@@ -11221,7 +11338,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Last: the settle above may load the destination once more, and that copy is the one it runs in.
     if (carried) await reconcileMoved(c, { tenantId: scope.tenantId, scopeId: scope.id }, carried.moveId);
-    return moveUnheldOf({ ...sealed, classesLeft });
+    return moveUnheldOf({ ...sealed, classesLeft, ...familyNotJudged(answered) });
   };
 
   /**
@@ -13840,8 +13957,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
       // #5796: the kept addresses this archive really released, whatever a dialog was told before.
       let released: string[] = [];
+      /** K-64: whether a directory looked at where a child's parent runs as it made the child active. */
+      let beside: MoveUnheld = {};
       if (!finishing) {
         if (action === 'archive') ({ released } = await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { judgedBindings }));
+        else if (action === 'activate') beside = familyNotJudged(await transitions.activate(c.var.admin, c.get('actor'), tenantId, scopeId));
         else await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
       }
       if (machine) {
@@ -13879,7 +13999,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const after = record && released.length > 0 ? { ...record, releasedAddresses: released } : record;
       // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
       if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), record!) });
-      return c.json(copy ? { ...after, copy } : after);
+      return c.json(copy ? { ...after, copy } : after?.parentScopeId ? { ...after, ...beside } : after);
     });
   }
 
@@ -17105,9 +17225,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError && e.status === 422) return { skipped: e.message };
       throw e;
     }
+    const family = await judgeCarriedFamily(c, scope, versionId, { dropServingRef: true });
     const recarry = (replaces?: string) => carryOntoVersion(c, scope, versionId, { dropServingRef: true, replaces });
     const carried = await recarry();
-    const unheld = await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
+    const unheld = await bindAfterCarry(c, scope, versionId, carried, { family: family.family, clearServingRef: true, recarry });
+    await carryChildren(c, scope, versionId, family);
     return { repaired: { from: carried?.from ?? scope.servingRef!, to: bound.deploymentRef, tables: carried?.tables ?? 0, ...unheld } };
   };
   app.post('/previews/repair-serving-pins', async (c) => {
@@ -19466,7 +19588,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A version whose archive script the retention deleted routes nowhere: refused after the
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
     let unrecordedTo: string | undefined;
-    let recordedAt: string | undefined;
+    let recordedAt: Awaited<ReturnType<typeof refuseLeavingUnrecordedStore>>;
     {
       // By the registered name: an install may name its app without the team's prefix (#417).
       const target = await c.var.admin.getVersion(actor, versionId,
@@ -19480,6 +19602,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Judged before anything moves, and again right before the bind when something was copied in between.
     let approval = scope ? await approveInstallMove(c, scope, versionId) : undefined;
+    // K-64: who moves along, and whether they all can, before anything is copied.
+    const family = scope && !recordedAt ? await judgeCarriedFamily(c, scope, versionId, {
+      dropServingRef: repairPreviewPin, acknowledge, approve: (child) => approveInstallMove(c, child, versionId),
+    }) : undefined;
     // Read before anything moves, off the version it runs now. An install's carry is refused instead (`carryEnds`).
     const behind = scope && !isPrimaryScope(scope) ? await uncarriedStateRefusal(c.var.admin, actor, scope, { ownStoreOnly: true }) : undefined;
     // A refusal throws a ControlPlaneError, which the app's error boundary relays with its
@@ -19495,6 +19621,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // cleared after it, the OFF positions re-asserted where it now routes (#1674), and the copy
     // the carry left in the old script wiped.
     let moved: MoveUnheld = {};
+    let children: ChildMoved[] = [];
+    /** Whether the version changes the tables of what `s` runs now. */
+    const crossesMigrations = async (s: Scope): Promise<boolean> => {
+      if (!s.vertical || !s.verticalVersionId) return false;
+      const [current, incoming] = await Promise.all([
+        c.var.admin.getVersion(actor, s.verticalVersionId, s.vertical),
+        c.var.admin.getVersion(actor, versionId, s.vertical),
+      ]);
+      return Boolean(current && incoming && current.migrationDigest !== incoming.migrationDigest);
+    };
     const bind = async (opts: { acknowledge?: BindAcknowledgement; snapshot?: boolean }): Promise<void> => {
       if (!scope) {
         await c.var.admin.bindScopeVersion(actor, tenantId, scopeId, versionId, opts).catch(relayHostRefusal);
@@ -19516,15 +19652,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       moved = await bindAfterCarry(c, scope, versionId, carried, {
         ...opts,
         ...(approval ? { approval } : {}),
+        family: recordedAt?.family ?? family?.family ?? { own: pairOfScope(scope) },
         clearServingRef: repairPreviewPin,
-        ...(recordedAt ? { servingRef: recordedAt } : {}),
+        ...(recordedAt ? { servingRef: recordedAt.ref } : {}),
         recarry: (replaces) => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin, replaces }),
       });
+      if (family) {
+        children = await carryChildren(c, scope, versionId, family, {
+          acknowledge: opts.acknowledge,
+          beforeBind: async (child, copied) => {
+            if (snapshot && copied && (await crossesMigrations(child))) {
+              await orchestratedSnapshot(c, tenantId, child, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) });
+            }
+            return approveInstallMove(c, child, versionId);
+          },
+        });
+      }
     };
     const answer = async () => ({
       ...(await c.var.admin.getScopeRecord(actor, tenantId, scopeId)),
       ...(carried && behind ? { leftBehind: leftBehindNote(behind) } : {}),
       ...(await leftShown(c.get('principal'), moved)),
+      ...(children.length > 0 ? { movedChildren: await Promise.all(children.map((child) => leftShown(c.get('principal'), child))) } : {}),
     });
     if (snapshot) {
       if (!scope) {
@@ -19534,16 +19683,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (vertical) {
         // Delegated path: the digest compare lives here (the in-process path does
         // it below the seam). Snapshot only a migration-crossing bind.
-        let migrationCrossing = false;
-        if (scope.vertical && scope.verticalVersionId) {
-          const [current, incoming] = await Promise.all([
-            c.var.admin.getVersion(actor, scope.verticalVersionId, scope.vertical),
-            c.var.admin.getVersion(actor, versionId, scope.vertical),
-          ]);
-          migrationCrossing = Boolean(
-            current && incoming && current.migrationDigest !== incoming.migrationDigest,
-          );
-        }
+        const migrationCrossing = await crossesMigrations(scope);
         await carry();
         if (migrationCrossing) {
           try {
@@ -22293,7 +22433,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (child.status !== 'active') {
         throw new ControlPlaneError(409,
           `the child ${child.id} of the environment '${name}''s preview is ${child.status}: a child follows its parent onto the ` +
-          "environment's script only while active. Nothing was moved.");
+          `environment's script only while active. ${CHILD_WAYS}. Nothing was moved.`);
       }
       if (child.servingRef === ref) continue;
       const childSource = await verticalForScope(c, child);
@@ -22464,6 +22604,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const leavingOwn = !!newMajor || leftBehind;
     const rollbackPoint = rollbackPointFor(c, tenantId, scope);
     const restored = await moveOntoServing(c, scope, source, dest, ref, {
+      family: { own: pairOfScope(scope), children: namedChildren(following) },
       bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
       ...(leavingOwn ? { rollbackPoint } : {}),
       classesLeft: leaves.get(scope.id),
@@ -22517,6 +22658,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const leavingOwn = newMajor || earlierMajors.some((e) => e.ref === child.servingRef);
       const rollbackPoint = rollbackPointFor(c, tenantId, child);
       const restored = await moveOntoServing(c, child, sources.get(child.id)!, dest, ref, {
+        family: { own: pairOfScope(child), parent: { servingRef: ref, verticalVersionId: versionId } },
         bind: { versionId, expectedVersionId: child.verticalVersionId ?? null },
         ...(leavingOwn ? { rollbackPoint } : {}),
         classesLeft: leaves.get(child.id),
@@ -27106,6 +27248,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await kernelFreeGate(c.var.admin, actor, { slug, versionId: opts.versionId }, [preview]);
       /** The row the bind below expects: as listed, or as a poll read it again (it may be bound since). */
       let carryScope: Scope = existing;
+      // K-64: the children of a named environment's preview go with it, and are judged before this call copies or binds.
+      let family: CarriedFamily | undefined;
+      const judgeFamily = async (s: Scope): Promise<void> => void (family ??= await judgeCarriedFamily(c, s, opts.versionId, { dropServingRef: true }));
       try {
         // #2450 step 2: a carry a job is copying, for this push or an older one.
         const held = await readCopyJob(copyJobId('carry', preview.id));
@@ -27136,6 +27281,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             await options.copyJobs?.forget(held.spec.id).catch(() => undefined);
             carried = null;
           } else {
+            // Anew, since the copy took as long as it took: a refusal leaves the finished copy for the next call.
+            await judgeFamily(preview);
             // Only the call that claims a done job finishes it; any other waits (see the fork's).
             const claimed = await options.copyJobs?.claim(held.spec.id, copyClaimMs);
             if (!claimed) return inProgress(held);
@@ -27155,6 +27302,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           carryScope = fresh;
           carried = null;
         }
+        if (carried === undefined) await judgeFamily(preview);
         if (carried === undefined && jobs) {
           const move = await carryBegin(c, preview, opts.versionId, { dropServingRef: true });
           if (!move) {
@@ -27237,9 +27385,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // per-version script) and not the prod serving script; the OFF positions are re-asserted
       // there (#1674); and the copy left in the old script is wiped.
       let unheld: MoveUnheld = {};
+      let children: ChildMoved[] = [];
       let behind: InstallNotMovable | undefined;
       try {
         const scope = carryScope;
+        await judgeFamily(scope);
         // Read before the bind, off the version it leaves, as a preview's version bind does.
         if (carried) {
           const copy = carried;
@@ -27247,10 +27397,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             .catch(async (e: unknown) => { await dropUnboundCopy(c, scope, opts.versionId, copy); throw e; });
         }
         unheld = await bindAfterCarry(c, scope, opts.versionId, carried, {
+          family: family!.family,
           clearServingRef: true,
           ...(opts.acknowledge ? { environmentAcknowledge: opts.acknowledge } : {}),
           recarry: (replaces) => carryOntoVersion(c, scope, opts.versionId, { dropServingRef: true, replaces }),
         });
+        children = await carryChildren(c, scope, opts.versionId, family!);
       } catch (e) {
         // A job's bind that failed is that copy's end, as its load's is (`finishRefusal`). A fault
         // after the bind landed (re-asserting the switches, the source's settle) is the served
@@ -27303,7 +27455,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
                   (behind ? ` Not copied: ${leftBehindNote(behind)}.` : ''),
               ]
             : []),
-          ...classesLeftNotes([unheld]),
+          ...(children.length > 0 ? [`Its child scopes were copied with it: ${children.map((child) => child.scopeId).join(', ')}.`] : []),
+          ...classesLeftNotes([unheld, ...children]),
           ...notesFor(parent),
         ],
       };

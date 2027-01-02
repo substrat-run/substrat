@@ -443,6 +443,8 @@ export interface MoveUnheldEnds {
   sourceNotSealed?: true;
   /** The deployment the scope went to: likewise. */
   targetNotHeld?: true;
+  /** No answer said that the scope's parent and children were looked at in the step that changed its route. */
+  familyNotJudged?: true;
   /**
    * Durable Object classes an earlier version of the app gave the script the scope left, which the version it ran no
    * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.

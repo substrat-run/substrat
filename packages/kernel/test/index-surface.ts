@@ -111,6 +111,8 @@ export const INDEX_VALUE_EXPORTS = [
   'CAPABILITY_EXCHANGE_OPERATION',
   'CAPABILITY_SESSION_PRUNE_BATCH',
   'CARRIED_AWAY_KEY',
+  // K-64: what to do about a child that keeps its parent where it is, said alike by the store and the control plane.
+  'CHILD_WAYS',
   // #3108: the guard a seeded preview's persona link is behind.
   'CLEAN_ROOM_COPY_SQL',
   // #3471 (A5): how many messages per scope one comparison read pairs.
@@ -252,6 +254,8 @@ export const INDEX_VALUE_EXPORTS = [
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
+  // K-64: a family moves whole. The answer of a store that judged it, and the judgements both adapters run in the writing step.
+  'FAMILY_JUDGED',
   // The event types the kernel writes about a file; the access package masks the people they name.
   'FILE_EVENT_TYPES',
   'FINDINGS_DDL',
@@ -741,6 +745,8 @@ export const INDEX_VALUE_EXPORTS = [
   'actingPersonOf',
   // A new install's version and its activation are one write (promote-review.ts): both adapters refuse in these words.
   'activationAppRefusal',
+  // K-64: a child becomes active only beside its parent; both adapters judge it.
+  'activationAsNamedIn',
   'activationRaceRefusal',
   'actorOf',
   'addStatePlans',
@@ -947,6 +953,8 @@ export const INDEX_VALUE_EXPORTS = [
   'checkedWithin',
   // #3638: an environment's checkpoints, judged against what it serves, on both adapters.
   'checkpointSideIn',
+  // K-64: a child becomes active only beside its parent; both adapters refuse alike.
+  'childApartRefusal',
   // #2995: the child scope rules both adapters read: the door into a child, a link a provision writes, a direct request to a child, and the fixed parent.
   'childCallerActor',
   'childDoorRefusal',
@@ -1984,6 +1992,8 @@ export const INDEX_VALUE_EXPORTS = [
   'runningVersionOf',
   // #2514: the runtime's running digest where it has one; the platform's client reads streams with it.
   'runtimeSha256',
+  // K-64: whether two scopes name the same script and version, compared alike in the stores and the control plane.
+  'samePair',
   'samePeerVertical',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'sampleFilters',
@@ -1998,10 +2008,14 @@ export const INDEX_VALUE_EXPORTS = [
   'schemaOf',
   // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
   'scopeContractBindingsIn',
+  // K-64: a move of a scope judged beside its parent and children; both adapters run it.
+  'scopeFamilyRefusalIn',
   'scopeMembershipFence',
   'scopeMembershipStateIn',
   'scopeMembershipTakenIn',
   'scopeMoveOf',
+  // K-64: whether the store that wrote a move judged the family; both adapters answer with it.
+  'scopeMovedOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
   'scopeOwesSwitch',

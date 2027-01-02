@@ -10512,7 +10512,7 @@ export function scopeHostContractSuite(
       await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
       await host.admin.activateScope(staff, t, sc);
 
-      await expect(host.admin.activateScope(staff, t, sc)).resolves.toBeUndefined();
+      await expect(host.admin.activateScope(staff, t, sc)).resolves.toEqual({ family: 'judged' });
 
       await host.admin.suspendScope(staff, t, sc);
       await expect(host.admin.activateScope(staff, t, sc)).rejects.toThrow();

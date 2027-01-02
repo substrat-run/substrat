@@ -166,7 +166,7 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     await dropCopy();
     expect(await directory.setTenantName(w.t, 'Renamed', auditOf(w.t, 'setTenantName') as never)).toBe('B');
     await dropCopy();
-    expect(await directory.bindScopeVersion(w.scope, 'v2', 'meridian', undefined, undefined, undefined, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await directory.bindScopeVersion(w.scope, 'v2', 'meridian', undefined, undefined, undefined, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never)).toBe('judged');
     await dropCopy();
     expect(await directory.setHostnameStatus(w.hostname, 'failed', 'gone', auditOf(w.t, 'setHostnameStatus') as never)).toBe(true);
     await dropCopy();
@@ -381,7 +381,7 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     await dropCopy();
     expect(await directory.recordScopeScriptCopy(w.t, other, 'script-1', 'move-1', 'source')).toBe('recorded');
     await dropCopy();
-    expect(await directory.bindScopeVersion(other, 'v-2', 'meridian', undefined, undefined, { moveId: 'move-1', source: 'eligible' } as never, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await directory.bindScopeVersion(other, 'v-2', 'meridian', undefined, undefined, { moveId: 'move-1', source: 'eligible' } as never, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never)).toBe('judged');
     expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
   });
   it('a tenant created after the mirror, cut over with its copy gone, is admitted, written and fenced on its own object', async () => {

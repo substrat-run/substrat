@@ -1595,7 +1595,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
 
     // Its migration state, a transition judged in the object (refused as data), its deadline with its admin row, its receipt.
     await directory.setMigrationState(a, 'v0', { version: 'v1', error: 'boom' });
-    expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toEqual({ ok: true, status: 'provisioning', vertical: 'meridian' });
+    expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toEqual({ ok: true, status: 'provisioning', vertical: 'meridian', family: 'judged' });
     expect(await directory.transitionScopeOrRefusal(t, a, ['provisioning'], 'active', 'activate')).toMatchObject({ ok: false, code: 'conflict' });
     const deadline = entry(t, 'setScopeExpiry');
     expect(await directory.setScopeExpiresAt(a, FAR, deadline as never)).toBe(true);
@@ -1895,24 +1895,24 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const t = world.t;
     await flip(directory, t, 'on');
     const [a, b] = [`app-${ulid().toLowerCase()}`, `app-${ulid().toLowerCase()}`];
-    expect(await directory.bindScopeVersion(world.scope, ulid(), a)).toBe(true);
+    expect(await directory.bindScopeVersion(world.scope, ulid(), a)).toBe('judged');
     await runInDurableObject(directory, async (instance, state) => {
       const own = instance as unknown as {
         env: Record<string, unknown>;
         directoryCutover: { drain?(tenantId: string): Promise<boolean> };
-        bindScopeVersion(scopeId: string, versionId: string, vertical: string): Promise<boolean>;
+        bindScopeVersion(scopeId: string, versionId: string, vertical: string): Promise<unknown>;
       };
       // The object moves the scope to B and the copy's fallback is lost: the copy still says A.
       own.directoryCutover.drain = () => Promise.reject(new Error('the fallback was lost'));
       try {
-        expect(await own.bindScopeVersion(world.scope, ulid(), b)).toBe(true);
+        expect(await own.bindScopeVersion(world.scope, ulid(), b)).toBe('judged');
       } finally {
         delete own.directoryCutover.drain;
       }
       expect(state.storage.sql.exec('SELECT vertical FROM scopes WHERE scope_id = ?', world.scope).one()).toEqual({ vertical: a });
       // Back onto A: the object's row is of B, so the move enters A and registers there first.
       Object.assign(own, { env: { ...own.env, DIRECTORY_INSTALL_INDEX: 'on', DIRECTORY_INSTALL_INTENTS: 'on' } });
-      expect(await own.bindScopeVersion(world.scope, ulid(), a)).toBe(true);
+      expect(await own.bindScopeVersion(world.scope, ulid(), a)).toBe('judged');
     });
     expect(await runInDurableObject(appInstallIndexStub(env.APP_INSTALL_INDEX, a), (_i, state) =>
       state.storage.sql.exec(`SELECT tenant_id, scope_id FROM ${INSTALL_INTENTS_TABLE}`).toArray())).toEqual([{ tenant_id: t, scope_id: world.scope }]);
@@ -1999,7 +1999,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await served()).toBe(before);
 
     await moving();
-    expect(await bind()).toBe(true);
+    expect(await bind()).toBe('judged');
     expect(await served()).toBe('script-b');
     expect(await directory.markScopeSettings(t, world.scope)).toMatchObject({ servingRef: 'script-b' });
   });
@@ -2067,7 +2067,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
       runInDurableObject(tenantObject(t), (_i, state) =>
         state.storage.sql.exec(`SELECT vertical_version_id AS version, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, world.scope).one(),
       );
-    expect(await directory.bindScopeVersion(world.scope, 'v2', 'cutover-app')).toBe(true);
+    expect(await directory.bindScopeVersion(world.scope, 'v2', 'cutover-app')).toBe('judged');
     expect(await directory.recordScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toBe(true);
     const begun = await directory.beginScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, 'v1');
     if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
@@ -2075,7 +2075,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'a-stale-version', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(false);
     expect(await row()).toEqual({ version: 'v2', clientId: 'client-a' });
     // The bind that moves clears it in the same write, since b may still land in v1.
-    expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'v2', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'v2', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe('judged');
     expect(await row()).toEqual({ version: 'v1', clientId: null });
   });
 
@@ -2107,7 +2107,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     // Inside the window, a bind clears the record although no detached delivery is known on this side.
     await flip(directory, t, 'off');
     await flip(directory, t, 'on');
-    expect(await directory.bindScopeVersion(scope, 'v2', 'cutover-app', undefined, undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await directory.bindScopeVersion(scope, 'v2', 'cutover-app', undefined, undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe('judged');
     expect(await recorded(tenantObject(t))).toEqual({ clientId: null });
     // Flipped back off, the directory takes the holds again, tainted for the window the object's would have kept.
     // (A scope of its own: the first one's hold from before the flip on is still live in the directory.)
@@ -2877,7 +2877,7 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     expect(await directory.renewScopeScriptCopy(t, a, 'no-such-move')).toBeNull();
 
     // The bind that confirms the move settles both entries with the scope's row.
-    expect(await directory.bindScopeVersion(a, 'v-2', 'meridian', undefined, undefined, { moveId: 'move-1', source: 'eligible' }, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await directory.bindScopeVersion(a, 'v-2', 'meridian', undefined, undefined, { moveId: 'move-1', source: 'eligible' }, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe('judged');
     await both(directory, t, ['script-1 move-1 eligible', 'script-2 move-1 done']);
     expect(await directory.nextScopeCopyDue(t, NOW)).toBe(NOW);
 
@@ -2946,7 +2946,7 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     expect(await routed()).toBeNull();
     await directory.settleScopeScriptCopy(t, a, 'script-1', 'move-1', 'retained', null, null);
     await open('move-2');
-    expect(await through('move-2', at(60_000))).toBe(true);
+    expect(await through('move-2', at(60_000))).toBe('judged');
     expect(await routed()).toBe('script-2');
   });
 

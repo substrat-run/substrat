@@ -2721,6 +2721,7 @@ describe('control-plane API', () => {
         // #1722: the unpin is the write that routes onto the carry's destination, so it is the one
         // that carries the erasure fence and confirms the move.
         expect(clear).toHaveBeenCalledExactlyOnceWith(staff, tH, legacy, null, {
+          family: { own: { servingRef: 'carry-vert', verticalVersionId: v2 }, children: [] },
           expectedErasureEpoch: 0,
           // Retained until the carry's tail rules out an overtaken destination (review r1).
           confirmMove: expect.objectContaining({ source: 'retained' }),

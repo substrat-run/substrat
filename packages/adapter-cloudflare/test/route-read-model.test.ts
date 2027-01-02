@@ -454,7 +454,7 @@ describe('#3395: the routing read model', () => {
         markScopeMove(tenantId: string, scopeId: string, moveId: string): { mark: string };
         beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn, audit: unknown, versionId?: string): { hold: string };
         recordScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn, audit: unknown, hold: string, versionId?: string): boolean;
-        bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string): Promise<boolean>;
+        bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string): Promise<unknown>;
       };
       const sql = state.storage.sql;
       const w = seed(sql);
@@ -467,7 +467,7 @@ describe('#3395: the routing read model', () => {
       expect((kind === 'settings' ? dir.markScopeSettings(w.tenant, w.scope) : dir.markScopeMove(w.tenant, w.scope, ulid())).mark).toMatch(new RegExp(`^${kind}:`));
       expect(deliver('a')).toBe(true);
       expect(recorded()).toBe('a');
-      expect(await dir.bindScopeVersion(w.scope, `${w.vertical}-v2`, w.vertical)).toBe(true);
+      expect(await dir.bindScopeVersion(w.scope, `${w.vertical}-v2`, w.vertical)).toBe('judged');
       expect(recorded()).toBe('a');
       sql.exec(`UPDATE scope_sign_in_detached SET taint_until = '2000-01-01T00:00:00.000Z' WHERE scope_id = ?`, w.scope);
       expect(deliver('b')).toBe(true);
@@ -736,7 +736,7 @@ describe('#3395: the routing read model', () => {
         beginScopeSignIn(tenantId: string, scopeId: string, signIn: SignIn | null, audit: unknown, versionId?: string): { hold: string } | { refused: 'busy' | 'not_found' };
         abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void;
         bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null,
-          expectedErasureEpoch?: number, confirmMove?: unknown, servingRef?: string, expectedServing?: unknown, audit?: unknown): Promise<boolean>;
+          expectedErasureEpoch?: number, confirmMove?: unknown, servingRef?: string, expectedServing?: unknown, audit?: unknown): Promise<unknown>;
       };
       const sql = state.storage.sql;
       const w = seed(sql);
@@ -767,7 +767,7 @@ describe('#3395: the routing read model', () => {
       expect(recorded()).toEqual(B);
       const lost = begin(A, v1);
       // The scope is bound back to v1 before A times out: B is cleared in the bind, audited, since A may land in v1 late.
-      expect(await dir.bindScopeVersion(w.scope, v1, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
+      expect(await dir.bindScopeVersion(w.scope, v1, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe('judged');
       expect(recorded()).toBeNull();
       expect(lastSignInAudit()).toEqual({ before: { signIn: B }, after: { signIn: null } });
       // A times out and is abandoned, and a follow-up delivery of B fails before its record: B is not trusted again.
@@ -786,7 +786,7 @@ describe('#3395: the routing read model', () => {
       windowsEnd();
       expect(dir.recordScopeSignIn(w.tenant, w.scope, B, audit('recordScopeSignIn', B), begin(B, v1), v1)).toBe(true);
       expect(recorded()).toEqual(B);
-      expect(await dir.bindScopeVersion(w.scope, v2, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe(true);
+      expect(await dir.bindScopeVersion(w.scope, v2, w.vertical, undefined, undefined, undefined, undefined, undefined, audit('bindScopeVersion', null))).toBe('judged');
       expect(recorded()).toEqual(B);
     });
   });
