@@ -320,10 +320,10 @@ most a setting or a vertical, never a key, a key id or a tenant.
   hold the withdrawal fleet-wide, as do counts that are unread, cut short or sampled. Platform calls
   (a service binding's origin) are not counted. Calls on a script's own Q10 value are listed apart, in
   `upCallsOnOwnValue` on each script: they hold nothing, because withdrawing the shared credential does
-  not stop them, but a route may only be removed when that list names none of its calls either. Neither
-  list shows calls let in on the gateway's proof (`admitted: proof`), so for a route that takes the proof
-  (the synchronous reads, `social-relay/self` and the source-item routes) two empty lists do not say it
-  is uncalled: read its `up-call` lines for those too before it is removed.
+  not stop them. Calls let in on the gateway's proof (the synchronous reads, `social-relay/self` and the
+  source-item routes) are listed in `upCallsOnProof` and hold nothing either. A route may only be removed
+  when none of the three lists names one of its calls, on every page, and `upCallCounts` counts none that
+  named no script (`unattributed`, and `unattributedOnProof` for those on the proof).
 - **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
   it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
   staff client's `setVersionRetirement`). The route answers 501 unless the control plane's

@@ -992,13 +992,13 @@ describe('the readiness report', () => {
   });
 
   it('W3: names the up-calls that arrived on the shared credential beside each script’s text, from the page’s own counts; unattributed, sampled or unread counts hold the withdrawal', async () => {
-    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number; ownValue?: true }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number; ownValue?: true; proof?: true }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
     const asked: string[][] = [];
     const observability = {
       wireUpCallCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
         asked.push([...deploymentRefs]);
         const { rows, unattributed = 0, sampled = false } = answer(deploymentRefs);
-        return { since, until, rows, unattributed, sampled, complete: true };
+        return { since, until, rows, unattributed, unattributedOnProof: 1, sampled, complete: true };
       },
     } as unknown as ObservabilityReader;
     const app = appWith(fleet(), observability);
@@ -1009,21 +1009,21 @@ describe('the readiness report', () => {
     await rewrite(await recordOf(v.slug, serving), { upCalls: ['drain-prompt', 'consent'] });
     // The others stand for uploads before the withdrawal too, on the shared values.
     for (const ref of [served, preview]) await rewrite(await recordOf(v.slug, ref), {});
-    const counts: Record<string, { path: string; count: number; ownValue?: true }[]> = {
+    const counts: Record<string, { path: string; count: number; ownValue?: true; proof?: true }[]> = {
       [serving]: [{ path: '/internal/drain-scope', count: 3 }],
-      // On the script's own value: shown, and no blocker of the shared credential's withdrawal.
-      [served]: [{ path: '/internal/email/send', count: 2, ownValue: true }],
+      // On the script's own value, and on the gateway's proof: shown, and no blocker of the shared credential's withdrawal.
+      [served]: [{ path: '/internal/email/send', count: 2, ownValue: true }, { path: '/internal/connections/bindings', count: 5, proof: true }],
       [preview]: [{ path: '/internal/connections/connect-url', count: 1 }, { path: '/internal/connections/connect-links', count: 1 }, { path: '/internal/unlisted', count: 1 }],
     };
     answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ?? []).map((c) => ({ deploymentRef: ref, ...c }))), unattributed: 4 });
     const r = await report(app);
     // Asked once per page, for that page's scripts alone.
     expect(asked).toEqual([[serving, served], [preview]]);
-    expect(r.first.upCallCounts).toEqual({ since: expect.any(String), until: expect.any(String), unattributed: 4, sampled: false, complete: true });
-    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived, s.upCallsOnOwnValue])).toEqual([
-      [serving, { 'drain-prompt': 3 }, {}],
-      [served, {}, { 'email-relay': 2 }],
-      [preview, { consent: 2, '/internal/unlisted': 1 }, {}],
+    expect(r.first.upCallCounts).toEqual({ since: expect.any(String), until: expect.any(String), unattributed: 4, unattributedOnProof: 1, sampled: false, complete: true });
+    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived, s.upCallsOnOwnValue, s.upCallsOnProof])).toEqual([
+      [serving, { 'drain-prompt': 3 }, {}, {}],
+      [served, {}, { 'email-relay': 2 }, { 'synchronous-read': 5 }],
+      [preview, { consent: 2, '/internal/unlisted': 1 }, {}, {}],
     ]);
     const week = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
     expect([reasonsFor(r.withdrawal, serving), reasonsFor(r.withdrawal, served), reasonsFor(r.withdrawal, preview)]).toEqual([

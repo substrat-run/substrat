@@ -147,20 +147,26 @@ export interface WireReadinessScript {
   /**
    * The same over the calls let in on a value of the script's own (Q10), which hold no withdrawal of the
    * shared credential and so block nothing here. They say a route is still called: a route the shared
-   * credential no longer reaches can go only when these are none as well. Calls let in on the gateway's
-   * proof (`admitted: 'proof'`) are in neither list, so for a route that takes the proof (the synchronous
-   * reads, `social-relay/self`, the source-item routes) two empty lists do not say it is uncalled.
+   * credential no longer reaches can go only when these are none as well.
    */
   readonly upCallsOnOwnValue?: Readonly<Record<string, number>>;
+  /**
+   * The same over the calls let in on the gateway's proof (the synchronous reads, `social-relay/self`, the
+   * source-item routes). They block nothing either. A route is uncalled when it is in none of the three
+   * lists, on every page, and no call that named no script is left (`upCallCounts`).
+   */
+  readonly upCallsOnProof?: Readonly<Record<string, number>>;
 }
 
-/** K-58 step 7 (W3): up-calls from a public origin on the shared credential, or on the script's own value, for one script and one path. */
+/** K-58 step 7 (W3): up-calls from a public origin for one script and one path, on the shared credential unless the row says otherwise. */
 export interface WireUpCallCountRow {
   readonly deploymentRef: string;
   readonly path: string;
   readonly count: number;
   /** Let in on a value of the script's own (Q10), not on the shared credential. */
   readonly ownValue?: true;
+  /** Let in on the gateway's proof, with no credential. */
+  readonly proof?: true;
 }
 
 /** K-58 step 7 (W3): the up-call counts for the scripts asked about, over a window, and the fleet's unattributed ones. */
@@ -170,6 +176,8 @@ export interface WireUpCallCounts {
   readonly rows: readonly WireUpCallCountRow[];
   /** Up-calls on the credential from a public origin, fleet-wide, whose scope no script was found serving. */
   readonly unattributed: number;
+  /** The same of the calls on the gateway's proof. They hold nothing. */
+  readonly unattributedOnProof: number;
   readonly sampled: boolean;
   readonly complete: boolean;
 }
@@ -398,7 +406,7 @@ export interface WireReadinessReport {
     | { readonly unread: string };
   /** K-58 step 7 (W3): the window the page's up-call counts were read over, or why they were not. */
   readonly upCallCounts?:
-    | { readonly since: string; readonly until: string; readonly unattributed: number; readonly sampled: boolean; readonly complete: boolean }
+    | { readonly since: string; readonly until: string; readonly unattributed: number; readonly unattributedOnProof: number; readonly sampled: boolean; readonly complete: boolean }
     | { readonly unread: string };
   /** The key drop asked about, echoed: its issuer and `since`. */
   readonly keyDrop?: { readonly issuer: WireKeyDrop['issuer']; readonly since: string };
@@ -876,28 +884,27 @@ export async function wireReadinessReport(
   // text scan still blocks on its own; the arrivals say which of its families were called, and block a
   // script whose text no longer does. Unread, partial or sampled counts hold the withdrawal.
   let upCallCounts: WireReadinessReport['upCallCounts'];
-  let arrivedOf: ((deploymentRef: string, ownValue: boolean) => Record<string, number>) | null = null;
+  let arrivedOf: ((deploymentRef: string, on: 'shared' | 'own' | 'proof') => Record<string, number>) | null = null;
   if (scripts.length > 0) {
     const read = deps.upCalls ? await deps.upCalls(scripts.map((s) => s.deploymentRef)) : { unread: R.upCallsNoReader };
     if ('unread' in read) {
       upCallCounts = read;
       upCallBlockers.push({ kind: 'counters', reason: read.unread });
     } else {
-      upCallCounts = { since: read.since, until: read.until, unattributed: read.unattributed, sampled: read.sampled, complete: read.complete };
+      upCallCounts = { since: read.since, until: read.until, unattributed: read.unattributed, unattributedOnProof: read.unattributedOnProof, sampled: read.sampled, complete: read.complete };
       if (!read.complete) upCallBlockers.push({ kind: 'counters', reason: R.upCallsIncomplete });
       else if (read.sampled) upCallBlockers.push({ kind: 'counters', reason: R.upCallsSampled });
       else {
-        const shared = new Map<string, Record<string, number>>();
-        const own = new Map<string, Record<string, number>>();
+        const byKind = { shared: new Map<string, Record<string, number>>(), own: new Map<string, Record<string, number>>(), proof: new Map<string, Record<string, number>>() };
         for (const row of read.rows) {
           if (!Number.isFinite(row.count) || row.count <= 0) continue;
-          const byScript = row.ownValue ? own : shared;
+          const byScript = byKind[row.ownValue ? 'own' : row.proof ? 'proof' : 'shared'];
           const family = FAMILY_OF.get(row.path) ?? row.path;
           const arrived = byScript.get(row.deploymentRef) ?? {};
           arrived[family] = (arrived[family] ?? 0) + row.count;
           byScript.set(row.deploymentRef, arrived);
         }
-        arrivedOf = (ref, ownValue) => (ownValue ? own : shared).get(ref) ?? {};
+        arrivedOf = (ref, on) => byKind[on].get(ref) ?? {};
       }
       if (Number.isFinite(read.unattributed) && read.unattributed > 0) {
         upCallBlockers.push({ kind: 'counters', reason: `${R.upCallsUnattributed} (${read.unattributed} in the last ${wireCutoverWindowText(cutover.hours)})` });
@@ -908,8 +915,8 @@ export async function wireReadinessReport(
     const script = scripts[i]!;
     const text = upCallTexts.get(script.deploymentRef);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });
-    const arrived = arrivedOf?.(script.deploymentRef, false);
-    if (arrived) scripts[i] = { ...script, upCallsArrived: arrived, upCallsOnOwnValue: arrivedOf!(script.deploymentRef, true) };
+    const arrived = arrivedOf?.(script.deploymentRef, 'shared');
+    if (arrived) scripts[i] = { ...script, upCallsArrived: arrived, upCallsOnOwnValue: arrivedOf!(script.deploymentRef, 'own'), upCallsOnProof: arrivedOf!(script.deploymentRef, 'proof') };
     const called = arrived ? Object.entries(arrived).map(([family, n]) => `${family} ${n}`) : [];
     const over = `in the last ${wireCutoverWindowText(cutover.hours)}`;
     // A script with no record is already named unknown, and blocks every gate on that.
