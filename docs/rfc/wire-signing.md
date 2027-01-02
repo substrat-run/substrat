@@ -1030,6 +1030,8 @@ or on a kernel from before it, asks on the shared credential as it did.
    longer advisory. The signers' release gate (follow-on 4's last part) is `tools/wire-release-gate.mjs`,
    run by both signers' `cf:deploy` before `wrangler deploy`: while any environment's control plane
    holds the setting, a signer without its `sign` flag, or a bundle without the signer, is refused.
+   K-58 (c) took the setting away: a walk's own body asks for the flip and for the way back, and the
+   release gate reads every signer's build on every deploy (`docs/target-architecture.md` has what holds now).
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
    Between the platform's own workers the proof is the binding: a named entrypoint that only a worker
    bound to it reaches, so no credential travels. Each caller finds out whether the other side answers

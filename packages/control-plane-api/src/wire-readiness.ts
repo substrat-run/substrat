@@ -9,8 +9,8 @@
  *   entry verifies version 1 only refuses a version 2 envelope as malformed.
  *
  * The `signed-only` gate is **enforced** (follow-on 7, `wire-down-channel.ts`): an upload and the fleet
- * walk give `signed-only` only while the control plane's `WIRE_DOWN_CHANNEL` asks for it, the flip's gate
- * holds, and the script's own bundle can serve it, so this report shows a person what that gate will
+ * walk give `signed-only` only after a person's walk asked for it while the flip's gate held, and only
+ * to a script whose own bundle can serve it, so this report shows a person what that gate will
  * say, script by script, with the cutover counts it judged. The other gates stay **advisory**: nothing
  * in the tooling enforces a key drop or the credential's withdrawal yet. It is **read-only** by
  * construction: it reads the registry, the capability records, the fleet walk's passes, the
@@ -72,7 +72,7 @@ export const WIRE_CONFIRM_ROWS_MAX = 200;
 
 /** What every report says first. */
 export const WIRE_READINESS_ADVISORY =
-  'the signed-only gate is enforced: an upload and the fleet walk give signed-only only while WIRE_DOWN_CHANNEL asks for it, the gate holds, the script can serve it and its own counts hold nothing against it (follow-on 7); a key drop and the withdrawal of the shared credential are advisory: no tooling enforces them yet';
+  'the signed-only gate is enforced: an upload and the fleet walk give signed-only only after a walk asked for it while the gate held, the script can serve it and its own counts hold nothing against it (follow-on 7); a key drop and the withdrawal of the shared credential are advisory: no tooling enforces them yet';
 
 /** What every report says second: when its answer holds. */
 export const WIRE_READINESS_AS_OF =
@@ -374,8 +374,8 @@ export interface WireReadinessReport {
   readonly next: string | null;
   readonly confirmation: WireConfirmation;
   /**
-   * The flip (follow-on 7): what `WIRE_DOWN_CHANNEL` asks for, whether an applied walk admitted it,
-   * and what an upload or a walk would give now (`held` names why not `signed-only`, when it was asked).
+   * The flip (follow-on 7), judged as a walk asking for `signed-only` would judge it: whether an applied
+   * walk admitted it, and what such a walk would give now (`held` names why not `signed-only`).
    */
   readonly downChannel?: { readonly asked: WireDownChannelReading['asked']; readonly admitted: boolean; readonly give: 'dual' | 'signed-only'; readonly held: readonly string[] };
   /** The cutover counts this page judged (RFC §8), or why they could not be read. */
@@ -439,7 +439,7 @@ export const WIRE_READINESS_REASONS = {
   countsNotAsked: 'the cutover counts were not read: the request left them out, so no gate is clear',
   noNonceStore:
     'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in dual if it registers no host to keep them',
-  notSignedOnly: 'the down-channel is not signed-only: WIRE_DOWN_CHANNEL does not ask for it, or no applied fleet walk has given it',
+  notSignedOnly: 'the down-channel is not signed-only: no applied fleet walk has given it, or the newest one gave dual back',
   stillDual: 'the down-channel is signed-only, and it is still dual, so the legacy credential still admits a call down to it: walk the fleet, or push it again if its bundle cannot serve signed-only',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
   upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
@@ -629,7 +629,7 @@ export async function wireReadinessReport(
    * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
    * a walk flipped it, each script still `dual`, by name.
    */
-  const flipped = deps.downChannel?.asked === 'signed-only' && deps.downChannel.admitted;
+  const flipped = deps.downChannel?.admitted === true;
   const notSignedOnly: WireBlocker[] = flipped ? [] : [{ kind: 'settings', reason: R.notSignedOnly }];
   const drop: WireBlocker[] | undefined = input.keyDrop ? [] : undefined;
   /** What blocks version 2: only what the records say about each entry, and whether they are current. */

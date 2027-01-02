@@ -788,7 +788,7 @@ import { readScopeVisits } from './scope-visits.js';
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireOwnValuesHolds, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelAdmitted, wireDownChannelFor, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -20634,7 +20634,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (traceSampling !== undefined) bundle = { ...bundle, traceSampling };
     // Follow-on 7: an upload gives signed-only only after a person's walk admitted the flip, and only
     // to a bundle that can serve it. A script its record says is not signed-only stays dual: only a walk
-    // reads its counts. It reads nothing while WIRE_DOWN_CHANNEL does not ask for it.
+    // reads its counts. It follows the down channel's record: `dual` until a walk admitted the flip, and
+    // `dual` again from the moment a walk asks for the way back, which writes that record first.
     const downChannel = await wireDownChannelFor({ admin, actor, settings: options.wireUpload });
     const [before] =
       downChannel.verdict.give === 'signed-only' && admin.listWireAuth
@@ -30210,6 +30211,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // unless the body says `apply: true`; at most `limit` scripts, from `cursor`, answering where the next
   // pass starts. `release` names held scripts a person has looked at. Audited as `walkWireAuth`
   // however the pass ends. Not to be run while a push or promote of a walked vertical is in flight.
+  // `downChannel` (K-58 (c)) is the flip's only ask: `signed-only` moves forward, judged by its gate;
+  // `dual` is the way back, which nothing holds; absent, the pass keeps what the newest applied pass gave.
   app.post('/wire-auth/walk', async (c) => {
     const actor = await byAPerson(c, { write: 'a wire walk', person: 'the wire walk is run by a person' });
     const api = options.wireSettings;
@@ -30223,6 +30226,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         cursor: z.string().min(1).max(512).optional(),
         limit: z.number().int().min(1).max(WIRE_WALK_LIMIT_MAX).optional(),
         release: z.array(z.string().min(1).max(255)).max(WIRE_WALK_RELEASE_MAX).optional(),
+        downChannel: z.enum(['dual', 'signed-only']).optional(),
       })
       .strict()
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
@@ -30230,13 +30234,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a pass answered');
     const apply = body.apply === true;
     const confirm = body.confirm === true;
+    const revert = body.downChannel === 'dual';
     // Before anything is read: the readiness report trusts a record as confirmed only when it was
     // written after the confirming walk began.
     const startedAt = new Date().toISOString();
     // Refused settings give every script nothing, which an applied pass would write as a fleet-wide
     // withdrawal: the pass is refused before it walks anything, dry or applied, and audited as such.
+    // Not the way back: nothing holds it. Its pass gives each script nothing to write either, so each is
+    // named as refused with nothing written (`runWireWalk`), and its record, written first, still turns
+    // every upload to `dual`.
     const refused = await wireSettingsRefusal(options.wireUpload);
-    if (refused) {
+    if (refused && !revert) {
       await c.var.admin.recordWireWalk(actor, {
         apply, confirm, startedAt, from: body.cursor ?? null, next: null, walked: 0,
         updated: [], held: [], released: [], skipped: [], failed: [],
@@ -30244,19 +30252,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       throw new ControlPlaneError(409, `the wire walk is refused: ${refused.withheld}: ${refused.reason}; fix the control plane's setting, then walk`);
     }
-    // Follow-on 7: the flip, judged on counts read once as the pass begins, and only while the setting
-    // asks for signed-only: the environment's half here, whose answer goes in the row, and each script's
-    // own lines as the pass reaches it.
+    // The way back's record, before anything is walked: an applied pass naming `dual`, from which the
+    // down channel's own record is caught up in the same unit (K-70), so every upload from here on gives
+    // `dual`, whatever this pass reaches. It walked nothing and confirms nothing.
+    if (revert && apply) {
+      await c.var.admin.recordWireWalk(actor, {
+        apply, confirm: false, startedAt, from: body.cursor ?? null, next: body.cursor ?? null, walked: 0,
+        updated: [], held: [], released: [], skipped: [], failed: [], downChannel: 'dual',
+      });
+    }
+    // Follow-on 7: the flip, judged on counts read once as the pass begins, and only when the pass could
+    // give signed-only (it asks for it, or follows a walk that admitted it): the environment's half here,
+    // whose answer goes in the row, and each script's own lines as the pass reaches it.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts =
-      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours, c.var.admin, actor) : undefined;
-    const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
+    const mayGiveSignedOnly = !revert && (body.downChannel === 'signed-only' || (await wireDownChannelAdmitted(c.var.admin, actor)));
+    const counts = mayGiveSignedOnly ? await fleetWireCounts(options, hours, c.var.admin, actor) : undefined;
+    const flip = await wireDownChannelFor({
+      admin: c.var.admin,
+      actor,
+      settings: options.wireUpload,
+      ...(body.downChannel ? { ask: body.downChannel } : {}),
+      ...(counts ? { counts } : {}),
+    });
     const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
       asked: flip.asked,
       admitted: flip.admitted,
       give: flip.verdict.give,
       held: flip.verdict.give === 'dual' ? flip.verdict.held : [],
+      ...(flip.revert ? { revert: true as const } : {}),
     };
     // The pass puts each script's result here as it goes, so a pass that ends in an error is still
     // audited with what it did.
@@ -30304,7 +30328,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(downChannel.held.length > 0 ? { downChannelHeld: downChannel.held } : {}),
       });
     }
-    return c.json({ ...pass, downChannel });
+    // The way back says how far it got: `returned` counts the scripts of this pass that are `dual` now
+    // (given it by this pass, or already carrying it), `failed` those it could not give it, and `done`
+    // only that the pass reached the end of the fleet, failures or not; `next` is where the next pass
+    // asking for `dual` starts. The way back is complete at `done` with no failure over all its passes.
+    const reverted = revert
+      ? {
+          revert: {
+            returned: walked.filter((s) => s.action === 'updated' || s.action === 'unchanged' || s.action === 'current').length,
+            failed: walked.filter((s) => s.action === 'failed').length,
+            done: pass?.next === null,
+          },
+        }
+      : {};
+    return c.json({ ...pass, downChannel, ...reverted });
   });
 
   // RFC wire-signing follow-on 4: one page of the readiness report (`wireReadinessReport`): what blocks
@@ -30424,7 +30461,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         admin: c.var.admin,
         actor,
         settings: options.wireUpload,
-        downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }),
+        // Judged as a walk asking for the flip would judge it: what that walk would give now.
+        downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ask: 'signed-only', counts }),
         counts,
         // #3373: the page's scripts, compared with the router's dispatches to them.
         traffic: (refs) =>

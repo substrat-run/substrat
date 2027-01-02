@@ -546,12 +546,22 @@ RFC step 5 and follow-on 7: an environment's down-channel moves from `dual` to `
 deployment accepts a call down only on a valid envelope. **The shared credential stays injected**: the
 up-channel still uses it, and only step 7 withdraws it.
 
-- **The switch** is the control plane's `WIRE_DOWN_CHANNEL`: exactly `signed-only` asks for the flip;
-  unset, empty or `dual` keeps every deployment `dual`; anything else is refused and reads as `dual`.
-  No committed config and no env file carries it, and `secrets.mjs` does not push it: set it as a secret
-  on the control plane (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`,
-  `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
-  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
+- **There is no setting** (K-58 (c)). A person asks for the flip in the walk's own body,
+  `POST /wire-auth/walk` with `{ "apply": true, "downChannel": "signed-only" }`, and that walk makes it. A
+  walk asking nothing follows the newest applied pass: `dual` until one admitted the flip, and
+  `signed-only` after, so a routine walk never moves the channel either way.
+- **Before deploying the first build without the setting**, read `downChannel.admitted` on the readiness
+  report's first page in each environment. This build follows the walk's record where the build before it
+  followed the secret: if the record reads `signed-only` while the secret was already deleted (a revert
+  whose walk never ran), this build gives `signed-only` back to every upload at once. If it reads `true`
+  and `dual` is meant, run that revert's walk on the build before first.
+- **The environment's gate, for the forward move only** (kept for now): a walk asking for `signed-only`
+  is held unless the control plane's `WIRE_DOWN_CHANNEL` secret says exactly `signed-only`
+  (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`, `--env <env>` outside
+  prod). On this build a walk asking nothing, an upload and the way back never read it, so deleting it
+  takes nothing back here: it only stops the next forward move. A control plane from before this build
+  reads the same secret as the switch itself, and gives `signed-only` while it says so: **before rolling
+  the control plane back, delete `WIRE_DOWN_CHANNEL` (or set it to `dual`), then roll back, then walk.**
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, both lists set, a standby key in each, and cutover counts over
   the window (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below) that can be judged and
@@ -563,8 +573,9 @@ up-channel still uses it, and only step 7 withdraws it.
   client that sent nothing (no envelope and no legacy credential), over the same window, in the lines it
   wrote at the version it runs. One that has any stays `dual`, and the pass names it with the counts
   (`signedOnlyHeld`); it holds no other script, and a later pass gives it once its window is clean. A
-  script that wrote no line is not held by its lines. Test and production write to one log store, and a version id
-  belongs to one of them, so neither holds the other.
+  script none of whose signed calls was accepted in the window is held too, one that wrote no line at all
+  included: quiet counts are not clean ones, so one validating request in the window is what lets it go.
+  Test and production write to one log store, and a version id belongs to one of them, so neither holds the other.
 - **The window must say something about the script.** The version it runs has to have run for the whole
   window on that script: counted from the last serve that put it there (a promote, a release into an
   earlier major, or a named environment's serve, which may name a version pushed long before), or from its
@@ -576,8 +587,9 @@ up-channel still uses it, and only step 7 withdraws it.
   one estimated even at seven and a half minutes holds the flip.
 - **The window** is the control plane's `WIRE_CUTOVER_WINDOW_HOURS`: a whole number of hours from 1 to
   168. Unset or empty is the week; anything else holds the flip (the pass names the setting) and the
-  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret the same way as
-  `WIRE_DOWN_CHANNEL`. The readiness report judges the counts, and each script's traffic, over the same
+  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret on the control
+  plane (`pnpm exec wrangler secret put WIRE_CUTOVER_WINDOW_HOURS`, from `apps/control-plane`, `--env <env>`
+  outside prod); a variable set in the dashboard is dropped by the next deploy. The readiness report judges the counts, and each script's traffic, over the same
   window. A short window proves less: production uses 24 hours or the week; an hour is for test.
 - **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
   that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
@@ -588,21 +600,29 @@ up-channel still uses it, and only step 7 withdraws it.
   passes and uploads keep giving it without judging its counts again: a refusal after the flip is the
   page of RFC §8, not a revert.
 - **When.** The readiness report read on every page, with nothing fleet-wide left on it and every script
-  it names either fixed or meant to stay `dual` for now, then: set it, deploy the control plane, and run a
-  walk with its confirming pass, test first and production after the soak the rollout sets (#3373).
-- **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
-  `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),
-  deploy the control plane and walk: every upload gives
-  `dual` at once and the walk takes every script back. The signers kept sending the legacy headers, so
-  a reverted script accepts the shared credential again at once.
+  it names either fixed or meant to stay `dual` for now, then: a walk asking for `signed-only` with its
+  confirming pass, test first and production after the soak the rollout sets (#3373). Each pass of it
+  asks again; one that asks nothing after the first admitted it carries on as it did.
+- **The way back** is a walk asking for `dual`: `{ "apply": true, "downChannel": "dual" }`, pass after
+  pass from the `next` each answers, until one says `revert.done` with `revert.failed` 0 over all the
+  passes (`done` says only that the pass reached the end of the fleet; a script that failed is walked
+  again, or looked at). Nothing holds it: not the gate, not the
+  window, not settings it refuses. No deploy and no secret. Its record is written before it walks
+  anything, so every upload from the first pass on gives `dual`, and each pass gives the scripts it
+  reaches `dual`, keeping the values of their own they hold (`revert.returned` counts the scripts of the pass that
+  are `dual` now, already or by it, and `revert.failed` those it could not give it). The signers kept sending the legacy headers, so a script given `dual` accepts the shared
+  credential again at once, where it still holds it. A dry run of it writes nothing. Under lists the
+  control plane refuses, it names each script as refused and writes nothing to it: fix the lists, or roll
+  back. **If the walk route itself is broken**, delete `WIRE_DOWN_CHANNEL` (or set it to `dual`), then roll
+  the control plane back to a build before the flip, then walk: that build gives `dual` at its next walk
+  and upload once the secret no longer says `signed-only`, which ends in `dual`.
 - **The signers' release gate** (RFC §7, `tools/wire-release-gate.mjs`): both signers' `cf:deploy` and
-  `cf:deploy:test` run it before `wrangler deploy`, in the workflows and on a laptop alike. It reads the
-  secret names of every environment's control plane; while any of them holds `WIRE_DOWN_CHANNEL`, or
-  cannot be read, it refuses a signer without its key (`WIRE_ROUTER_KEY`, `WIRE_PLATFORM_KEY`), and a
-  build whose dry-run bundle lacks the signer (the read of that key and the `wire-sign` line).
-  Cloudflare never returns a secret's value, so the setting at `dual` holds the gate as `signed-only`
-  does, and a key that will not import is not seen. A walk, not the setting, makes the flip: after
-  deleting it, walk before touching a signer's key.
+  `cf:deploy:test` run it before `wrangler deploy`, in the workflows and on a laptop alike. On every deploy
+  it refuses a signer without its key (`WIRE_ROUTER_KEY`, `WIRE_PLATFORM_KEY`), and a build whose dry-run
+  bundle lacks the signer (the read of that key and the `wire-sign` line), naming the mark it lacks. No
+  secret says whether an environment holds `signed-only` deployments, so it reads the build every time.
+  Cloudflare never returns a secret's value, so a key that will not import is not seen. To deploy a
+  build that does not sign, take the flip back first.
   A rollback outside the deploy (`wrangler rollback`, the dashboard) is not gated.
 
 ## There is no off

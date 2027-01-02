@@ -41,9 +41,9 @@ export interface WireUploadSettings {
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
   /**
-   * `WIRE_DOWN_CHANNEL` (RFC wire-signing §5, follow-on 7): unset, empty or `dual` keeps every
-   * deployment `dual`; `signed-only` asks for the flip, which the uploader and the fleet walk give only
-   * while its gate holds (`wireDownChannelFor`). Anything else is refused, and reads as `dual`.
+   * `WIRE_DOWN_CHANNEL`, the environment's gate on the flip's forward move only (K-58 (c), kept for now):
+   * a walk asking for `signed-only` is held unless it says exactly `signed-only`. A walk asking nothing,
+   * an upload and the way back never read it.
    */
   readonly downChannel?: string;
   /**
@@ -57,8 +57,8 @@ export interface WireUploadSettings {
 
 /**
  * What the flip's gate decided for one upload or one walk pass (`wireDownChannelFor`): give
- * `signed-only` to a script that can serve it, or `dual` to every script, with why when the setting
- * asked for more. `held` is empty when it did not.
+ * `signed-only` to a script that can serve it, or `dual` to every script, with why when a walk asked
+ * for more. `held` is empty when it did not.
  */
 export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readonly give: 'dual'; readonly held: readonly string[] };
 

@@ -23,7 +23,7 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireSettingsRefusal, wireUpCallsOf, wireUploadFor, wireUploadGiven, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { wireRolloutOf } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
@@ -434,6 +434,24 @@ describe('wireUploadFor: every setting gives `dual` or nothing', () => {
       expect([undefined, 'dual'], JSON.stringify(lists)).toContain(state);
       expect(wire.record.state).toBe(state === undefined ? 'legacy-only' : 'dual');
       expect(wire.record.withheld === null, JSON.stringify(lists)).toBe(state !== undefined);
+    }
+  });
+});
+
+describe('an upload from a control plane before the flip, onto a script a walk made signed-only', () => {
+  // K-58 (c): a control plane rolled back to before the flip passes no verdict, or one giving `dual`. The
+  // script's entry could serve signed-only and it holds values of its own: it is given `dual`, its values
+  // kept beside the lists, and the upload is never refused for it.
+  it('gives dual, keeps the values of its own, and refuses nothing', async () => {
+    const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
+    const lists = { routerKeys: `${r1!.publicKey},${r2!.publicKey}`, platformKeys: `${p1!.publicKey},${p2!.publicKey}` };
+    const perDeployment = { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) };
+    const entry = { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1, nonceStore: 1, perDeployment } as const;
+    for (const verdict of [undefined, { give: 'dual', held: [] } as const]) {
+      const wire = await wireUploadGiven(lists, { vertical: 'todo', deploymentRef: 'todo-serving', entry }, verdict);
+      expect(wire.refusal, JSON.stringify(verdict)).toBeNull();
+      expect(wire.record).toMatchObject({ state: 'dual', withheld: null, perDeployment });
+      expect(wire.bindings.find((b) => b.name === WIRE_STATE_VAR)?.text).toBe('dual');
     }
   });
 });

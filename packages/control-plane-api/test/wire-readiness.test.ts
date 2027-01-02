@@ -192,7 +192,8 @@ describe('the readiness report', () => {
       wireUpload,
     });
   /** The lists as given: the key in use and its standby for each issuer. */
-  const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ routerKeys: router.join(','), platformKeys: platform.join(',') });
+  /** With the environment's gate open for the forward move (`WIRE_DOWN_CHANNEL`), as an environment that may flip has it. */
+  const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ routerKeys: router.join(','), platformKeys: platform.join(','), downChannel: 'signed-only' });
 
   /** Moves the clock on, so a version pushed before it has run that long. */
   const hoursPass = (hours: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + hours * 3_600_000 + 1_000 });
@@ -286,6 +287,11 @@ describe('the readiness report', () => {
     };
   };
   const reasonsFor = (blockers: readonly WireBlocker[], ref: string) => blockers.filter((b) => b.deploymentRef === ref).map((b) => b.reason);
+  /** One accepted signed call on each of an app's scripts, at the version it runs: counts that say something about each. */
+  const signedLinesOf = (v: { slug: string; scripts: readonly string[] }): Promise<WireCountRow[]> =>
+    Promise.all(
+      v.scripts.map(async (s) => ({ deploymentRef: s, versionId: (await recordOf(v.slug, s)).versionId, outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 })),
+    );
   const directory = () => new Database(join(dir, '_directory.sqlite'));
   const recordOf = async (slug: string, ref: string) =>
     (await host.admin.listWireAuth!(person, { reach: { fleet: true }, verticalSlug: slug, limit: LIST_PAGE_MAX })).find((r) => r.deploymentRef === ref)!;
@@ -309,7 +315,8 @@ describe('the readiness report', () => {
     const r = await report(app);
     expect(r.first.advisory).toBe(WIRE_READINESS_ADVISORY);
     expect(r.first.advisory).toMatch(/^the signed-only gate is enforced: .* \(follow-on 7\)/);
-    expect(r.first.downChannel).toEqual({ asked: 'dual', admitted: false, give: 'dual', held: [] });
+    // Judged as a walk asking for the flip would judge it: held, here, by counts it cannot read.
+    expect(r.first.downChannel).toEqual({ asked: 'signed-only', admitted: false, give: 'dual', held: [F.noReader] });
     expect(r.first.counts).toEqual({ unread: F.noReader });
     expect(r.first.traffic).toEqual({ unread: R.trafficNoReader });
     expect(r.first.upCallCounts).toEqual({ unread: R.upCallsNoReader });
@@ -611,54 +618,63 @@ describe('the readiness report', () => {
     expect(WIRE_READINESS_AS_OF).toMatch(/not live: run the confirming pass immediately before any flip or drop, and run the report after it/);
   });
 
-  it('the flip: a walk gives signed-only script by script, on each one’s own counts; an upload follows the walk, a bundle without the nonce store stays dual, and dual reverts', async () => {
+  it('the flip: a walk gives signed-only script by script, on each one’s own counts; an upload follows the walk, a bundle without the nonce store stays dual, and a walk asking for dual takes it back', async () => {
     let rows: WireCountRow[] = [];
     const observability = {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({ since, until, rows, sampled: false, complete: true }),
     } as unknown as ObservabilityReader;
-    const asked: WireUploadSettings = { ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' };
+    const asked: WireUploadSettings = { ...fleet(), cutoverWindowHours: '1' };
+    const forward = { downChannel: 'signed-only' };
     const app = appWith(asked, observability);
     const stateOf = async (slug: string, ref: string) => [(await recordOf(slug, ref)).record.state, scripts.get(ref)?.find((b) => b.name === WIRE_STATE_VAR)?.text];
     const statesOf = (v: { slug: string; scripts: readonly string[] }) => Promise.all(v.scripts.map(async (s) => (await stateOf(v.slug, s)).join()));
     const lastRow = async () => (await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as Record<string, unknown>;
     const [dual, signed] = ['dual,dual', 'signed-only,signed-only'];
-    // Asked, but no walk admitted it: an upload gives dual, and reads no count.
+    // No walk admitted it: an upload gives dual, and reads no count.
     const v = await vertical(app, 'flip-a');
     expect(await statesOf(v)).toEqual([dual, dual, dual]);
     // No signed traffic at all shows nothing yet: the whole flip is held, and the walk's row says why.
-    await walkAll(app, { apply: true, confirm: true });
+    await walkAll(app, { apply: true, confirm: true, ...forward });
     expect(await lastRow()).toMatchObject({ downChannel: 'dual', downChannelHeld: [F.noSigned] });
     expect(await statesOf(v)).toEqual([dual, dual, dual]);
-    // The serving script's own lines hold it. The served version's are another version's (the other
-    // environment's, say), and the preview wrote none: neither is held.
+    // The serving script's own lines hold it. The served script's fault is another version's (the other
+    // environment's, say), and is not its own: each of the other two accepted signed calls, and is not held.
     const [serving, served, preview] = v.scripts as [string, string, string];
     const running = (await recordOf(v.slug, serving)).versionId;
     const line = (deploymentRef: string, versionId: string | null, outcome: string, legacy: string, count: number, reason: string | null = null): WireCountRow => ({ deploymentRef, versionId, outcome, reason, fault: null, legacy, count });
+    const signedOn = async (ref: string) => line(ref, (await recordOf(v.slug, ref)).versionId, 'signed-accepted', 'valid', 1);
     rows = [
       line(serving, running, 'signed-accepted', 'valid', 40),
       line(serving, running, 'legacy-accepted', 'valid', 2, 'missing'),
       line(served, 'another-version', 'fault', 'valid', 9),
+      await signedOn(served),
+      await signedOn(preview),
     ];
     // Pushed just now, no script has run for the window: a walk holds each on that alone.
-    const young = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    const young = (await (await post(app, '/wire-auth/walk', { limit: 50, ...forward })).json()) as WireWalkPass;
     expect(young.scripts.map((s) => s.signedOnlyHeld)).toEqual([expect.arrayContaining([WIRE_SCRIPT_WINDOW_HOLDS.young]), [WIRE_SCRIPT_WINDOW_HOLDS.young], [WIRE_SCRIPT_WINDOW_HOLDS.young]]);
     hoursPass(1);
     const unflipped = await report(app);
-    expect(unflipped.first.counts).toMatchObject({ tally: { signedAccepted: 40, legacyAccepted: 2, refused: 2, fault: 9 } });
+    expect(unflipped.first.counts).toMatchObject({ tally: { signedAccepted: 42, legacyAccepted: 2, refused: 2, fault: 9 } });
     const ownLines = [expect.stringMatching(/^2 legacy acceptances/), expect.stringMatching(/^2 refused envelopes/)];
     // The other two are due for the walk that gives it to them.
     expect([serving, served, preview].map((s) => reasonsFor(unflipped.signedOnly, s))).toEqual([ownLines, [R.stale], [R.stale]]);
     // Only the per-deployment counts this reader does not read are left for the fleet.
     expect(unflipped.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters').map((b) => b.reason)).toEqual([R.trafficNoReader]);
-    const dry = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    const dry = (await (await post(app, '/wire-auth/walk', { limit: 50, ...forward })).json()) as WireWalkPass;
     expect(dry.scripts.map((s) => s.signedOnlyHeld)).toEqual([ownLines, undefined, undefined]);
+    // A walk asking nothing gives nothing new: only an ask moves forward.
     await walkAll(app, { apply: true, confirm: true });
+    expect(await statesOf(v)).toEqual([dual, dual, dual]);
+    await walkAll(app, { apply: true, confirm: true, ...forward });
     expect(await lastRow()).toMatchObject({ downChannel: 'signed-only' });
     expect(await statesOf(v)).toEqual([dual, signed, signed]);
-    // Pushed again, it starts from no lines, but an upload reads no counts: it waits for the walk.
+    // Pushed again, it starts from no lines, but an upload reads no counts: it waits for the walk, which
+    // follows the one that admitted the flip without asking again, and gives it once it has run clean.
     await v.release();
     expect(await statesOf(v)).toEqual([dual, signed, signed]);
     hoursPass(1);
+    rows = [await signedOn(serving)];
     await walkAll(app, { apply: true, confirm: true });
     expect(await statesOf(v)).toEqual([signed, signed, signed]);
     // Flipped: its counts are not judged again, by a walk or an upload, and nor is a new app's.
@@ -694,9 +710,11 @@ describe('the readiness report', () => {
     hoursPass(1);
     const flipped = await report(app);
     expect(flipped.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
+    // Neither app has a line in the window: each is held for that too (Q2), beside what its bundle lacks.
+    const quiet = 'no signed call accepted in the last 1 hour, so its counts say nothing about it';
     for (const s of bare.scripts) {
-      expect(reasonsFor(flipped.signedOnly, s), s).toEqual([R.noNonceStore]);
-      expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, R.stillDual]);
+      expect(reasonsFor(flipped.signedOnly, s), s).toEqual([R.noNonceStore, quiet]);
+      expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, quiet, R.stillDual]);
     }
     for (const s of v.scripts) expect(reasonsFor(flipped.withdrawal, s), s).toEqual([]);
     // Asked without the counts: none is read, none reads as zero, and every gate is blocked on it,
@@ -711,36 +729,80 @@ describe('the readiness report', () => {
     read.mockRestore();
     expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
     const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
-    for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
+    for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore, quiet]);
     for (const s of older.scripts) {
       expect(reasonsFor(flipped.signedOnly, s), s).toContain(R.versionOneOnly);
       expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.versionOne]);
     }
-    // The revert is the setting: an upload gives dual at once, and a walk takes every script back.
-    const reverted = appWith(fleet(), observability);
-    const after = await vertical(reverted, 'flip-d');
+    // The way back is a walk asking for dual, on the same settings, with no deploy. Nothing holds it,
+    // here every hold at once: a window that does not parse, a list with no standby, counts unread.
+    // And the environment's gate shut: the way back never needs it.
+    const worst = appWith({ ...fleet(keys.router.slice(0, 1)), downChannel: undefined, cutoverWindowHours: '24h' });
+    const ownBefore = await Promise.all(v.scripts.map(async (s) => (await recordOf(v.slug, s)).record.perDeployment));
+    expect(ownBefore.filter(Boolean).length).toBeGreaterThan(0);
+    // A dry run writes nothing, not even its record.
+    const dryBack = (await (await post(worst, '/wire-auth/walk', { limit: 50, downChannel: 'dual' })).json()) as WireWalkPass & { revert?: unknown };
+    expect(dryBack.downChannel).toEqual({ asked: 'dual', admitted: false, give: 'dual', held: [], revert: true });
+    expect(await host.admin.wireDownChannel!(person)).toMatchObject({ downChannel: 'signed-only' });
+    // Its record comes before any script is touched: the first settings write already sees dual.
+    const seen: unknown[] = [];
+    const write = settingsApi.write.bind(settingsApi);
+    vi.spyOn(settingsApi, 'write').mockImplementation(async (script, body) => {
+      seen.push((await host.admin.wireDownChannel!(person))?.downChannel);
+      return write(script, body);
+    });
+    const first = await post(worst, '/wire-auth/walk', { apply: true, limit: 1, downChannel: 'dual' });
+    expect(first.status, await first.clone().text()).toBe(200);
+    const firstPass = (await first.json()) as WireWalkPass & { revert: { returned: number; failed: number; done: boolean } };
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(['dual']));
+    // It says how far it got, and where the next pass starts.
+    expect(firstPass.revert).toEqual({ returned: 1, failed: 0, done: false });
+    expect(firstPass.next).not.toBeNull();
+    // Part way through, an upload already gives dual.
+    const after = await vertical(app, 'flip-d');
     for (const s of after.scripts) expect(await stateOf(after.slug, s), s).toEqual(['dual', 'dual']);
-    await walkAll(reverted, { apply: true });
+    // The rest of the fleet, pass by pass, from where it stopped.
+    await walkAll(worst, { apply: true, downChannel: 'dual', cursor: firstPass.next });
     expect(await lastRow()).toMatchObject({ downChannel: 'dual' });
     for (const [slug, s] of [...v.scripts.map((s) => [v.slug, s] as const), ...late.scripts.map((s) => [late.slug, s] as const)]) {
       expect(await stateOf(slug, s), s).toEqual(['dual', 'dual']);
     }
+    // Each keeps the values of its own it held: the way back changes the state, never the credentials.
+    expect(await Promise.all(v.scripts.map(async (s) => (await recordOf(v.slug, s)).record.perDeployment))).toEqual(ownBefore);
+    // A walk asking nothing afterwards keeps dual, on clean counts: only an ask moves forward again.
+    vi.restoreAllMocks();
+    rows = v.scripts.map((s) => line(s, null, 'signed-accepted', 'valid', 3));
+    await walkAll(app, { apply: true });
+    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['dual', 'dual']);
+  });
+
+  it('the way back is not refused by settings the control plane refuses: it records dual first and writes no script', async () => {
+    const v = await vertical(appWith(fleet()), 'back-refused');
+    const refused = appWith({ routerKeys: 'not a key', platformKeys: fleet().platformKeys });
+    // Asking nothing, or asking forward, the pass is refused before it walks anything, as before.
+    expect((await post(refused, '/wire-auth/walk', { apply: true, limit: 50, downChannel: 'signed-only' })).status).toBe(409);
+    const before = await Promise.all(v.scripts.map((s) => recordOf(v.slug, s)));
+    const res = await post(refused, '/wire-auth/walk', { apply: true, limit: 50, downChannel: 'dual' });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const pass = (await res.json()) as WireWalkPass & { revert: { returned: number; failed: number; done: boolean } };
+    expect(await host.admin.wireDownChannel!(person)).toMatchObject({ downChannel: 'dual' });
+    for (const s of v.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s), s).toMatchObject({ action: 'failed', reason: 'settings-refused' });
+    expect(pass.revert).toMatchObject({ returned: 0, failed: v.scripts.length });
+    // Nothing was written to any script or its record.
+    expect(await Promise.all(v.scripts.map((s) => recordOf(v.slug, s)))).toEqual(before);
   });
 
   it('an app with a schedule slower than the window is held by name, and goes over a window that holds a run of it', async () => {
+    let rows: WireCountRow[] = [];
     const observability = {
-      wireCounts: async ({ since, until }: { since: string; until: string }) => ({
-        since,
-        until,
-        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
-        sampled: false,
-        complete: true,
-      }),
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({ since, until, rows, sampled: false, complete: true }),
     } as unknown as ObservabilityReader;
-    const over = (hours: string) => appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: hours }, observability);
+    const over = (hours: string) => appWith({ ...fleet(), cutoverWindowHours: hours }, observability);
     const v = await vertical(over('2'), 'flip-slow', undefined, 180);
+    rows = await signedLinesOf(v);
     hoursPass(3);
-    const held = async (hours: string) => ((await (await post(over(hours), '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass).scripts.map((s) => s.signedOnlyHeld);
+    const held = async (hours: string) => ((await (await post(over(hours), '/wire-auth/walk', { limit: 50, downChannel: 'signed-only' })).json()) as WireWalkPass).scripts.map((s) => s.signedOnlyHeld);
     expect(await held('2')).toEqual(v.scripts.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.schedule]));
     expect(await held('3')).toEqual(v.scripts.map(() => undefined));
   });
@@ -787,11 +849,11 @@ describe('the readiness report', () => {
       wireDeploymentCounts: async ({ since, until }: { since: string; until: string }) => (read.traffic++, { since, until, rows: [], sampled: false, complete: true }),
       wireFaults: async () => ({ points: [], sampled: false, complete: true }),
     } as unknown as ObservabilityReader;
-    const app = appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => at }));
+    const app = appWith({ ...fleet(), cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => at }));
     await vertical(app, 'flip-cached');
     read.fleet = read.traffic = 0;
     const pass = async () => {
-      expect((await post(app, '/wire-auth/walk', { limit: 50 })).status).toBe(200);
+      expect((await post(app, '/wire-auth/walk', { limit: 50, downChannel: 'signed-only' })).status).toBe(200);
       const res = await post(app, '/wire-auth/readiness', { limit: 50 });
       expect(res.status).toBe(200);
       // The faults are read up to where the counts end, kept counts included: one window, not two.
@@ -819,10 +881,10 @@ describe('the readiness report', () => {
         complete: true,
       }),
     } as unknown as ObservabilityReader;
-    const app = appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => Date.now() }));
+    const app = appWith({ ...fleet(), cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => Date.now() }));
     const v = await vertical(app, 'flip-edge');
     const young = async () => {
-      const walked = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+      const walked = (await (await post(app, '/wire-auth/walk', { limit: 50, downChannel: 'signed-only' })).json()) as WireWalkPass;
       const { signedOnly } = await report(app);
       return v.scripts.map((ref) => [
         walked.scripts.find((s) => s.deploymentRef === ref)?.signedOnlyHeld?.includes(WIRE_SCRIPT_WINDOW_HOLDS.young) ?? false,
@@ -840,35 +902,32 @@ describe('the readiness report', () => {
     expect(await young()).toEqual(clear);
   });
 
-  it('the flip is held by the settings: no list, a list with no standby key, or a setting it cannot read', async () => {
+  it('the flip is held by the settings: no list, a list with no standby key, or a window it cannot read', async () => {
     const windows: number[] = [];
+    let rows: WireCountRow[] = [];
     const observability = {
-      wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
-        since,
-        until,
-        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
-        sampled: false,
-        complete: true,
-      }),
+      wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), { since, until, rows, sampled: false, complete: true }),
     } as unknown as ObservabilityReader;
     const v = await vertical(appWith(fleet()), 'flip-settings');
+    rows = await signedLinesOf(v);
     const held = async (settings: WireUploadSettings) => {
-      await walkAll(appWith(settings, observability), { apply: true });
+      await walkAll(appWith(settings, observability), { apply: true, downChannel: 'signed-only' });
       for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).not.toBe('signed-only');
       return ((await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as { downChannelHeld?: string[] }).downChannelHeld;
     };
-    expect(await held({ ...fleet(keys.router.slice(0, 1)), downChannel: 'signed-only' })).toEqual([F.noRouterStandby]);
-    expect(await held({ ...fleet(), downChannel: 'signedonly' })).toEqual(['WIRE_DOWN_CHANNEL is `dual` or `signed-only`']);
+    expect(await held(fleet(keys.router.slice(0, 1)))).toEqual([F.noRouterStandby]);
     // No list at all holds the flip.
     expect(await held({ downChannel: 'signed-only' })).toEqual([F.listsUnloaded]);
+    // The environment's gate holds the forward move alone, and says so.
+    expect(await held({ ...fleet(), downChannel: undefined })).toEqual([F.forwardGate]);
     // A window it cannot read holds the flip, and the counts are read over the week meanwhile.
     windows.length = 0;
-    expect(await held({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);
+    expect(await held({ ...fleet(), cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);
     expect(windows.reduce((sum, w) => sum + w, 0) % (168 * 3_600_000)).toBe(0);
     // Its twin: the same settings fleet-wide flip it, judged over the hour the setting names.
     windows.length = 0;
     hoursPass(1);
-    await walkAll(appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' }, observability), { apply: true });
+    await walkAll(appWith({ ...fleet(), cutoverWindowHours: '1' }, observability), { apply: true, downChannel: 'signed-only' });
     expect(new Set(windows)).toEqual(new Set([3_600_000]));
     for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).toBe('signed-only');
   });
