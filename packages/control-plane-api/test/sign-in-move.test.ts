@@ -190,6 +190,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       provisionRetryDelaysMs: [1],
       moveRetryWaitsMs: [1, 1],
       moveSealTimes: times,
+      movesOneWay: false, // what a move back does with the records is asked here; `move-source-changed` holds the refusal
       resolveVerticalRef: async (ref: string) => deployment(ref),
       resolveVerticalVersion: async (_slug: string, versionId: string) => deployment(refs.get(versionId)!),
     };

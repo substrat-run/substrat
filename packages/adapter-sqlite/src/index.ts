@@ -1528,7 +1528,7 @@ import {
 import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type RedeemedUploadLink, type UploadLinkRedeemInput, type UploadTarget } from '@substrat-run/kernel';
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, COPY_OPEN_MOVES_SQL, otherMoveUntil, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
   SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, COPY_SIGN_IN_RECORDS_INSERT_SQL, SIGN_IN_RECORDS_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -15063,6 +15063,12 @@ export class SqliteScopeHost implements ScopeHost {
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
+        // No await from here to the insert, so no other move is recorded in between.
+        if (opts?.unlessMoving) {
+          const open = this.directory.prepare(COPY_OPEN_MOVES_SQL).all(tenantId, scopeId, new Date().toISOString()) as { move_id: string; lease_until: string }[];
+          const movingUntil = otherMoveUntil(open, [...opts.unlessMoving, moveId]);
+          if (movingUntil !== null) return { movingUntil };
+        }
         const result = this.directory.prepare(
           `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
            SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
@@ -15070,11 +15076,12 @@ export class SqliteScopeHost implements ScopeHost {
            ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
         ).run(scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
           new Date(Date.now() + (opts?.leaseMs ?? SCOPE_COPY_LEASE_MS)).toISOString(), tenantId, scopeId);
-        if (result.changes > 0) return;
+        if (result.changes > 0) return undefined;
         const scope = this.directory.prepare('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
           .get(tenantId, scopeId) as { reap_claimed_at: string | null } | undefined;
         if (!scope) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         if (scope.reap_claimed_at !== null) throw substratError('precondition_failed', `scope ${scopeId} is being reaped`);
+        return undefined;
       },
       backfillScopeScriptCopy: async (actor, tenantId, scopeId, scriptRef, opts) => {
         if (!scriptRef) throw substratError('conflict', 'a backfilled copy must name a real script');

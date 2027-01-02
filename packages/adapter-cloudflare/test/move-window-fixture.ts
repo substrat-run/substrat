@@ -74,6 +74,8 @@ export const moveWorld = async (opts: {
     remove: async (ref: string) => void into.delete(ref),
   });
 
+  /** `together`: a move begins while another is open, as one does whose lease has run out while its request goes on. */
+  const moves = { together: false };
   const dir = new CloudflareScopeHost({
     scope: env.PC_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox,
     blobStores: mint(buckets, memoryBucket),
@@ -87,6 +89,10 @@ export const moveWorld = async (opts: {
       },
     },
   });
+
+  const recordCopy = dir.admin.recordScopeScriptCopy.bind(dir.admin);
+  dir.admin.recordScopeScriptCopy = (actor, tenant, scope, ref, move, { unlessMoving, ...rest } = {}) =>
+    recordCopy(actor, tenant, scope, ref, move, { ...rest, ...(unlessMoving && !moves.together ? { unlessMoving } : {}) });
 
   /** The app as script `ref` runs it: its own objects, and the bucket the ledger binds to that app for the tenant. */
   const hostAt = (ref: string) => {
@@ -144,6 +150,7 @@ export const moveWorld = async (opts: {
     platformBaseDomains: ['global.substrat.run'],
     provisionRetryDelaysMs: [1],
     moveRetryWaitsMs: [1, 1],
+    movesOneWay: false, // what a move back does with the data is asked here; `move-source-changed` holds the refusal
     ...(opts.moveSealTimes ? { moveSealTimes: opts.moveSealTimes } : {}),
     // Every script here reads its bindings off the ledger, so there is nothing to patch.
     patchScriptBindings: async () => {},
@@ -238,7 +245,7 @@ export const moveWorld = async (opts: {
   const cleanUp = { admin: dir.admin, actor: staff, resolveRef: async (ref: string) => clientFor(ref) };
 
   return {
-    dir, steps, older, withoutCarry, identityAt, publish, install, save, seen, heldIn, recordOf, hostAt, refOf, staff, told, clientFor,
+    dir, steps, moves, older, withoutCarry, identityAt, publish, install, save, seen, heldIn, recordOf, hostAt, refOf, staff, told, clientFor,
     adopt: (n: Node) => send(path(n, 'adopt-serving'), {}),
     rebind: (n: Node, to: App) => send(path(n, 'rebind-vertical'), { vertical: to.app }),
     bind: (n: Node, versionId: string) => send(path(n, 'version'), { versionId }),

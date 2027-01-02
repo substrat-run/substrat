@@ -254,6 +254,8 @@ export {
   COPY_RESTORE_FENCE_LAPSED,
   copyRestoreFence,
   copyRestoreFenceLapsed,
+  COPY_OPEN_MOVES_SQL,
+  otherMoveUntil,
   type CopyRestoreFence,
   BACKFILL_MOVE_ID,
   COPY_BACKFILL_SCOPE_SQL,
