@@ -649,6 +649,9 @@ import {
   LAKE_REFUSED_ONLY_KEY,
   LAKE_BACKLOG_KICK,
   LAKE_BACKLOG_LEASE_MS,
+  PEER_BROKER_ASK_MS,
+  PEER_BROKER_ASKED_AT_KEY,
+  PEER_TAKEN_MAX,
   SCOPE_WAKE_CHECK_GRACE_MS,
   SCOPE_WAKE_EVENT_BATCH,
   intentCheckTally,
@@ -696,7 +699,7 @@ import {
 } from './delivery-broker-switch.js';
 import { environmentQueuedPeerCallsOn } from './environment-queued-peer-calls.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
-import { readPeerRetirement } from './peer-retirement-read.js';
+import { peerCallsAtBroker, readPeerRetirement } from './peer-retirement-read.js';
 import {
   LAKE_BEHIND_KEY,
   lakeBehindApply,
@@ -1019,6 +1022,31 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     if ((await this.ctx.storage.get<{ later?: unknown }>('state'))?.later) return false;
     await this.kick(tenantId, scopeId, ['intents', BROKER_KICK]);
     return true;
+  }
+
+  /**
+   * D-90 (§5): the overdue queued peer calls a drain left to the broker. One the broker holds is its to
+   * retry. One it does not (never handed over, its name lost on the way back, or lost by the broker) is
+   * nobody's, so this object takes it by name, as it takes a call the broker hands back, and comes back for
+   * it until it settles. Each time it takes any, it writes one line with how many (`peer-calls-taken`). A broker
+   * that cannot be read is asked again later.
+   */
+  async takePeerCalls(tenantId: TenantId, scopeId: ScopeId, ids: readonly string[], environment: string | null): Promise<void> {
+    const state = await this.ctx.storage.get<{ wants?: string[] | null; later?: { wants: string[] } }>('state');
+    const carried = new Set(peerCallsReturnedIn(new Set([...(state?.wants ?? []), ...(state?.later?.wants ?? [])])));
+    const open = ids.filter((id) => !carried.has(id));
+    if (open.length === 0 || carried.size >= PEER_TAKEN_MAX) return;
+    const now = Date.now();
+    if (now - ((await this.ctx.storage.get<number>(PEER_BROKER_ASKED_AT_KEY)) ?? 0) < PEER_BROKER_ASK_MS) return;
+    await this.ctx.storage.put(PEER_BROKER_ASKED_AT_KEY, now);
+    const rec = await hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
+    const target = await drainTarget(rec, resolveVerticalForScopeFor(this.env));
+    if ('report' in target) return;
+    const held = await peerCallsAtBroker(target.client, tenantId, environment);
+    const taken = open.filter((id) => !held.has(id)).slice(0, PEER_TAKEN_MAX - carried.size);
+    if (taken.length === 0) return;
+    await this.kick(tenantId, scopeId, ['intents', BROKER_KICK, ...taken.map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`)]);
+    console.log('peer-calls-taken', JSON.stringify({ scopeId, calls: taken.length }));
   }
 
   /**
@@ -7536,18 +7564,19 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
 }
 
 /**
- * D-90 (§5): what a broker's kick says of the scope's queued peer calls, only where the switch gives them
- * to the broker (`peer`); nothing otherwise, so with the switch off every kick drains as before. `returned`:
- * the call a live receiver named, the way back from the broker's peer receiver. `seed`: the scope's own
- * kick as it goes live, whose pending calls no broker was handed.
+ * D-90 (§5): what a broker's kick says of the scope's queued peer calls. `returned`: the call a live receiver
+ * named, the way back from the broker's peer receiver. It is kept whatever the switch says now: the broker is
+ * done with the call, and the drain object follows it by that name once the switch gives the others back.
+ * `seed`, only where the switch gives the calls to the broker (`peer`): the scope's own kick as it goes live,
+ * whose pending calls no broker was handed.
  */
 export function brokerPeerWayOf(
   kick: { broker: boolean; peerCall: PlatformRequestId | null },
   source: unknown,
   peer: boolean,
 ): { returned?: PlatformRequestId; seed?: true } {
-  if (!peer || !kick.broker) return {};
-  return { ...(kick.peerCall ? { returned: kick.peerCall } : {}), ...(source === 'scope' ? { seed: true as const } : {}) };
+  if (!kick.broker) return {};
+  return { ...(kick.peerCall ? { returned: kick.peerCall } : {}), ...(peer && source === 'scope' ? { seed: true as const } : {}) };
 }
 
 /**
@@ -8559,8 +8588,14 @@ async function drainOneScope(
       .keepIntents(t, s)
       .catch((err: unknown) => console.error('platform drain: an overdue intent of a retired scope was not handed on; the next pass tries again', { scopeId: s, err }));
   }
+  const { peerOverdueIds, ...answered } = report;
+  if (peerOverdueIds && env.PLATFORM_DRAIN_KICK) {
+    await (env.PLATFORM_DRAIN_KICK.get(env.PLATFORM_DRAIN_KICK.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'takePeerCalls'>)
+      .takePeerCalls(t, s, peerOverdueIds, delivery.environment ?? null)
+      .catch((err: unknown) => console.error("platform drain: the broker could not be asked for a scope's overdue peer calls; a later drain asks again", { scopeId: s, err }));
+  }
   return {
-    ...report,
+    ...answered,
     attempted,
     vertical,
     script: scopeScriptKey(rec),

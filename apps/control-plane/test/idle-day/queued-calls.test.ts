@@ -18,7 +18,7 @@ import { brokerName, INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substra
 import type { PeerRetirement } from '../../src/peer-retirement-read.js';
 import controlPlane, { RouterKicks } from '../../src/worker.js';
 import { bindings, endDays, INSTALLED, MINUTE, run, settle, startPlatform, type Use } from './day.js';
-import { appHost, CALLER, deployment, TARGET, target } from './queued-calls-world.js';
+import { appHost, asks, CALLER, deployment, TARGET, target } from './queued-calls-world.js';
 import { track } from './worker.js';
 
 const tenant = tenantId.parse(ulid());
@@ -26,8 +26,8 @@ const owner = principalId.parse(ulid());
 const caller = scopeId.parse(ulid());
 const receiving = scopeId.parse(ulid());
 const PAIR = `${tenant}:${CALLER}`;
-/** The caller's two versions: one recorded at push as seeing a queued call to its end, and one that is not. */
-const [finishing, unrecorded] = [ulid(), ulid()];
+/** The caller's versions: one recorded at push as seeing a queued call to its end, one that is not, and one with no broker. */
+const [finishing, unrecorded, brokerless] = [ulid(), ulid(), ulid()];
 const targetVersion = ulid();
 const serveCaller = (versionId: string) => host.admin.setVerticalServing(staff, CALLER, { versionId, ref: 'caller-serving', doClasses: [], migrationTag: 'v1' } as never);
 const staff = platformActorId.parse(ulid());
@@ -105,6 +105,7 @@ beforeAll(async () => {
       deploymentRef: `${name}-v1`, manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true, ...record }), ...(app === CALLER ? { calls: [TARGET] } : {}),
     } as never);
     if (app === CALLER) await publish(unrecorded, {});
+    if (app === CALLER) await publish(brokerless, { platformBroker: false, platformBrokerSweepHandOff: false });
     await publish(version, { platformBrokerPeerFinish: true });
     await host.admin.setVerticalServing(staff, app, { versionId: version, ref: `${name}-serving`, doClasses: [], migrationTag: 'v1' });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: app });
@@ -132,6 +133,9 @@ const reading = async (): Promise<PeerRetirement> => {
 };
 /** The pass's last line about the calls it left alone. */
 const passLine = () => logs.mock.calls.filter(([name]) => name === 'delivery-drain-retired').at(-1)?.[1];
+
+/** How many calls the scope's drain object took because the broker held none of them. */
+const taken = () => logs.mock.calls.filter(([name]) => name === 'peer-calls-taken').reduce((n, [, line]) => n + (JSON.parse(line as string) as { calls: number }).calls, 0);
 
 // Each case is about half an hour of simulated passes and alarms, a few tenths of a second of CPU.
 describe.each([{ retired: false }, { retired: true }])('with the drain retired: $retired', ({ retired }) => {
@@ -230,7 +234,7 @@ describe('with calls pending', () => {
     expect(await fate(again, 'on-again')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
   }, 30_000);
 
-  it('staff read which ones would need the drain: none the broker holds, and by name the one it lost', async () => {
+  it('the one the broker lost is taken by name, and the one it holds is left to it', async () => {
     target.health = 'away';
     const held = await send('target/write', 'read-held');
     const lost = await send('target/write', 'read-lost');
@@ -241,22 +245,51 @@ describe('with calls pending', () => {
     await runInDurableObject(broker, (_i, state) => {
       for (const [table, column] of [['broker_deliveries', 'message_id'], ['broker_messages', 'id']]) state.storage.sql.exec(`DELETE FROM ${table} WHERE ${column} = ?`, lost);
     });
-    target.health = 'well';
-    // Past the hour after which the pass used to run what a broker left.
-    await advance(75 * MINUTE);
-    // Nobody's: the pass counted it and left it, and the reading names it.
-    expect(await fate(held, 'read-held')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
-    expect(await fate(lost, 'read-lost')).toEqual({ status: 'pending', by: null, wrote: 0 });
-    expect(passLine()).toMatchObject({ scopes: 1, heldIntents: 1, overdueIntents: 0, overduePeerCalls: 1 });
     expect(await reading()).toMatchObject({
       ready: false, needs: { 'not-at-broker': 1 },
-      scopes: [{ pending: 1, atBroker: 0, needs: [{ id: lost, why: 'not-at-broker', followsProcess: false }] }],
+      scopes: [{ pending: 2, atBroker: 1, needs: [{ id: lost, why: 'not-at-broker', followsProcess: false }] }],
     });
-    // The way back: the entry removed, the next pass runs it.
-    retire(false);
-    await advance(20 * MINUTE);
-    expect(await fate(lost, 'read-lost')).toEqual({ status: 'done', by: 'drain', wrote: 1 });
-    expect(await reading()).toMatchObject({ ready: true, scopes: [{ retired: false, pending: 0, needs: [] }] });
+    target.health = 'well';
+    await advance(75 * MINUTE);
+    expect(await fate(held, 'read-held')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
+    expect(await fate(lost, 'read-lost')).toEqual({ status: 'done', by: 'broker-kick', wrote: 1 });
+    expect(taken()).toBe(1);
+    expect(await reading()).toMatchObject({ ready: true, scopes: [{ retired: true, pending: 0, needs: [] }] });
+  }, 30_000);
+
+  it('one open while the switch is taken off and given back is still run, once', async () => {
+    target.health = 'away';
+    const id = await send('target/write', 'off-and-on');
+    await advance(MINUTE);
+    bindings.DELIVERY_BROKER_PEER = undefined;
+    await advance(13 * MINUTE);
+    bindings.DELIVERY_BROKER_PEER = PAIR;
+    await advance(2 * MINUTE);
+    expect(await fate(id, 'off-and-on')).toMatchObject({ status: 'pending', wrote: 0 });
+    target.health = 'well';
+    await advance(75 * MINUTE);
+    expect(await fate(id, 'off-and-on')).toEqual({ status: 'done', by: 'broker-kick', wrote: 1 });
+    // Its name was kept from when the broker handed it back: nobody had to find it.
+    expect(taken()).toBe(0);
+  }, 30_000);
+
+  it('one pending as the scope goes live, whose one ask is lost, is found and run, once', async () => {
+    target.health = 'away';
+    await serveCaller(brokerless);
+    await send('target/write', 'not-live-yet');
+    await advance(3 * MINUTE);
+    const id = await send('target/write', 'live-ask-lost');
+    await advance(MINUTE);
+    Object.assign(asks, { loseLive: true, lostLive: 0 });
+    await serveCaller(finishing);
+    await advance(12 * MINUTE);
+    asks.loseLive = false;
+    expect(asks.lostLive).toBe(1);
+    expect(await fate(id, 'live-ask-lost')).toMatchObject({ status: 'pending', wrote: 0 });
+    target.health = 'well';
+    await advance(75 * MINUTE);
+    expect(await fate(id, 'live-ask-lost')).toEqual({ status: 'done', by: 'broker-kick', wrote: 1 });
+    expect(taken()).toBeGreaterThan(0);
   }, 30_000);
 });
 
@@ -316,6 +349,20 @@ describe("a named environment's calls, to the same environment of the target", (
     expect(await fate(id, long, staging, stagingTarget)).toEqual({ status: 'done', by: 'broker', wrote: 1 });
     expect(await rows('QUEUE_TARGET', receiving, `SELECT line FROM target_lines WHERE line = '${long}'`)).toEqual([]);
     expect(placed).toContain(id);
+  }, 30_000);
+
+  it('one its own broker lost is taken by name, and production\'s broker is not the one asked', async () => {
+    target.health = 'away';
+    const id = await send('target/write', 'env-lost', staging);
+    await advance(MINUTE);
+    const broker = bindings.QUEUE_BROKER as DurableObjectNamespace;
+    await runInDurableObject(broker.get(broker.idFromName(brokerName(tenant, CALLER, 'staging'))), (_i, state) => {
+      expect(state.storage.sql.exec(`DELETE FROM broker_deliveries WHERE message_id = ?`, id).rowsWritten).toBeGreaterThan(0);
+      state.storage.sql.exec(`DELETE FROM broker_messages WHERE id = ?`, id);
+    });
+    target.health = 'well';
+    await advance(75 * MINUTE);
+    expect(await fate(id, 'env-lost', staging, stagingTarget)).toEqual({ status: 'done', by: 'broker-kick', wrote: 1 });
   }, 30_000);
 
   it('given no connections, whatever else it queues is settled inert, as before', async () => {

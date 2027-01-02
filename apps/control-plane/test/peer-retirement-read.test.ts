@@ -77,6 +77,8 @@ describe('what would still need the drain for an app\'s queued peer calls', () =
     expect(await read([install()], [], {}, { deliveryOf: async () => ({ mode: 'off' }) })).toMatchObject({ ready: false, scopes: [{ owner: 'version-not-proven' }] });
     // An older broker may hand a call back without naming it, so the drain stays its backstop.
     expect(await read([install()], [], {}, { finishesOf: async () => false })).toMatchObject({ ready: false, scopes: [{ owner: 'broker', brokerFinishes: false }] });
+    // A suspended install's calls wait for it; an archived one's are not read.
+    expect(await read([install({ status: 'suspended' }), install({ status: 'archived' })], [call()])).toMatchObject({ ready: false, needs: { 'not-at-broker': 1 }, scopes: [{ pending: 1 }] });
     expect(await read([install()], [], {}, { down: true })).toMatchObject({ ready: false, gaps: [expect.stringContaining('unreachable')] });
     expect(await read([], [])).toMatchObject({ ready: false });
     await expect(read([install()], [], {}, {}, [ulid()])).rejects.toThrow(ReadinessNotFound);
