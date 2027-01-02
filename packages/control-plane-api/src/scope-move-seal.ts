@@ -290,6 +290,13 @@ export class TargetHoldsData extends InstallLeft {
   }
 }
 
+/** An install with no script on record that was not adopted: its rows are elsewhere or a script never can say (409), or one could not say now (503). Nothing was written. */
+export class DataNotWhereServed extends InstallLeft {
+  constructor(status: 409 | 503, readonly scopeId: ScopeId, message: string, why: string) {
+    super(status, message, why);
+  }
+}
+
 /**
  * Whether the ledger accounts for what a script holds of a scope, `at` being its marker: the copy a move that landed
  * left there, or the one a move that did not loaded. By the stamp of the load where both name one: a move whose load

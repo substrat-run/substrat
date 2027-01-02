@@ -53,18 +53,35 @@ const OPTIONAL_SHADOWS = new Set(['content', 'docsize', 'stat']);
 /**
  * Whether a store holds rows of the app's own modules. Not `holdsData`, which the movers ask: the platform's rows count
  * there, and a store with nothing else is the one beside which a copy may be the only data. The tables SQLite keeps
- * behind a text index do not count either: an empty index has rows in them.
+ * behind a text index do not count either: an empty index has rows in them. `virtual`: the names of the store's virtual
+ * tables, lower case, where they are known; without them such a table is told by its name alone.
  */
-export function holdsOwnRows(tables: readonly TableCount[]): boolean {
+export function holdsOwnRows(tables: readonly TableCount[], virtual?: ReadonlySet<string>): boolean {
   const names = new Set(tables.map((t) => t.name.toLowerCase()));
   const behindAnIndex = (name: string) =>
     Object.values(VIRTUAL_TABLE_SHADOW_SUFFIXES).some((suffixes) => suffixes.some((suffix) => {
       if (!name.endsWith(`_${suffix}`)) return false;
       const index = name.slice(0, -suffix.length - 1);
-      return names.has(index) && suffixes.every((s) => OPTIONAL_SHADOWS.has(s) || names.has(`${index}_${s}`));
+      return names.has(index) && (virtual?.has(index) ?? true) && suffixes.every((s) => OPTIONAL_SHADOWS.has(s) || names.has(`${index}_${s}`));
     }));
   return tables.some((t) => t.rows > 0 && !namesSpineTable(t.name) && !behindAnIndex(t.name.toLowerCase()));
 }
+
+const VIRTUAL_TABLES = "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'";
+
+/**
+ * {@link holdsOwnRows} of what `holder` holds of the scope, asked now. Where the only rows are in tables named as those
+ * behind a text index, the store's schema says whether they are. A store that answers that it does not hold it has none;
+ * any other failure is thrown.
+ */
+export const storeHoldsOwnRows = async (holder: Pick<VerticalClient, 'listScopeTables' | 'queryScope'>, scope: Scope, retry: Retry): Promise<boolean> => {
+  const tables = await countsIn(holder, scope, retry);
+  if (holdsOwnRows(tables)) return true;
+  if (!tables.some((t) => t.rows > 0 && !namesSpineTable(t.name))) return false;
+  const { columns, rows } = await retry(() => holder.queryScope(scope.id, { sql: VIRTUAL_TABLES }));
+  const name = columns.indexOf('name');
+  return holdsOwnRows(tables, new Set(rows.map((row) => String(row[name]).toLowerCase())));
+};
 
 type Copies = Awaited<ReturnType<typeof listAllScopeScriptCopies>>;
 
