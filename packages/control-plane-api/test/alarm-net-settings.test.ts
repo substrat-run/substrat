@@ -11,7 +11,8 @@ describe('VERTICAL_EXECUTOR_FIRST_DUE and VERTICAL_SWEEP_NET (K-69)', () => {
     expect(sweepNetApps(' ')).toEqual({ state: 'none' });
     expect(sweepNetApps('compare:all')).toEqual({ state: 'selected', mode: 'compare', apps: 'all' });
     expect(sweepNetApps('on:acme/todo')).toEqual({ state: 'selected', mode: 'on', apps: new Set(['acme/todo']) });
-    for (const refused of ['on', 'all', 'compare:', 'off:all', 'on:on', 'on:compare', 'compare:all,acme/todo', 7]) {
+    expect(sweepNetApps('retired:acme/todo')).toEqual({ state: 'selected', mode: 'retired', apps: new Set(['acme/todo']) });
+    for (const refused of ['on', 'all', 'compare:', 'off:all', 'on:on', 'on:compare', 'on:retired', 'compare:all,acme/todo', 7]) {
       expect(sweepNetApps(refused).state, String(refused)).toBe('refused');
     }
   });

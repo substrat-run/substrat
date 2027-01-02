@@ -141,12 +141,14 @@ export interface SupervisedReply<T = unknown> {
    */
   readonly writes?: string;
   /**
-   * The facet ran this call, and answers a call sent without the supervisor's pre-arm (`unarmed`) with
-   * `cold` until it has run one since it started. Absent from older facet code, whose every call the
-   * supervisor arms.
+   * The facet arms before it writes (`ScopePlatformCall.arm`) in a call sent without the supervisor's pre-arm.
+   * Absent from older facet code, which is then sent unarmed only the calls that never write (`SUPERVISED_READS`).
    */
-  readonly warm?: true;
-  /** The call was sent without the pre-arm and the facet had just started: nothing ran. Arm, and ask again. */
+  readonly arms?: true;
+  /**
+   * The call was sent without the pre-arm, and this facet cannot arm before a write: nothing ran. Arm, and ask
+   * again. Older facet code answers it to the first such call after it starts.
+   */
   readonly cold?: true;
 }
 
@@ -229,6 +231,12 @@ export interface ScopePlatformSwitches {
   readonly readSignals?: boolean;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
+  /**
+   * K-69: no sweeper is bound and the bundle registers the app's own host, so the scope's alarm has all of
+   * its recurring work and the scope visits itself (`scope-self-visit.ts`). It stands for the three due
+   * switches above, which say what a sweeper leaves to the alarm.
+   */
+  readonly selfDue?: boolean;
   /** The scope may ask for its own drains (K-69): the drain door is bound (K-58), or both halves of the older ask are set. */
   readonly wake: boolean;
   /**
@@ -243,6 +251,12 @@ export interface ScopePlatformSwitches {
    * point. Absent, nothing is counted, as for an object with no dataset.
    */
   readonly scopeWork?: boolean;
+  /**
+   * K-63: the app takes its people from another app, and the supervisor was given the read of the
+   * platform's profile copy (`ScopeSupervisorOptions.personProfiles`): `ctx.personProfile` asks for it
+   * (`ScopePlatformHandle.personProfile`). Absent, it answers null, as for an object given no reader.
+   */
+  readonly personProfiles?: boolean;
 }
 
 /**
@@ -284,6 +298,12 @@ export interface ScopePlatformHandle {
    * the trigger and the counts, and a count of any other shape is refused.
    */
   scopeWork(count: ScopeWorkCount): Promise<void>;
+  /**
+   * K-63: the platform's profile copy of one person, as `ctx.personProfile` reads it in the object form.
+   * The person is all a facet names: the tenant and the scope are the supervisor's own, and so is where
+   * the copy is kept. The answer holds the contract's fields and no other the store may have.
+   */
+  personProfile(principal: string): Promise<unknown>;
 }
 
 /**
@@ -310,6 +330,12 @@ export interface ScopePlatformCall {
    * arm in the facet can tell a lost or late alarm as the object form does. Absent: not judged.
    */
   readonly alarmAt?: number | null;
+  /**
+   * Given to a call the supervisor sent without arming its alarm first (`supervisedCall`'s `unarmed`): arms it
+   * and answers once the alarm is durable. The facet awaits it before the call's first write, so what commits
+   * is under an alarm as if the supervisor had armed first, and a call that writes nothing costs no alarm.
+   */
+  arm?: () => Promise<void>;
 }
 
 /** The two calls the facet makes back to the supervisor while it fans out. */

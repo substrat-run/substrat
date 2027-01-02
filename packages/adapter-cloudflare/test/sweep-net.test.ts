@@ -1,10 +1,11 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { SCOPE_DUE_HOST_KEY, scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid, type ScheduleRunReport } from '@substrat-run/kernel';
 import { STANDING_ALARM_STALE_MS } from '@substrat-run/kernel/alarm';
 import { EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM } from '../src/scope-do.js';
-import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_SLEEP_KEY, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, netSwitchesOf, schedulePulseDue, sweepNetOf, sweepSleepUnderOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { SWEEPER_RETIRED, sweeperRetired } from '../src/scope-self-visit.js';
+import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_SLEEP_KEY, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, SWEEPER_RETIRED_KEY, netMarkAt, netVisitAt, netSwitchesOf, schedulePulseDue, sweepNetOf, sweepSleepUnderOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { sweepReportCarriesPulses } from '../src/host.js';
 import { SLEEP_NET_TEST_GAP_MS, SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
@@ -54,7 +55,8 @@ beforeEach(() => {
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
   it('reads the names and values the uploader binds, as the kernel names them', () => {
     expect([SWEEP_NET_BINDING, EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM]).toEqual([KERNEL_SWEEP_NET_BINDING, KERNEL_FIRST_DUE_BINDING, KERNEL_FIRST_DUE_BY_ALARM]);
-    for (const mode of SWEEP_NET_MODES) expect(sweepNetOf({ [KERNEL_SWEEP_NET_BINDING]: mode })).toBe(mode);
+    expect(SWEEP_NET_MODES).toEqual(['compare', 'on', SWEEPER_RETIRED]);
+    for (const mode of ['compare', 'on']) expect(sweepNetOf({ [KERNEL_SWEEP_NET_BINDING]: mode })).toBe(mode);
   });
 
   it('the scopes of a script with nothing due are reported idle in ONE report a window, naming each, not one report per scope', async () => {
@@ -589,6 +591,36 @@ describe('the platform sweeper sleeps to its earliest net mark (K-69, sleepToNet
     release();
     await pass;
     expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+  });
+
+  it('retired, its alarm visits no scope and sets no other, and a scope noted once it is back starts it again', async () => {
+    const isolate = globalThis as unknown as Record<symbol, unknown>;
+    const [RULE, HOST] = [Symbol.for(SWEEPER_RETIRED_KEY), Symbol.for(SCOPE_DUE_HOST_KEY)];
+    const before = [isolate[RULE], isolate[HOST]];
+    expect(before[0]).toBe(sweeperRetired);
+    isolate[HOST] = () => ({});
+    sweepNetTest().mode = 'retired';
+    try {
+      const sweeper = sweeperOf();
+      const s = await noted(sweeper);
+      expect(await runDurableObjectAlarm(sweeper)).toBe(true);
+      expect([visits(s), await alarmOf(sweeper)]).toEqual([0, null]);
+      // The platform's sweeper beside a build whose scopes cannot visit themselves does not stand down.
+      isolate[RULE] = undefined;
+      await sweeper.noteScope(tenant, s);
+      expect(await runDurableObjectAlarm(sweeper)).toBe(true);
+      expect(visits(s)).toBe(1);
+      isolate[RULE] = sweeperRetired;
+      expect(await runDurableObjectAlarm(sweeper)).toBe(true);
+      expect([visits(s), await alarmOf(sweeper)]).toEqual([1, null]);
+      sweepNetTest().mode = undefined;
+      await sweeper.noteScope(tenant, s);
+      expect(await runDurableObjectAlarm(sweeper)).toBe(true);
+      expect(visits(s)).toBe(2);
+      expect(await alarmOf(sweeper)).not.toBeNull();
+    } finally {
+      [isolate[RULE], isolate[HOST]] = before;
+    }
   });
 
   it('a sweeper not told to sleep keeps its interval, every scope marked or not', async () => {

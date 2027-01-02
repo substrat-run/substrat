@@ -816,6 +816,8 @@ describe('subject erasure (#37)', () => {
         // did not, is published and released into major 1 here.
         // Keeps nobody's sign-in records.
         signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
+        // The app's other script is asked what it holds too.
+        listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
         redactSubject: async () => {
           if (releaseOnRedact) {
             releaseOnRedact = false;

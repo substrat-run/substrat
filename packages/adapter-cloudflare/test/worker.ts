@@ -687,6 +687,37 @@ export class FirstDueScopeDO extends FirstDueBase {
 }
 
 /**
+ * K-69: a script that binds no sweeper and none of the due switches, as an app is uploaded once its
+ * sweeper is gone: each scope visits itself (self-visit.test.ts). The plain one has an executor and no
+ * schedule, so nothing its scope can see of its own says it has recurring work.
+ */
+const SelfDueBase = defineScopeDO([scheduleMod, dueMod], {}, { executorFirstAttemptGraceMs: FIRST_DUE_GRACE_MS });
+const noSweeper = (env: ScopeDoEnv): ScopeDoEnv => ({ ...env, SWEEPER: undefined });
+/** Set, the same script binds a sweeper that is retired (`SUBSTRAT_SWEEP_NET=retired`), as a serve of it would. */
+export const SELF_DUE_RETIRED = Symbol.for('substrat.test.self-due-retired');
+const noSweeperOrRetired = (env: ScopeDoEnv): ScopeDoEnv =>
+  (globalThis as Record<symbol, unknown>)[SELF_DUE_RETIRED] === true
+    ? ({ ...env, SWEEPER: (env as unknown as CadenceDueEnv).CADENCE_DUE_SWEEPER, SUBSTRAT_SWEEP_NET: 'retired' } as ScopeDoEnv)
+    : noSweeper(env);
+export class SelfDueScopeDO extends SelfDueBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+    super(ctx, noSweeperOrRetired(env));
+  }
+}
+const SelfDuePlainBase = defineScopeDO([orderedSenderMod], {}, { executorFirstAttemptGraceMs: FIRST_DUE_GRACE_MS });
+export class SelfDuePlainScopeDO extends SelfDuePlainBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+    super(ctx, noSweeper(env));
+  }
+}
+export function selfDuePlainHost(scope: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope });
+  host.registerModule(orderedSenderMod);
+  host.registerExecutor('placed-out', 'test.order-placed', (_admin, event) => void cadenceExecutorState().delivered.push(event.id), { baseDelayMs: 60_000 });
+  return host;
+}
+
+/**
  * K-74: a delivery broker whose receiver records what it is given, and which refuses or fails on
  * request (delivery-broker.test.ts). Its state is the isolate's, so the suite reads what the object
  * was given. Every retry is due at once (a backoff of 0): the suite runs passes back to back.

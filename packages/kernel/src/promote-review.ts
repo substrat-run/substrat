@@ -313,6 +313,31 @@ export interface ExpectedServing {
   versionId: string;
 }
 
+/** What `HostAdmin.activateScope` records with the activation, and what has to hold when the write lands. */
+export interface ScopeActivationVersion {
+  versionId: string;
+  /** The version on the scope's record as the caller read it. */
+  expectedVersionId: string | null;
+  /** The script the scope is routed to as the caller read it. Null: it is served by its version's own. */
+  servingRef: string | null;
+  /** What the scope's app serves in `servingRef`. Left out where that is not the app's current script. */
+  expectedServing?: { ref: string; versionId: string };
+}
+
+const ACTIVATION_RACE = 'activation_stale';
+
+/** The refusal of an activation whose scope, or what its app serves, moved since the caller read it. */
+export const activationRaceRefusal = (scopeId: string): Error =>
+  substratError('precondition_failed', `scope ${scopeId}, or the version its app serves, moved while it was being activated. Try again`, { reason: ACTIVATION_RACE });
+
+export function isActivationRace(err: unknown): boolean {
+  return errorCodeOf(err) === 'precondition_failed' && (err as { extensions?: { reason?: unknown } }).extensions?.reason === ACTIVATION_RACE;
+}
+
+/** The refusal of a version that is another app's: an activation moves no scope between apps. */
+export const activationAppRefusal = (scopeId: string, versionId: string): string =>
+  `version ${versionId} is not a version of the app scope ${scopeId} is an install of`;
+
 /** The serving row a rebind was judged against, as a `verticals` WHERE. Params: `servesNowParams`. */
 export const SERVES_NOW_CONDITION = 'slug = ? AND serving_ref IS ? AND serving_version_id IS ?';
 

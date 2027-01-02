@@ -6,6 +6,9 @@ declare module 'plugin-releases' {
   export const MODULES: readonly import('@substrat-run/kernel').ModuleRegistration[];
   export const ROLES: import('@substrat-run/contracts').RoleDefinition[];
   export const permissions: ReturnType<typeof import('@substrat-run/contracts').definePermissions>;
+  /** What Todo itself declares: the modules of the host a plugin runs inside. */
+  export const TODO_MODULES: typeof MODULES;
+  export const todoPermissions: typeof permissions;
   export const NOTEPAD_CONTRACT: string;
   export const facetOf: Map<string, Release>;
 }

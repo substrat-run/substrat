@@ -12,6 +12,7 @@ import { denialLogQuery, type ControlPlaneApiOptions } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
 import {
+  hasSweeper,
   BUNDLE_NOT_ADMITTED_REASON,
   ControlPlaneError,
   DeployUploadError,
@@ -2129,6 +2130,7 @@ describe('control-plane API', () => {
     await host.admin.activateScope(staff, tL, sL);
     await host.admin.archiveScope(staff, tL, sL);
     const legacyVertical = {
+      listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       deleteScope: async () => {
         throw new ControlPlaneError(501, 'auth-server does not implement POST /internal/delete-scope');
       },
@@ -5599,7 +5601,11 @@ describe('control-plane API — vertical registry', () => {
     const withField = await get(`/verticals/fsm/versions/${v5}/schedules`);
     expect(withField.status).toBe(200);
     // freshness rides the same read (#1232) — null here, since v5 declared none.
-    expect(await withField.json()).toEqual({ schedules, freshness: null });
+    // K-69: and it binds no sweeper, so no pulse is owed; `todo`-shaped versions, which do, say so.
+    expect(await withField.json()).toEqual({ schedules, freshness: null, sweeper: false });
+    expect([hasSweeper({ bindings: [], platformSweeper: true }), hasSweeper({ bindings: [], sweeperClasses: ['OwnTimer'] }), hasSweeper({ bindings: [{ name: 'SWEEPER' }] })]).toEqual([true, true, true]);
+    // Retired by the setting: gone only in a build whose scopes visit themselves.
+    expect([undefined, true].map((platformSelfVisit) => hasSweeper({ bindings: [], platformSweeper: true, platformSelfVisit }, true))).toEqual([true, false]);
     // v3 retained no manifest at all — null, never an invented empty list. (#2339: v1 holds
     // migrations, so it carries a manifest.)
     const without = await get(`/verticals/fsm/versions/${v3}/schedules`);

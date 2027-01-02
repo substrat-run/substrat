@@ -105,6 +105,8 @@ import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-mas
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
+import { activateSeated, activationOf } from './activate-install.js';
+import { servingIfAny } from './scope-deployment.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
@@ -1301,27 +1303,37 @@ const needsItsData = (scopeId: ScopeId): string =>
  * so its DO holds only re-derivable provisioning state (role/entitlement projections) and
  * there is no data to hop — unlike `adopt-serving`, which exists for scopes with data. One that a move was to take there
  * with its data has some: it stays as it is, and its setting up ends with what this answers then, `needsItsData`.
+ *
+ * The script only: the version it serves is recorded with the activation (`activateSeated`), once the app is seated.
+ *
+ * `ranIn`, where the caller names it, is the script its app is about to be seated in: no other is recorded.
+ *
+ * A failed read of the pointer is thrown: the scope would come up in its version's script instead. The
+ * request stays pending, and the next pass asks again.
  */
-async function adoptServingForProvisioning(
-  host: ScopeHost,
+export async function adoptServingForProvisioning<S extends Scope | undefined>(
+  host: Pick<ScopeHost, 'admin'>,
   actor: PlatformActorId,
-  scope: Scope | undefined,
-): Promise<Scope | undefined | string> {
+  scope: S,
+  ranIn?: { ref: string | undefined },
+): Promise<S | string> {
   if (!scope?.vertical || scope.servingRef || scope.status !== 'provisioning') return scope;
-  const serving = await host.admin.verticalServing(actor, scope.vertical).catch(() => null);
-  if (!serving) return scope;
+  const serving = await servingIfAny(host.admin, actor, scope.vertical);
+  if (!serving || (ranIn && ranIn.ref !== serving.ref)) return scope;
   if ((await routeOfScope({ admin: host.admin, actor }, scope)) !== serving.ref && (await hasBeenOn(host.admin, actor, scope, serving.ref))) return needsItsData(scope.id);
   await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, serving.ref);
-  await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, serving.versionId);
-  return { ...scope, servingRef: serving.ref, verticalVersionId: serving.versionId };
+  return { ...scope, servingRef: serving.ref };
 }
 
 /**
- * K-64: a still-provisioning child onto its parent's script and version, so the two are one
+ * K-64: a still-provisioning child onto its parent's script, and with its activation onto its version, so the two are one
  * deployment from the child's first request: host code reaches a child only in its own deployment,
  * and a child elsewhere reads as unknown. A parent served per version (`servingRef` null, a preview
- * on its version's script) leaves its child served per version too, on the same version. Bounded to
+ * on its version's script) leaves its child served per version too, on the same version. That version is
+ * recorded here, before the child is seated: it is all that names the script the child is seated in. Bounded to
  * `provisioning` for `adoptServingForProvisioning`'s reason: there is no data yet, so nothing moves.
+ * A child in use on another script than its parent is thrown as a refusal a later pass may find gone, so its
+ * request stays pending and says why: the parent was moved after the child was made.
  */
 async function placeBesideParent(
   host: ScopeHost,
@@ -1329,12 +1341,18 @@ async function placeBesideParent(
   scope: Scope | undefined,
   parent: Scope,
 ): Promise<Scope | undefined | string> {
-  if (!scope || scope.status !== 'provisioning') return scope;
+  if (!scope) return scope;
   const ref = parent.servingRef ?? null;
   const [from, to] = await Promise.all([scope, parent].map((s) => routeOfScope({ admin: host.admin, actor }, s)));
+  if (scope.status !== 'provisioning') {
+    if (to && from !== to) {
+      throw new ControlPlaneError(409, `scope ${scope.id} was made for this request and runs on another script than its parent ${parent.id}. The request is done once both run on one script`);
+    }
+    return scope;
+  }
   if (to && from !== to && (await hasBeenOn(host.admin, actor, scope, to))) return needsItsData(scope.id);
   if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
-  const version = parent.verticalVersionId;
+  const version = ref === null ? parent.verticalVersionId : null;
   if (version && scope.verticalVersionId !== version) await host.admin.bindScopeVersion(actor, scope.tenantId, scope.id, version);
   return { ...scope, servingRef: ref, verticalVersionId: version ?? scope.verticalVersionId };
 }
@@ -1366,8 +1384,6 @@ export interface ProvisionSiblingInput {
   slug: string;
   name: string;
   owner: string;
-  /** The id was minted by this call, so no scope had it before and nothing is asked. */
-  minted?: boolean;
   /** Who asked: a route's credential, or a platform pass. Decides what a scope already in use gets. */
   asker: ProvisionAsker;
 }
@@ -1451,7 +1467,7 @@ async function provisionScopeBeside(
     ...(child ? { parentScopeId: input.parentScopeId } : {}),
   };
   // A scope is never made beside or under itself.
-  if (!input.minted && (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named)))) {
+  if (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named))) {
     return {
       ok: false,
       status: 409,
@@ -1460,6 +1476,13 @@ async function provisionScopeBeside(
       reason: SCOPE_ID_USED_REASON,
     };
   }
+  // A request run again may find that the scope it made was suspended or archived since: it is not set up again. Only a
+  // scope that was active is ever suspended, so there the request had done all it asks.
+  const standing = input.asker.kind === 'pass' ? (await admin.getScopeRecord(actor, input.tenantId, input.scopeId))?.status : undefined;
+  if (standing === 'archived' || standing === 'reaped') {
+    return { ok: false, status: 409, error: `scope ${input.scopeId} was made for this request and is archived`, refusal: SCOPE_ID_USED_FAILURE };
+  }
+  if (standing === 'suspended') return { ok: true, scopeId: input.scopeId, note: 'the scope was made before and is suspended, so it was not provisioned again' };
   try {
     await host.provisionScope(actor, {
       tenantId: input.tenantId,
@@ -1494,10 +1517,12 @@ async function provisionScopeBeside(
     ? await placeBesideParent(host, actor, born, parent)
     : await adoptServingForProvisioning(host, actor, born);
   if (typeof created === 'string') return { ok: false, status: 409, error: created };
-  const vertical = created ? await deps.resolveVerticalForScope(created) : undefined;
+  const seatedIn = child && created ? { ...created, verticalVersionId: parent.verticalVersionId ?? created.verticalVersionId } : created;
+  const vertical = seatedIn ? await deps.resolveVerticalForScope(seatedIn) : undefined;
   if (!vertical) {
     return { ok: false, status: 501, error: `no deployment is bound for app '${parent.vertical}'` };
   }
+  const activation = await activationOf(admin, actor, created!, child ? parent : undefined);
   const entitlements = await admin.listEntitlements(actor, input.tenantId);
   // #301: a sibling's provision callback carries the tenant's store handles like a first
   // install's does — the stores are per (tenant, vertical), so this re-resolves what the
@@ -1545,15 +1570,29 @@ async function provisionScopeBeside(
       ...carry,
     }, opts),
   );
-  await admin.activateScope(actor, input.tenantId, input.scopeId);
+  await activateSeated(admin, actor, input.tenantId, input.scopeId, activation);
   return { ok: true, scopeId: input.scopeId };
+}
+
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/**
+ * The id of the scope a `provision-sibling` or `provision-child` request makes: the same one however often
+ * the request is run, whether or not an earlier run was recorded. So a request run again finds the scope it
+ * made. Taken from the request and the scope that asked, since a fork carries its source's requests and makes
+ * scopes of its own. The time in it is the request's, so ids still sort by when a scope was asked for.
+ */
+async function requestedScopeId(ctx: { tenantId: TenantId; scopeId: ScopeId }, request: PlatformRequest): Promise<ScopeId> {
+  const named = new TextEncoder().encode(`requested-scope:${ctx.tenantId}:${ctx.scopeId}:${request.id}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', named));
+  return scopeIdSchema.parse(request.id.slice(0, 10) + Array.from(digest.subarray(0, 16), (b) => ULID_ALPHABET[b & 31]).join(''));
 }
 
 /**
  * The `provision-sibling` platform-request handler — reuses `provisionSiblingScope` with the drained
- * scope as the parent. Two-phase idempotency: a scope id minted on an earlier pass (recorded in the
- * intent's `result`) is reused, so a retry targets the same sibling and provisioning is a no-op
- * (K-31). A `ControlPlaneError` from the vertical is transient (`pending`, retried); a structural
+ * scope as the parent. Two-phase idempotency: the sibling's id follows from the request
+ * (`requestedScopeId`), or is the one an earlier pass recorded in its `result`, so a retry targets the
+ * same sibling and provisioning is a no-op (K-31). A `ControlPlaneError` from the vertical is transient (`pending`, retried); a structural
  * failure (missing parent, unbound deployment) is terminal (`failed`).
  */
 export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformRequestHandler {
@@ -1562,11 +1601,11 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     if (!parsed.success) return malformedPayload('provision-sibling', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
-    let minted = false;
+    const derived = await requestedScopeId(ctx, request);
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
+      const scopeId = provisionedScopeIdOf(prior, () => derived);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1580,7 +1619,6 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
         slug: payload.slug,
         name: payload.name,
         owner: payload.owner,
-        minted,
         asker: { kind: 'pass' },
       });
       return r.ok
@@ -1600,8 +1638,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
  * The `provision-child` platform-request handler (#2995): provisions a child of the drained scope,
  * which is the parent, of the type the payload names. The parent and the tenant come from the scope
  * the intent was drained from and never from the payload, so a vertical provisions children under its
- * own scope only. Idempotent as `provision-sibling` is: the child's id is minted once and recorded in
- * the intent's `result`. The host's refusal of the link settles `failed` at once; a vertical's
+ * own scope only. Idempotent as `provision-sibling` is: the child's id follows from the request. The host's refusal of the link settles `failed` at once; a vertical's
  * refusal stays `pending`, as a sibling's does.
  */
 export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformRequestHandler {
@@ -1610,9 +1647,9 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     if (!parsed.success) return malformedPayload('provision-child', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
-    let minted = false;
+    const derived = await requestedScopeId(ctx, request);
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
+      const scopeId = provisionedScopeIdOf(prior, () => derived);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1646,7 +1683,6 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         name: payload.name,
         owner: payload.owner,
         scopeType: payload.scopeType,
-        minted,
         asker: { kind: 'pass' },
       });
       if (r.ok) return { status: 'done', result: { scopeId, ...(r.note ? { note: r.note } : {}), ...deliveryPathOf(ctx) } };
@@ -2480,6 +2516,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
           error: `no deployment is bound for app '${payload.instance.vertical}'`,
         };
       }
+      const activation = await activationOf(admin, actor, created!);
       // A repeated request finds an instance that may have been moved since: a delivery follows it.
       const verticalAt = followBinding({ admin, actor }, created!, vertical, deps.resolveVerticalForScope);
       step = 'collecting its stores';
@@ -2562,7 +2599,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         note = established.note;
       }
       step = 'activating its scope';
-      await admin.activateScope(actor, tenantId, scopeId);
+      await activateSeated(admin, actor, tenantId, scopeId, activation);
       step = 'binding its hostname';
       hostname = await bindManagedTenantHostname(deps, {
         tenantId,

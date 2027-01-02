@@ -69,6 +69,18 @@ describe('a store nobody is served from yet', () => {
     expect([armed.length, (await held()).keptCopy]).toEqual([1, false]);
   });
 
+  it('names no request left for the platform, by any read of them, until it is opened', async () => {
+    const { n, to, m } = await loaded();
+    type Reads = { pendingPlatformRequests(): unknown; pendingPlatformRequestPage(after: null): unknown; pendingPlatformRequestById(id: string): unknown };
+    const reads = () => runInDurableObject(w.objectOf(n, 'B'), async (o) => {
+      const at = o as unknown as Reads;
+      return Promise.all([() => at.pendingPlatformRequests(), () => at.pendingPlatformRequestPage(null), () => at.pendingPlatformRequestById(ulid())].map((read) => refusal((async () => read())())));
+    });
+    expect(await reads()).toEqual(['moved', 'moved', 'moved']);
+    await to.moveSeal(n.s, { act: 'open', moveId: m });
+    expect(await reads()).toEqual(['taken', 'taken', 'taken']);
+  });
+
   it('is the source of no move', async () => {
     const { n, to } = await loaded();
     const at = await to.loadMarker(n.s);

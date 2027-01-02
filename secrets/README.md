@@ -63,7 +63,7 @@ cp secrets/platform.prod.env.example secrets/platform.prod.env
 node scripts/secrets.mjs generate              # fill the random shared secrets
 $EDITOR secrets/platform.prod.env              # paste OIDC / Cloudflare / GitHub App values
 node scripts/secrets.mjs check                 # confirm coverage (names only, no values)
-node scripts/secrets.mjs push --env prod       # workers via `wrangler secret bulk`, then the fleet
+node scripts/secrets.mjs push --env prod       # workers via `wrangler secret bulk`
 ```
 
 Then **redeploy** the affected workers — a secret takes effect on the next deploy:
@@ -93,14 +93,14 @@ throwaway — never reuse a prod secret locally.
 | Command | What |
 |---|---|
 | `secrets.mjs check` | Print the worker→secret map, the store-only keys, and anything the file carries that nothing reads. No values. |
-| `secrets.mjs push --env prod\|test` | Upload the file's secrets to each deployed worker, **then** re-put `PLATFORM_SECRET`/`ROUTER_SECRET` on every vertical. Also `pnpm secrets:platform`. |
+| `secrets.mjs push --env prod\|test` | Upload the file's secrets to each deployed worker. It leaves the app scripts alone and says so; `--verticals` runs the next row too. Also `pnpm secrets:platform`. |
 | `secrets.mjs status --env prod\|test` | Which secrets are live on each worker against the file, then read-only probes of what `CF_API_TOKEN` may do. A probe the API refuses names the missing permission and exits non-zero; today that means **Account → Containers → Edit** (D-85). |
-| `secrets.mjs verticals --env prod\|test` | Just that second step, on its own. |
+| `secrets.mjs verticals --env prod\|test` | Write `PLATFORM_SECRET`/`ROUTER_SECRET` onto **every** app script, over the values an app holds of its own. Only for a rotation of that pair. |
 | `secrets.mjs dev` | Write `apps/*/.dev.vars` from the dev file. |
 | `secrets.mjs generate` | Fill blank *generatable* random secrets in the file. |
 | `secrets.mjs github` | Publish the allow-listed account **ids** to the repo's Actions **variables**. Never secrets. |
 | `pnpm store-keys generate\|doctor\|rotate` | The scope-store envelope keys: make one, check the set, walk a rotation. Never edits the file. See [store-keys.md](./store-keys.md). |
-| flags | `--file <path>` · `--only control-plane\|builder\|dashboard\|router\|social-relay` · `--dry-run` · `--skip-verticals` |
+| flags | `--file <path>` · `--only control-plane\|builder\|dashboard\|router\|social-relay` · `--dry-run` · `--verticals` |
 
 Root aliases: `pnpm secrets:check`, `pnpm secrets:push`, `pnpm secrets:dev`.
 
@@ -464,16 +464,15 @@ works while the outboxes still hold the rows: 90 days from when each was shipped
   pipeline pointed at it, and a hand-cutover of the query side — is not written yet; until
   it is, treat the catalog token like `SECRET_BOX_KEY`: set once, backed up, left out of
   any rotation.
-- Rotating **`PLATFORM_SECRET` / `ROUTER_SECRET`** is a TWO-step move, and **`push` now
-  runs both** (#979): it updates the platform workers, then re-puts the pair on every
-  deployed vertical script in the dispatch namespace. Vertical scripts receive these as
-  bindings baked in at deploy (`wfp.ts` `injectSecrets`), so until step 2 runs every
-  hosted app rejects the router's node assertion (users locked out) and the control
-  plane's `/internal/*` calls 403 (Data tab, config delivery, provisioning). The
-  2026-08-01 rotation shipped without step 2 and took the whole hosted fleet down —
-  because the rotate script of the day printed the step as a reminder instead of doing
-  it. `secrets.mjs verticals --env prod` still exists to run step 2 alone;
-  `push --skip-verticals` is the escape when the pair did not change.
+- Rotating **`PLATFORM_SECRET` / `ROUTER_SECRET`** is a TWO-step move: the platform workers, then
+  every app script that holds the pair, which got it as a binding at its deploy (`wfp.ts`
+  `injectSecrets`). Until the second step every such app rejects the router's node assertion (users
+  locked out) and the control plane's `/internal/*` calls 403. `push --verticals` runs both;
+  `secrets.mjs verticals --env prod` runs the second alone. A plain `push` leaves the app scripts
+  alone.
+  **The second step also writes over an app holding values of its own** (K-58 step 7), and that app then
+  refuses every call it gets until it is pushed again. The readiness report names those scripts
+  (`perDeployment`): while it names any, do not run it.
 
 ## Rotating the three shared tokens
 
@@ -481,7 +480,8 @@ There is no separate rotate script (the one that existed is the paragraph above)
 
 ```bash
 node scripts/secrets.mjs generate --keys SERVICE_TOKEN,PLATFORM_SECRET,ROUTER_SECRET --force
-node scripts/secrets.mjs push --env prod          # workers, then every vertical
+node scripts/secrets.mjs push --env prod          # the workers
+node scripts/secrets.mjs verticals --env prod     # every app script; read the caveat above first
 pnpm --filter @substrat-run/control-plane cf:deploy
 ```
 

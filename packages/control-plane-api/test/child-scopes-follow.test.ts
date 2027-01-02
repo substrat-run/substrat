@@ -51,6 +51,8 @@ const rows = (...ids: string[]): ScopeDumpTable[] => [
 /** Fake deployments, one store per script and scope. */
 function deployments() {
   const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
+  /** Where each scope's store was deleted, as `script scope`. */
+  const deleted: string[] = [];
   const storeOf = (ref: string) => {
     if (!stores.has(ref)) stores.set(ref, new Map());
     return stores.get(ref)!;
@@ -75,9 +77,9 @@ function deployments() {
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
-      deleteScope: async () => undefined,
+      deleteScope: async (input: { scopeId: string }) => void deleted.push(`${ref} ${input.scopeId}`),
     }) as unknown as VerticalClient);
-  return { storeOf, deployment };
+  return { storeOf, deployment, deleted };
 }
 
 describe('a child scope follows its parent between majors (K-64)', () => {
@@ -219,7 +221,7 @@ describe("a child scope follows an environment's preview onto the environment's 
   const t = tenantId.parse(ulid());
   const BUILDER_HEADER = 'x-test-builder';
   const builder = platformActorId.parse(ulid());
-  const { storeOf, deployment } = deployments();
+  const { storeOf, deployment, deleted } = deployments();
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
@@ -313,6 +315,38 @@ describe("a child scope follows an environment's preview onto the environment's 
     const res = await app.request(path, { method: 'POST', headers: as, body: JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
+
+  it('names the script a child was seated in while it is not active, and reaps it there', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const [v1, v2] = [await push('3.0.0'), await push('3.0.1')];
+    const slug = v1.verticalSlug;
+    const parent = await born(v1);
+    const before = await host.admin.verticalServing(staff, slug);
+    await host.admin.setVerticalServing(staff, slug, { ref: stableDeploymentRefFor(slug), versionId: v2.id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, before ?? undefined);
+
+    const record = scopeId.parse(ulid());
+    const seatedIn: string[] = [];
+    const script = await archiveOf(slug, v1.id);
+    const activate = vi.spyOn(host.admin, 'activateScope').mockRejectedValueOnce(new Error('not now'));
+    await expect(provisionChildScope(
+      {
+        host, actor: staff,
+        resolveVerticalForScope: async (s) => {
+          seatedIn.push(s.servingRef ?? (await archiveOf(slug, s.verticalVersionId!)));
+          return deployment(seatedIn.at(-1)!);
+        },
+      },
+      { tenantId: t, parentScopeId: parent, scopeId: record, slug: `r-${record.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record', asker: { kind: 'pass' } },
+    )).rejects.toThrow('could not be activated').finally(() => activate.mockRestore());
+    expect([seatedIn, await host.admin.getScopeRecord(staff, t, record)]).toMatchObject([[script], { status: 'provisioning', verticalVersionId: v1.id }]);
+
+    expect((await post(`/tenants/${t}/scopes/${record}/archive`, {})).status).toBe(200);
+    // It never started, so it is not restored, whatever version is on its record.
+    expect((await post(`/tenants/${t}/scopes/${record}/unarchive`, {})).status).toBe(409);
+    const reaped = await post(`/tenants/${t}/scopes/${record}/reap`, { backup: false });
+    expect(reaped.status, JSON.stringify(reaped.body)).toBe(200);
+    expect(deleted).toContain(`${script} ${record}`);
+  });
 
   it('refuses a first serve while the preview, or the child that follows it, holds state the move does not carry, before anything is uploaded', async () => {
     const uploads: string[] = [];

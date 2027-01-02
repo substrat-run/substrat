@@ -414,6 +414,13 @@ export const PLATFORM_SWEEP_HOST_KEY = 'substrat.scope-sweep-host';
 export const SCOPE_DUE_HOST_KEY = 'substrat.scope-due-host';
 
 /**
+ * K-69 (#3540): the key a scope keeps its owed visit to itself under, and the mark of a bundle whose scopes need
+ * no sweeper: with none bound, each does all of its recurring work from its own alarm. A string literal every
+ * build keeps, read by the control plane as `PLATFORM_SWEEP_HOST_KEY` is.
+ */
+export const PLATFORM_SELF_VISIT_MARK = 'substrat:self-visit';
+
+/**
  * K-74, A5 (#3471): the names the platform's delivery broker takes in an upload, beside the
  * sweeper's. The class is a small platform module that forwards to the broker the vertical's own
  * `defineScopeDO` registers under {@link PLATFORM_DELIVERY_BROKER_KEY}, so a scope and its broker

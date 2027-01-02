@@ -4527,6 +4527,8 @@ export function mountPlatformSurface<Env extends object>(
     });
     if (!seated?.peerCapped) throw new HTTPException(500, { message: 'the host seated the environment without applying its peer cap' });
     await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
+    // K-69: and the same word held by the scope, which its own alarm's roster gate reads.
+    await deps.hostFor(c.env).noteServedLocal?.(body.tenantId, body.scopeId);
     return c.json({
       tenantId: body.tenantId,
       scopeId: body.scopeId,

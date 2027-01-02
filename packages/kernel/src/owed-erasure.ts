@@ -24,7 +24,8 @@
  *
  * A row names the person by the opaque subject id alone. When the request named sign-ins, it keeps
  * the store actor ids the route derived from them with the platform's key (keyed ids), never the
- * issuer or the `sub`, so a retry asks the stores about the same actors.
+ * issuer or the `sub`, so a retry asks the stores about the same actors. Where it named none, the row
+ * keeps those the erasure has found so far, apart from any that were named: they are never all there are.
  */
 import { nextDependentErasureAt, OWED_ERASURE_ERROR_MAX, owedLedgerSql, type OwedLedger } from './dependent-erasure.js';
 
@@ -103,7 +104,14 @@ export type OwedErasureAttempt = (
    * only put off until then (K-63: a dependent's own data whose people door is still owed is due with that door's
    * next try): the try is not counted, and the row is due at `deferredTo` rather than a rung on.
    */
-  | { outcome: 'owed'; reason: string; actors: readonly string[] | null; deferredTo?: string }
+  | {
+      outcome: 'owed'; reason: string;
+      /** Those the request named, or null. Those found so far are kept whatever a try says. */
+      actors: readonly string[] | null;
+      /** Those this try found, kept beside the ones the row has. */
+      found?: readonly string[];
+      deferredTo?: string;
+    }
 ) & {
   /** The try was claimed first (`claimOwedErasureIn`), which counted it already: the record does not count it again. */
   claimed?: boolean;
@@ -120,6 +128,8 @@ export interface DueOwedErasure {
   scopeId: string;
   subjectId: string;
   actors: string[] | null;
+  /** The store actors found so far by an erasure that named none; absent while there are none. Never all there are. */
+  found?: string[];
   attempts: number;
   firstAt: string;
   nextAt: string;
@@ -140,11 +150,11 @@ export interface OwedErasureRow {
 
 /** A row as the pass retries it. */
 export function dueOwedErasureOf(r: OwedErasureRow): DueOwedErasure {
-  return { ...owedErasureOf(r), actors: actorsOf(r.actors ?? null) };
+  return { ...owedErasureOf(r), ...actorsOf(r.actors ?? null) };
 }
 
 /** A row as staff read it: no actors. */
-export function owedErasureOf(r: OwedErasureRow): Omit<DueOwedErasure, 'actors'> {
+export function owedErasureOf(r: OwedErasureRow): Omit<DueOwedErasure, 'actors' | 'found'> {
   return {
     tenantId: r.tenant_id,
     scopeId: r.scope_id,
@@ -159,17 +169,25 @@ export function owedErasureOf(r: OwedErasureRow): Omit<DueOwedErasure, 'actors'>
 /**
  * The actors column: a JSON array of keyed ids, or null when the request named no sign-in. An empty
  * array is kept as one: sign-ins were named and gave no actor, so a retry does not look for the
- * person's own sign-ins instead.
+ * person's own sign-ins instead. With any found so far it is an object that keeps the two apart; a
+ * kernel from before reads that as no sign-in named, and looks for the person's own.
  */
-export function actorsColumn(actors: readonly string[] | null | undefined): string | null {
+export function actorsColumn(actors: readonly string[] | null | undefined, found: readonly string[] = []): string | null {
+  if (found.length > 0) return JSON.stringify({ ...(actors ? { named: [...actors] } : {}), found: [...new Set(found)] });
   return actors ? JSON.stringify([...actors]) : null;
 }
 
-function actorsOf(column: string | null): string[] | null {
-  if (column === null) return null;
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((a) => typeof a === 'string');
+
+function actorsOf(column: string | null): { actors: string[] | null; found?: string[] } {
+  if (column === null) return { actors: null };
   const parsed: unknown = JSON.parse(column);
-  return Array.isArray(parsed) && parsed.every((a) => typeof a === 'string') ? parsed : null;
+  if (strings(parsed)) return { actors: parsed };
+  const { named, found } = (parsed ?? {}) as { named?: unknown; found?: unknown };
+  return { actors: strings(named) ? named : null, ...(strings(found) ? { found } : {}) };
 }
+
+const OWED_ERASURE_ACTORS_SQL = `UPDATE ${OWED_ERASURES_TABLE} SET actors = ? WHERE tenant_id = ? AND scope_id = ? AND subject_id = ?`;
 
 /** The two calls the ledger's writes make, over whichever store holds it. */
 export interface OwedErasureSql {
@@ -188,11 +206,16 @@ export interface OwedErasureKey {
  * Hold an erasure as owed before anything is erased, and answer the row as it stands: a new one due
  * a first rung on (so the pass does not try it while the request still is), or the one already owed,
  * with its attempts, first ask and next try kept. A hold means all of the erasure: one that waited for
- * the sign-in mark alone is owed whole again.
+ * the sign-in mark alone is owed whole again. `found` are store actors the erasure has found, kept
+ * with those the row has: the answer names them all, another try's too.
  */
-export function holdOwedErasureIn(sql: OwedErasureSql, key: OwedErasureKey, actors: readonly string[] | null, now: string): DueOwedErasure {
+export function holdOwedErasureIn(
+  sql: OwedErasureSql, key: OwedErasureKey, actors: readonly string[] | null, now: string, found: readonly string[] = [],
+): DueOwedErasure {
   const k = [key.tenantId, key.scopeId, key.subjectId] as const;
-  sql.run(OWED_ERASURE_SQL.hold, ...k, actorsColumn(actors), nextOwedErasureAt(now, 1), now);
+  sql.run(OWED_ERASURE_SQL.hold, ...k, actorsColumn(actors, found), nextOwedErasureAt(now, 1), now);
+  const kept = actorsOf(sql.one(OWED_ERASURE_SQL.row, ...k)!.actors ?? null);
+  if (found.some((a) => !kept.found?.includes(a))) sql.run(OWED_ERASURE_ACTORS_SQL, actorsColumn(kept.actors, [...(kept.found ?? []), ...found]), ...k);
   if (owedForTheMarkAlone(sql.one(OWED_ERASURE_SQL.row, ...k)!.last_error)) sql.run(OWED_ERASURE_WHOLE_SQL, ...k);
   return dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
 }
@@ -232,7 +255,8 @@ export function recordOwedErasureIn(
   if (attempt.claimed && !before) return { owed: null, audit: null };
   const reason = attempt.reason.slice(0, OWED_ERASURE_ERROR_MAX) || 'the erasure did not finish';
   const nextAt = deferredTo ?? nextOwedErasureAt(now, attempts);
-  sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors), attempts, nextAt, reason, before?.first_at ?? now);
+  const found = [...(actorsOf(before?.actors ?? null).found ?? []), ...(attempt.found ?? [])];
+  sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors, found), attempts, nextAt, reason, before?.first_at ?? now);
   const owed = dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
   return { owed, audit: { subjectId: key.subjectId, outcome: 'owed', attempts, nextAt, reason } };
 }
