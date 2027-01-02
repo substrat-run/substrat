@@ -1,5 +1,40 @@
 # @substrat-run/adapter-sqlite
 
+## 0.313.0
+
+### Minor Changes
+
+- c92e349: `HostAdmin.activateScope` takes `version`: the scope's version and its activation are one write, which lands only while the scope and what its app serves are what the caller read.
+- 6779798: An install is moved between scripts by one move at a time: a second move while one is open is refused with nothing changed. That one rule is for installs: previews and forks are not held to it. `recordScopeScriptCopy` takes `unlessMoving` and answers `movingUntil`.
+
+### Patch Changes
+
+- cf86b2f: A new scope and the admin log's record of its creation are written together.
+- c92e349: An erasure that names no sign-in asks every script of the install for the person's logins before it tells that script of the erasure, keeps the store actors they give with the owed erasure, apart from any the request named, and erases them from the app's scope stores at each try, also while a script has not answered. `HostAdmin.holdOwedErasure` takes the actors found so far, and an owed erasure answers them as `found`.
+- b1defe7: Making a suspended tenant active again now runs the host's `afterScopeReturns` for each of its active scopes, so requests that waited run at once. A scope that is suspended or archived stops asking the platform for them every fifteen minutes.
+- e9d0958: A restore in place keeps the outcome of each platform request that ran after the backup was taken, so none runs twice, and announces that outcome to the app again.
+- 3c33def: `GET /scope-visits` says why a scope could not be visited, as a code, and a scope's storage attempt keeps it.
+- Updated dependencies [c92e349]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [b1defe7]
+- Updated dependencies [6779798]
+- Updated dependencies [c92e349]
+- Updated dependencies [483fbdd]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [c92e349]
+- Updated dependencies [cdc0570]
+- Updated dependencies [e9d0958]
+- Updated dependencies [3c33def]
+- Updated dependencies [c92e349]
+- Updated dependencies [6779798]
+- Updated dependencies [4b125f4]
+  - @substrat-run/kernel@0.313.0
+  - @substrat-run/contracts@0.301.0
+
 ## 0.312.0
 
 ### Minor Changes

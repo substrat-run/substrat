@@ -1,5 +1,56 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.313.0
+
+### Minor Changes
+
+- c92e349: `HostAdmin.activateScope` takes `version`: the scope's version and its activation are one write, which lands only while the scope and what its app serves are what the caller read.
+- c92e349: `ctx.personProfile` answers in a scope that runs as a facet: `defineScopeSupervisorDO` takes the `personProfiles` read `defineScopeDO` takes, and makes it for its own tenant and scope.
+- 6779798: An install is moved between scripts by one move at a time: a second move while one is open is refused with nothing changed. That one rule is for installs: previews and forks are not held to it. `recordScopeScriptCopy` takes `unlessMoving` and answers `movingUntil`.
+- dfd74fc: A sign-out the issuer sends is taken where the app is served: a copy that is not served answers that the app moved, and the router sends the request on.
+- dfd74fc: An app's copy in the script it is moved to takes no call and runs no schedule until the app is served from it. An install is refused a move to a version released with an older kernel, with nothing changed: release it again with a current one. A move without its data is refused while either end holds a move that did not finish, and onto a script the app has been on before, or that a move took its data to. That holds for installs, previews and forks: move it there with its data. The clean-up of the old copy repeats its message to both copies, and reads where the app is served again, before it changes anything.
+- c92e349: The class a plugin's scopes run in inside its host app (`definePluginScopeDO`, the host's `pluginScope` option and `forPlugin`). Off: nothing defines it yet. A scope's standing can read `plugin`.
+- c92e349: A scope whose app binds no sweeper now runs all of its recurring work from its own alarm: schedules, purges, job runs, executor retries and freshness checks. `VERTICAL_SWEEP_NET=retired:<apps>` on the control plane does the same for an app that still binds one. Without it, an app that binds a sweeper works as before.
+
+### Patch Changes
+
+- cf86b2f: A new scope and the admin log's record of its creation are written together.
+- 18c0356: Granting or revoking a tenant's entitlement makes each of its active installs due for a reconcile on the tenant's own alarm, so a change whose first delivery was lost reaches them without the platform's pass.
+- c92e349: An erasure that names no sign-in asks every script of the install for the person's logins before it tells that script of the erasure, keeps the store actors they give with the owed erasure, apart from any the request named, and erases them from the app's scope stores at each try, also while a script has not answered. `HostAdmin.holdOwedErasure` takes the actors found so far, and an owed erasure answers them as `found`.
+- c92e349: Every door that moves, copies or replaces a scope's data follows the class that serves the scope. A move onto a script whose version cannot serve the scope from where that script keeps it is refused (409), and so is a move into a facet of a scope with no version on record; each says what to do first. What staff are shown of a kept copy on such a script says so too, and nothing there is let go. A scope that has left a script is not rolled back there.
+- b1defe7: Making a suspended tenant active again now runs the host's `afterScopeReturns` for each of its active scopes, so requests that waited run at once. A scope that is suspended or archived stops asking the platform for them every fifteen minutes.
+- eb6b926: An idle scope that runs as a facet no longer wakes 30 seconds after each sweeper visit: a visit that writes nothing sets no alarm. A scope's alarm no longer stores its wake record again when nothing in it changed.
+- eeca1b3: With the egress gate on, each scope that runs in a facet has an isolate of its own, so a preview, a fork or a child scope of a tenant calls out as itself and never as the tenant's install.
+- c92e349: A version without the scope supervisor's class can again be served on a script that has run it, once the app has served a version built on this release: the platform keeps the class exported, as a stub that answers no call. A scope that lives in a facet, or has a copy left in one, still refuses such a version, and an erasure or a deletion is refused rather than finished while the scope has rows in a facet the running version cannot reach.
+- 483fbdd: A scope takes its outbox prune over from the platform's pass only after its own alarm has judged it once with the subscribers it has now; until then the pass prunes it. A push records whether an app's code does this (`platformLakePruneJudged`), and an older version stays with the pass.
+- eeca1b3: A new scope that runs in a facet can call the internet through the egress gate from its very first invocation: its provision now pins its tenant, where the first invocation did before.
+- cdc0570: A scope supervisor that checks signed peer calls also admits the one the control plane delivers from a queue, on the platform's own signature, so the setting can name an app. It stays off by default.
+- dfd74fc: A request an app left for the platform waits while the app is moved to another script, and runs at the script it is served from then. No attempt is counted while it waits.
+- e9d0958: A restore in place keeps the outcome of each platform request that ran after the backup was taken, so none runs twice, and announces that outcome to the app again.
+- 3c33def: `GET /scope-visits` says why a scope could not be visited, as a code, and a scope's storage attempt keeps it.
+- e9d0958: Work that a restore in place brings back is asked for within seconds, also when the scope had asked for it before.
+- e9d0958: Work a scope commits while its own drain call is out now gets a wake of its own, instead of waiting for the scheduled pass. Shipped events that staff reopen get one too.
+- Updated dependencies [c92e349]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [b1defe7]
+- Updated dependencies [6779798]
+- Updated dependencies [c92e349]
+- Updated dependencies [483fbdd]
+- Updated dependencies [dfd74fc]
+- Updated dependencies [c92e349]
+- Updated dependencies [cdc0570]
+- Updated dependencies [e9d0958]
+- Updated dependencies [3c33def]
+- Updated dependencies [c92e349]
+- Updated dependencies [6779798]
+- Updated dependencies [4b125f4]
+  - @substrat-run/kernel@0.313.0
+  - @substrat-run/contracts@0.301.0
+
 ## 0.312.0
 
 ### Minor Changes

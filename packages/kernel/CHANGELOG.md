@@ -1,5 +1,33 @@
 # @substrat-run/kernel
 
+## 0.313.0
+
+### Minor Changes
+
+- c92e349: `HostAdmin.activateScope` takes `version`: the scope's version and its activation are one write, which lands only while the scope and what its app serves are what the caller read.
+- 6779798: An install is moved between scripts by one move at a time: a second move while one is open is refused with nothing changed. That one rule is for installs: previews and forks are not held to it. `recordScopeScriptCopy` takes `unlessMoving` and answers `movingUntil`.
+- dfd74fc: An app's copy in the script it is moved to takes no call and runs no schedule until the app is served from it. An install is refused a move to a version released with an older kernel, with nothing changed: release it again with a current one. A move without its data is refused while either end holds a move that did not finish, and onto a script the app has been on before, or that a move took its data to. That holds for installs, previews and forks: move it there with its data. The clean-up of the old copy repeats its message to both copies, and reads where the app is served again, before it changes anything.
+- 3c33def: `GET /scope-visits` says why a scope could not be visited, as a code, and a scope's storage attempt keeps it.
+- c92e349: A scope whose app binds no sweeper now runs all of its recurring work from its own alarm: schedules, purges, job runs, executor retries and freshness checks. `VERTICAL_SWEEP_NET=retired:<apps>` on the control plane does the same for an app that still binds one. Without it, an app that binds a sweeper works as before.
+
+### Patch Changes
+
+- c92e349: An erasure that names no sign-in asks every script of the install for the person's logins before it tells that script of the erasure, keeps the store actors they give with the owed erasure, apart from any the request named, and erases them from the app's scope stores at each try, also while a script has not answered. `HostAdmin.holdOwedErasure` takes the actors found so far, and an owed erasure answers them as `found`.
+- b1defe7: Making a suspended tenant active again now runs the host's `afterScopeReturns` for each of its active scopes, so requests that waited run at once. A scope that is suspended or archived stops asking the platform for them every fifteen minutes.
+- e9d0958: A restore in place keeps the outcome of each platform request that ran after the backup was taken, so none runs twice, and announces that outcome to the app again.
+- 6779798: Where the app did not answer a move's load, the copy it was to load stays on record until the move's lease is over. The next move can begin at once.
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [483fbdd]
+- Updated dependencies [c92e349]
+- Updated dependencies [cdc0570]
+- Updated dependencies [c92e349]
+- Updated dependencies [4b125f4]
+  - @substrat-run/contracts@0.301.0
+
 ## 0.312.0
 
 ### Minor Changes

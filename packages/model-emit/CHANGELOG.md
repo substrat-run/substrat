@@ -1,5 +1,25 @@
 # @substrat-run/model-emit
 
+## 0.44.0
+
+### Minor Changes
+
+- c92e349: A generated entry may declare a people profile and run its scopes as facets: the supervisor is handed the read of the profile copy, as the scope class is. Such an entry needs the `@substrat-run/adapter-cloudflare` of the same release or later.
+
+### Patch Changes
+
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [4c84389]
+- Updated dependencies [c92e349]
+- Updated dependencies [c92e349]
+- Updated dependencies [483fbdd]
+- Updated dependencies [c92e349]
+- Updated dependencies [cdc0570]
+- Updated dependencies [c92e349]
+- Updated dependencies [4b125f4]
+  - @substrat-run/contracts@0.301.0
+
 ## 0.43.0
 
 ### Minor Changes
