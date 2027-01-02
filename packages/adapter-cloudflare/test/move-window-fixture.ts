@@ -4,15 +4,15 @@
  * `/internal/*` surface, and one Durable Object namespace per script. A test runs a step of its own between two of
  * the platform's requests through `steps`; nothing here waits for a clock.
  */
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { Hono } from 'hono';
 import {
   platformActorId, principalId, scopeId, tenantId,
-  type PrincipalId, type Scope, type ScopeId, type TenantId,
+  type PermissionRegistryScopeType, type PrincipalId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { SCOPE_COPY_LEASE_MS, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
-  createControlPlaneApi, DEV_ACTOR_HEADER, retryScopeScriptCopies, settleExpiredScopeScriptCopies, STALE_ROUTE_MS,
+  createControlPlaneApi, DEV_ACTOR_HEADER, openRoutedStore, retryScopeScriptCopies, settleExpiredScopeScriptCopies, STALE_ROUTE_MS,
   UNSAFE_devPlatformActorAuth, VerticalClient, type MoveSealTimes,
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
@@ -57,7 +57,7 @@ export const moveWorld = async (opts: {
 } = {}) => {
   await warmControlPlane(env.PC_CONTROL_PLANE);
   const steps: { before?: Step; after?: Step } = {};
-  /** Scripts whose deployment predates the seal: they answer its route as any they do not have. */
+  /** Scripts whose deployment predates the seal: they answer its route as any they do not have, and an install is not moved to one. */
   const older = new Set<Script>();
   /** Scripts uploaded before the platform's identity module was in front of an app: the app answers its routes. */
   const withoutCarry = new Set<Script>();
@@ -76,8 +76,11 @@ export const moveWorld = async (opts: {
 
   /** `together`: a move begins while another is open, as one does whose lease has run out while its request goes on. */
   const moves = { together: false };
+  /** What the host runs for a held scope that is active again, as the control plane kicks the scope's drain with it. */
+  const returned: { run?: (at: { tenantId: TenantId; scopeId: ScopeId }) => Promise<void> } = {};
   const dir = new CloudflareScopeHost({
     scope: env.PC_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox,
+    afterScopeReturns: async (at) => returned.run?.(at),
     blobStores: mint(buckets, memoryBucket),
     // One statement each way is all a test asks of a database: a parameter is a row put in, none reads them.
     tenantStores: {
@@ -135,9 +138,14 @@ export const moveWorld = async (opts: {
       await steps.before?.(at);
       const op = url.pathname.startsWith(IDENTITY_CARRY_PATH) ? url.pathname.slice(IDENTITY_CARRY_PATH.length) as CarryOp : undefined;
       const missing = op ? withoutCarry.has(script) : older.has(script) && url.pathname === '/internal/move-seal';
-      const res = missing ? new Response(null, { status: 404 })
+      let res = missing ? new Response(null, { status: 404 })
         : op ? await carried(script, op, body as unknown as { tenantId: string })
           : await surface.fetch(req, { script, ref });
+      // Nor does such a deployment know of a store that stays shut until it is served, or say since when one is.
+      if (older.has(script) && url.pathname === '/internal/load-marker' && res.ok) {
+        const { awaits: _later, shutSince: _since, ...marker } = (await res.json()) as Record<string, unknown>;
+        res = Response.json(marker);
+      }
       await steps.after?.(at);
       return res;
     }) as typeof fetch,
@@ -150,7 +158,6 @@ export const moveWorld = async (opts: {
     platformBaseDomains: ['global.substrat.run'],
     provisionRetryDelaysMs: [1],
     moveRetryWaitsMs: [1, 1],
-    movesOneWay: false, // what a move back does with the data is asked here; `move-source-changed` holds the refusal
     ...(opts.moveSealTimes ? { moveSealTimes: opts.moveSealTimes } : {}),
     // Every script here reads its bindings off the ledger, so there is nothing to patch.
     patchScriptBindings: async () => {},
@@ -161,7 +168,7 @@ export const moveWorld = async (opts: {
   await dir.admin.createTenant(staff, { id: home, slug: `home-${home.toLowerCase()}`, name: 'Home' });
 
   /** An app with a version of its own script per entry of `versions`, and one script serving in place. */
-  const publish = async (versions: Script[], live: Script, stores?: Stores) => {
+  const publish = async (versions: Script[], live: Script, stores?: Stores, scopeTypes?: PermissionRegistryScopeType[]) => {
     const app = `mw-${ulid().toLowerCase()}`;
     await dir.admin.registerVertical(staff, { slug: app, name: 'Notes', source: 'cli', ownerTenant: home });
     const ids: string[] = [];
@@ -177,7 +184,7 @@ export const moveWorld = async (opts: {
             ...(opts.signIn ? [{ type: 'durable_object_namespace', name: 'AUTH', class_name: 'IdentityDO' }] : []),
           ],
           ...stores,
-          digests: { manifest: `m${i}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+          digests: { manifest: `m${i}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [], ...(scopeTypes ? { scopeTypes } : {}) },
         }),
       }));
       scriptOf.set(versionRef(app, id), { script, app });
@@ -201,12 +208,12 @@ export const moveWorld = async (opts: {
     return scope.servingRef ?? versionRef(scope.vertical!, scope.verticalVersionId!);
   };
 
-  /** An install in use by its owner, holding one note: on the app's first version's own script, or served in place. */
-  const install = async (a: App, on: 'own script' | 'live'): Promise<Node> => {
+  /** An install in use by its owner, holding one note: on the app's first version's own script, or served in place. Or a preview of the app. */
+  const install = async (a: App, on: 'own script' | 'live', what: 'install' | 'preview' = 'install'): Promise<Node> => {
     const n = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
     owners.set(n.s, n.owner);
     await dir.admin.createTenant(staff, { id: n.t, slug: `t-${n.t.toLowerCase()}`, name: 'Acme' });
-    await dir.provisionScope(staff, { tenantId: n.t, scopeId: n.s, vertical: a.app });
+    await dir.provisionScope(staff, { tenantId: n.t, scopeId: n.s, vertical: a.app, ...(what === 'preview' ? { kind: 'preview' as const, slug: `p-${n.s.toLowerCase()}` } : {}) });
     await dir.admin.activateScope(staff, n.t, n.s);
     await dir.admin.bindScopeVersion(staff, n.t, n.s, a.versions[0]!);
     await dir.admin.setScopeServingRef(staff, n.t, n.s, on === 'live' ? a.live : null);
@@ -242,10 +249,32 @@ export const moveWorld = async (opts: {
     return notes?.rows.map((r) => String(r[0])) ?? [];
   };
   const told = async (n: Node) => (await dir.admin.listOpsFailures(staff, { scopeId: n.s })).map((f) => `${f.stage}: ${f.message}`);
+  const objectOf = (n: Node, script: Script) => {
+    const ns = script === 'A' ? env.MOVE_WINDOW_A_SCOPE : env.MOVE_WINDOW_B_SCOPE;
+    return ns.get(ns.idFromName(n.s));
+  };
+  /** Gives one script's own object for the install its door to the control plane, as an upload binds it. What it asks there. */
+  const promptsOf = async (n: Node, script: Script): Promise<Record<string, unknown>[]> => {
+    const asks: Record<string, unknown>[] = [];
+    await runInDurableObject(objectOf(n, script), (instance) => {
+      const own = instance as unknown as { env: object };
+      own.env = { ...own.env, SUBSTRAT_SCOPE_PROMPTS: { fetch: async (_url: string, init: RequestInit) => (asks.push(JSON.parse(String(init.body))), Response.json({})) } };
+    });
+    return asks;
+  };
+  /** That object wakes, and the control plane answers what it asks for. What it asked. */
+  const wake = async (n: Node, script: Script): Promise<Record<string, unknown>[]> => {
+    const asks = await promptsOf(n, script);
+    await runDurableObjectAlarm(objectOf(n, script));
+    for (const ask of asks) {
+      if (ask.awaits === true) await openRoutedStore({ admin: dir.admin, actor: staff, resolveRef: async (ref) => clientFor(ref) }, { tenantId: ask.tenantId as TenantId, scopeId: ask.scopeId as ScopeId });
+    }
+    return asks;
+  };
   const cleanUp = { admin: dir.admin, actor: staff, resolveRef: async (ref: string) => clientFor(ref) };
 
   return {
-    dir, steps, moves, older, withoutCarry, identityAt, publish, install, save, seen, heldIn, recordOf, hostAt, refOf, staff, told, clientFor,
+    dir, steps, moves, returned, older, withoutCarry, identityAt, publish, install, save, seen, heldIn, recordOf, hostAt, refOf, staff, told, clientFor,
     adopt: (n: Node) => send(path(n, 'adopt-serving'), {}),
     rebind: (n: Node, to: App) => send(path(n, 'rebind-vertical'), { vertical: to.app }),
     bind: (n: Node, versionId: string) => send(path(n, 'version'), { versionId }),
@@ -255,10 +284,9 @@ export const moveWorld = async (opts: {
       script, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: (await clientFor(script).keptCopy(n.s))!.keptAt },
     }),
     /** One script's own object for the install. */
-    objectOf: (n: Node, script: Script) => {
-      const ns = script === 'A' ? env.MOVE_WINDOW_A_SCOPE : env.MOVE_WINDOW_B_SCOPE;
-      return ns.get(ns.idFromName(n.s));
-    },
+    objectOf,
+    wake,
+    promptsOf,
     review: async (n: Node, to: App) =>
       (await api.request(`${path(n, 'rebind-review')}?vertical=${to.app}`, { headers: auth })).text(),
     /** Staff remove a person's data from the install, and the install itself. */

@@ -299,6 +299,7 @@ export {
   judgeMoveSeal,
   moveSealInForce,
   moveUnheldOf,
+  type MoveAwaits,
   type MoveSeal,
   type MoveSealAnswer,
   type MoveSealCall,

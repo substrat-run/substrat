@@ -29,6 +29,9 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * K-64: a child scope follows its parent onto another script. It is born on its
@@ -53,7 +56,7 @@ function deployments() {
     return stores.get(ref)!;
   };
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
       databaseSize: async () => 1024,
@@ -73,7 +76,7 @@ function deployments() {
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   return { storeOf, deployment };
 }
 

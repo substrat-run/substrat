@@ -9,6 +9,10 @@ Marks:
 - **SWITCH**: needs a setting in TEST. The step gives its name, its value and the way back.
 - **Local: yes / partly / no**: whether the local suite (see [README](README.md)) shows the same thing.
 
+Nobody sets by hand where a scope is served from, neither here nor in any other move. The steps below, and the
+platform's own move and bind requests, are the only ways: each tells both places what it did, and a route written
+into the directory tells neither.
+
 If a step goes wrong and its own advice does not help: stop, change nothing more, and keep the answer of
 `standing` (below) and the time. The data is in one of the two places, and the next step could be what loses it.
 

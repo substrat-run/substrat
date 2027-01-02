@@ -18,6 +18,9 @@ import { CopyNotCarried } from '../src/vertical-client.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 import { heldManifest } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * A scope moved into its facet leaves its object copy sealed: wiped, holding only the `carried_away`
@@ -72,7 +75,7 @@ describe('a copy marked as carried away is refused as a source', () => {
   let landing: (() => Promise<void>) | undefined;
 
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => (exportGate(sc), read(ref, sc)),
       exportScopeStamped: async (sc: string) => (exportGate(sc), { tables: read(ref, sc), loadStamp: null, revision: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
@@ -116,7 +119,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-sealed-source-'));

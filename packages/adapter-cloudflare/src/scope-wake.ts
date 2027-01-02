@@ -144,6 +144,8 @@ export interface WakeKick {
    * to ask for, and a scope that has only just heard that it is live told no broker of the ones it holds.
    */
   broker?: true;
+  /** This store was loaded by a move and not opened yet (`MoveAwaits`): open the one the scope is routed to. Sent alone. */
+  awaits?: true;
   /**
    * K-74: the scope's ask for its outbox prune, over the app's door only: `cannot` says why it will not delete itself (the
    * pass then keeps it), else its version and what its alarm has deleted and not had acknowledged. Sent with
