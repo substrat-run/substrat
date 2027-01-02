@@ -928,7 +928,7 @@ describe('the readiness report', () => {
   });
 
   it('W3: names the up-calls that arrived on the shared credential beside each script’s text, from the page’s own counts; unattributed, sampled or unread counts hold the withdrawal', async () => {
-    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number; ownValue?: true }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
     const asked: string[][] = [];
     const observability = {
       wireUpCallCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
@@ -943,8 +943,10 @@ describe('the readiness report', () => {
     const [serving, served, preview] = v.scripts as [string, string, string];
     // The serving script's text names two families; only one of them arrives. The preview's names none.
     await rewrite(await recordOf(v.slug, serving), { upCalls: ['drain-prompt', 'consent'] });
-    const counts: Record<string, { path: string; count: number }[]> = {
+    const counts: Record<string, { path: string; count: number; ownValue?: true }[]> = {
       [serving]: [{ path: '/internal/drain-scope', count: 3 }],
+      // On the script's own value: shown, and no blocker of the shared credential's withdrawal.
+      [served]: [{ path: '/internal/email/send', count: 2, ownValue: true }],
       [preview]: [{ path: '/internal/connections/connect-url', count: 1 }, { path: '/internal/connections/connect-links', count: 1 }, { path: '/internal/unlisted', count: 1 }],
     };
     answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ?? []).map((c) => ({ deploymentRef: ref, ...c }))), unattributed: 4 });
@@ -952,10 +954,10 @@ describe('the readiness report', () => {
     // Asked once per page, for that page's scripts alone.
     expect(asked).toEqual([[serving, served], [preview]]);
     expect(r.first.upCallCounts).toEqual({ since: expect.any(String), until: expect.any(String), unattributed: 4, sampled: false, complete: true });
-    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived])).toEqual([
-      [serving, { 'drain-prompt': 3 }],
-      [served, {}],
-      [preview, { consent: 2, '/internal/unlisted': 1 }],
+    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived, s.upCallsOnOwnValue])).toEqual([
+      [serving, { 'drain-prompt': 3 }, {}],
+      [served, {}, { 'email-relay': 2 }],
+      [preview, { consent: 2, '/internal/unlisted': 1 }, {}],
     ]);
     const week = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
     expect([reasonsFor(r.withdrawal, serving), reasonsFor(r.withdrawal, served), reasonsFor(r.withdrawal, preview)]).toEqual([

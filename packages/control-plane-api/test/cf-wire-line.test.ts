@@ -574,9 +574,11 @@ describe('the up-call counts (K-58 step 7, W3): per script and path, and what na
     // Named no serving script: counted fleet-wide, never on a page.
     call(null, '/internal/drain-scope'),
     call(null, '/internal/connections/upsert'),
-    // Not on the credential from an app: the platform's own kick, Q10's value, an app's own log line.
-    call(null, '/internal/drain-scope', { origin: 'binding' }),
+    // On the script's own value (Q10): a row of its own.
     call('dep-a', '/internal/drain-scope', { admitted: 'per-deployment' }),
+    // Not an app's call on either: the platform's own kick, a proven read, an app's own log line.
+    call(null, '/internal/drain-scope', { origin: 'binding' }),
+    call('dep-a', '/internal/connections/bindings', { admitted: 'proof' }),
     call('dep-a', '/internal/drain-scope', { '$metadata.service': 'some-app-script' }),
   ];
 
@@ -590,8 +592,9 @@ describe('the up-call counts (K-58 step 7, W3): per script and path, and what na
       until: '2026-12-09T00:00:00.000Z',
       deploymentRefs: ['dep-a'],
     });
-    expect([...counts.rows].sort((x, y) => x.path.localeCompare(y.path))).toEqual([
+    expect([...counts.rows].sort((x, y) => x.path.localeCompare(y.path) || y.count - x.count)).toEqual([
       { deploymentRef: 'dep-a', path: '/internal/drain-scope', count: 3 },
+      { deploymentRef: 'dep-a', path: '/internal/drain-scope', count: 1, ownValue: true },
       { deploymentRef: 'dep-a', path: '/internal/email/send', count: 1 },
     ]);
     expect(counts).toMatchObject({ unattributed: 2, sampled: false, complete: true });
