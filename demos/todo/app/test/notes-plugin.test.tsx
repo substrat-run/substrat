@@ -89,3 +89,32 @@ it('keeps the newest item-notes answer when an older load ends after it', async 
   await settle();
   expect([...(shown ?? new Map()).keys()]).toEqual(['new']);
 });
+
+it('writes on the notepad and shows the note, or says why it was not kept', async () => {
+  const { Notepad } = await import('../src/notes-plugin.js');
+  const kept = [{ id: 'n1', author_id: 'bjorn', text: 'Milk is out', created_at: '2027-01-02T08:00:00.000Z' }];
+  let refuse = false;
+  fetchMock.mockImplementation((async (_url: string, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json({ entries: kept, nextCursor: null });
+    if (refuse) return Response.json({ detail: 'you have no access' }, { status: 403 });
+    kept.push({ id: 'n2', author_id: 'ada', text: (JSON.parse(String(init.body)) as { text: string }).text, created_at: '2027-01-02T08:01:00.000Z' });
+    return Response.json(kept[1]);
+  }) as never);
+  await act(async () => root.render(<Notepad me="ada" />));
+  await settle();
+  const write = async (text: string) => {
+    const input = container.querySelector('wa-input') as unknown as HTMLInputElement;
+    await act(async () => {
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => void container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await settle();
+  };
+  await write(' Bought some ');
+  expect([...container.querySelectorAll('.notepad .row')].map((n) => n.textContent)).toEqual([expect.stringMatching(/^Milk is out(?!You)/), expect.stringMatching(/^Bought someYou, /)]);
+  refuse = true;
+  await write('Not kept');
+  expect(container.textContent).toContain('The note was not kept: you have no access');
+  expect(container.querySelectorAll('.notepad .row')).toHaveLength(2);
+});

@@ -2025,5 +2025,6 @@ plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_
 door's question, which no router signed, so the plugin is shut there.
 
 `scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
-removal inside Todo's own generated entry. `demos/todo/test/workerd-plugin-releases/` runs it in Todo's
+removal inside Todo's own generated entry; after `pnpm build`, `pnpm --filter @substrat-run/demo-todo dev:plugin-inside`
+shows the same on a screen at `localhost:8898`. `demos/todo/test/workerd-plugin-releases/` runs it in Todo's
 own script under the class, its facet from an older release and then from this one. Nothing here has run on the edge.
