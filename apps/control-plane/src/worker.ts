@@ -10488,39 +10488,12 @@ export default {
     // the drain sends it (`sendEmailHandler`), as the platform or through the tenant's own mail connection.
     retiredRelay('/internal/email/send', 'an app sends mail by writing it from its operation (`requestEmail`)');
 
-    // The connection relay (connections.md §3.5.2) — a tenant admin connects a provider
-    // from the vertical's OWN admin screen: the vertical permission-checks the act
-    // (`ctx.check`), returns the pasted credential as a harness-side effect, and the
-    // harness POSTs it here for the platform to seal into the connection store — create,
-    // or rotate in place when the connection is already live. Same trust posture as the
-    // email relay above: the shared PLATFORM_SECRET only proves "a platform script is
-    // calling"; WHICH vertical is re-derived from this directory's scope record, so a
-    // caller can never plant a credential on a foreign vertical, and the store's own
-    // guards pin every grant inside the connection's (tenant, vertical). The credential
-    // is plaintext for the length of this call and never rests anywhere unsealed — the
-    // reason this is a relay and not a platform-request intent (an intent payload lives
-    // in the scope's spine, and with it in every export, backup, and PITR window).
-    relayRoute('/internal/connections/upsert', async (c, route) => {
-      const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      try {
-        const result = await relayConnectionUpsert(
-          hostFor(c.env),
-          CONNECTION_RELAY_ACTOR,
-          body,
-          connectionUpsertOptionsFor(c.env, (p) => c.executionCtx.waitUntil(p), caller.proven),
-        );
-        return c.json(result);
-      } catch (e) {
-        if (e instanceof ConnectionRelayError) {
-          return refuseRelayed(e, e.probe ? { probe: e.probe } : undefined);
-        }
-        throw e;
-      }
-    });
+    // The connection relay (connections.md §3.5.2), retired with K-58 step 7: a credential is typed into the
+    // platform's own form below, which hands it to the same core (`relayConnectionUpsert`).
+    retiredRelay(
+      '/internal/connections/upsert',
+      "an app has a credential stored by asking for it from its operation (`requestConnectCredential`) and sending the browser to the platform's form",
+    );
 
     // The binding relays (#2732): a scope binds its own connection to itself with its own options,
     // through the on-request landing its running version declares, unbinds it, and reads those
@@ -10775,8 +10748,7 @@ export default {
     // a `connect-credential` intent and its harness sent the browser here. The GET renders the form
     // and spends nothing; the POST, paired with the form by a cookie and from this origin only, hands
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
-    // event. The value is never logged, echoed, or written anywhere but the connection store. The
-    // upsert relay above stays accepted until step 7.
+    // event. The value is never logged, echoed, or written anywhere but the connection store.
     // #4806: the consent round of an app-defined connector that declares `oauth`, on this origin and its one
     // exact redirect address. A person's browser, sent here with the state the mint signed, is sent on to
     // the provider with a PKCE challenge whose verifier stays in a cookie for that state; the callback
@@ -10818,8 +10790,7 @@ export default {
           let credential: ConnectCredentialStored['credential'];
           const stored = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
             ...connectionUpsertOptionsFor(env, waitUntil, true),
-            // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
-            // server calls, is given none, so it is refused for a connector that declares such an address.
+            // D-98 (#4846): typed by a person into the platform's own page, and never by the app's server.
             typedHosts: typedHostDoorFor(env),
             onCredential: (c) => {
               credential = c;

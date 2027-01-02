@@ -194,7 +194,6 @@ describe('the /internal relay routes answer problem documents', () => {
   it('403 forbidden on every relay without the platform credential', async () => {
     for (const path of [
       '/internal/drain-scope',
-      '/internal/connections/upsert',
       '/internal/connections/bind',
       '/internal/mail-in/address',
     ]) {
@@ -218,20 +217,6 @@ describe('the /internal relay routes answer problem documents', () => {
     const ok = await relay('/internal/drain-scope', { ...ids, platformRequests: false });
     expect(ok.status).toBe(200);
     expect(ok.headers.get('content-type')).not.toContain('problem');
-  });
-
-  it("a relay class's refusal carries the code its status does, with the sentence it always had", async () => {
-    const res = await relay('/internal/connections/upsert', {});
-    expect(res.status).toBe(400);
-    expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(problem.safeParse(body).success).toBe(true);
-    expect(body).toMatchObject({
-      type: problemTypeFor('validation_failed'),
-      code: 'validation_failed',
-      detail: expect.stringMatching(/^invalid connection relay request: /),
-    });
-    expect(body.error).toBe(body.detail);
   });
 
   it('a relay status the catalog has no code at stays about:blank, the probe riding beside it', async () => {
@@ -382,7 +367,6 @@ describe("the relay classes' codes reach the wire", () => {
   });
 
   it.each([
-    ['/internal/connections/upsert', 'invalid connection relay request: '],
     ['/internal/connections/bind', 'invalid '],
   ])("%s: a class refusal answers coded", async (path, prefix) => {
     const res = await direct(path, {});

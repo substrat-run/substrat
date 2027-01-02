@@ -12,16 +12,11 @@ import { warmControlPlane } from './do-warmup.js';
  * through the control-plane worker's real routes against the real directory Durable Object,
  * for every shape of copy, each beside its twin on the install:
  *
- * - the connection relay writes nothing, and the install's credential is the one stored;
  * - the tenant connections route — where a consent round's callback stores its credential —
- *   refuses the copy at write time, which is what stops a round minted before this change.
- *
- * The suite's own environment binds no platform secret, and must not (other files assert the
- * relays fail closed without one), so each call adds that one variable and keeps every other
- * binding real.
+ *   refuses the copy at write time, and the install's credential is the one stored. That is what stops
+ *   a round minted before this change.
  */
 describe('previews and forks cannot change connections (#2005)', () => {
-  const SECRET = 'preview-relays-test-secret';
   const staff = platformActorId.parse(ulid());
   const admin = principalId.parse(ulid());
   const t = tenantId.parse(ulid());
@@ -31,7 +26,7 @@ describe('previews and forks cannot change connections (#2005)', () => {
   const scopes = {} as Record<'install' | (typeof shapes)[number], ScopeId>;
 
   /** One request, with what the worker left to `waitUntil` finished too: a stored credential's follow-ups run there. */
-  const call = async (path: string, body: object, headers: Record<string, string> = { 'x-substrat-platform': SECRET }) => {
+  const call = async (path: string, body: object, headers: Record<string, string>) => {
     const ctx = createExecutionContext();
     const res = await worker.fetch(
       new Request(`https://cp.test${path}`, {
@@ -39,10 +34,7 @@ describe('previews and forks cannot change connections (#2005)', () => {
         headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(body),
       }),
-      {
-        ...env,
-        PLATFORM_SECRET: SECRET,
-      } as never,
+      env as never,
       ctx,
     );
     await waitOnExecutionContext(ctx);
@@ -88,39 +80,27 @@ describe('previews and forks cannot change connections (#2005)', () => {
     createdBy: admin,
   });
 
-  describe('the connection relay', () => {
-    it("twin: the install stores the tenant's connection", async () => {
-      const res = await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'));
-      expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ created: true });
-    });
-
-    it('a credential stored through it ends the wait of a failing sweep', async () => {
-      expect((await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'))).status).toBe(200);
-      const [stored] = await connections();
-      await setSweepFailing(hostFor(), stored!, { count: 3, at: new Date().toISOString(), notBefore: new Date(Date.now() + 3_600_000).toISOString(), against: 'x' });
-      expect((await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'))).status).toBe(200);
-      expect((await readSweepMarker(hostFor(), stored!)).marker?.failing).toBeUndefined();
-    });
-
-    for (const shape of shapes) {
-      it(`${shape}: refused 403, and the install's connection is unchanged`, async () => {
-        const before = await connections();
-        const res = await call('/internal/connections/upsert', upsert(scopes[shape], 'COPY'));
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ error: PREVIEW_CONNECTIONS_REFUSAL, detail: PREVIEW_CONNECTIONS_REFUSAL });
-        expect(await connections()).toEqual(before);
-        expect((await hostFor().admin.openConnection(t, vertical, PROVIDER))?.secret).toEqual({ apiToken: 'INSTALL' });
-      });
-    }
-  });
-
   describe("the tenant connections route a consent round's callback stores through", () => {
     const authed = { [DEV_ACTOR_HEADER]: ulid() };
     const store = (s: ScopeId, secret: string) => {
       const { tenantId: _t, ...body } = upsert(s, secret);
       return call(`/api/tenants/${t}/connections`, body, authed);
     };
+
+    it("twin: the install stores the tenant's connection", async () => {
+      const res = await store(scopes.install, 'INSTALL');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ created: true });
+    });
+
+    it('a credential stored through it ends the wait of a failing sweep', async () => {
+      const [stored] = await connections();
+      await setSweepFailing(hostFor(), stored!, { count: 3, at: new Date().toISOString(), notBefore: new Date(Date.now() + 3_600_000).toISOString(), against: 'x' });
+      const res = await store(scopes.install, 'INSTALL');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ created: false });
+      expect((await readSweepMarker(hostFor(), stored!)).marker?.failing).toBeUndefined();
+    });
 
     for (const shape of shapes) {
       it(`${shape}: refused at write time, however the round was minted`, async () => {
@@ -129,13 +109,9 @@ describe('previews and forks cannot change connections (#2005)', () => {
         expect(res.status).toBe(403);
         expect(await res.json()).toMatchObject({ error: PREVIEW_CONNECTIONS_REFUSAL });
         expect(await connections()).toEqual(before);
+        expect((await hostFor().admin.openConnection(t, vertical, PROVIDER))?.secret).toEqual({ apiToken: 'INSTALL' });
       });
     }
 
-    it('twin: the install rotates its connection through the same route', async () => {
-      const res = await store(scopes.install, 'CALLBACK-INSTALL');
-      expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ created: false });
-    });
   });
 });

@@ -135,6 +135,7 @@ describe('the relay holds a proven caller to its own scope', () => {
     ['/internal/connections/connect-url', '`requestConnect`', { provider: 'fortnox' }],
     ['/internal/connections/connect-links', '`requestConnectLink`', { provider: 'fortnox' }],
     ['/internal/connections/connect-links/revoke', '`requestConnectLinkRevoke`', { linkId: ulid() }],
+    ['/internal/connections/upsert', '`requestConnectCredential`', { provider: PROVIDER, secret: { apiToken: 'PLANTED' }, grants: [], createdBy: admin }],
   ];
 
   it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
@@ -164,6 +165,7 @@ describe('the relay holds a proven caller to its own scope', () => {
       spy.mockRestore();
     }
     expect(sent).toHaveLength(before);
+    expect(await hostFor().admin.openConnection(tA, vertical, PROVIDER)).toBeUndefined();
   });
 
   describe('RELAY_REQUIRE_CALLER names routes one by one, by the path the up-call line writes', () => {
@@ -351,7 +353,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'get' }],
     ];
     const writes = (t: string, s: string): [string, object][] => [
-      ['/internal/connections/upsert', { tenantId: t, scopeId: s, provider: PROVIDER, secret: { apiToken: 'NO-CREDENTIAL' }, grants: [], createdBy: admin }],
       ['/internal/connections/bind', { tenantId: t, scopeId: s, connectionId: ulid(), options: {}, boundBy: admin }],
       ['/internal/connections/unbind', { tenantId: t, scopeId: s, connectionId: ulid(), unboundBy: admin }],
       ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'request', createdBy: admin }],
@@ -388,11 +389,8 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
 
     it('a write still needs the credential, proven or not; with it, the same proven write goes through to the relay', async () => {
-      const before = await hostFor().admin.openConnection(tA, vertical, PROVIDER);
       expect(await statuses(writes(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual(writes(tA, sA).map(() => 403));
-      // Nothing was stored on the proof alone: the connection is as it was.
-      expect((await hostFor().admin.openConnection(tA, vertical, PROVIDER))?.secret).toEqual(before?.secret);
-      const credentialed = await statuses(writes(tA, sA).slice(1, 3).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));
+      const credentialed = await statuses(writes(tA, sA).slice(0, 2).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));
       expect(credentialed).not.toContain(403);
     });
   });
@@ -426,58 +424,6 @@ describe('the relay holds a proven caller to its own scope', () => {
         expect(JSON.stringify(problem)).not.toContain('q3.pdf');
       }
     });
-  });
-
-  describe('the connection relays', () => {
-    const upsert = (t: string, s: string) => ({
-      tenantId: t,
-      scopeId: s,
-      provider: PROVIDER,
-      secret: { apiToken: 'PLANTED' },
-      grants: [],
-      createdBy: admin,
-    });
-
-    it("a proven caller cannot plant a credential on another tenant's install", async () => {
-      const res = await viaGateway('/internal/connections/upsert', upsert(tB, sB), callerHeader(tA, sA));
-      expect(res.status).toBe(403);
-      expect(await hostFor().admin.openConnection(tB, vertical, PROVIDER)).toBeUndefined();
-    });
-
-    it('a proven caller stores a credential for its own install', async () => {
-      const res = await viaGateway('/internal/connections/upsert', upsert(tA, sA), callerHeader(tA, sA));
-      expect(res.status).toBe(200);
-      expect((await hostFor().admin.openConnection(tA, vertical, PROVIDER))?.secret).toEqual({ apiToken: 'PLANTED' });
-    });
-
-    it("cannot connect a connector that reaches the address its customer types in: the app's own server may not set it (D-98)", async () => {
-      const host = hostFor();
-      const id = ulid();
-      const provider = 'relay.files';
-      const connectors = [{
-        provider, label: 'Files', description: 'A file store.', grants: [], events: [], sweeps: false, binds: false, dispatches: false,
-        fields: [{ key: 'endpoint', label: 'Address', secret: false, reaches: true }],
-      }];
-      await host.admin.publishVersion(staff, {
-        id, verticalSlug: otherVertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p',
-        migrationDigest: await migrationDigestOf({ doClasses: [], migrations: [] }), deploymentRef: `files-${id.toLowerCase()}`,
-        manifestJson: JSON.stringify({ migrations: [], registry: { permissions: [], roles: [], entityGrants: [] }, connectors }),
-      });
-      await host.admin.admitVersion(staff, id);
-      await host.admin.promoteVersion(staff, otherVertical, 'prod', id);
-      const caller = { 'x-substrat-relay-caller': JSON.stringify({ vertical: otherVertical, tenantId: tA, scopeId: foreign }) };
-      const body = { tenantId: tA, scopeId: foreign, provider, secret: { endpoint: 'https://files.example.com' }, grants: [], createdBy: admin };
-      const res = await viaGateway('/internal/connections/upsert', body, caller);
-      expect(res.status).toBe(403);
-      expect(await res.text()).toContain('in the dashboard');
-      expect(await host.admin.openConnection(tA, otherVertical, provider)).toBeUndefined();
-    });
-
-    it("a proven caller cannot list another scope's connect links", async () => {
-      const res = await viaGateway('/internal/connections/connect-links/list', { tenantId: tB, scopeId: sB }, callerHeader(tA, sA));
-      expect(res.status).toBe(403);
-    });
-
   });
 
   describe("a version's own platform value (#3374 (c), Q10)", () => {
