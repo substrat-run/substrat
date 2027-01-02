@@ -318,6 +318,11 @@ export interface PlatformDrainReport {
   /** Which those were, so the caller can ask the broker for each and take the ones it does not hold. */
   peerOverdueIds?: string[];
   /**
+   * D-90 (§5), with `PlatformDrainOptions.peerNames`: which of those are pending no more, so nobody has to follow
+   * them. Said only by a drain that read everything the scope holds pending. Absent when none is.
+   */
+  peerNamesSettled?: string[];
+  /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
    */
@@ -560,6 +565,8 @@ export interface PlatformDrainOptions {
    * `returned` is run whatever `brokerHoldFrom` says, since nothing else comes back for it.
    */
   brokerPeerHold?: { from: string; returned?: ReadonlySet<string>; seed?: true; retired?: { overdueBefore: string } };
+  /** D-90 (§5): the queued peer calls the caller follows by name, held or not. Those settled are reported (`peerNamesSettled`). */
+  peerNames?: readonly string[];
   /**
    * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
    * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
@@ -1070,6 +1077,8 @@ export async function drainScopePlatformRequests(
     const requests = await client.listPlatformRequests(ctx.tenantId, ctx.scopeId, ...(ctx.broker ? [ctx.broker] : []));
     return { requests, next: null, pending: requests.length };
   };
+  // D-90 (§5): whether the newest listing was read to its last page.
+  let readWhole = false;
   for (let round = 0; round < rounds; round++) {
     issuerMailAfter = undefined;
     const settledBefore = report ? report.done + report.failed : 0;
@@ -1079,6 +1088,7 @@ export async function drainScopePlatformRequests(
     const unsettleableIds: (string | null)[] = [];
     let after: string | null = null;
     let pagesRead = 0;
+    readWhole = false;
     do {
       // #4183: a deadline stops before a later page is read, as it does before an intent; so does the
       // page cap, since the cursor is the deployment's and nothing else bounds the walk.
@@ -1182,6 +1192,7 @@ export async function drainScopePlatformRequests(
       }
       // #4183: a page that does not advance (its cursor is the one it was read after, or it is empty
       // with a cursor) ends the walk: a deployment answering the same page again would loop forever.
+      readWhole = page.next === null;
       after = page.next !== null && page.next !== after && listed.length > 0 ? page.next : null;
     } while (after !== null);
     if (!ran) break;
@@ -1198,6 +1209,8 @@ export async function drainScopePlatformRequests(
       await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch((err: unknown) => routeDueFailed(ctx, err));
     }
   }
+  const settledNames = readWhole ? (opts?.peerNames ?? []).filter((id) => !listedInOrder.has(id) || settledHere.has(id)) : [];
+  if (settledNames.length > 0) report!.peerNamesSettled = settledNames;
   return withStale(report!);
 }
 

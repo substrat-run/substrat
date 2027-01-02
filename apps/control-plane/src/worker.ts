@@ -790,6 +790,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const asked = (part: (typeof PLATFORM_DRAIN_PARTS)[number]) => wants === null || wants.has(part);
     const more: string[] = [];
     const keep: string[] = [];
+    let drop: string[] = [];
     let intentsLeft = true;
     let held = false;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
@@ -817,13 +818,15 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       held = report.held === true;
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
+      // D-90 (§5): a named call that settled is followed no more, whatever else is left pending.
+      drop = (report.peerNamesSettled ?? []).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
       // D-90 (§5): and the calls handed back, and the seed's exemption, are still the rest's.
       if (report.more === true) {
         more.push(
           'intents',
           ...(byBroker ? [BROKER_KICK] : []),
-          ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`),
+          ...peerCallsReturnedIn(wants).map((id) => `${BROKER_PEER_RETURNED_KICK}${id}`).filter((name) => !drop.includes(name)),
           ...(wants?.has(BROKER_SEED_KICK) === true ? [BROKER_SEED_KICK] : []),
           ...(returned ? [RETURNED_KICK] : []),
         );
@@ -867,7 +870,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       const waiting = [...new Set([...names, RETURNED_KICK])];
       return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms: HELD_SCOPE_REST_MS, wants: waiting } };
     }
-    return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
+    return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}), ...(drop.length > 0 ? { drop } : {}) };
   },
   onError: (err) => console.error('platform drain kick: the drain failed; the sweep is the backstop', err),
 });
@@ -8564,6 +8567,7 @@ async function drainOneScope(
       ...(brokerHold !== undefined ? { brokerHoldFrom: brokerHold } : {}),
       ...(brokerOverdueBefore !== undefined ? { brokerOverdueBefore } : {}),
       ...(brokerPeerHold ? { brokerPeerHold } : {}),
+      ...(opts?.peerReturned?.length ? { peerNames: opts.peerReturned } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       ...(backgroundPause ? { backgroundPause } : {}),
       // A request pending past what its kind waits for is named in the report, read off the rows the

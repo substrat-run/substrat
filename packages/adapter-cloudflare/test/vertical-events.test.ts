@@ -1028,6 +1028,12 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     await runDurableObjectAlarm(stub);
     await reach(3);
     await vi.waitFor(async () => expect((await later())!.wants).toEqual(['named:a', 'named:b', 'named:kept', 'waiting']));
+    await note(`drop:${s}`);
+    await windowOver(stub);
+    await named(['waiting']);
+    await runDurableObjectAlarm(stub);
+    await reach(4);
+    await vi.waitFor(async () => expect((await later())!.wants).toEqual(['named:b', 'named:kept', 'waiting']));
     expect((await later())!.at).toBe(first.at);
   });
 
