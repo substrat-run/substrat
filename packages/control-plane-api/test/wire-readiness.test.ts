@@ -179,7 +179,7 @@ describe('the readiness report', () => {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
-      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' , legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' } }),
       fetchVerticalModules: async () => {
         moduleFetches++;
         const kind = 'application/javascript+module';
@@ -289,8 +289,11 @@ describe('the readiness report', () => {
   const directory = () => new Database(join(dir, '_directory.sqlite'));
   const recordOf = async (slug: string, ref: string) =>
     (await host.admin.listWireAuth!(person, { reach: { fleet: true }, verticalSlug: slug, limit: LIST_PAGE_MAX })).find((r) => r.deploymentRef === ref)!;
+  // A rewritten record stands for another upload: one from before the withdrawal, on the shared values,
+  // unless the test gives it values of its own.
+  const onShared = ({ perDeployment: _own, ...record }: DeploymentWireAuth['record']) => record;
   const rewrite = (r: DeploymentWireAuth, record: Partial<DeploymentWireAuth['record']>, recordedAt = new Date().toISOString()) =>
-    host.admin.recordWireAuth!(person, { deploymentRef: r.deploymentRef, verticalSlug: r.verticalSlug, versionId: r.versionId, record: { ...r.record, ...record }, recordedAt });
+    host.admin.recordWireAuth!(person, { deploymentRef: r.deploymentRef, verticalSlug: r.verticalSlug, versionId: r.versionId, record: { ...onShared(r.record), ...record }, recordedAt });
   /** No reason, anywhere in a report, names a key, a key id or a tenant. */
   const expectNothingSecret = (pages: readonly WireReadinessReport[]) => {
     const reasons = JSON.stringify(pages.flatMap((p) => [...p.blockers.signedOnly, ...(p.blockers.keyDrop ?? []), ...p.blockers.credentialWithdrawal, ...p.blockers.version2].map((b) => b.reason)));
@@ -399,6 +402,8 @@ describe('the readiness report', () => {
     // The walk changes no code, so it carries what the upload read.
     await confirmWalk(app);
     const [serving, served, preview] = v.scripts as [string, string, string];
+    // Each pushed script can hold values of its own, so it was given them: these stand for uploads before that.
+    for (const ref of [serving, served]) await rewrite(await recordOf(v.slug, ref), {});
     await rewrite(await recordOf(v.slug, preview), { upCalls: undefined });
     const r = await report(app);
     expect(r.scripts.map((s) => [s.deploymentRef, s.upCalls])).toEqual([[serving, ['email-relay', 'mail-in']], [served, ['email-relay', 'mail-in']], [preview, undefined]]);
@@ -943,6 +948,8 @@ describe('the readiness report', () => {
     const [serving, served, preview] = v.scripts as [string, string, string];
     // The serving script's text names two families; only one of them arrives. The preview's names none.
     await rewrite(await recordOf(v.slug, serving), { upCalls: ['drain-prompt', 'consent'] });
+    // The others stand for uploads before the withdrawal too, on the shared values.
+    for (const ref of [served, preview]) await rewrite(await recordOf(v.slug, ref), {});
     const counts: Record<string, { path: string; count: number }[]> = {
       [serving]: [{ path: '/internal/drain-scope', count: 3 }],
       [preview]: [{ path: '/internal/connections/connect-url', count: 1 }, { path: '/internal/connections/connect-links', count: 1 }, { path: '/internal/unlisted', count: 1 }],

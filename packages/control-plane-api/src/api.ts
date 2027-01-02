@@ -787,7 +787,7 @@ import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-
 import { readScopeVisits } from './scope-visits.js';
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
-import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { wireOwnValuesHolds, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
@@ -1630,14 +1630,6 @@ export interface ControlPlaneApiOptions {
    * serving script with values of its own. Absent ⇒ only the dry run answers (the default).
    */
   versionRewrap?: 'on';
-  /**
-   * K-58 step 7 (W6): which apps' uploads are given values of their own (Q10) in place of the shared
-   * legacy credentials, as `WIRE_CREDENTIAL_WITHDRAW` reads: `off`, `canary:<app>` or `fleet`. Every
-   * upload of an app it names: the serving script at a promote, a version's own script at its push,
-   * and an environment's script at its serve (row 11 step 1). Absent ⇒ off (the default), and every
-   * upload carries the shared ones as before.
-   */
-  wireCredentialWithdraw?: string;
   /**
    * #2351: evaluates a bundle in an isolate with no bindings and reads the migrations it
    * registers (`loaderMigrationExtractor`). Given, a push whose declared migrations are not the
@@ -20657,48 +20649,110 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Q10 (#3374 decision (c)): a script holding values of its own refuses every request no envelope
     // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
     // keeps the values' digests, which is what the control plane accepts the platform one against.
-    // K-58 step 7 (W6): the shared legacy credentials withdrawn from an app's scripts. The script gets
-    // values minted for it alone, as the re-wrap gives them: the entry hands its own checks that value
-    // for a call an envelope proved, and the control plane accepts its up-calls on it for the scopes it
-    // serves (a scope's serving script, else its bound version's). Only where the entry verifies and
-    // the lists are given, so a script that could be reached only on the shared value keeps it.
-    // Row 11 step 1: every upload, not only the serving one. A version's own script (uploaded at its
-    // push, and what an install bound to the version, a preview and a named environment before its
-    // first serve run on) and an environment's script (uploaded at its serve) are given values of their
-    // own too, so a push from now on holds no value another script holds.
-    // And only where the envelope alone can prove every call (`wireSignedOnlyHolds`: the stream marker
-    // and the scope's nonce store): in `dual` the entry hands a call it could not prove all the way (a
-    // call with no store to spend its nonce in, a streamed upload it cannot bind) on as it came, with
-    // the shared value, and the vertical's own check then refuses it against a value of its own.
-    // New values every serving upload: the script takes them before its record names their digests,
-    // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
-    // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
-    if (!bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
-      const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
-      if (withdraw.refused) {
-        recordFailure({ actor, operation: 'deploy.wire-upload', stage: 'credential-withdraw', vertical: slug, message: `the shared credentials stay on ${ref}: ${withdraw.refused}` });
-      } else if (withdraw.withdraw && wire.record.envelope !== null && wire.record.withheld === null && wireSignedOnlyHolds(wire.record).length === 0) {
-        bundle = { ...bundle, ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } };
-      }
+    // K-58 step 7 (W6): the shared legacy credentials withdrawn, per script, with no setting. Every upload
+    // whose record proves the envelope can carry every call (`wireOwnValuesHolds`: an entry that verifies,
+    // the lists given, version 2, the stream marker, the scope's nonce store) gives the script values
+    // minted for it alone, as the re-wrap does: the entry hands its own checks that value for a call an
+    // envelope proved, and the control plane accepts its up-calls on it for the scopes it serves. Every
+    // upload alike: the serving one, a version's own script at its push, an environment's at its serve
+    // (row 11 step 1), so a push holds no value another script holds. A script that does not qualify keeps
+    // the shared values, as an app built before any of these did, and one line says why (once per script
+    // and reason in an isolate): it is never left without a way in, and never silently kept on them.
+    // New values every serving upload: the record names their digests before the script takes them
+    // (`nameOwnValuesBefore`), and a control-plane isolate reads the held set again on a miss
+    // (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
+    // The script's record as it stands, read once: whether it holds values of its own now, and what the
+    // records written before the upload start from (`withdrawPlatformHostBefore`, the digests below).
+    const stored = await storedWireAuthBefore(admin, actor, slug, ref);
+    if (!bundle.ownLegacyValues) {
+      const holds = wireOwnValuesHolds(wire.record);
+      if (holds.length === 0) bundle = { ...bundle, ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } };
+      // A script that held values of its own and is given the shared ones back (a backout onto a bundle
+      // that cannot hold them) says so apart from one that never qualified.
+      else keptSharedLine(slug, ref, stored?.record.perDeployment ? [OWN_VALUES_GIVEN_BACK, ...holds] : holds);
     }
     const own = bundle.ownLegacyValues;
     if (own) {
-      if (wire.record.envelope === null || wire.record.withheld !== null) {
-        const why = wire.record.envelope === null ? `its entry would verify nothing (${wire.record.entrySkipped})` : `it would be given no key lists (${wire.record.withheld})`;
-        throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${why}; nothing was uploaded`);
-      }
-      // The same rule the withdrawal keeps: a call the envelope cannot prove all the way would reach
-      // the vertical's own check with the shared value, and be refused.
-      const unprovable = wireSignedOnlyHolds(wire.record);
+      // Values given by name (a script that holds its own, or a re-wrap) on an upload that could not hold
+      // them: refused with nothing uploaded, never carried onto it with the shared ones beside.
+      const unprovable = wireOwnValuesHolds(wire.record);
       if (unprovable.length > 0) {
         throw new ControlPlaneError(409, `'${ref}' cannot hold values of its own: ${unprovable.join('; ')}; nothing was uploaded`);
       }
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
-    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
-    await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
+    const left = await withdrawPlatformHostBefore(admin, actor, ref, stored, wire.record.platformHost);
+    // The digests of the values this upload gives are named before the script holds them, and an upload
+    // whose record cannot name them is refused with nothing sent: written only after, a lost write would
+    // leave a script holding values no record names, whose up-calls are refused and which a later walk,
+    // rebuilding the record from the script, would record as holding the shared ones. Naming a digest
+    // nobody holds yet accepts nothing more. A new script with no record yet gets the record this upload
+    // gives, less the platform host (named only after, K-64). An upload that then fails puts the record
+    // back as it was, so the script still running keeps its own values accepted.
+    const restore = own && admin.recordWireAuth ? await nameOwnValuesBefore(admin, actor, slug, ref, bundle.versionId, left, wire.record) : undefined;
+    try {
+      await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
+    } catch (error) {
+      await restore?.();
+      throw error;
+    }
     return wire;
+  };
+
+  /** A script's capability record before its upload, or the upload refused with nothing sent when it cannot be read. */
+  const storedWireAuthBefore = async (admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string): Promise<DeploymentWireAuth | undefined> => {
+    if (!admin.listWireAuth || !admin.recordWireAuth) return undefined;
+    try {
+      const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: ref, limit: 1 });
+      return stored?.deploymentRef === ref ? stored : undefined;
+    } catch {
+      throw new ControlPlaneError(503, `'${ref}' was not uploaded: its capability record could not be read. Nothing was sent; retry the upload`);
+    }
+  };
+
+  /**
+   * K-58 step 7: write the record naming the digests of the values an upload is about to give, before
+   * the upload. Answers how to put the record back if the upload then fails.
+   */
+  const nameOwnValuesBefore = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    ref: string,
+    /** The bundle's version; every upload path sets it, and a record cannot be written for a new script without it. */
+    versionId: string | undefined,
+    stored: DeploymentWireAuth | undefined,
+    next: WireAuthRecord,
+  ): Promise<() => Promise<void>> => {
+    // This upload's own record, which qualifies for values of its own by construction (the schema takes
+    // the digests only beside the lists and an entry that verifies, so the stored one cannot simply carry
+    // them), less the platform host, which only the record after the upload names (K-64).
+    const { platformHost: _named, ...record } = next;
+    const named = versionId ?? stored?.versionId;
+    if (named === undefined) return async () => undefined;
+    try {
+      await admin.recordWireAuth!(actor, { deploymentRef: ref, verticalSlug: slug, versionId: named, record, recordedAt: new Date().toISOString() });
+    } catch (error) {
+      // A new app's first push: its slug is registered after its script is uploaded, so no record can be
+      // written yet. Nothing runs under it, so nothing calls with the values before the one record, written
+      // after registration (`recordWireUpload`). The one case the digests are named only after.
+      if (!stored && errorCodeOf(error) === 'not_found') return async () => undefined;
+      throw new ControlPlaneError(
+        503,
+        `'${ref}' was not uploaded: its capability record could not be written with the values this upload gives it, ` +
+          'and a script holding values no record names has its calls to the platform refused. Nothing was sent; retry the upload',
+      );
+    }
+    return async () => {
+      if (!stored) return;
+      try {
+        await admin.recordWireAuth!(actor, { ...stored, recordedAt: new Date().toISOString() });
+      } catch (error) {
+        console.error(JSON.stringify({ substrat: 'wire-upload-record-failed', vertical: slug, deploymentRef: ref, error: error instanceof Error ? error.name : 'error' }));
+        recordFailure({ actor, operation: 'deploy.wire-record', vertical: slug, ...(versionId ? { version: versionId } : {}), message: `the capability record of ${ref} was not put back after its upload failed` }, error);
+      }
+    };
   };
 
   /**
@@ -20714,31 +20768,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const withdrawPlatformHostBefore = async (
     admin: HostAdmin,
     actor: PlatformActorId,
-    slug: string,
     ref: string,
+    /** The script's record as `storedWireAuthBefore` read it. */
+    stored: DeploymentWireAuth | undefined,
     next: WireAuthRecord['platformHost'],
-  ): Promise<void> => {
-    if (!admin.listWireAuth || !admin.recordWireAuth) return;
+  ): Promise<DeploymentWireAuth | undefined> => {
+    if (!admin.recordWireAuth) return stored;
     const refuse = (what: string) =>
       new ControlPlaneError(
         503,
         `'${ref}' was not uploaded: its capability record ${what}, and it may name a platform host build this upload does not carry, ` +
           'which the router would go on believing for code the app wrote (K-64). Nothing was sent; retry the upload',
       );
-    let stored: DeploymentWireAuth | undefined;
-    try {
-      [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: ref, limit: 1 });
-    } catch {
-      throw refuse('could not be read');
-    }
     const held = stored?.record.platformHost;
-    if (!stored || !held || held.digest === next?.digest) return;
+    if (!stored || !held || held.digest === next?.digest) return stored;
     const { platformHost: _dropped, ...record } = stored.record;
     try {
       await admin.recordWireAuth(actor, { ...stored, record, recordedAt: new Date().toISOString() });
     } catch {
       throw refuse('could not be written without the platform host it names');
     }
+    return { ...stored, record };
   };
 
   /**
@@ -30024,10 +30074,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const [stored] = admin.listWireAuth
         ? await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: scriptRef, limit: 1 })
         : [];
-      // Values of its own are given again where the withdrawal names the app: every upload of it mints them, as its
-      // push and promote did. Elsewhere this upload would carry the shared ones onto a script holding its own.
-      const mintsOwn = options.wireCredentialWithdraw !== undefined && wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug).withdraw;
-      if (stored?.record.perDeployment && !mintsOwn) throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': ${STORE_ATTACH_OWN_VALUES}`);
       // A script that holds values of its own is given new ones by name, so an upload that could not hold
       // them refuses (409, nothing uploaded) rather than carrying the shared ones onto it.
       const own = stored?.record.perDeployment ? { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } : undefined;
@@ -30105,13 +30151,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // (the fleet walk before #4792 sent the service bindings an upload gives with props back without them,
   // and the drain door then refused every drain ask from the script). Each of the app's live version
   // scripts, or those the body names, is uploaded again onto itself, in place, from what its push stored,
-  // exactly as that push uploaded it: the same version, no scope moved, and the values its push gave: the
-  // shared ones, or, where the shared-credential withdrawal names the app, new values of its own (`ownValues`).
+  // exactly as that push uploaded it: the same version, no scope moved, and values of its own where the
+  // script can hold them, the shared ones where it cannot (`wireOwnValuesHolds`).
   // A dry run unless the body says `apply: true`. A name that is not one of the app's live version scripts
   // is refused before anything is uploaded. One whose record holds values of its own is given new ones by
-  // name where the withdrawal names the app, so an upload that could not hold them fails rather than carry
-  // the shared ones; elsewhere it is left alone (`own-values`), since the upload would put the shared ones
-  // back. Each upload writes
+  // name, so an upload that could not hold them fails rather than carry the shared ones. Each upload writes
   // its `recordWireAuth` row in the admin log under the person who asked, as every upload's record is written.
   app.post('/verticals/:slug/version-scripts/reupload', async (c) => {
     const actor = await byAPerson(c, { write: 'a version script re-upload', person: 'a version script is uploaded again by a person' });
@@ -30137,25 +30181,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       );
     }
     const targets = named ? [...new Set(named)].map((ref) => byRef.get(ref)!) : live;
-    const scripts: { deploymentRef: string; versionId: string; ownValues?: true; action: 'would-reupload' | 'reuploaded' | 'own-values' | 'failed'; reason?: string }[] = [];
-    // Where the shared-credential withdrawal names the app, every upload of it gives the script values of its
-    // own, as its push did: so does this one, and the answer says so.
-    const mintsOwn = options.wireCredentialWithdraw !== undefined && wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug).withdraw;
+    const scripts: { deploymentRef: string; versionId: string; action: 'would-reupload' | 'reuploaded' | 'failed'; reason?: string }[] = [];
     for (const target of targets) {
-      const base = { deploymentRef: target.deploymentRef, versionId: target.versionId, ...(mintsOwn ? { ownValues: true as const } : {}) };
-      // A script holding values of its own gets new ones by name where the withdrawal names the app, so an
-      // upload that could not hold them refuses rather than carry the shared ones. Elsewhere (a re-wrap's)
-      // the upload would give it the shared ones back: it is not uploaded, dry or applied, and a person decides.
-      const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.deploymentRef, limit: 1 });
-      if (stored?.record.perDeployment && !mintsOwn) {
-        scripts.push({ ...base, action: 'own-values', reason: VERSION_SCRIPT_OWN_VALUES });
-        continue;
-      }
+      const base = { deploymentRef: target.deploymentRef, versionId: target.versionId };
       if (!apply) {
         scripts.push({ ...base, action: 'would-reupload' });
         continue;
       }
       try {
+        // A script holding values of its own gets new ones by name, so an upload that could not hold them
+        // refuses (409, nothing uploaded) rather than carry the shared ones onto it.
+        const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.deploymentRef, limit: 1 });
         const own = stored?.record.perDeployment ? { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } : undefined;
         await uploadVersionScriptAgain(admin, actor, slug, target.versionId, own, target.deploymentRef);
         scripts.push({ ...base, action: 'reuploaded' });
@@ -30424,16 +30460,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   return Object.assign(app, { retryOwedErasures });
 }
 
-/** Why a store attach does not upload a script holding values of its own (`reuploadForStores`). */
-const STORE_ATTACH_OWN_VALUES =
-  'it holds values of its own, and an upload that mints nothing would give it the shared ones back; re-wrap it, or push its app again';
+/** The (script, reason) pairs an isolate has said keep the shared values, so each says so once. */
+const keptSharedSaid = new Set<string>();
+/** Bounds `keptSharedSaid`: past it the set starts again, and a pair may be said a second time. */
+const KEPT_SHARED_SAID_MAX = 1_000;
+
+/** The kept-shared line's reason for a script that held values of its own and is given the shared ones back. */
+const OWN_VALUES_GIVEN_BACK = 'own-values-given-back: it held values of its own, and this upload gives it the shared ones back';
+
+/**
+ * K-58 step 7 (W6): one line for an upload that keeps the shared legacy values, naming why
+ * (`wireOwnValuesHolds`), once per script and reason in an isolate. Not a refusal: the upload goes on.
+ */
+function keptSharedLine(vertical: string, deploymentRef: string, holds: readonly string[]): void {
+  const fresh = holds.filter((reason) => !keptSharedSaid.has(`${deploymentRef}\n${reason}`));
+  if (fresh.length === 0) return;
+  if (keptSharedSaid.size + fresh.length > KEPT_SHARED_SAID_MAX) keptSharedSaid.clear();
+  for (const reason of fresh) keptSharedSaid.add(`${deploymentRef}\n${reason}`);
+  console.warn(JSON.stringify({ substrat: 'wire-own-values-kept-shared', vertical, deploymentRef, reasons: fresh }));
+}
+
 /** A re-serve that moves nothing (`whileServed`) found the record naming another version after its upload, and serves that one again. */
 const SERVE_MOVED_DURING_RESERVE = 'a serve was recorded while a store attach uploaded the script again; serving the recorded version again';
 /** A script may run a version its serving record no longer names: the re-serve's repair failed. A person serves the recorded one again. */
 const SERVE_SUPERSEDED_ON_SCRIPT = 'a script may run a version its serving record no longer names';
-/** Why the version script re-upload leaves a script alone: it holds values of its own, which it mints none of. */
-const VERSION_SCRIPT_OWN_VALUES =
-  'it holds values of its own, and an upload that mints nothing would give it the shared ones back: not uploaded; re-wrap it, or push its app again';
 
 /** The most a wire walk's request body may be: a cursor and up to `WIRE_WALK_RELEASE_MAX` script names. */
 const WIRE_WALK_REQUEST_MAX_BYTES = 64 * 1024;

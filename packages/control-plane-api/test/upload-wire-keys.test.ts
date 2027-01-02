@@ -38,8 +38,7 @@ import { heldManifest } from './held-manifest.js';
 
 const WIRE = /^SUBSTRAT_WIRE_/;
 
-// The withdrawal's and the withhold's setting (\`WIRE_CREDENTIAL_WITHDRAW\`, \`WIRE_LEGACY_WITHHOLD\`); the
-// uploader's own rollout setting is gone.
+// The signers' withhold setting (`WIRE_LEGACY_WITHHOLD`); the uploader's own two are gone.
 describe('wireRolloutOf: the per-app rollout setting’s one reading', () => {
   it.each([undefined, null, '', '  ', 'off', ' off '])('%j is off', (value) => {
     expect(wireRolloutOf(value)).toEqual({ kind: 'off' });
@@ -106,7 +105,7 @@ describe('the uploader gives every deployment its lists, audience and state once
         createControlPlaneApi({
           host,
           authenticate: UNSAFE_devPlatformActorAuth(),
-          deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+          deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' , legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' } }),
           fetchVerticalModules: async () => [
             { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
           ],

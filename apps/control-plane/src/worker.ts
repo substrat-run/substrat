@@ -2743,13 +2743,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERSION_REWRAP?: string;
   /**
-   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' uploads (serving, version and
-   * environment scripts alike) values of their own
-   * in place of the shared legacy credentials (`wireCredentialWithdraw` in control-plane-api). Unset or
-   * `off`, every upload carries the shared ones.
-   */
-  WIRE_CREDENTIAL_WITHDRAW?: string;
-  /**
    * K-58 step 7, the signer's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
    * contracts' `wireLegacyWithheldFor`. Every call this control plane makes to a script of an app it names
    * goes on the envelope alone, without the shared platform credential, but only to a script whose record
@@ -8783,7 +8776,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     }))(servingCeilingOptionsFor(env)),
     ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
     ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
-    ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),
     ...(env.MIGRATION_LOADER ? { extractMigrations: loaderMigrationExtractor(env.MIGRATION_LOADER) } : {}),
     fetchVerticalAsset: fetchVerticalAssetFor(env),
     patchScriptBindings: patchScriptBindingsFor(env),

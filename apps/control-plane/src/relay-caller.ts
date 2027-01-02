@@ -159,9 +159,9 @@ export interface DeploymentValues {
  */
 const HELD_FOR_MS = 60_000;
 /**
- * W6: how old the held set must be before a miss reads it again. A serving upload of an app
- * `WIRE_CREDENTIAL_WITHDRAW` names mints new values, and the record naming their digests is written
- * just after the script takes them, so an isolate that read the set shortly before would otherwise
+ * W6: how old the held set must be before a miss reads it again. A serving upload of a script that
+ * can hold values of its own mints new ones, and the record naming their digests is written
+ * just before the script takes them, so an isolate that read the set shortly before would otherwise
  * refuse that script's up-calls for up to `HELD_FOR_MS`. A miss reads again once the set is this old,
  * so the window is this floor plus the record write, and an isolate still reads the directory at most
  * once per floor however many unknown values arrive.

@@ -19,7 +19,7 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, wireRolloutOf, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import {
   wireUploadSettings,
@@ -93,16 +93,19 @@ export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'st
 }
 
 /**
- * K-58 step 7 (W6): whether an app's uploads (its serving script, a version's own script, an
- * environment's script: row 11 step 1) are given values of their own in place of the
- * shared legacy credentials (`WIRE_CREDENTIAL_WITHDRAW`, read as the rollout setting is: `off`,
- * `canary:<app>` or `fleet`). A refused value withdraws nothing and says why, so a typo keeps every
- * script as it is rather than reaching one it did not name.
+ * K-58 step 7 (W6): why one upload cannot give its script values of its own in place of the shared
+ * legacy credentials, read off the record of that upload; empty when it can. Decided per script on every
+ * upload, with no setting: a script holding values of its own refuses a call no envelope proves, so it
+ * needs an entry that verifies, the lists to verify with, and everything `wireSignedOnlyHolds` asks
+ * (version 2, the stream marker, the scope's nonce store), or a call it could not prove all the way would
+ * reach its own check with the shared value and be refused. A script that does not qualify keeps the
+ * shared values, as every upload gave them before, so an app built before any of these keeps its way in.
+ * Fixed sentences, never a key.
  */
-export function wireCredentialWithdrawFor(value: unknown, vertical: string): { readonly withdraw: boolean; readonly refused?: string } {
-  const setting = wireRolloutOf(value);
-  if ('refused' in setting) return { withdraw: false, refused: setting.refused };
-  return { withdraw: setting.kind === 'fleet' || (setting.kind === 'canary' && setting.vertical === vertical) };
+export function wireOwnValuesHolds(record: Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'withheld' | 'streamMarker' | 'nonceStore'>): string[] {
+  if (record.envelope === null) return [`its entry would verify nothing (${record.entrySkipped ?? 'no platform entry'})`];
+  if (record.withheld !== null) return [`it would be given no key lists (${record.withheld})`];
+  return wireSignedOnlyHolds(record);
 }
 
 /** What one upload gives its deployment, and the record of it. */

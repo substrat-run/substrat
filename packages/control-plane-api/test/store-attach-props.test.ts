@@ -107,7 +107,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' } }),
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' } , legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' } }),
       fetchVerticalModules: async () => {
         const kind = 'application/javascript+module';
         return [
@@ -272,7 +272,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
    * promote's upload and record land while the store attach's upload is in flight and the attach's lands last.
    */
   const racing = () => {
-    const real = createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' } });
+    const real = createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' } , legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' } });
     const hooks: { script: string; versionId: string; during: () => Promise<void> }[] = [];
     const app = appOf({
       deployVertical: async (ref, bundle, inPlace) => {
@@ -440,24 +440,19 @@ describe('a store attach keeps the doors an upload gave a script', () => {
       body: JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner, slug: 'main', name: 'Main' }),
     });
     expect(res.status).toBe(409);
-    expect(await res.text()).toContain('values of its own');
+    expect(await res.text()).toContain('cannot hold values of its own');
     expect(settingsWrites).toEqual([]);
     expect(uploads.length).toBe(before);
     expect(scripts.get(stem)).toEqual(held);
 
-    // Where the withdrawal names the app, the upload is given new values of its own, as its push and promote
-    // are; one that could not hold them (no key lists here) refuses rather than carry the shared ones.
+    // The refusal above is the upload's own: it is given new values of its own by name, as its push and
+    // promote are, and one that could not hold them (no key lists here) refuses rather than carry the shared ones.
     const installAs = async (plane: ReturnType<typeof appOf>, name: string) => {
       const body = JSON.stringify({ tenantId: t, scopeId: await recorded(t, slug), owner, slug: name, name });
       return plane.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
         method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body,
       });
     };
-    const unheld = await installAs(appOf({ wireCredentialWithdraw: 'fleet' }), 'second');
-    expect(unheld.status).toBe(409);
-    expect(await unheld.text()).toContain('cannot hold values of its own');
-    expect(uploads.length).toBe(before);
-    expect(scripts.get(stem)).toEqual(held);
     const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
     const holding = appOf({
       deployVertical: createWfpUploader({
@@ -465,7 +460,6 @@ describe('a store attach keeps the doors an upload gave a script', () => {
         injectSecrets: { SHARED_ROUTER: 'shared-router-value', SHARED_PLATFORM: 'shared-platform-value' },
         legacyCredentialNames: { router: 'SHARED_ROUTER', platform: 'SHARED_PLATFORM' },
       }),
-      wireCredentialWithdraw: 'fleet',
       wireUpload: { rollout: 'fleet', routerKeys: `${r1!.publicKey},${r2!.publicKey}`, platformKeys: `${p1!.publicKey},${p2!.publicKey}` },
     });
     const minted = await installAs(holding, 'third');
