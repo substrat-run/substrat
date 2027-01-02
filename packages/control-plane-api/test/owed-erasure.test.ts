@@ -7,6 +7,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { nextOwedErasureAt, OWED_ERASURE_ALERT_MS, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredOwed, type SubjectShredStatus, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, createR2BackupStore, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type ScopeBackupStore } from '../src/index.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
 /**
@@ -57,7 +58,7 @@ describe('a subject erasure the platform owes (#37)', () => {
     await host.admin.publishVersion(staff, {
       id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `${slug}-serving`,
-      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
+      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
     });
     await host.admin.admitVersion(staff, id);
     await host.admin.setVerticalServing(staff, slug, { ref: `${slug}-serving`, versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);
@@ -373,7 +374,7 @@ describe('a subject erasure the platform owes (#37)', () => {
       const second = dataSubjectId.parse(ulid());
       await host.admin.holdOwedErasure!(staff, t, scoped, second, null);
       expect(await passHolding(second)).toEqual([
-        `scope ${scoped} is gone, but some of its storage could not be wiped when it was reaped and is recorded as stranded, and ${HELD}; no erasure can reach either`,
+        `scope ${scoped} is gone, but some of its storage could not be wiped when it was reaped and is recorded as stranded, and ${HELD}; no erasure can reach either; which app a script the scope has run on belongs to could not be read`,
       ]);
     } finally {
       db.prepare('DELETE FROM scope_script_copies WHERE move_id = ?').run(move);

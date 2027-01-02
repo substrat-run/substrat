@@ -469,7 +469,8 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
-import { holdingOpen, removedInstallReasonOf, unreachedStoresOf, unreachedStoresSeen, withKeptFiles } from './unreached-stores.js';
+import { holdingOpen, removedInstallReasonOf, unreachedStoresOf, unreachedStoresSeen, withKeptFiles, withUnasked } from './unreached-stores.js';
+import { holdsNoPeopleWarning, unaskedStorageOf } from './unasked-storage.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { erasureCountsOf } from './erasure-counts.js';
@@ -15334,8 +15335,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(await strandedCopiesOf(c, tenantId, scopeId)),
       // #37: the tenant's databases and buckets of this app and its plugins, which no erasure reaches.
       ...(await (async () => {
-        const { stores, ...unread } = await unreachedStoresSeen(c.var.admin, c.get('actor'), tenantId, [scope.vertical, ...chain.map((d) => d.vertical)]);
-        return { ...(stores.length > 0 ? { unreachedStores: stores } : {}), ...unread };
+        const { stores, ...rest } = await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone]);
+        return { ...(stores.length > 0 ? { unreachedStores: stores } : {}), ...rest };
       })()),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
         admin: c.var.admin,
@@ -15912,22 +15913,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
+  /** Every scope of the tenant, page by page. */
+  const scopesOfTenant = async (c: ReqCtx, tenantId: TenantId): Promise<Scope[]> => {
+    const scopes: Scope[] = [];
+    for (let cursor: string | undefined; ; ) {
+      const page = await c.var.admin.listScopes(c.get('actor'), { tenantId, limit: FORK_SCAN_PAGE, ...(cursor ? { cursor } : {}) });
+      scopes.push(...page);
+      if (page.length < FORK_SCAN_PAGE) return scopes;
+      cursor = page.at(-1)!.id;
+    }
+  };
+
   /**
    * #37: the scopes of this scope's tenant whose `forkedFrom` chain reaches it (`forksReaching`), live
    * ones only, read through every page of the tenant's scopes and, for a copy deleted between, the admin
    * log. Read before anything is held or erased: a directory that cannot be read refuses the erasure
    * rather than missing a fork.
    */
-  const forksOfScope = async (c: ReqCtx, scope: Scope): Promise<{ scope: Scope; archived: boolean }[]> => {
+  const forksOfScope = async (c: ReqCtx, scope: Pick<Scope, 'tenantId' | 'id'>, scopes?: readonly Scope[]): Promise<{ scope: Scope; archived: boolean }[]> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
-    const scopes: Scope[] = [];
-    for (let cursor: string | undefined; ; ) {
-      const page = await admin.listScopes(actor, { tenantId: scope.tenantId, limit: FORK_SCAN_PAGE, ...(cursor ? { cursor } : {}) });
-      scopes.push(...page);
-      if (page.length < FORK_SCAN_PAGE) break;
-      cursor = page.at(-1)!.id;
-    }
+    scopes ??= await scopesOfTenant(c, scope.tenantId);
     const byId = new Map(scopes.map((s) => [s.id as string, s]));
     const forks = await forksReaching({
       target: scope.id,
@@ -16164,6 +16170,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // the stores are the install's, whose own erasure names them.
           const stores = scope && isPrimaryScope(scope) ? await unreachedStoresOf(admin, input.actor, scope.tenantId, [scope.vertical]) : [];
           const open = removedInstallReasonOf(row.scopeId, stores);
+          // Its app's own classes and shared stores stay too. Nothing would ever clear such a row, since they are the
+          // app's and not the install's, so it settles and its reason names them. A read that fails throws, as above.
+          const unasked = scope ? await unaskedStorageOf(admin, input.actor, scope) : null;
           if (open !== null) {
             const owed = await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
               { outcome: 'owed', reason: open, actors: row.actors ?? null, ...(claimed ? { claimed } : {}) });
@@ -16191,7 +16200,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               ? `scope ${row.scopeId} is gone, but ${kept}; no erasure reaches a held copy`
               : `scope ${row.scopeId} is gone: nothing is left to erase there`;
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'refused', reason: withKeptFiles(reason, stores), ...(claimed ? { claimed } : {}) });
+            { outcome: 'refused', reason: withUnasked(withKeptFiles(reason, stores), unasked), ...(claimed ? { claimed } : {}) });
           tally.settled += 1;
           continue;
         }
@@ -16631,15 +16640,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * What an erasure of `scopes` does not reach: the tenant's stores of their apps, and the own storage of each and of every
+   * fork of it, since a fork may run on a script, and declare a class, the scope it was made from never had.
+   */
+  const storesSeen = async (
+    c: ReqCtx, tenantId: TenantId, scopes: readonly (Scope | { readonly scopeId: string; readonly vertical: string })[], gone: readonly string[] = [],
+  ) => {
+    const idOf = (at: (typeof scopes)[number]) => ('id' in at ? at.id : at.scopeId) as ScopeId;
+    const forks = new Map<string, Scope>();
+    const unlisted: string[] = [];
+    try {
+      const all = await scopesOfTenant(c, tenantId);
+      for (const at of scopes) for (const f of await forksOfScope(c, { tenantId, id: idOf(at) }, all)) forks.set(f.scope.id, f.scope);
+    } catch (err) {
+      unlisted.push(`the copies made of this app could not be listed (${mapError(err).status})`);
+    }
+    for (const at of scopes) forks.delete(idOf(at));
+    return unreachedStoresSeen(c.var.admin, c.get('actor'), tenantId, scopes.map((at) => at.vertical), [...scopes, ...forks.values()], gone, unlisted);
+  };
+
+  /**
    * #37: the tenant's stores of the scope's app and of the apps on its dependent lines, an uninstalled one's included, as
    * the ledger has them now, and what they leave open. A ledger that cannot be read says so; a scope record that cannot
-   * is `notReachedNow`'s to say, from the same read.
+   * is `notReachedNow`'s to say, from the same read. A receipt leaves out a script its erasure found deleted; here only one
+   * marked deleted is left out, so a status can name a class its receipt does not: too strict, never the other way.
    */
   const storesNow = async (c: ReqCtx, tenantId: TenantId, scopeRead: Promise<Scope | undefined>, lines: readonly DependentErasure[]) => {
     const scope = await scopeRead.catch(() => undefined);
-    const { stores, ...unread } = await unreachedStoresSeen(c.var.admin, c.get('actor'), tenantId, [scope?.vertical, ...lines.map((d) => d.vertical)]);
+    const { stores, saidToHoldNoPeople, ...unread } = await storesSeen(c, tenantId, [...(scope ? [scope] : []), ...lines]);
     const open = holdingOpen(stores);
-    return { stores, stillOwedStores: { ...(open.length > 0 ? { unreachedStores: open } : {}), ...unread } };
+    return { stores, saidToHoldNoPeople, stillOwedStores: { ...(open.length > 0 ? { unreachedStores: open } : {}), ...unread } };
   };
 
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
@@ -16712,10 +16742,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
       const scopeRead = c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-      const { stores, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines);
+      const { stores, saidToHoldNoPeople, stillOwedStores } = await storesNow(c, tenantId, scopeRead, doors.lines);
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),
-        ...(stores.length > 0 ? { unreachedStores: stores } : {}),
+        // As they stand now: what an app has said since holds for an erasure made before it.
+        unreachedStores: stores.length > 0 ? stores : undefined,
+        unreachedStoresUnread: stillOwedStores.unreachedStoresUnread,
+        saidToHoldNoPeople,
         ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}),
         ...(dependents.length > 0 ? { dependents } : {}),
       });
@@ -24613,6 +24646,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (callsSpelling) warnings.push(callsSpelling);
     const startup = startupHeapWarning(built?.startupHeapMB);
     if (startup) warnings.push(startup);
+    // Advice only: a read that fails leaves it out, since the version is published.
+    const given = manifest.holdsNoPeople ? await c.var.admin.verticalServing(c.get('actor'), slug).then((s) => s?.doClasses ?? [], () => null) : null;
+    const unknownNames = given && holdsNoPeopleWarning(manifest, given);
+    if (unknownNames) warnings.push(unknownNames);
     // #2931: a hosted build's release is measured by the builder, and a growing one is a finding for staff before it is refused.
     // Never fails the publish: the release is built and the caller wants it.
     if (built) {

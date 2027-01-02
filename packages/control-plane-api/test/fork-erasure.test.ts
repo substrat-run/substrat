@@ -7,6 +7,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { FORK_NOT_SEARCHED_NOTE, STRANDED_MOVE_ID, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { OWN_DATA_DOOR_ANSWERED, ownDataWaitReason } from '../src/dependent-people.js';
 
 /**
@@ -61,12 +62,13 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
     await host.admin.createTenant(staff, { id: t, slug: `forks-${t.toLowerCase()}`, name: 'Forks' });
     slug = `forks-${ulid().toLowerCase().slice(-8)}`;
+    await host.admin.registerVertical(staff, { slug: 'dep-app', name: 'Dep', source: 'cli' });
     await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
     const id = ulid();
     await host.admin.publishVersion(staff, {
       id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `${slug}-serving`,
-      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
+      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' } }),
     });
     await host.admin.admitVersion(staff, id);
     await host.admin.setVerticalServing(staff, slug, { ref: `${slug}-serving`, versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);

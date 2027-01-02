@@ -3587,6 +3587,13 @@ export const publishedConcept = z.string().trim().min(1).refine(
   `published concept must be at most ${CONCEPT_BYTES_MAX} UTF-8 bytes`,
 );
 
+/** An app's own storage that holds no people, by the name its code gives it, each with the reason (`holdsNoPeople`). */
+export const storageWithoutPeople = z.object({
+  classes: z.record(z.string().min(1).max(128), z.string().trim().min(1).max(300)).optional(),
+  bindings: z.record(z.string().min(1).max(128), z.string().trim().min(1).max(300)).optional(),
+}).strict();
+export type StorageWithoutPeople = z.infer<typeof storageWithoutPeople>;
+
 export const deployManifest = z.object({
   /** Platform-emitted provenance for a release built from persisted source (D-66). */
   build: z.object({
@@ -3829,6 +3836,12 @@ export const deployManifest = z.object({
    * Never inferred from the bundle's bytes — an export's name says nothing about its class.
    */
   sweeperClasses: z.array(z.string().min(1)).max(16).optional(),
+  /**
+   * The app's own storage that holds no people, by name and with the reason: Durable Object classes, and the D1, KV,
+   * R2 and Analytics Engine bindings its config names. An erasure asks none of these, so one not named here keeps its
+   * status from `done`. It may name one only an earlier version had. The app's own word: nothing checks it.
+   */
+  holdsNoPeople: storageWithoutPeople.optional(),
   /**
    * Every SQL migration the vertical's modules ship (#1677), module by module in
    * registration order and each module's own order, with its SQL verbatim. It is what the

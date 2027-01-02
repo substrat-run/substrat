@@ -639,13 +639,35 @@ export type StrandedCopy = z.infer<typeof strandedCopy>;
  * #37: a database or file bucket an app keeps for the tenant outside its scopes, which no subject erasure reaches. By
  * app, binding and kind; never its id, nor anything it holds. `reason` says in words what that means for the person.
  */
-export const unreachedStore = z.object({
+const unreachedTenantStore = z.object({
   vertical: verticalSlug,
   binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
   kind: z.enum(['relational', 'blob']),
   reason: z.string().min(1),
 });
+/** A storage class of the app's own, beside the one its scopes are kept in, which the erasure did not ask. */
+const unreachedClass = z.object({
+  vertical: verticalSlug,
+  kind: z.literal('class'),
+  className: z.string().min(1),
+  reason: z.string().min(1),
+});
+/** A store the app binds itself, which every team of the app shares. */
+const unreachedSharedStore = z.object({
+  vertical: verticalSlug,
+  kind: z.enum(['d1', 'kv_namespace', 'r2_bucket', 'analytics_engine', 'queue']),
+  binding: z.string().min(1),
+  reason: z.string().min(1),
+});
+export const unreachedStore = z.union([unreachedTenantStore, unreachedClass, unreachedSharedStore]);
 export type UnreachedStore = z.infer<typeof unreachedStore>;
+
+/** A store or a class as the app's own code names it. */
+export const unreachedStoreName = (s: UnreachedStore): string => (s.kind === 'class' ? s.className : s.binding);
+
+/** What an app said holds no people, by name, with its reason. The app's own word: nobody has checked it. */
+export const saidToHoldNoPeople = z.object({ vertical: verticalSlug, name: z.string().min(1), reason: z.string().min(1) });
+export type SaidToHoldNoPeople = z.infer<typeof saidToHoldNoPeople>;
 
 export const subjectShredReceipt = z.object({
   subjectId: z.string().min(1),
@@ -763,6 +785,8 @@ export const subjectShredReceipt = z.object({
   unreachedStores: z.array(unreachedStore).optional(),
   /** #37: the stores could not be read, so whether one may hold the person is not known. */
   unreachedStoresUnread: z.string().min(1).optional(),
+  /** The stores and classes left out of `unreachedStores` on the app's own word. Absent when there is none. */
+  saidToHoldNoPeople: z.array(saidToHoldNoPeople).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -992,7 +1016,7 @@ export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   if (s.recordUnread !== undefined) parts.push('what is left open is not known in full: the record was not read back far enough (recordUnread)');
   if ((s.stranded ?? []).length > 0) parts.push(`it may still be held by ${count(s.stranded!.length, 'removed copy', 'removed copies')} of this scope whose storage was left, which nothing retries (stranded)`);
   if (s.strandedUnread !== undefined) parts.push('whether a removed copy of this scope still holds the person is not known (strandedUnread)');
-  if ((s.unreachedStores ?? []).length > 0) parts.push(`it does not reach ${s.unreachedStores!.map((u) => `${u.binding} of ${u.vertical}`).join(', ')}, which may still hold the person and which nothing retries (unreachedStores)`);
+  if ((s.unreachedStores ?? []).length > 0) parts.push(`it does not reach ${s.unreachedStores!.map((u) => `${unreachedStoreName(u)} of ${u.vertical}`).join(', ')}, which may still hold the person and which nothing retries (unreachedStores)`);
   if (s.unreachedStoresUnread !== undefined) parts.push("whether a store kept for the tenant still holds the person is not known (unreachedStoresUnread)");
   return `This scope is done, but the erasure is not finished: ${parts.length > 0 ? parts.join('; ') : 'see stillOwed'}.`;
 }

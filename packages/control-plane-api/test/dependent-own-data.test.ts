@@ -24,6 +24,7 @@ import {
   type SubjectShredStatus,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
 import { ownDataRoundReason, ownDataSeenAt, ownDataWaitReason } from '../src/dependent-people.js';
 import { expectOwed } from './helpers/owed.js';
 
@@ -138,7 +139,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     await host.admin.publishVersion(staff, {
       id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
       deploymentRef: `${vertical}-${id.toLowerCase()}`,
-      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+      manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
     });
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     await host.admin.bindScopeVersion(staff, t, s, id);
@@ -157,7 +158,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       await host.admin.publishVersion(staff, {
         id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
         deploymentRef: `${vertical}-${id.toLowerCase()}`,
-        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
       });
       await host.admin.admitVersion(staff, id).catch(() => undefined);
       await host.admin.bindScopeVersion(staff, tn, s, id);
@@ -319,7 +320,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     // again as the whole erasure runs once more.
     expect(calls.filter((call) => call === `mark:${dep}`)).toHaveLength(6);
     expect(await x.owed(subject)).toEqual([]);
-    expect(await x.read(from, subject)).toMatchObject({ state: 'done' });
+    // Nothing is owed. No app on record owns the old script, so what storage it was given is not known.
+    expect(await x.read(from, subject)).toMatchObject({ state: 'done-here', stillOwed: { unreachedStoresUnread: expect.stringContaining('which app a script') } });
   });
 
   it("keeps a round's own reason where an old script cannot take the mark, so a missing door's two rounds are run once each", async () => {
@@ -459,7 +461,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       await host.admin.publishVersion(staff, {
         id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
         deploymentRef: `${vertical}-${id.toLowerCase()}`,
-        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', bindings: [SCOPE_STORE_BINDING], digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
       });
       await host.admin.admitVersion(staff, id).catch(() => undefined);
       await host.admin.bindScopeVersion(staff, t2, s, id);
@@ -749,7 +751,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     let failed = 0;
     let lastFailedAt = 0;
     host.admin.listScopes = async (actor, filter) => {
-      if (filter?.tenantId === tn && filter.limit !== undefined && failed < 2) {
+      // The receipt lists the forks too, to name their storage (`storesSeen`), and lands whatever that read answers: not this one.
+      if (filter?.tenantId === tn && filter.limit !== undefined && failed < 2 && !new Error().stack?.includes('storesSeen')) {
         const n = await receipts();
         const held = await owed(subject);
         if (n > lastFailedAt && held.includes(m) && !held.includes(dep) && !held.includes(mid)) {
