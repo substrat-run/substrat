@@ -21252,7 +21252,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   /**
    * K-58 step 7: write the record naming the digests of the values an upload is about to give, before
-   * the upload. Answers how to put the record back if the upload then fails.
+   * the upload. Answers how to put the record back if the upload then fails. The record stops naming the
+   * values of the script still running, so until the upload lands a drain prompt from it may be refused;
+   * the scheduled pass takes that work.
    */
   const nameOwnValuesBefore = async (
     admin: HostAdmin,

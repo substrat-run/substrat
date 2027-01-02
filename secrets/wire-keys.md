@@ -431,14 +431,18 @@ they reach hands the app that script's own value. What cannot be signed is refus
 region node, and a binding outside the dispatch namespace, are handed the node as plain headers and no
 credential.
 
-- **Before deploying this release**, every script either signer can reach must hold values of its own: a
-  serving script, each version an install, a preview or an environment runs, each environment's script.
-  The readiness report says it per script (`perDeployment`), and one that does not is re-wrapped, pushed
-  again, or has its installs moved first. A script still on the shared values gets a request with no
-  legacy node and **refuses it: that app is down.** On the release before, the `wire` lines of every
-  script in a full day read `signed-accepted` with `legacy: invalid` (the shared value beside an envelope,
-  at a script that holds its own), and `wire-sign-failed` reads zero.
-- **Take it in two deploys**, the router first and then the control plane: each stops on its own.
+- **Before deploying this release**, every script either signer can reach must carry an entry that verifies
+  and hold the key lists: a serving script, each version an install, a preview or an environment runs, each
+  environment's script. The readiness report says it per script (`status: verifies`, right after a
+  confirming walk). One without is not handed a proven request, and its own checks **refuse it: that app
+  is down.** A missing list is the fleet walk's to give; a missing entry takes a push, the re-wrap, or its
+  installs moved first. Values of its own do not decide: a script still on the shared pair is served, since
+  its entry hands the app whatever values the script holds. One exception: an entry uploaded by a control
+  plane older than 0.262.0, in an app that keeps no nonces, refuses such a call; push it again.
+- **On the release before**, for a full day: the `wire` lines of every script that had a request read
+  `signed-accepted`, none `legacy-accepted` and no `keys` fault, and `wire-sign-failed` reads zero.
+  `WIRE_LEGACY_WITHHOLD` there does the same per app, and one setting undoes it.
+- **The two signers may go in either order**: each stops on its own, and the other still sends both.
 - **Check it:** the apps answer as before, and the same lines read `legacy: absent`. Any
   `wire-sign-refused` line is a call that did not happen.
 - **A public request to an app's internal paths**, which no signer signs as a route, is answered 404 by
