@@ -182,7 +182,7 @@
     "concurrently": "^9.0.0",
     "esbuild": "^0.28.2",
     "npm-package-arg": "^13.0.2",
-    "oxlint": "1.98.0",
+    "oxlint": "1.100.0",
     "oxlint-tsgolint": "7.1.2000",
     "tsx": "^4.19.0",
     "turbo": "^2.11.14",

@@ -85,8 +85,8 @@ catalog:
   # `apps/docs` declares vite only for its EPUB figure renderer; vitepress 1.x keeps its own
   # vite inside, held to the `docs` catalog below by an override.
   vite: ^8.4.0
-  '@vitejs/plugin-react': ^6.3.1
-  '@cloudflare/workers-types': ^5.20261217.1
+  '@vitejs/plugin-react': ^6.4.0
+  '@cloudflare/workers-types': ^5.20261227.1
   wrangler: ^4.176.0
   '@types/node': ^22.20.8
 
@@ -108,7 +108,7 @@ catalog:
   # The MIME parser behind inbound mail (`connectors/mail-in`, #2611): runs unchanged in
   # Workers and Node, and has no dependencies of its own. Exact, not a range — a parser
   # that decides what a stranger's message contains moves only when someone reads the diff.
-  postal-mime: 4.2.1
+  postal-mime: 4.3.1
 
   # The node SQLite driver behind the pure host, the dev servers and every node suite.
   # One version: v13 ships prebuilt binaries and needs no build step, and a second copy
