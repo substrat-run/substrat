@@ -3,12 +3,11 @@
  * vertical's serving scripts, judged from the script's capability record and what this control plane
  * gives an upload now.
  *
- * A version never rebuilt makes its up-calls with the shared credential, and so holds the credential's
- * retirement back. The re-wrap re-serves the version onto its own serving script, in place, with the
+ * A version never rebuilt knows one credential, the one it was given, and the shared one opens nothing now. The re-wrap re-serves the version onto its own serving script, in place, with the
  * current platform entry and two values minted for that script alone where the shared ones were. The
  * entry hands the version's own legacy checks those values on every request an envelope proves, and the
  * control plane accepts the platform one only for the scopes that script serves
- * (`platformCallRefusalFor` in the control plane). A script holding values of its own refuses every
+ * (`platformCallAdmissionFor` in the control plane). A script holding values of its own refuses every
  * request no envelope proves, so nothing is re-wrapped that would not verify one.
  *
  * The vertical's serving scripts are re-wrapped (the current one and each earlier major's), and since row
@@ -27,10 +26,8 @@ import { wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
  * - `not-needed`: its record says its bundle makes no up-call with the shared credential (rebuilt).
  * - `no-record`: what it carries is unknown; walk the fleet first.
  * - `no-lists`: this control plane would give it no key lists, so it could verify no envelope.
- * - `no-nonce-store`: its record says its bundle keeps no nonces, so a call that changes state would
- *   reach its own check with the shared value and be refused: it is pushed again instead.
  */
-export type RewrapPlan = 'would-rewrap' | 'already' | 'not-needed' | 'no-record' | 'no-lists' | 'no-nonce-store';
+export type RewrapPlan = 'would-rewrap' | 'already' | 'not-needed' | 'no-record' | 'no-lists';
 
 /** One serving script, as the re-wrap answers for it. */
 export interface RewrapScript {
@@ -57,7 +54,6 @@ export async function rewrapPlanOf(
   if (!record) return 'no-record';
   if (record.perDeployment) return 'already';
   if (record.upCalls !== undefined && record.upCalls.length === 0) return 'not-needed';
-  if (record.nonceStore !== 1) return 'no-nonce-store';
   // The upload carries the current entry, so the lists are what decides; the upload judges again.
   const given = await wireUploadGiven(settings, { ...script, entry: { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null } });
   return given.record.withheld === null ? 'would-rewrap' : 'no-lists';

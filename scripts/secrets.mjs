@@ -77,6 +77,9 @@ const MANIFEST = {
       'PLATFORM_SECRET',
       'ROUTER_SECRET',
       'PUSH_TOKEN_SECRET',
+      // K-66: every call the control plane makes into a deployment is signed, and one it cannot sign
+      // is refused. Without it the control plane reaches no app at all.
+      'WIRE_PLATFORM_KEY',
       // #1602: without it, minting a tenant token 501s and the dashboard's tenant
       // credential flow never authenticates — every tenant request the dashboard
       // makes through it comes back a 503. Deploy this on the control plane BEFORE
@@ -117,10 +120,8 @@ const MANIFEST = {
       STORE_CALLER_PUBLIC_KEYS: 'STORE_CALLER_PUBLIC_KEYS',
       STORE_PLATFORM_PUBLIC_KEYS: 'STORE_PLATFORM_PUBLIC_KEYS',
       // RFC wire-signing (K-58): the control plane's own wire key, issuer `platform`. Not the
-      // store key. Read only while WIRE_SIGN is `on`. Runbook: secrets/wire-keys.md.
+      // store key. Required: signing has no switch (K-66). Runbook: secrets/wire-keys.md.
       WIRE_PLATFORM_KEY: 'WIRE_PLATFORM_KEY',
-      // The control plane's `sign` flag: `on` signs its calls to a deployment. Unset is off.
-      WIRE_SIGN: 'WIRE_PLATFORM_SIGN',
       // Not secret: the raw public keys a deployment verifies each issuer with, the key in use and a
       // standby. The control plane uploads deployments, so it holds both lists.
       WIRE_ROUTER_PUBLIC_KEYS: 'WIRE_ROUTER_PUBLIC_KEYS',
@@ -294,17 +295,17 @@ const MANIFEST = {
   },
   router: {
     dir: 'apps/router',
-    required: ['PLATFORM_SECRET', 'ROUTER_SECRET'],
+    // K-66: the router signs every call it makes and refuses one it cannot sign, so without its key
+    // no call reaches an app (a route still goes, on its legacy headers).
+    required: ['PLATFORM_SECRET', 'ROUTER_SECRET', 'WIRE_ROUTER_KEY'],
     secrets: {
       PLATFORM_SECRET: 'PLATFORM_SECRET',
       ROUTER_SECRET: 'ROUTER_SECRET',
       // PKCS8 Ed25519, base64url. Signs audience `caller`. Optional until a store driver is served.
       STORE_CALLER_KEY: 'STORE_CALLER_KEY',
       // RFC wire-signing (K-58): the router's own wire key, issuer `router`. Not the store key.
-      // Read only while WIRE_SIGN is `on`. Runbook: secrets/wire-keys.md.
+      // Required: signing has no switch (K-66). Runbook: secrets/wire-keys.md.
       WIRE_ROUTER_KEY: 'WIRE_ROUTER_KEY',
-      // The router's `sign` flag: `on` signs every dispatch and peer invocation. Unset is off.
-      WIRE_SIGN: 'WIRE_ROUTER_SIGN',
     },
   },
   // id.substrat.net (#1544): the platform's own OAuth client per upstream. A provider whose

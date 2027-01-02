@@ -9,16 +9,14 @@ import {
   sourceUploadRelayPath,
   SOURCE_UPLOAD_RELAY_PREFIX,
   sourceUploadStep,
-  wireRolloutOf,
   withoutEdgeHeaders,
   type RelayCaller,
   type SourceUploadStep,
   type ScopeId,
   type TenantId,
-  type WireRollout,
 } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
-import { assertPlatformCall, deploymentCredentialDigest, PlatformCallError } from '@substrat-run/contracts/wire-auth';
+import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
 import { refuse } from './problem.js';
 
 /**
@@ -99,38 +97,6 @@ export function relayCallerOf(request: Request): RelayCaller | undefined {
   return callers.get(request);
 }
 
-/**
- * The relay's platform check, and the one place a route says whether the proof may stand in for
- * it (K-58 step 6, #3374 decision (d)(2)). Answers the refusal, or `undefined` to go on.
- *
- * With `proofSuffices`, a call the gateway proved needs no shared credential: the proof is the
- * dispatch the router made, which the deployment does not hold. That is for a synchronous read
- * made on a worker's own request path. A call with no proven caller still presents the credential:
- * one made from inside a Durable Object (no outbound worker sees it, so it can never be proven),
- * or by a version whose egress predates the gateway. That half goes with step 7. The proof never
- * widens what a call may reach: every route still holds the scope it names to `checkRelayCaller`.
- *
- * Without `proofSuffices`, the credential is required whoever calls. That is every write: under
- * (d)(1) a write becomes an intent, and one whose export nothing calls goes with it (d)(3).
- *
- * `RELAY_REQUIRE_CALLER` plays no part here. Unset, a call with neither the proof nor the
- * credential is still refused, because only the proof lets the credential be left out.
- */
-export function platformCallRefusal(
-  request: Request,
-  env: { PLATFORM_SECRET?: string },
-  { proofSuffices }: { proofSuffices: boolean },
-): Response | undefined {
-  if (proofSuffices && relayCallerOf(request)) return undefined;
-  try {
-    assertPlatformCall(request.headers, { expectedSecret: env.PLATFORM_SECRET });
-    return undefined;
-  } catch (e) {
-    if (e instanceof PlatformCallError) return refuse('forbidden', e.message);
-    throw e;
-  }
-}
-
 /** A script holding Q10's per-deployment values, as its capability record names it. */
 export interface DeploymentScript {
   readonly vertical: string;
@@ -165,9 +131,9 @@ export interface DeploymentValues {
  */
 const HELD_FOR_MS = 60_000;
 /**
- * W6: how old the held set must be before a miss reads it again. A serving upload of an app
- * `WIRE_CREDENTIAL_WITHDRAW` names mints new values, and the record naming their digests is written
- * just after the script takes them, so an isolate that read the set shortly before would otherwise
+ * W6: how old the held set must be before a miss reads it again. A serving upload of a script that
+ * can hold values of its own mints new ones, and the record naming their digests is written
+ * just before the script takes them, so an isolate that read the set shortly before would otherwise
  * refuse that script's up-calls for up to `HELD_FOR_MS`. A miss reads again once the set is this old,
  * so the window is this floor plus the record write, and an isolate still reads the directory at most
  * once per floor however many unknown values arrive.
@@ -190,47 +156,27 @@ function heldDigests(values: DeploymentValues, nowMs: number, missed = false): P
   return held.digests;
 }
 
-/** The last refusal of `WIRE_LEGACY_WITHHOLD` this isolate warned about. */
-let warnedWithholdRefusal: string | undefined;
+/** What a caller with no value of its own script's is told. One text for every reason, so it says nothing about a guess. */
+const NO_OWN_VALUE =
+  'this call is made on the value the platform gave the calling app version alone, for a scope that version serves: push the app again to give it one. The credential all versions once shared is no longer accepted';
 
 /**
- * K-58 step 7: the control plane's `WIRE_LEGACY_WITHHOLD`, read as contracts' `wireRolloutOf` reads it,
- * or null when it withholds from nothing (unset, `off`, or refused). A refused value withholds nothing,
- * as before, and the isolate warns once per reason, naming the reason and never the value: a typo here
- * leaves every app on the shared value. A caller then names the app by its registry slug
- * (`ownValuesHolderAt`'s `vertical`), never by a script name.
+ * How a call was let in (K-58 step 7): on the gateway's `proof`, or on a `per-deployment` value, with the
+ * script holding it. What an up-call line counts (`up-call-line.ts`).
  */
-export function legacyWithholdOf(value: unknown, warn: (line: string) => void = (line) => console.warn(line)): Exclude<WireRollout, { kind: 'off' }> | null {
-  const setting = wireRolloutOf(value);
-  if ('refused' in setting) {
-    if (setting.refused !== warnedWithholdRefusal) {
-      warnedWithholdRefusal = setting.refused;
-      warn(JSON.stringify({ substrat: 'wire-legacy-withhold-refused', reason: setting.refused }));
-    }
-    return null;
-  }
-  return setting.kind === 'off' ? null : setting;
-}
+export type PlatformCallAdmission =
+  | { readonly refusal: Response }
+  | { readonly admitted: 'proof'; readonly caller: RelayCaller }
+  | { readonly admitted: 'per-deployment'; readonly holder: DeploymentScript };
 
 /**
- * K-58 step 7: the script `deploymentRef` names, when the held set says it holds a platform value of its
- * own, from the same per-isolate read the relay's check makes. `undefined` for any other script, and for
- * one a set cut at its page cap did not reach: a caller that withholds the shared credential only from a
- * script found here never withholds it from one that still verifies the shared one.
- */
-export async function ownValuesHolderAt(values: DeploymentValues, deploymentRef: string, nowMs: number = Date.now()): Promise<DeploymentScript | undefined> {
-  for (const script of (await heldDigests(values, nowMs)).values()) if (script.deploymentRef === deploymentRef) return script;
-  return undefined;
-}
-
-/**
- * The relay's platform check with Q10's per-deployment values beside the shared credential.
+ * The platform check of a call an app makes without the gateway in front of it: the drain prompt, which a
+ * script's Durable Objects send and which can carry no proof. What it presents is a value minted for its
+ * script alone (Q10, #3374 decision (c)). The credential every script once shared opens nothing here
+ * (K-58 step 7).
  *
- * A version never rebuilt calls up with the shared credential under its old header. The owner's
- * bridge for it (decision (c), Q2 = A) re-uploads its script with a value minted for that script
- * alone in the same place, and records only the value's digest on the script's capability record.
- * This accepts such a value **only for a scope the script serves**: the presented value's digest must
- * be one a record holds, and the scope the body names must be served by that record's script
+ * A value is accepted **only for a scope its script serves**: the presented value's digest must
+ * be one a capability record holds, and the scope the body names must be served by that record's script
  * (`servingRef`, else its bound version's script). A value is therefore never accepted for another
  * deployment's scope, nor for another tenant's, and the route still holds the named scope to
  * `checkRelayCaller` as before.
@@ -241,36 +187,11 @@ export async function ownValuesHolderAt(values: DeploymentValues, deploymentRef:
  * routes are on the public origin, and a caller with no credential must not make the directory work.
  * The scope is read only for a digest a record holds, which takes holding the value.
  *
- * Everything else is `platformCallRefusal` unchanged: a proof where the route lets it suffice, then
- * the shared credential.
+ * With `proofSuffices`, a call the gateway proved is admitted on the proof. The refusal line asks with it,
+ * to tell an app's own refused call from a stranger's.
  */
-export async function platformCallRefusalFor(
-  request: Request,
-  env: { PLATFORM_SECRET?: string },
-  { proofSuffices }: { proofSuffices: boolean },
-  named: { tenantId: string; scopeId: string },
-  values: DeploymentValues,
-  nowMs: number = Date.now(),
-): Promise<Response | undefined> {
-  const admission = await platformCallAdmissionFor(request, env, { proofSuffices }, named, values, nowMs);
-  return 'refusal' in admission ? admission.refusal : undefined;
-}
-
-/**
- * How `platformCallRefusalFor` let a call in (K-58 step 7, W3): on the gateway's `proof`, on the
- * shared `credential`, or on a `per-deployment` value, with the script holding it. What an up-call
- * line counts (`up-call-line.ts`); it decides nothing.
- */
-export type PlatformCallAdmission =
-  | { readonly refusal: Response }
-  | { readonly admitted: 'proof'; readonly caller: RelayCaller }
-  | { readonly admitted: 'credential' }
-  | { readonly admitted: 'per-deployment'; readonly holder: DeploymentScript };
-
-/** `platformCallRefusalFor`, answering how the call was let in, or the refusal. */
 export async function platformCallAdmissionFor(
   request: Request,
-  env: { PLATFORM_SECRET?: string },
   { proofSuffices }: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
@@ -278,10 +199,9 @@ export async function platformCallAdmissionFor(
 ): Promise<PlatformCallAdmission> {
   const caller = proofSuffices ? relayCallerOf(request) : undefined;
   if (caller) return { admitted: 'proof', caller };
-  const refusal = platformCallRefusal(request, env, { proofSuffices: false });
-  if (!refusal) return { admitted: 'credential' };
+  const refused = () => ({ refusal: refuse('forbidden', NO_OWN_VALUE) });
   const presented = request.headers.get(PLATFORM_SECRET_HEADER);
-  if (!presented) return { refusal };
+  if (!presented) return refused();
   const digest = await deploymentCredentialDigest(presented);
   let holder = (await heldDigests(values, nowMs)).get(digest);
   if (!holder) {
@@ -296,12 +216,12 @@ export async function platformCallAdmissionFor(
       if (serving && (await values.platformDigestOf(serving)) === digest) holder = serving;
     }
   }
-  if (!holder) return { refusal };
+  if (!holder) return refused();
   const key = `${named.tenantId}/${named.scopeId}/${digest}`;
   const until = accepted.get(key);
   if (until !== undefined && until > nowMs) return { admitted: 'per-deployment', holder };
   const serving = await values.servingScript(named);
-  if (!serving || serving.vertical !== holder.vertical || serving.deploymentRef !== holder.deploymentRef) return { refusal };
+  if (!serving || serving.vertical !== holder.vertical || serving.deploymentRef !== holder.deploymentRef) return refused();
   if (accepted.size >= ACCEPTED_MAX) accepted.clear();
   accepted.set(key, nowMs + HELD_FOR_MS);
   return { admitted: 'per-deployment', holder };

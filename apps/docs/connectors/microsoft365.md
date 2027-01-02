@@ -1,8 +1,8 @@
 # Microsoft 365 (mail and channel documents)
 
 Sends mail **as your organisation's own addresses** through Microsoft Graph, with an app
-registration in your own Entra directory. It sits behind the platform's email relay: an app that
-sends with a `from` address your connection covers sends through your mailbox. Mail sent without a
+registration in your own Entra directory. When an app sends mail with a
+`from` address your connection covers, the platform sends it through your mailbox. Mail sent without a
 `from` goes out from the platform's own address, and a `from` that no connection covers is refused.
 
 It also keeps **documents in one Teams channel's folder**: an app can save files into the
@@ -26,7 +26,7 @@ setup below as written from Microsoft's documentation, not from a run.
 | **Category** | Mail, and documents in one Teams channel |
 | **Status** | **Built, not yet live-verified** |
 | **Package** | `@substrat-run/connector-microsoft365` (not published yet) |
-| **Sends** | through the email relay, for a `from` address the connection covers |
+| **Sends** | when an app sends mail with a `from` address the connection covers |
 | **Documents** | one standard channel's folder, bound to one scope; written on request, read by a periodic sync |
 
 ## Least privilege, on your side

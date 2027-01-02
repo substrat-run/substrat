@@ -296,7 +296,7 @@ describe('over the change of UTC day', () => {
       CONNECTOR_SWEEP_OWNER: 'connection',
       CONNECTOR_SWEEP_CHECK: undefined,
       PLANIMA_API_BASE: planima.apiBase,
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: {
         get: () => ({
           fetch: async (input: string | Request, init?: RequestInit) => {

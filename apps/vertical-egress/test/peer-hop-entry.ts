@@ -36,6 +36,7 @@ interface ProbeEnv {
   CONTROL_PLANE: DurableObjectNamespace;
   ROUTES: KVNamespace;
   TARGET: Fetcher;
+  WIRE_ROUTER_KEY: string;
 }
 
 /** The directory the router reads, with the read model on (the KV namespace is bound as `ROUTES`). */
@@ -53,7 +54,7 @@ export class PeerCalls extends WorkerEntrypoint<ProbeEnv> {
     const cp = this.env.CONTROL_PLANE;
     const routes = this.env.ROUTES;
     const env = {
-      PLATFORM_SECRET: 'probe',
+      WIRE_ROUTER_KEY: this.env.WIRE_ROUTER_KEY,
       CONTROL_PLANE: {
         idFromName: (name: string) => cp.idFromName(name),
         get: (id: DurableObjectId) => {

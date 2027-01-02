@@ -1,0 +1,5 @@
+---
+'@substrat-run/control-plane-api': minor
+---
+
+The flip to `signed-only` is asked for by the walk, not by a setting (K-58 (c)): a fleet walk asks for it in its body (`downChannel: 'signed-only'`), judged by the same gate, and a walk asking nothing follows the newest applied pass. `WIRE_DOWN_CHANNEL` (`WireUploadSettings.downChannel`) is only an environment's gate on that forward move now: the walk is held unless it says `signed-only`, and an upload, a walk asking nothing and the way back never read it. The way back is a walk asking for `downChannel: 'dual'`: nothing holds it (not the gate, the window or refused settings), its record is written before it walks anything so every upload gives `dual` at once, it keeps each script's values of its own, and each pass answers `revert` (`returned`, `failed`, `done`) beside `next`. A script with no signed call accepted in the window is now held for saying nothing. The readiness report judges the flip as a walk asking for it would. `wireDownChannelOf` is removed; `wireDownChannelFor` takes `ask`.

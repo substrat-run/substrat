@@ -20,7 +20,7 @@ describe('the script an app resolves to by its slug', () => {
       },
     });
     const env = {
-      PLATFORM_SECRET: 'platform-value',
+      WIRE_PLATFORM_KEY: 'a-key',
       DISPATCH: { get: () => ({ fetch: async () => Response.json({}) }) },
       CONTROL_PLANE: { idFromName: (n: string) => n, get: () => directory },
     };

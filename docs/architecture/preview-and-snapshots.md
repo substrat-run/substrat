@@ -453,8 +453,8 @@ row (`effects`, NULL read as `none`). The rule every connection door asks is the
 `connectionReachIn`, answered by the directory: an install reaches the tenant's connections and its
 own (`all`), the active, pinned preview a named environment resolves to reaches the connections its
 own scope owns once that environment was given them (`own`), and every other scope reaches none.
-So with the choice made, the environment's scope may store a credential as its own (the upsert
-relay with `owner: 'scope'`, or a consent round asked for as its own), bind it to itself, list,
+So with the choice made, the environment's scope may store a credential as its own (the platform's
+form with `owner: 'scope'`, or a consent round asked for as its own), bind it to itself, list,
 poll and charge through it, and have a namespaced connector's routed event sent through it;
 the sweep polls it. A platform connector's routed dispatch goes through it only where the
 provider's registration declares a dispatch held to the scope's own connection (`ownDispatch`, the
@@ -462,7 +462,7 @@ drain handing it `connections: 'own'`). WooCommerce's write-back is the one that
 only through a store connection the environment's scope owns and binds, and refuses a request that
 names the tenant's store, bound there or not, terminally and before the store is asked anything. Scrive's
 signing requests are the other: a Scrive account is an environment's own alone (`environmentOwned`),
-which the upsert relay stores for the environment's scope with Scrive's standing grants on it and
+which the upsert core stores for the environment's scope with Scrive's standing grants on it and
 refuses an install's scope, since Scrive lands through those grants and keeps no binding. The scope
 seals its parties' addresses to its own account's key in place of the tenant's (`sealingKeysForReach`,
 on the pure host's `sealToConnection` and on every projection a hosted scope is handed), the dispatch
@@ -473,7 +473,7 @@ a scope seals only to the keys a reconcile projects into it, and the sweep recon
 an environment's scope is handed its own account's key by a reconcile of that scope. That reconcile runs
 as soon as the account is stored (once behind `ENVIRONMENT_OWN_CONNECTION_RECONCILE`, the only path since
 the owner's decision of 2026-12-06),
-through the app's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
+through the platform's form or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
 while its reach is `own`, carrying what the provision route carries, and writing no provision receipt.
 An environment's script holds no owner record, because nothing installed the app there. So both
 reconciles name the scope as an environment's, and its deployment seats it ownerless with its own
@@ -481,8 +481,8 @@ sealing keys where an install without a record is refused; no owner is made up o
 The tenant's connections and an install's are never reconciled by it. If it fails, `substrat scope
 provision` is the retry. Microsoft 365's channel-file writes are the third:
 a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the
-environment's scope and refused an install's. The scope binds its own channel folder through the binding
-relay, under an on-request landing its running version declares (`placedBind` opens the scope's own
+environment's scope and refused an install's. The scope binds its own channel folder through a bind
+intent, under an on-request landing its running version declares (`placedBind` opens the scope's own
 connection, and a scope's own connection binds that scope alone); the dispatch opens that connection
 alone and writes into the folder its binding names; and the sweep reads that folder back into that
 scope through the same door Scrive's return path takes, while the choice stands. The tenant's mail is
@@ -492,15 +492,10 @@ through a mail connection its own scope owns (`drainOwnConnectionKind`; once beh
 the only path since the owner's decision of 2026-12-06): the drain hands it to `sendEmailHandler` with the scope's reach,
 which sends only an address one of that scope's own connections covers (`resolveTenantSender` with the
 scope as owner, never falling back to the tenant's), and refuses, final, a mail with no `from`, which
-would go as the platform. The same rule opens the synchronous email relay (`/internal/email/send`) to that environment, and to nothing
-else (`environmentRelayMail`): only while its reach is `own`, only with a `from`, and only on a call the
-egress worker proved came from that environment's own scope. The relay's sibling rule (#2803) admits no
-environment's mail, and neither does the platform credential alone; admitted, the relay sends through a
-connection its scope owns, never the tenant's. Off, the relay refuses the environment as it refuses every
-scope but an install, and reads nothing more for it. Bolagsverket's organisation lookups are the fourth, and with them every platform connector
+would go as the platform. Bolagsverket's organisation lookups are the fourth, and with them every platform connector
 that dispatches has a dispatch held to the scope's own connection: a Bolagsverket connection is an
 environment's own alone (`environmentOwned`), stored for the environment's scope and refused an
-install's; the scope binds it through the binding relay under an on-request landing its running
+install's; the scope binds it through a bind intent under an on-request landing its running
 version declares, and a scope's own connection binds that scope alone; and the dispatch opens that
 connection alone, reads the binding it holds for the scope, and lands the answer through it into
 that scope. It never reaches the tenant's connections, which are production's: a tenant
@@ -607,10 +602,10 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | The platform-intent drain | Each intent is settled `failed`, attributed to the platform, with `INERT_SCOPE_REASON`, and no handler runs: connector deliveries, provision-sibling, archive-scope, provision-tenant, set-entitlements, peer-invoke (a named environment's, unless `ENVIRONMENT_QUEUED_PEER_CALLS` is `off`, reaches its pair through the router instead, see above). The drain decides from the scope's kind and lineage itself, and lands no ops-failure row for it. |
   | Executors and connectors in process (both adapters; the emitting call's tail and `drainDue`) | Each delivery is journaled terminal with the same reason (`ExecutorDrainReport.inert`), and no handler runs. A host with a directory asks it. A CP-less hosted app has none, so it asks the scope's own storage: every copy is loaded as a restore, and the platform flags each restore onto a scope its directory says is not primary, a preview's (a clean-room preview's restore of nothing included) and a snapshot's too. The store records that classification (`_substrat_copy_origin.is_copy`, #2009). It is apart from #1686's copied-events mark: a load into another scope id moves the mark and classifies nothing, so one install's backup restored onto another install is still an install there, whose own effects run while the work it copied never does. A row written before #2009 held both facts at once and still reads as a copy. A copy made before every copy carried that row holds none, so the control plane marks it: every carry onto a scope its directory says is not primary asks the app to stamp the row (preview reuse is such a carry), and `POST /scopes/mark-copies` (staff only, paged, resumable, admin-logged as `markScopeCopy`, with a dry run; `pnpm scopes:mark-copies` walks it) stamps the rest, suspended and archived ones included. Activate, unsuspend and unarchive stamp a copy before it comes back to life, and refuse when a hosted copy's marker cannot be written. A hosted copy whose deployment does not resolve is failed work; a co-located one is skipped, since its host reads the directory. Every marker request carries the directory's classification of the scope, and the app refuses to mark one classified primary. A mistaken mark on an install is cleared, one scope at a time, by `POST /tenants/:t/scopes/:s/clear-copy-mark` (staff only, logged as `clearScopeCopyMark`). That is refused for a scope the directory calls a copy. It clears the classification only and keeps the copied-events mark, so it also corrects an install restored from another scope's backup before #2009, and that backup's work still never runs there. A CP-less host's connectors are routed onto the intent drain above in any case, a copy's included, since that host cannot tell a named environment given connections of its own from any other copy: the drain decides, by the directory's `connectionReach`. |
   | The app egress worker | Every third-party subrequest is refused 403, even to a host the version declares and even on an unenforced pre-#303 manifest. Model calls to a third-party provider are such subrequests. Another app on the platform answers only reads (GET, HEAD, OPTIONS); a write to it is refused the same way. The copy's own addresses (every hostname of its scope: its other surfaces and its custom domains) are treated as the primary would treat them: platform-base loopback is allowed without a declaration, and an external custom domain still requires one. The relay still answers. Everything a copy is allowed leaves with `redirect: 'manual'`: a redirect the egress worker followed would be its own, unpoliced subrequest, so the 3xx goes back to the copy's code, and its next request meets the rule again. Another app's custom domain is outside the platform's base domains, and egress cannot tell it from a third party without a lookup, so a copy's request there is refused like a third party's, reads included: the conservative side of the rule. The directory's route read decides `primary` and lists the scope's active hostnames (at most `ROUTE_SCOPE_HOSTNAMES_MAX`, read through `hostnames_scope`), and the router carries both, with the dispatched hostname, on the dispatch. A router that predates the field sends none, which passes as before: fail-open for that skew window only. A call through the egress gate (D-91, `fenceGatedCall`) carries no `primary`, since one script can serve an install and its copies, so the fence refuses every such call as `inert`, an install's included, until the call can show where it comes from. |
-  | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
+  | A pasted credential, a consent round | Refused by the core the platform's form and consent page run: no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same core, so it is refused at write time, however old the round. |
   | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less app's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
   | Peer calls, cross-app producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a namespaced connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). So does its mail, queued (`send-email`) or through the synchronous email relay on a call proven to come from its own scope, through a mail connection its scope owns and never as the platform. Every other door above still treats it as inert. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a namespaced connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). So does its mail (`send-email`), through a mail connection its scope owns and never as the platform. Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model

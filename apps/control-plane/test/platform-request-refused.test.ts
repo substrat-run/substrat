@@ -45,7 +45,7 @@ describe('a scope its deployment refuses as unknown (#4140, #4319)', () => {
   };
   // 00:17 UTC, then a later pass of the same hour: the one hour in which an expiring fork is looked up.
   const today = new Date().toISOString().slice(0, 10);
-  const pass = () => worker.scheduled({} as ScheduledController, { ...env, PLATFORM_SECRET: 'test-platform-secret-32-bytes-xxxxx', DISPATCH: { get: () => refusing } } as never);
+  const pass = () => worker.scheduled({} as ScheduledController, { ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, DISPATCH: { get: () => refusing } } as never);
   const row = async () =>
     (await host().admin.listSweepRuns(staff, { kind: 'platform-request', unit: 'fleet', limit: 1 }))[0]!;
   const filed = (s: ScopeId) => host().admin.listOpsFailures(staff, { scopeId: s, operation: 'sweep.platform-request' });

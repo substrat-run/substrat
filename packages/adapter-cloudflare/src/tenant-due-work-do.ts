@@ -189,30 +189,30 @@ export interface ReconcileOwnerEnv {
   /** `'tenant'`: an install the on-wake ask does not reach is reconciled from its tenant's alarm. */
   RECONCILE_OWNER?: string;
   DISPATCH?: unknown;
-  PLATFORM_SECRET?: string;
+  WIRE_PLATFORM_KEY?: string;
 }
 
 /** Whether installs' owed reconciles run from their tenants' alarms (K-69): the one rule the directory and the control plane read. */
 export function reconcileOwnedByTenant(env: ReconcileOwnerEnv): boolean {
-  return env.RECONCILE_OWNER === 'tenant' && !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  return env.RECONCILE_OWNER === 'tenant' && !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.WIRE_PLATFORM_KEY;
 }
 
 /** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
 export interface ScopeCopyOwnerEnv {
   TENANT_DUE_WORK?: unknown;
   DISPATCH?: unknown;
-  PLATFORM_SECRET?: string;
+  WIRE_PLATFORM_KEY?: string;
 }
 
 /**
  * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant,
- * wherever the due-work objects are bound and a script can be reached (`DISPATCH`, `PLATFORM_SECRET`).
+ * wherever the due-work objects are bound and a script can be reached (`DISPATCH`, `WIRE_PLATFORM_KEY`).
  * The one rule the directory's handoff, the pass and the tenant's object all read, so they cannot
  * disagree. It had a switch (`SCOPE_COPY_OWNER`) and a probe of one tenant or scope until it was on for
  * every tenant; `tenantId` is kept so a caller still asks about the tenant it holds.
  */
 export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, _tenantId: string): boolean {
-  return !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  return !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.WIRE_PLATFORM_KEY;
 }
 
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */

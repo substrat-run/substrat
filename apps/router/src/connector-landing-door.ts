@@ -42,9 +42,9 @@ const landingCaller = z
 
 const refused = (reason: Extract<ConnectorLandingAnswer, { outcome: 'refused' }>['reason']): ConnectorLandingAnswer => ({ outcome: 'refused', reason });
 
-/** The router's signing key, or null while it signs nothing (`WIRE_SIGN` off) or holds no usable key. */
+/** The router's signing key, or null while it holds no usable key. */
 async function routerKeyOf(env: Env) {
-  if (!wireSigningOn(env.WIRE_SIGN) || !env.WIRE_ROUTER_KEY) return null;
+  if (!env.WIRE_ROUTER_KEY) return null;
   try {
     return await wireSigningKeyOf(env.WIRE_ROUTER_KEY);
   } catch {

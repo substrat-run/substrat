@@ -40,11 +40,14 @@ data it will serve. Two things keep that safe, and both are required:
 
 1. **Vertical workers have no public route.** `workers_dev: false`, no route, reachable
    only by service binding from here.
-2. **`ROUTER_SECRET`**, the same value here and on every vertical. Presented as
-   `x-substrat-router` and verified by `readRoutedNode` in `@substrat-run/vertical-host`.
+2. **The router's signature.** Every request into the dispatch namespace carries a wire envelope
+   (K-58) signed with `WIRE_ROUTER_KEY`, naming the script it is for, the tenant and the scope. The
+   platform entry in front of the vertical verifies it with the router's public key, writes the
+   `x-substrat-*` headers itself, and hands the vertical's own check (`readRoutedNode` in
+   `@substrat-run/vertical-host`) a value only that script holds. The router holds no shared secret.
 
-Both halves fail closed when the secret is missing: this router answers 500 to every
-request until `ROUTER_SECRET` is set, and a vertical without its own refuses any asserted
+Both halves fail closed: this router answers 500 to every request until `WIRE_ROUTER_KEY` is set and
+refuses what it cannot sign, and a vertical with no value of its own refuses any asserted
 node (400) rather than trusting unsigned headers — `ALLOW_DEV_NODE` is the only opt-out,
 for the un-routed local instance it already names.
 
@@ -56,7 +59,7 @@ before setting its own, by prefix rather than by name.
 ## Deploying
 
 ```sh
-wrangler secret put ROUTER_SECRET          # same value on each vertical
+node scripts/secrets.mjs push --env prod --only router   # WIRE_ROUTER_KEY: secrets/wire-keys.md
 pnpm --filter @substrat-run/router cf:deploy
 ```
 

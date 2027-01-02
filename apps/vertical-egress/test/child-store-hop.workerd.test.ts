@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { scopeStoreObjectName, scopeStoreScriptName } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, issueScopeStoreEnvelope } from '@substrat-run/contracts/scope-store-envelope';
 import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
+import { TEST_ROUTER_KEY } from './router-key.js';
 
 /**
  * A child scope's store, from a deployed app (K-64, #2995), on workerd:
@@ -114,7 +115,7 @@ beforeAll(async () => {
         modules: module(await bundle('./child-store-router-entry.ts')),
         compatibilityDate,
         compatibilityFlags: ['nodejs_als'],
-        bindings: { STORE_CALLER_KEY: callerKey, PLATFORM_SECRET: 'platform-secret', STORE_SCRIPT, SERVING },
+        bindings: { STORE_CALLER_KEY: callerKey, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, STORE_SCRIPT, SERVING },
         durableObjects: { CONTROL_PLANE: { className: 'SeededControlPlaneDO', useSQLite: true } },
         serviceBindings: { STORE: STORE_SCRIPT, APP: 'app' },
       },

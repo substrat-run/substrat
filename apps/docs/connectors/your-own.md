@@ -161,7 +161,7 @@ the same. On the hosted platform this is on in production and off in the platfor
 - **The address is `https://`, on port 443, with a public name.** An IP address, a private name and the
   platform's own hosts are refused, also in a local run.
 - **A person types it in**, on the dashboard or on the form a `connect-credential` request opens. Your own
-  server may not send a connection for such a connector: `/internal/connections/upsert` answers `403`.
+  server never sends one.
 - **Changing it means typing everything in again.** Nothing of the old credential is kept.
 - **A connection made before you added `reaches`** works as it did, and reaches the address only after a
   person has typed it in again.

@@ -22,18 +22,15 @@ check, refusal and rule about where a private key may be written is the same.
 | `WIRE_PLATFORM_KEY` | The `platform` issuer's private key, same format | **yes** | the control plane alone |
 | `WIRE_ROUTER_PUBLIC_KEYS` | The `router` public keys: raw 32-byte Ed25519, base64url, comma-separated, the key in use and a standby | no | the control plane, which uploads deployments |
 | `WIRE_PLATFORM_PUBLIC_KEYS` | The `platform` public keys, same format | no | the same |
-| `WIRE_ROUTER_SIGN` | The router's `sign` flag (its `WIRE_SIGN`) | no | the router |
-| `WIRE_PLATFORM_SIGN` | The control plane's `sign` flag (its `WIRE_SIGN`) | no | the control plane |
 
 These are their own pairs, never the store keys (RFC Q1): a leaked key then opens one channel, and
 each can rotate without the other. A key listed for both issuers is refused wherever the lists are
 loaded, so the router's key can never sign as the platform. Every other rule is the store's
 ([store-keys.md](./store-keys.md#the-four-values)).
 
-A `sign` flag is on only when the worker's setting is exactly `on`; unset, empty and anything else
-is off. Off is the default, and off means the signer sends exactly what it sent before signing
-existed. A blank line in the env file is not the same as off once a value has been pushed: see
-[Turning signing off](#turning-signing-off).
+Both private keys are required in a deployed environment. Signing has no switch (K-66): each signer
+signs every call it makes with its key, and one with no usable key refuses every call. See
+[There is no off](#there-is-no-off).
 
 ## The standby key
 
@@ -63,19 +60,16 @@ Public keys go out before private keys, and signing goes on last. Test environme
 4. Paste the two in-use lines in as `WIRE_ROUTER_KEY=` and `WIRE_PLATFORM_KEY=`, then delete those
    two files. Move the standby files to the password manager and delete them locally.
    `pnpm wire-keys doctor --env <env>` must now print `✓ ok`.
-5. Push and deploy the signers: `node scripts/secrets.mjs push --env <env> --only router` and
-   `--only control-plane`, then deploy both. They still sign nothing: their flags are off.
-6. Turn signing on, one signer at a time: set `WIRE_ROUTER_SIGN=on`, push `--only router`, deploy the
-   router; then `WIRE_PLATFORM_SIGN=on`, push `--only control-plane`, deploy the control plane.
+5. Push the signers' keys **before** deploying a release that signs: `node scripts/secrets.mjs push --env <env>
+   --only router` and `--only control-plane`, then deploy both, the router first. `push` refuses while
+   either key is blank, since a signer with no key reaches no app.
 
-**Check after step 6**, from the environment's Workers Logs: the router's `router: 'request'` lines
+**Check after step 5**, from the environment's Workers Logs: the router's `router: 'request'` lines
 for dispatched requests carry `wire: 'signed'`, a peer invocation writes `router: 'wire-sign'` with
 `outcome: 'signed'`, and the control plane writes `substrat: 'wire-sign'` lines with
 `outcome: 'signed'`. Any `failed` names its reason (`unset`, a key-form refusal such as
-`not-pkcs8-v1`, `claims`, or `error`), and the router also writes `router: 'wire-sign-failed'` to its error
-log. A failed signature never fails a request: it goes with its legacy headers, as before. A
-control-plane line with `outcome: 'skipped'` and `reason: 'stream'` is a streamed call left unsigned
-by design (RFC §3.6), not a failure.
+`not-pkcs8-v1`, `claims`, or `error`), and each signer also writes a `wire-sign-refused` line: what it
+could not sign was not sent.
 
 ## Giving deployments their lists
 
@@ -199,8 +193,9 @@ of date. A script whose settings cannot be read as an upload gives them is not r
 **So a walk brings no new key list to such a script, and no way back to `dual`: only an upload does.** A key
 rotation, dropping a leaked key and the way back from `signed-only` each take a push or promote of every app
 that holds a door. A version's own script, which no push reaches again, takes a re-upload: the re-upload is done
-per app, by a person on staff. Run the walk first: an upload follows what the newest applied walk gave. Read
-which scripts are left from a dry confirming pass.
+per app, by a person on staff. So neither moving its installs nor deleting it is needed to take a dropped
+key off it. Run the walk first: an upload follows what the newest applied walk gave. Read which scripts are
+left from a dry confirming pass.
 
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
@@ -256,10 +251,8 @@ most a setting or a vertical, never a key, a key id or a tenant.
 - **Which scripts hold values of their own (`perDeployment`).** Each script says, from its record, whether
   the uploader gave it values of its own in place of the shared credentials: `true`, `false`, or absent when
   its record is unknown. A flag, never the digest. Each page also counts them (`perDeployment.holding`,
-  `shared`, `unknown`); the fleet's count is the sum over every page. Read it before any change to
-  `WIRE_CREDENTIAL_WITHDRAW`: a script holding values of its own that the setting no longer names is refused
-  a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
-  credentials back.
+  `shared`, `unknown`); the fleet's count is the sum over every page. A script under `shared`
+  keeps the shared credentials until an upload that can hold values of its own reaches it (below).
 
 - **Without the cutover counts (`counts: false`).** The counts are most of a first page's work. Left out,
   `counts`, and the first page's `faults`, say they were not read (never zero) and every gate is blocked
@@ -331,7 +324,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
   forward. `synchronous-read` over-counts: since decision (d)(2) such a read on the worker's own
   request path may leave the credential out, which the text cannot show, so read the counters for it. Each page
   lists every script's `upCalls`, and the withdrawal names each script that can make one, with the
-  families. A record written before uploads read them is named as unknown: push it again. These are
+  families. The routes of every family but `drain-prompt` no longer take the shared credential (K-58
+  step 7), so a version that still names one is refused there and loses nothing more by the withdrawal:
+  the 410 or 403 it gets is in the `relay-refused` lines. A record written before uploads read them is named as unknown: push it again. These are
   the versions step 7 waits for, by name.
 - **The up-calls that arrive** (K-58 step 7, W3). The control plane writes an `up-call` line for every
   call a credential-gated route lets in. Each page reads, over the cutover window, the calls let in on
@@ -342,10 +337,10 @@ most a setting or a vertical, never a key, a key id or a tenant.
   hold the withdrawal fleet-wide, as do counts that are unread, cut short or sampled. Platform calls
   (a service binding's origin) are not counted. Calls on a script's own Q10 value are listed apart, in
   `upCallsOnOwnValue` on each script: they hold nothing, because withdrawing the shared credential does
-  not stop them, but a route may only be removed when that list names none of its calls either. Neither
-  list shows calls let in on the gateway's proof (`admitted: proof`), so for a route that takes the proof
-  (the synchronous reads, `social-relay/self` and the source-item routes) two empty lists do not say it
-  is uncalled: read its `up-call` lines for those too before it is removed.
+  not stop them. Calls let in on the gateway's proof (the synchronous reads, `social-relay/self` and the
+  source-item routes) are listed in `upCallsOnProof` and hold nothing either. A route may only be removed
+  when none of the three lists names one of its calls, on every page, and `upCallCounts` counts none that
+  named no script (`unattributed`, and `unattributedOnProof` for those on the proof).
 - **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
   it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
   staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
@@ -370,9 +365,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
   digests, never the values, and the control plane accepts the platform one only for the scopes that
   script serves. **Apply only once the router and the control plane sign every call they make to it**
   (every answer says so): a script holding values of its own refuses a call no envelope proves. A
-  later ordinary push or serve of the script gives it the shared credentials again, unless
-  `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. A named environment's script is
-  not reached: its next serve gives it values of its own where `WIRE_CREDENTIAL_WITHDRAW` names its app.
+  later push or serve of the script gives it new values of its own where its bundle can hold them, and
+  the shared ones where it cannot (below). A named environment's script is not reached: its next serve
+  decides the same way.
 - **Refused settings are reported alone.** While a list does not load, or one is set without the
   other, the report names that refusal: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
@@ -381,79 +376,128 @@ most a setting or a vertical, never a key, a key id or a tenant.
 
 ## Withdrawing the shared credentials from an app
 
-K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
-the app named by its registry slug) makes every upload of an app it
-names (a push, a promote, a serve, a re-serve, an environment's serve) carry two values minted for
-that script alone in
-place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
-digests, never the values. The platform entry hands the app's own checks that value for a call an
-envelope proved, and the control plane accepts the app's up-calls on it for the scopes that script
-serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each
-upload records an operational failure (`deploy.wire-upload`, stage `credential-withdraw`) saying why.
+K-58 step 7 (W6). There is no setting: every upload of a script (a push, a promote, a serve, a
+re-serve, an environment's serve, a store attach, a version script's re-upload) whose record proves the
+envelope can carry every call gives that script two values minted for it alone in place of the two
+shared legacy credentials, as the re-wrap does. Its capability record keeps their digests, never the
+values. The platform entry hands the app's own checks that value for a call an envelope proved, and the
+control plane accepts the app's up-calls on it for the scopes that script serves.
 
 - **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
   or that is given no lists, keeps the shared ones: it could be reached on nothing else.
-- **Only where the envelope alone proves every call.** Its record must say its host keeps
-  nonces (its scope host, or the auth server's issuer object) and its entry binds streamed uploads (the same two holds `signed-only` reads). In `dual` the
-  entry hands a call it cannot prove all the way (no store to spend a state-changing call's nonce in,
-  a streamed upload with no marker) on as it came, with the shared value, and the app's own check
-  would refuse that against a value of its own (403 `not a platform call`). Such an app keeps the
-  shared ones until a push gives it the store; the re-wrap answers `no-nonce-store` for it.
-- **Every upload of an app it names**, not only the serving one: a version's own script at its push
-  (what an install bound to that version, a preview of it and a named environment before its first
-  serve run on), and an environment's script at its serve. A version pushed **before** the app was
-  named keeps the shared ones, since no upload reaches it again; the readiness report still names it,
-  and only the re-wrap of a version's own script can give it values of its own.
-- **Before naming an app**, the router and the control plane must sign every call they make to it
-  (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
-  A script holding values of its own refuses a call no envelope proves, `dual` or not.
-- **It takes effect at the app's next upload of each script.** A walk does not upload, so promote or
-  serve the app again (or wait for its owner's next push and promote). The record then reads `perDeployment`, and the
-  readiness report stops naming that script's up-calls.
+- **An app that keeps no nonces holds values of its own too.** In `dual` the entry hands on a call that an
+  envelope proves but for its nonce with the script's own value, and counts the fault (`no-nonce-store`),
+  so the app is reached as before. What `signed-only` asks besides is still asked there.
+- **A script that does not qualify keeps the shared values, and says so.** One
+  `wire-own-values-kept-shared` line names the script and why, once per script and reason in a control
+  plane isolate. Not a refusal: an app built before any of this keeps its way in.
+- **A script already holding values of its own** is given new ones by name on a store attach, a version
+  script's re-upload and the re-wrap; an upload that could not hold them is refused (409, nothing
+  uploaded) rather than carry the shared ones onto it. A push or promote of a bundle that cannot hold
+  them gives its serving script the shared ones back, with the line.
+- **Every upload, not only the serving one**: a version's own script at its push (what an install bound
+  to that version, a preview of it and a named environment before its first serve run on), and an
+  environment's script at its serve. A version pushed before this release keeps the shared ones, since
+  no upload reaches it again; the readiness report still names it, and only the re-wrap of a version's
+  own script or a version script re-upload can give it values of its own.
+- **It needs both signers signing**: a script holding values of its own refuses a call no envelope
+  proves, `dual` or not. That is why this release comes after the one that took signing's switch away
+  (K-66), and why the old `WIRE_SIGN` secret stays on both signers until this release is past its
+  rollback window.
 - **Check it:** one request to the app answers as before, and its `wire` line reads
   `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
   matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
-- **Every upload opens a short window.** The script takes its new values before its record
-  names their digests, and an isolate of the control plane reads those again on an unknown value at
-  most every 5 seconds. For about that long after each upload (plus the record write), its
-  up-calls that carry no dispatch proof (drain prompts and other calls from inside a Durable Object)
-  may answer 401. A 401 that outlasts it is a broken withdrawal; the first ones are not. Up-calls from
-  the outgoing upload still running with the old values are refused once an isolate reads the new record.
-- **Revert:** set it back (or delete it) and serve the app again: the upload carries the shared ones,
-  and its record drops the digests. A value the control plane has accepted stays accepted for up to a
-  minute on an isolate that read it.
+- **The record names the values before the script holds them.** Each upload that gives values of its
+  own first writes the script's record naming their digests, and is refused with nothing sent (503) when
+  that write fails; an upload that then fails puts the record back. So no script holds values no record
+  names, which would have its calls to the platform refused and be recorded as shared by the next walk.
+  The one exception is a new app's first push, whose slug is registered after its script is uploaded:
+  nothing runs under it yet. One case is left: an upload that fails after Cloudflare took the script (no
+  answer in time, say) puts back the old digests while the script holds the new values, and its calls to
+  the platform are refused until it is uploaded again. Keeping the new digests instead would be wrong for
+  the same time in the other direction, and most failures come before the change, so the record is put
+  back. The remedy is another upload of that script (a push, or serving it again), which mints and names
+  afresh.
+- **Every upload opens a short window**, on every push and promote across the fleet, from the record
+  write before the upload until about 5 seconds after it: the record names only the new digests from
+  that write, so the outgoing script's up-calls with its own values are refused from then on, and an
+  isolate of the control plane reads the digests again on an unknown value at most every 5 seconds, so
+  for about that long after the upload the new script's up-calls that carry no dispatch proof (drain prompts and other
+  calls from inside a Durable Object) may answer 401. A 401 that outlasts it is a broken withdrawal;
+  the first ones are not.
+- **Router requests that go without an envelope are refused.** Until the signers send the envelope alone
+  (below), two kinds of route leave the router without one: one to a path the entry reads as internal,
+  and one whose signing failed, which writes a `wire-sign-failed` line. A script holding values of its
+  own refuses both, and from this release that is every script that qualifies. `wire-sign-failed` is the
+  line to watch.
+- **A script given the shared values back says so.** The `wire-own-values-kept-shared` line carries
+  `own-values-given-back` first among its reasons when the script held values of its own before the
+  upload, and the readiness report lists the script by its up-calls.
+- **The old setting.** `WIRE_CREDENTIAL_WITHDRAW` (a secret) and `WIRE_OWN_VALUES` (its
+  committed line) are read by nothing on this release. Keep the line in the release before it, and the
+  secret on the worker, until this release is past its rollback window: a control plane rolled back below
+  it reads them again, and without them it stops minting.
 
-The router still sends the shared value to such a script until the legacy headers are removed (W10).
+## The signers send the envelope alone
 
-## The router withholding the shared values from an app
+K-58 step 7, the signers' half: the router and the control plane send no shared value to any deployment,
+and the calls down need neither. A route, a peer invocation, a broker relay, a connector call, a
+store-proof ask and every call the control plane makes go on their envelope, and the entry of the script
+they reach hands the app that script's own value. What cannot be signed is refused (503,
+`wire-sign-refused`) and not sent. The setting that did this per app (`WIRE_LEGACY_WITHHOLD`) is gone. A
+region node, and a binding outside the dispatch namespace, are handed the node as plain headers and no
+credential.
 
-K-58 step 7, the signers' `legacy` flag (RFC wire-signing §3.3, §9), on the router, per app. The
-router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`, read as `WIRE_CREDENTIAL_WITHDRAW`
-is, the app named by its registry slug; a router setting) sends an app it names every route and every call on
-the envelope alone: no shared router value on a route, no shared platform value on a peer invocation,
-a broker relay, a connector call or a store-proof ask. The entry of a script that verifies hands the
-app its own value in their place. Unset or `off`, the router sends what it sent before. A value it
-cannot read withholds nothing, and each isolate writes one `wire-legacy-withhold-refused` warning per
-reason (the reason, never the value). A route or call the router cannot sign (`WIRE_SIGN` off, no key) to an
-app it names is refused (503, `wire-sign-refused` on a call) and nothing is sent: never a request with
-neither credential. A binding outside the dispatch namespace has no entry and keeps its legacy headers.
-The control plane's `WIRE_LEGACY_WITHHOLD` (same values, a control plane setting) does the same for every
-call it makes to a deployment, with one more guard: it withholds the shared platform value only from a
-script whose record holds a platform value of its own (the held digests the relay's check reads, at most
-once a minute per isolate). A script the set does not name, or a set cut at its page cap, keeps the
-shared value. With signing off, such a call is refused and not sent (`wire-sign-refused`, `unsigned`).
+- **Before deploying this release**, every script either signer can reach must carry an entry that verifies
+  and hold the key lists: a serving script, each version an install, a preview or an environment runs, each
+  environment's script. The readiness report says it per script (`status: verifies`, right after a
+  confirming walk). One without is not handed a proven request, and its own checks **refuse it: that app
+  is down.** A missing entry takes a push, the re-wrap, or its installs moved first. A missing or outdated list
+  takes a push too, wherever the script holds a service binding whose props its upload gave it, as the drain
+  door (`SUBSTRAT_SCOPE_PROMPTS`) is: Cloudflare's settings read does not show props, so the walk writes
+  nothing there, reports the script as `props-unread` and leaves it unconfirmed. The walk gives a list only
+  to a script without such a binding. One whose settings already match is confirmed either way. Values of its own do not decide: a script still on the shared pair is served, since
+  its entry hands the app whatever values the script holds. One exception: an entry uploaded by a control
+  plane older than 0.262.0, in an app that keeps no nonces, refuses such a call; push it again.
+- **`verifies` alone is not enough.** It says an entry and lists are there, not that the entry is new enough.
+  On the release before, the shared value beside the envelope saves every envelope an older entry refuses, and
+  this release sends none. So on the same report, every page: `blockers.version2` and `blockers.mcpLineCaller`
+  name no script, and no reason in `blockers.signedOnly` is about the stream marker. An entry that verifies
+  version 1 only refuses every call; one without the stream marker, each streamed attachment upload; one
+  without the MCP caller row, possibly the MCP line's delivery. **The fleet walk cures none of the three**: a
+  push does, or the re-wrap.
+- **On the release before**, for a full day: the `wire` lines of every script that had a request read
+  `signed-accepted`, none `legacy-accepted` and no `keys` fault, and `wire-sign-failed` reads zero.
+  `WIRE_LEGACY_WITHHOLD` there does the same per app, and one setting undoes it.
+- **The two signers may go in either order**: each stops on its own, and the other still sends both.
+- **Check it:** the apps answer as before, and the same lines read `legacy: absent`. Any
+  `wire-sign-refused` line is a call that did not happen.
+- **A public request to an app's internal paths**, which no signer signs as a route, is answered 404 by
+  the router and never reaches the app.
+- **Undo:** roll that worker back. The release before sends the shared values again at once, and nothing is
+  pushed again. That holds **only while `ROUTER_SECRET` and `PLATFORM_SECRET` are still on the workers**,
+  so keep them until this release is past its rollback window. The release before still reads
+  `WIRE_LEGACY_WITHHOLD`, and sends nothing shared to an app it names: unset it, or set it to `off`, on both
+  workers before the rollback.
 
-- **Before naming an app**, `WIRE_CREDENTIAL_WITHDRAW` must have reached every script of it that the
-  router can reach (its serving script, each version an install, a preview or an environment runs,
-  each environment's script), and each must read `verifies` with values of its own in the readiness
-  report. A script still on the shared values, or given no lists, is handed a request with no legacy
-  node and refuses it.
-- **Check it:** the app answers as before, and its `wire` lines read `signed-accepted` with
-  `legacy: absent` where they read `legacy: invalid` before. Set it on the router and the control plane
-  separately: each reads its own.
-- **A public request to the app's internal paths** (which the router never signs) is answered 503 by
-  the router while the app is named, rather than reaching the app.
-- **Revert:** set it back (or delete it). It is read on every request, so nothing is re-pushed.
+## No door takes the shared credential
+
+K-58 step 7, the doors' half. Two doors of the platform still took the value every script once shared, and
+no longer do. The drain prompt (`/internal/drain-scope`) is opened by the value minted for the script that
+serves the named scope, and the social relay's `/internal/*` by the control plane's own binding
+(`PlatformCalls`). Anyone else is refused (403, `forbidden`) and told what to do; an app on a version that
+holds only the shared value is told to push again.
+
+- **Before deploying this release**, for a full week: no `up-call` line reads `admitted: credential` from a
+  public origin (`wireUpCallCounts` in the readiness report counts them), and the control plane and the
+  relay are both bound through the door (`SOCIAL_RELAY_CALLS`, committed in `wrangler.jsonc`, and a relay
+  deployed since it exists). A version that still asks on the shared value does not lose work if it is
+  missed: its intents wait for the scheduled pass instead of running within seconds.
+- **Order:** the control plane first, then the social relay. Each stops on its own.
+- **Check it:** intents are still drained within seconds, a `POST /social-relay/reconcile` delivers, and the
+  control plane's log holds no 403 on `/internal/drain-scope` from an app that is not being looked at.
+- **Undo:** roll that worker back, at once and with nothing pushed again, while `PLATFORM_SECRET` is still on
+  both workers.
 
 ## The drain prompts without the credential
 
@@ -480,7 +524,7 @@ A value that is empty or not a Worker service name binds nothing, and the contro
 - **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
   up-calls, and its `up-call` lines of that family stop while its intents are still drained.
 - **Revert.** State `SCOPE_PROMPTS_WORKER` as an empty string (`""`), deploy the control plane, then serve
-  the app again: the upload leaves the binding out, and the script asks on the credential. Taking the
+  the app again: the upload leaves the binding out, and the script asks on its own value. Taking the
   var's line out is not a revert while the secret is set, since the control plane falls back to the
   secret and keeps binding the door; only the line out and the secret deleted together do the same as the
   empty string. Either way the config test is edited with it. A script that still holds the door keeps
@@ -500,10 +544,9 @@ Version 1, and the three settings that switched between them, are gone: the rout
   names the master app, its scope and the person whose bearer it carries (K-66 amended, #4149). Every
   call the control plane makes names no caller and the actor `platform`, K-66's `(platform, call)`
   row. A receiver reads the caller and the actor through `wireVerifiedCallerOf`.
-- **`WIRE_SIGN` off still sends nothing signed**, on either signer, exactly as before signing existed:
-  every call goes on the shared credential alone. That switch goes with the shared credential, not
-  with version 1.
-- **On, it never falls back.** A call a signer cannot sign is refused, not sent, with a
+- **There is no unsigned call.** The signers' `WIRE_SIGN` switch is gone (K-66): every call is signed,
+  beside the shared credential while that remains.
+- **It never falls back.** A call a signer cannot sign is refused, not sent, with a
   `wire-sign-refused` line naming the reason: `unset`, a key form's refusal, `claims`, and for the
   control plane `stream-unlisted` (a streamed call to a route `WIRE_UNSIGNED_ROUTES` does not list) or
   `stream-meta` (a streamed upload whose metadata header does not name its size, tenant and scope). A
@@ -552,15 +595,26 @@ RFC step 5 and follow-on 7: an environment's down-channel moves from `dual` to `
 deployment accepts a call down only on a valid envelope. **The shared credential stays injected**: the
 up-channel still uses it, and only step 7 withdraws it.
 
-- **The switch** is the control plane's `WIRE_DOWN_CHANNEL`: exactly `signed-only` asks for the flip;
-  unset, empty or `dual` keeps every deployment `dual`; anything else is refused and reads as `dual`.
-  No committed config and no env file carries it, and `secrets.mjs` does not push it: set it as a secret
-  on the control plane (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`,
-  `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
-  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
-  A script the walk cannot write ([why](#the-fleet-walk)) takes the way back from its next upload. It does not
-  take the flip forward: an upload leaves a script whose record says `dual` as it is, so for now such a
-  script stays `dual`.
+- **There is no setting** (K-58 (c)). A person asks for the flip in the walk's own body,
+  `POST /wire-auth/walk` with `{ "apply": true, "downChannel": "signed-only" }`, and that walk makes it. A
+  walk asking nothing follows the newest applied pass: `dual` until one admitted the flip, and
+  `signed-only` after, so a routine walk never moves the channel either way. A script the walk cannot write
+  ([why](#the-fleet-walk)) takes the way back from its next upload. It does not take the flip forward: an
+  upload leaves a script whose record says `dual` as it is, so for now such a script stays `dual`.
+- **Before deploying the first build without the setting**, read in each environment what the newest applied
+  walk gave: `GET /admin-log?action=walkWireAuth&order=desc`, the first row whose `after.apply` is `true`, its
+  `after.downChannel`. This build follows that record where the build before it followed the secret: if it
+  reads `signed-only` while the secret was already deleted (a revert whose walk never ran), this build gives
+  `signed-only` back to every upload at once. Where `dual` is meant, run that revert's walk on the build before
+  first. The readiness report of the build before does not show it: its `downChannel.admitted` is always
+  `false` while the secret is unset.
+- **The environment's gate, for the forward move only** (kept for now): a walk asking for `signed-only`
+  is held unless the control plane's `WIRE_DOWN_CHANNEL` secret says exactly `signed-only`
+  (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`, `--env <env>` outside
+  prod). On this build a walk asking nothing, an upload and the way back never read it, so deleting it
+  takes nothing back here: it only stops the next forward move. A control plane from before this build
+  reads the same secret as the switch itself, and gives `signed-only` while it says so: **before rolling
+  the control plane back, delete `WIRE_DOWN_CHANNEL` (or set it to `dual`), then roll back, then walk.**
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, both lists set, a standby key in each, and cutover counts over
   the window (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below) that can be judged and
@@ -572,8 +626,9 @@ up-channel still uses it, and only step 7 withdraws it.
   client that sent nothing (no envelope and no legacy credential), over the same window, in the lines it
   wrote at the version it runs. One that has any stays `dual`, and the pass names it with the counts
   (`signedOnlyHeld`); it holds no other script, and a later pass gives it once its window is clean. A
-  script that wrote no line is not held by its lines. Test and production write to one log store, and a version id
-  belongs to one of them, so neither holds the other.
+  script none of whose signed calls was accepted in the window is held too, one that wrote no line at all
+  included: quiet counts are not clean ones, so one validating request in the window is what lets it go.
+  Test and production write to one log store, and a version id belongs to one of them, so neither holds the other.
 - **The window must say something about the script.** The version it runs has to have run for the whole
   window on that script: counted from the last serve that put it there (a promote, a release into an
   earlier major, or a named environment's serve, which may name a version pushed long before), or from its
@@ -585,8 +640,9 @@ up-channel still uses it, and only step 7 withdraws it.
   one estimated even at seven and a half minutes holds the flip.
 - **The window** is the control plane's `WIRE_CUTOVER_WINDOW_HOURS`: a whole number of hours from 1 to
   168. Unset or empty is the week; anything else holds the flip (the pass names the setting) and the
-  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret the same way as
-  `WIRE_DOWN_CHANNEL`. The readiness report judges the counts, and each script's traffic, over the same
+  week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret on the control
+  plane (`pnpm exec wrangler secret put WIRE_CUTOVER_WINDOW_HOURS`, from `apps/control-plane`, `--env <env>`
+  outside prod); a variable set in the dashboard is dropped by the next deploy. The readiness report judges the counts, and each script's traffic, over the same
   window. A short window proves less: production uses 24 hours or the week; an hour is for test.
 - **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
   that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
@@ -597,35 +653,49 @@ up-channel still uses it, and only step 7 withdraws it.
   passes and uploads keep giving it without judging its counts again: a refusal after the flip is the
   page of RFC §8, not a revert.
 - **When.** The readiness report read on every page, with nothing fleet-wide left on it and every script
-  it names either fixed or meant to stay `dual` for now, then: set it, deploy the control plane, and run a
-  walk with its confirming pass, test first and production after the soak the rollout sets (#3373).
-- **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
-  `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),
-  deploy the control plane and walk: every upload gives
-  `dual` at once and the walk takes every script back. The signers kept sending the legacy headers, so
-  a reverted script accepts the shared credential again at once.
+  it names either fixed or meant to stay `dual` for now, then: a walk asking for `signed-only` with its
+  confirming pass, test first and production after the soak the rollout sets (#3373). Each pass of it
+  asks again; one that asks nothing after the first admitted it carries on as it did.
+- **The way back** is a walk asking for `dual`: `{ "apply": true, "downChannel": "dual" }`, pass after
+  pass from the `next` each answers, until one says `revert.done` with `revert.failed` 0 over all the
+  passes (`done` says only that the pass reached the end of the fleet; a script that failed is walked
+  again, or looked at). Nothing holds it: not the gate, not the
+  window, not settings it refuses. No deploy and no secret. Its record is written before it walks
+  anything, so every upload from the first pass on gives `dual`, and each pass gives the scripts it
+  reaches `dual`, keeping the values of their own they hold (`revert.returned` counts the scripts of the pass that
+  are `dual` now, already or by it, and `revert.failed` those it could not give it). The signers kept sending the legacy headers, so a script given `dual` accepts the shared
+  credential again at once, where it still holds it. A dry run of it writes nothing. Under lists the
+  control plane refuses, it names each script as refused and writes nothing to it: fix the lists, or roll
+  back. **If the walk route itself is broken**, delete `WIRE_DOWN_CHANNEL` (or set it to `dual`), then roll
+  the control plane back to a build before the flip, then walk: that build gives `dual` at its next walk
+  and upload once the secret no longer says `signed-only`, which ends in `dual`.
 - **The signers' release gate** (RFC §7, `tools/wire-release-gate.mjs`): both signers' `cf:deploy` and
-  `cf:deploy:test` run it before `wrangler deploy`, in the workflows and on a laptop alike. It reads the
-  secret names of every environment's control plane; while any of them holds `WIRE_DOWN_CHANNEL`, or
-  cannot be read, it refuses a signer without `WIRE_SIGN`, and a build whose dry-run bundle lacks the
-  signer (the `WIRE_SIGN` read and the `wire-sign` line). Cloudflare never returns a secret's value, so
-  the setting at `dual` holds the gate as `signed-only` does, and an explicit `off` written over `on` is
-  not seen. A walk, not the setting, makes the flip: after deleting it, walk before touching `sign`.
+  `cf:deploy:test` run it before `wrangler deploy`, in the workflows and on a laptop alike. On every deploy
+  it refuses a signer without its key (`WIRE_ROUTER_KEY`, `WIRE_PLATFORM_KEY`), and a build whose dry-run
+  bundle lacks the signer (the read of that key and the `wire-sign` line), naming the mark it lacks. No
+  secret says whether an environment holds `signed-only` deployments, so it reads the build every time.
+  Cloudflare never returns a secret's value, so a key that will not import is not seen. To deploy a
+  build that does not sign, take the flip back first.
   A rollback outside the deploy (`wrangler rollback`, the dashboard) is not gated.
 
-## Turning signing off
+## There is no off
 
-Write an explicit value other than `on` into the signer's flag, `off` being the plain one
-(`WIRE_ROUTER_SIGN=off` or `WIRE_PLATFORM_SIGN=off`), push that worker (`--only router` or
-`--only control-plane`) and deploy it. **Blanking or removing the line does not turn it off:**
-`secrets.mjs push` skips a blank key and never deletes a secret, so the worker keeps the `on` it was
-last given. To remove the flag instead, delete the secret on the worker, from its directory
-(`apps/router` or `apps/control-plane`): `pnpm exec wrangler secret delete WIRE_SIGN`, with
-`--env <env>` outside prod. Then blank the line, so the next push does not put it back. Either way,
-check the logs: the signer's `wire-sign` lines and the router's `wire` field stop, since none is
-written while the flag is off. This is step 2's revert (RFC §9). While any environment's control plane holds `WIRE_DOWN_CHANNEL`, the signers' release gate refuses
-to deploy a signer without `WIRE_SIGN` (RFC §7); it cannot see an explicit `off`, so revert the flip
-and walk first. Until an environment is `signed-only` it is always safe, since nothing relies on a signature.
+Signing has no switch (K-66). A signer signs every call with its key; with no key, or one that will
+not import, the control plane refuses every call it makes, and the router every request and call. **Deleting a key does not stop signing: it stops every call to
+every app.** A signing fault is fixed forward: `pnpm wire-keys doctor --env <env>`, put the right key,
+push that worker (`--only router` or `--only control-plane`) and deploy it. Each
+`wire-sign-refused` line names the reason, never the value.
+
+The old `WIRE_SIGN` secret on each signer is read by nothing on this release, but **keep it, set to
+`on`, on both signers** until the release that removes the withdrawal switch (K-58 step 7) is past its
+rollback window. A signer rolled back below this release reads its switch again: with the secret gone
+it reads off, signs nothing, and every app holding values of its own refuses every call it makes. So
+this release is the floor, or the secret stays. Only then delete it from the worker's directory with
+`pnpm exec wrangler secret delete WIRE_SIGN` (`--env <env>` outside prod), and drop `WIRE_ROUTER_SIGN`
+and `WIRE_PLATFORM_SIGN` from the env file.
+
+A router or control plane run without its key, locally or self-hosted, refuses every call to every app:
+there is no unsigned mode to fall back to.
 
 ## Checking a configured set
 
@@ -653,8 +723,9 @@ The wait is the one difference. A list reaches a deployment when the control pla
 or when [the fleet walk](#the-fleet-walk) reaches it: run the walk after pushing a changed list, then
 a confirming pass (`"confirm": true`) until every script it reads is `unchanged`, with no `held`,
 `skipped` or `failed` left. A script that fails as `props-unread` takes an upload
-([why](#the-fleet-walk)). Switch the signer to the new key only when every script is confirmed with a list
-that holds it, and only then drop the old key. Nothing yet reports from the deployments themselves which
+([why](#the-fleet-walk)). **Before the signer switches to a new key, every script must be confirmed with a
+list that has it**: no shared value stands beside the envelope, so a script without the key refuses every
+call. Only after the switch drop the old key. Nothing yet reports from the deployments themselves which
 lists they verify with: that is the readiness report (follow-on 4). Until it exists, a script is known
 to carry a new list once an upload or an applied walk has recorded it since the list was pushed.
 

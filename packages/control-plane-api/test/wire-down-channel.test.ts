@@ -1,6 +1,6 @@
 /**
- * RFC wire-signing follow-on 7, the flip: the pure halves of its gate. How the down-channel setting is
- * read, how the cutover counts are tallied and judged (RFC §8), what admits the flip, and what
+ * RFC wire-signing follow-on 7, the flip: the pure halves of its gate. What a walk's ask reads (K-58
+ * (c): there is no setting), how the cutover counts are tallied and judged (RFC §8), what admits the flip, and what
  * a script's own bundle must carry. The walk and the upload over a real fleet are in
  * `wire-readiness.test.ts`, beside the report that shows the same gate.
  */
@@ -14,7 +14,7 @@ import {
   wireCutoverTally,
   wireDownChannelAdmitted,
   wireCutoverWindowOf,
-  wireDownChannelOf,
+  wireDownChannelFor,
   WIRE_CUTOVER_WINDOW_DAYS,
   WIRE_DOWN_CHANNEL_HOLDS as H,
   type WireCountRow,
@@ -22,6 +22,7 @@ import {
 } from '../src/wire-down-channel.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { PlatformActorId } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
 
@@ -38,13 +39,35 @@ const row = (outcome: string | null, legacy: string | null, count: number, extra
 });
 const counts = (rows: WireCountRow[], over: Partial<WireCounts> = {}): WireCounts => ({ since: 'a', until: 'b', rows, sampled: false, complete: true, ...over });
 const days = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
+const quiet = `no signed call accepted ${days}, so its counts say nothing about it`;
 
-describe('the down-channel setting', () => {
-  it('is dual unset, empty or dual; signed-only asks for the flip; anything else is refused', () => {
-    for (const v of [undefined, null, '', ' dual ']) expect(wireDownChannelOf(v), String(v)).toBe('dual');
-    expect(wireDownChannelOf(' signed-only ')).toBe('signed-only');
-    for (const v of ['signedonly', 'on', 'legacy-only']) expect(wireDownChannelOf(v), v).toEqual({ refused: 'WIRE_DOWN_CHANNEL is `dual` or `signed-only`' });
-    expect(wireDownChannelOf(1)).toEqual({ refused: 'WIRE_DOWN_CHANNEL is not text' });
+describe('what a walk asks of the down channel', () => {
+  const actor = 'staff' as PlatformActorId;
+  const admitted = (downChannel: 'dual' | 'signed-only' | null) =>
+    ({ wireDownChannel: async () => ({ downChannel, adminId: '01JA01', at: '2026-12-01T00:00:00.000Z' }) }) as unknown as HostAdmin;
+  // Every hold the forward move knows at once: lists that do not load, a refused window, unreadable counts.
+  const worst = { routerKeys: 'not a key', platformKeys: '', cutoverWindowHours: 'a week' };
+
+  it('the way back reads nothing and nothing holds it; asking nothing follows the record, and only an ask moves forward', async () => {
+    const back = await wireDownChannelFor({ admin: admitted('signed-only'), actor, settings: worst, ask: 'dual', counts: { unread: H.unread } });
+    expect(back).toMatchObject({ asked: 'dual', revert: true, verdict: { give: 'dual', held: [] } });
+    // Nothing asked and nothing admitted: dual, with no read of the gate and nothing to say why.
+    expect(await wireDownChannelFor({ admin: admitted('dual'), actor, settings: worst })).toEqual({ asked: 'dual', admitted: false, verdict: { give: 'dual', held: [] } });
+    // Asking for the flip is judged: here by everything that holds it.
+    const forward = await wireDownChannelFor({ admin: admitted('dual'), actor, settings: worst, ask: 'signed-only', counts: { unread: H.unread } });
+    expect(forward.verdict.give).toBe('dual');
+    expect(forward.verdict.give === 'dual' && forward.verdict.held.length).toBeGreaterThanOrEqual(3);
+    // The environment's gate holds the forward move, and nothing else: not the way back, not a walk asking nothing.
+    const gated = await wireDownChannelFor({ admin: admitted('dual'), actor, settings: {}, ask: 'signed-only' });
+    expect(gated.verdict.give === 'dual' && gated.verdict.held[0]).toBe(H.forwardGate);
+    const open = await wireDownChannelFor({ admin: admitted('dual'), actor, settings: { downChannel: 'signed-only' }, ask: 'signed-only' });
+    expect(open.verdict.give === 'dual' && open.verdict.held).not.toContain(H.forwardGate);
+    expect(back.verdict).toEqual({ give: 'dual', held: [] });
+    // Admitted, a walk asking nothing keeps signed-only as far as the lists allow, and only the lists judge it.
+    const kept = await wireDownChannelFor({ admin: admitted('signed-only'), actor, settings: worst });
+    expect(kept).toMatchObject({ asked: 'signed-only', admitted: true });
+    expect(kept.verdict.give === 'dual' && kept.verdict.held.some((h) => h.includes('refused'))).toBe(true);
+    expect(kept.verdict.give === 'dual' && kept.verdict.held).not.toContain(H.forwardGate);
   });
 });
 
@@ -82,10 +105,11 @@ describe('the cutover counts (RFC §8)', () => {
       `7 refused envelopes outside client noise ${days}`,
       `1 lines of an outcome this control plane does not know ${days}`,
     ]);
-    // The fleet is not held by one script's lines, nor is another script, the same name at another
-    // version (a push since, or the other environment's), or a script that wrote none.
+    // The fleet is not held by one script's lines, nor is another script, or the same name at another
+    // version (a push since, or the other environment's): their own lines are none, which holds each of
+    // them only for saying nothing (K-58 (c), Q2).
     expect(wireCutoverHolds(dirty)).toEqual([]);
-    for (const other of [{ ...SCRIPT, deploymentRef: 'tenant-a' }, { ...SCRIPT, versionId: 'v3' }]) expect(wireScriptCutoverHolds(dirty, other)).toEqual([]);
+    for (const other of [{ ...SCRIPT, deploymentRef: 'tenant-a' }, { ...SCRIPT, versionId: 'v3' }]) expect(wireScriptCutoverHolds(dirty, other)).toEqual([quiet]);
     // With no version to match, every line under its name is its own.
     expect(wireScriptCutoverHolds(dirty, { ...SCRIPT, versionId: null })).toHaveLength(5);
   });

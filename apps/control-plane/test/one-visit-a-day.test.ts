@@ -57,7 +57,7 @@ async function passes(times: readonly number[], settings: Record<string, unknown
     ...env,
     DIRECTORY_BACKUPS: undefined,
     TENANT_DUE_WORK: undefined,
-    PLATFORM_SECRET: 'test-secret',
+    WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
     SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
     DELIVERY_BROKER_LAKE: `${tenant}:${app}`,
     ...settings,

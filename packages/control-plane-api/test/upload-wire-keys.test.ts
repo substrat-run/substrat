@@ -23,7 +23,7 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireSettingsRefusal, wireUpCallsOf, wireUploadFor, wireUploadGiven, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { wireRolloutOf } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
@@ -38,8 +38,6 @@ import { heldManifest } from './held-manifest.js';
 
 const WIRE = /^SUBSTRAT_WIRE_/;
 
-// The withdrawal's and the withhold's setting (\`WIRE_CREDENTIAL_WITHDRAW\`, \`WIRE_LEGACY_WITHHOLD\`); the
-// uploader's own rollout setting is gone.
 describe('wireRolloutOf: the per-app rollout setting’s one reading', () => {
   it.each([undefined, null, '', '  ', 'off', ' off '])('%j is off', (value) => {
     expect(wireRolloutOf(value)).toEqual({ kind: 'off' });
@@ -106,7 +104,7 @@ describe('the uploader gives every deployment its lists, audience and state once
         createControlPlaneApi({
           host,
           authenticate: UNSAFE_devPlatformActorAuth(),
-          deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+          deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' , legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' } }),
           fetchVerticalModules: async () => [
             { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
           ],
@@ -348,7 +346,9 @@ describe('the uploader gives every deployment its lists, audience and state once
 
   it('a record that cannot be written never fails the upload: the push answers as it would, and the failure is logged', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable'));
+    // The write before a first push's upload is refused as the slug is not registered yet; the one after is lost.
+    const record = host.admin.recordWireAuth!.bind(host.admin);
+    vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValue(new Error('directory unavailable')).mockImplementationOnce(record);
     const { id, verticalSlug } = await push(appWith(fleet()), await tenantOf('wire-unrecorded'));
     expect(wireOf(deploymentRefFor(verticalSlug, id))[WIRE_STATE_VAR]?.text).toBe('dual');
     expect(errors.mock.calls.map(([line]) => String(line))).toContainEqual(expect.stringContaining('"substrat":"wire-upload-record-failed"'));
@@ -374,8 +374,9 @@ describe('the uploader gives every deployment its lists, audience and state once
       const { id, verticalSlug, scripts } = await serve(appWith(settings), tenant);
       const [archive, serving] = scripts;
       expect(order.indexOf(`register ${verticalSlug}`)).toBeGreaterThanOrEqual(0);
-      expect(order.indexOf(`register ${verticalSlug}`)).toBeLessThan(order.indexOf(`record ${archive}`));
-      expect(order.indexOf(`record ${serving}`)).toBeGreaterThan(order.indexOf(`record ${archive}`));
+      // The last write of each: one that names the values an upload is about to give comes before the upload.
+      expect(order.indexOf(`register ${verticalSlug}`)).toBeLessThan(order.lastIndexOf(`record ${archive}`));
+      expect(order.lastIndexOf(`record ${serving}`)).toBeGreaterThan(order.lastIndexOf(`record ${archive}`));
       const records = await recordsOf(verticalSlug);
       expect(Object.keys(records).sort()).toEqual([archive, serving].sort());
       expect(records[archive]?.versionId).toBe(id);
@@ -432,6 +433,24 @@ describe('wireUploadFor: every setting gives `dual` or nothing', () => {
       expect([undefined, 'dual'], JSON.stringify(lists)).toContain(state);
       expect(wire.record.state).toBe(state === undefined ? 'legacy-only' : 'dual');
       expect(wire.record.withheld === null, JSON.stringify(lists)).toBe(state !== undefined);
+    }
+  });
+});
+
+describe('an upload from a control plane before the flip, onto a script a walk made signed-only', () => {
+  // K-58 (c): a control plane rolled back to before the flip passes no verdict, or one giving `dual`. The
+  // script's entry could serve signed-only and it holds values of its own: it is given `dual`, its values
+  // kept beside the lists, and the upload is never refused for it.
+  it('gives dual, keeps the values of its own, and refuses nothing', async () => {
+    const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
+    const lists = { routerKeys: `${r1!.publicKey},${r2!.publicKey}`, platformKeys: `${p1!.publicKey},${p2!.publicKey}` };
+    const perDeployment = { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) };
+    const entry = { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, streamMarker: 1, nonceStore: 1, perDeployment } as const;
+    for (const verdict of [undefined, { give: 'dual', held: [] } as const]) {
+      const wire = await wireUploadGiven(lists, { vertical: 'todo', deploymentRef: 'todo-serving', entry }, verdict);
+      expect(wire.refusal, JSON.stringify(verdict)).toBeNull();
+      expect(wire.record).toMatchObject({ state: 'dual', withheld: null, perDeployment });
+      expect(wire.bindings.find((b) => b.name === WIRE_STATE_VAR)?.text).toBe('dual');
     }
   });
 });

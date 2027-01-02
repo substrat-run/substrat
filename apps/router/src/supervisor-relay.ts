@@ -37,9 +37,8 @@ export async function handleSupervisorRelay(
   rawHandoff: unknown,
   admission: SupervisorRelayAdmission,
 ): Promise<BrokerRelayOutcome> {
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) {
-    console.error('router: PLATFORM_SECRET is not configured — refusing every broker relay');
+  if (!env.WIRE_ROUTER_KEY) {
+    console.error('router: WIRE_ROUTER_KEY is not configured — refusing every broker relay');
     return { ok: false, status: 503, message: 'this router is not configured for broker relays' };
   }
   // A binding without the props the uploader writes is the platform's mistake, which a re-upload
@@ -61,7 +60,7 @@ export async function handleSupervisorRelay(
     // A broker relays on its own account: it is never a hop in a chain of peer calls.
     depth: 0,
   };
-  return carryRelay(env, secret, caller, parsed.data);
+  return carryRelay(env, caller, parsed.data);
 }
 
 /**

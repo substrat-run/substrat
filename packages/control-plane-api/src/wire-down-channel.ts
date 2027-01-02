@@ -1,17 +1,16 @@
 /**
  * The flip (RFC wire-signing §5, §7, §9 step 5, follow-on 7): what moves an environment's down-channel
- * from `dual` to `signed-only`, and the gate that refuses it.
+ * from `dual` to `signed-only`, the gate that refuses it, and the way back.
  *
- * A person asks for it with the control plane's `WIRE_DOWN_CHANNEL` setting, and a person's fleet walk
- * makes it: a pass gives `signed-only` only when the gate holds as the pass begins, and records what it
- * gave in its `walkWireAuth` row, and in the down channel's own record beside it (`wireDownChannel`,
- * K-70: the admin log may keep only a window). An upload follows the newest applied pass, so an upload
- * never gives `signed-only` before a walk admitted it, and needs no read of the counts.
+ * There is no setting (K-58 (c)). A person asks for the flip in a fleet walk's own body,
+ * `downChannel: 'signed-only'`, and that walk makes it: a pass gives `signed-only` only when the gate
+ * holds as the pass begins, and records what it gave in its `walkWireAuth` row, and in the down
+ * channel's own record beside it (`wireDownChannel`, K-70: the admin log may keep only a window). A walk
+ * that asks for nothing follows that record, and so does an upload: neither ever gives `signed-only`
+ * before a walk admitted it, and an upload needs no read of the counts.
  *
  * The flip is judged twice. First the environment, once, until a walk admits it:
  *
- * - the setting asks for `signed-only` (unset, empty or `dual` asks for nothing; anything else is
- *   refused, and reads as `dual`);
  * - the control plane's own wire settings are usable, both lists are set (every upload is then given
  *   them), and each issuer's list holds a standby key beside the key in use (RFC §6);
  * - the counts can be used (read, whole and not estimated), and show at least one signed call accepted.
@@ -21,19 +20,25 @@
  * - its own bundle can serve it (`wireSignedOnlyHolds`);
  * - the window says something about it (`wireScriptWindow`): its version has run for all of it, and no
  *   schedule of its is slower;
- * - the cutover criterion (§8) over its own lines (`wireScriptCutoverHolds`): in the window, no legacy
- *   acceptance, no `dual-mismatch`, no `fault` and no refusal, read on `reason` whatever the outcome,
- *   outside the noise of clients that send nothing (no envelope, and no legacy credential). A script
- *   with no line has nothing against it.
+ * - the cutover criterion (§8) over its own lines (`wireScriptCutoverHolds`): in the window, at least one
+ *   signed call accepted, and no legacy acceptance, no `dual-mismatch`, no `fault` and no refusal, read on
+ *   `reason` whatever the outcome, outside the noise of clients that send nothing (no envelope, and no
+ *   legacy credential). A script with no line in the window is held: its counts say nothing about it.
  *
  * A script held is given `dual`, and named. So one app's faults hold that app, not the fleet, and a later
  * pass takes the rest one by one. The lines are matched on the script and the version it runs: a version
  * id belongs to one environment, so the other environment's lines, in the same log store, are never
  * counted against it, and a script pushed again starts from no lines.
  *
- * Once a script is `signed-only`, a refusal is the page §8 describes, and reverting is the setting set
- * back to `dual`, a person's act, never this code's: a walk then gives every script `dual` again, and an
- * upload gives `dual` at once.
+ * Once a script is `signed-only`, a refusal is the page §8 describes. The way back is a walk asking for
+ * `downChannel: 'dual'`, a person's act, never this code's. Nothing holds it: not the gate, not the
+ * window, not refused settings. Its record is written before it walks anything, so every upload from
+ * then on gives `dual`, and each of its passes gives the scripts it reaches `dual`, keeping the values of
+ * their own that they hold. A walk that asks for nothing afterwards keeps `dual`; only a later walk asking
+ * for `signed-only` moves anything forward again. If the walk itself cannot be run, rolling the control
+ * plane back is the way back, after `WIRE_DOWN_CHANNEL` is deleted (or set to `dual`): a control plane
+ * from before the flip reads that secret as its switch, and gives `dual` at its next walk and upload only
+ * once it no longer says `signed-only`. Delete it, roll back, then walk.
  *
  * Every sentence here is fixed, naming at most a setting or a count; never a key, a key id or a tenant.
  */
@@ -43,18 +48,8 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import { wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
 import type { InventoryScript } from './wire-walk.js';
 
-/** What the down-channel setting asks for. */
+/** What a walk may ask of the down channel: the flip forward, or the way back. */
 export type WireDownChannel = 'dual' | 'signed-only';
-
-/** The down-channel setting's one reading: unset, empty or `dual` is `dual`; `signed-only` asks for the flip; anything else is refused. */
-export function wireDownChannelOf(value: unknown): WireDownChannel | { readonly refused: string } {
-  if (value === undefined || value === null) return 'dual';
-  if (typeof value !== 'string') return { refused: 'WIRE_DOWN_CHANNEL is not text' };
-  const text = value.trim();
-  if (text === '' || text === 'dual') return 'dual';
-  if (text === 'signed-only') return 'signed-only';
-  return { refused: 'WIRE_DOWN_CHANNEL is `dual` or `signed-only`' };
-}
 
 /** The window the cutover counts are read over (RFC §8 proposes a week), within the logs' retention. */
 export const WIRE_CUTOVER_WINDOW_DAYS = Math.min(7, OBSERVABILITY_RETENTION_DAYS);
@@ -174,7 +169,8 @@ export const WIRE_DOWN_CHANNEL_HOLDS = {
   sampled: 'the cutover counts are estimated from sampled lines, so a zero may hide a line',
   incomplete: 'the cutover counts do not hold every group of lines',
   noSigned: 'no signed call was accepted in the window, so the counts show nothing yet',
-  notAdmitted: 'no applied fleet walk has given signed-only yet: the flip is a walk a person runs',
+  notAdmitted: 'no applied fleet walk has given signed-only yet: the flip is a walk a person runs, asking for it',
+  forwardGate: 'WIRE_DOWN_CHANNEL does not say signed-only on this control plane, so a walk may not move this environment forward',
 } as const;
 
 /** The counts of the named scripts alone: a line of another service, or naming none, is not among them. */
@@ -197,7 +193,8 @@ export function wireCutoverHolds(counts: WireCounts | { readonly unread: string 
 
 /**
  * The cutover criterion (RFC §8) over one script's own lines: what holds it at `dual`. Empty when it
- * holds, a script that wrote no line included. Counts that judge nothing hold it. `versionId` is the
+ * holds. A script none of whose signed calls was accepted in the window is held, a script that wrote no
+ * line at all included: quiet counts are not clean ones. Counts that judge nothing hold it. `versionId` is the
  * version the script runs; a script with none named is judged on every version's lines under its name.
  * `hours` names the window the counts were read over.
  */
@@ -210,6 +207,7 @@ export function wireScriptCutoverHolds(
   if (held.length > 0 || 'unread' in counts) return held;
   const count = (n: number, what: string) => `${n} ${what} in the last ${wireCutoverWindowText(hours)}`;
   const t = wireCutoverTally(counts.rows.filter((r) => r.deploymentRef === script.deploymentRef && (script.versionId === null || r.versionId === script.versionId)));
+  if (t.signedAccepted === 0) held.push(`no signed call accepted in the last ${wireCutoverWindowText(hours)}, so its counts say nothing about it`);
   if (t.legacyAccepted > 0) held.push(count(t.legacyAccepted, 'legacy acceptances'));
   if (t.dualMismatch > 0) held.push(count(t.dualMismatch, 'dual-mismatches'));
   if (t.fault > 0) held.push(count(t.fault, 'faults'));
@@ -405,11 +403,16 @@ export async function wireDownChannelAdmitted(admin: Pick<HostAdmin, 'wireDownCh
   return (await admin.wireDownChannel(actor))?.downChannel === 'signed-only';
 }
 
-/** What one reading of the flip found: what was asked, whether a walk admitted it, the verdict, and the counts when they were read. */
+/**
+ * What one reading of the flip found: what was asked (`dual` while nothing asks for more), whether a walk
+ * admitted it, the verdict, whether it is the way back, and the counts when they were read.
+ */
 export interface WireDownChannelReading {
-  readonly asked: WireDownChannel | 'refused';
+  readonly asked: WireDownChannel;
   readonly admitted: boolean;
   readonly verdict: WireDownChannelVerdict;
+  /** Set on a walk asking for `downChannel: 'dual'`: the way back, which nothing holds. */
+  readonly revert?: true;
   /** The counts judged, when this reading read them. */
   readonly counts?:
     | { readonly since: string; readonly until: string; readonly tally: WireCutoverTally; readonly sampled: boolean; readonly complete: boolean }
@@ -427,23 +430,37 @@ async function listedKidCounts(settings: WireUploadSettings | undefined): Promis
 }
 
 /**
- * The environment's half of the flip, for one upload, one walk pass or one report page. Reads nothing
- * while the setting does not ask for `signed-only`. Otherwise it reads the walk's newest rows and, while
- * no walk has admitted the flip, judges the counts it was given. An upload gives none: it follows a walk.
+ * The environment's half of the flip, for one upload, one walk pass or one report page. `ask` is what
+ * a walk's body asks for: `dual` is the way back, which reads nothing and nothing holds; `signed-only`
+ * asks for the flip, judged by the gate (the walk's newest record, then, while no walk has admitted it,
+ * the counts it was given); absent, the newest record is followed: `dual` unless a walk admitted the
+ * flip, and then `signed-only` while the lists still allow it. An upload asks nothing and gives no counts.
  */
 export async function wireDownChannelFor(deps: {
   readonly admin: HostAdmin;
   readonly actor: PlatformActorId;
   readonly settings: WireUploadSettings | undefined;
+  /** What a walk's body asks for (`downChannel`); absent for an upload, a report page or a walk that asks nothing. */
+  readonly ask?: WireDownChannel;
   /** The counts the caller read (`readWireCounts`); absent, the verdict is only whether a walk admitted the flip. */
   readonly counts?: WireCounts | { readonly unread: string };
 }): Promise<WireDownChannelReading> {
   const H = WIRE_DOWN_CHANNEL_HOLDS;
-  const asked = wireDownChannelOf(deps.settings?.downChannel);
-  if (typeof asked !== 'string') return { asked: 'refused', admitted: false, verdict: { give: 'dual', held: [asked.refused] } };
-  if (asked === 'dual') return { asked, admitted: false, verdict: { give: 'dual', held: [] } };
+  const counts: WireDownChannelReading['counts'] = deps.counts
+    ? 'unread' in deps.counts
+      ? deps.counts
+      : { since: deps.counts.since, until: deps.counts.until, tally: wireCutoverTally(deps.counts.rows), sampled: deps.counts.sampled, complete: deps.counts.complete }
+    : undefined;
+  const withCounts = counts ? { counts } : {};
+  // The way back: nothing is read, and nothing holds it.
+  if (deps.ask === 'dual') return { asked: 'dual', admitted: false, revert: true, verdict: { give: 'dual', held: [] }, ...withCounts };
+  const admitted = await wireDownChannelAdmitted(deps.admin, deps.actor);
+  // Nothing asked, and no walk admitted the flip: `dual`, with nothing to say why.
+  if (deps.ask === undefined && !admitted) return { asked: 'dual', admitted, verdict: { give: 'dual', held: [] }, ...withCounts };
 
   const held: string[] = [];
+  // The environment's gate holds the forward move alone: following an admitted flip never reads it.
+  if (deps.ask === 'signed-only' && deps.settings?.downChannel?.trim() !== 'signed-only') held.push(H.forwardGate);
   const cutover = wireCutoverWindowOf(deps.settings?.cutoverWindowHours);
   const refused = await wireSettingsRefusal(deps.settings);
   if (refused) {
@@ -456,17 +473,12 @@ export async function wireDownChannelFor(deps: {
       if (kids.platform < 2) held.push(H.noPlatformStandby);
     }
   }
-  const admitted = await wireDownChannelAdmitted(deps.admin, deps.actor);
   // The window only shapes the counts, which an admitted flip no longer judges: a refused window
   // holds a flip not yet admitted, and never takes back one a walk already gave.
   if (cutover.refused && !admitted) held.push(cutover.refused);
-  let counts: WireDownChannelReading['counts'];
-  if (deps.counts) {
-    const read = deps.counts;
-    counts = 'unread' in read ? read : { since: read.since, until: read.until, tally: wireCutoverTally(read.rows), sampled: read.sampled, complete: read.complete };
-    if (!admitted) held.push(...wireCutoverHolds(read));
-  } else if (!admitted) {
-    held.push(H.notAdmitted);
+  if (!admitted) {
+    if (deps.counts) held.push(...wireCutoverHolds(deps.counts));
+    else held.push(H.notAdmitted);
   }
-  return { asked, admitted, verdict: held.length > 0 ? { give: 'dual', held } : { give: 'signed-only' }, ...(counts ? { counts } : {}) };
+  return { asked: 'signed-only', admitted, verdict: held.length > 0 ? { give: 'dual', held } : { give: 'signed-only' }, ...withCounts };
 }

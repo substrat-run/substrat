@@ -30,7 +30,7 @@ import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 export interface DueWorkEnv {
   TENANT_DUE_WORK?: unknown;
   DISPATCH?: unknown;
-  PLATFORM_SECRET?: unknown;
+  WIRE_PLATFORM_KEY?: unknown;
   CF_API_TOKEN?: unknown;
   CF_SAAS_ZONE_ID?: unknown;
   HOSTNAME_OWNER?: string;
@@ -40,8 +40,8 @@ export interface DueWorkEnv {
   METER_ON_WAKE?: string;
 }
 
-type Binding = 'TENANT_DUE_WORK' | 'DISPATCH' | 'PLATFORM_SECRET' | 'CF_API_TOKEN' | 'CF_SAAS_ZONE_ID';
-const REACH: readonly Binding[] = ['TENANT_DUE_WORK', 'DISPATCH', 'PLATFORM_SECRET'];
+type Binding = 'TENANT_DUE_WORK' | 'DISPATCH' | 'WIRE_PLATFORM_KEY' | 'CF_API_TOKEN' | 'CF_SAAS_ZONE_ID';
+const REACH: readonly Binding[] = ['TENANT_DUE_WORK', 'DISPATCH', 'WIRE_PLATFORM_KEY'];
 const CLOUDFLARE: readonly Binding[] = ['TENANT_DUE_WORK', 'CF_API_TOKEN', 'CF_SAAS_ZONE_ID'];
 const DUE_ONLY: readonly Binding[] = ['TENANT_DUE_WORK'];
 
@@ -186,7 +186,6 @@ export interface SwitchesEnv {
   SUPERVISOR_SIGNED_RELAY_APPS?: string;
   SUPERVISOR_SIGNED_PEER_APPS?: string;
   SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
-  WIRE_SIGN?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   DELIVERY_DRAIN_RETIRED?: string;

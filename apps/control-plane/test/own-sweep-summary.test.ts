@@ -65,7 +65,7 @@ it("writes one access row for its sweep, its landing's scope read included", asy
     DIRECTORY_BACKUPS: undefined,
     CONNECTOR_SWEEP_OWNER: 'connection',
     CONNECTOR_SWEEP_CHECK: undefined,
-    PLATFORM_SECRET: 'test-secret',
+    WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
     CONNECTOR_CALLS: {
       call: async (_target: unknown, request: { role: string }) => ({
         status: 200,

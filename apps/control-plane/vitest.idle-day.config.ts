@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
@@ -39,6 +40,8 @@ export default defineConfig({
           SECRET_BOX_KEY: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=',
           CONNECT_STATE_KEY: 'idle-connect-state-key-of-its-own-32',
           PLATFORM_SECRET: 'idle-platform-secret',
+          // As a deployed control plane must hold one (K-66): it signs every call, and refuses one it cannot sign.
+          WIRE_PLATFORM_KEY: generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
           APP_VERSION_ID: '01JTESTVRSN0000000000000AA',
           // The app's scope class as a facet's code, in text, as an upload of a supervised entry carries it.
           SCOPE_FACET: new TextDecoder().decode(await bundledEntry(here('./test/idle-day/facet.ts'), { nodeCompat: true })),

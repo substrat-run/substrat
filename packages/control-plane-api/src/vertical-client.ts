@@ -674,8 +674,12 @@ export interface VerticalClientOptions {
   fetch: typeof fetch;
   /** Base URL. With a service binding the host is ignored, but `Request` needs one. */
   baseUrl?: string;
-  /** Shared secret the vertical verifies with `assertPlatformCall`. */
-  platformSecret: string;
+  /**
+   * The value the app's own check holds, for an app reached with no platform entry in front of it: a local
+   * host, a test. The control plane passes none (K-58 step 7): its `fetch` signs every call, and the entry of
+   * the script it reaches hands the app that script's own value once it has verified the envelope.
+   */
+  platformSecret?: string;
   /**
    * #5537: the dispatch namespace's name for the script this client calls, where the host knows it. A reap that
    * resolved its deployment by the scope's app records storage it could not wipe under it.
@@ -1128,7 +1132,12 @@ function settledMailOf(answer: { settledMail?: unknown }): { settledMail?: Settl
 const fenceOf = ({ loadStamp, revision }: LoadMarker) => ({ loadStamp, revision });
 
 export class VerticalClient {
-  constructor(private readonly options: VerticalClientOptions) {}
+  /** The credential header on every call, or nothing where the client holds none. */
+  private readonly credential: Readonly<Record<string, string>>;
+
+  constructor(private readonly options: VerticalClientOptions) {
+    this.credential = options.platformSecret === undefined ? {} : { [PLATFORM_SECRET_HEADER]: options.platformSecret };
+  }
 
   /** The script this client calls (`VerticalClientOptions.scriptRef`), or undefined where the host did not say. */
   get scriptRef(): string | undefined {
@@ -1155,7 +1164,7 @@ export class VerticalClient {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
+          ...this.credential,
         },
         body: JSON.stringify(input),
         ...(signal ? { signal } : {}),
@@ -1284,7 +1293,7 @@ export class VerticalClient {
     const answer = await this.routeAnswer(verb, rule, () =>
       this.options.fetch(`${base}${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(body),
       }),
     );
@@ -1477,7 +1486,7 @@ export class VerticalClient {
       this.parsedAnswer(verb, rule, capabilityRevokeAnswer, () =>
         this.options.fetch(`${base}/internal/capabilities/revoke${tenantId === undefined ? '' : `?${new URLSearchParams({ tenantId })}`}`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body,
           signal,
         }),
@@ -1514,7 +1523,7 @@ export class VerticalClient {
       this.parsedAnswer(verb, rule, entityGrantRevokeAnswer, () =>
         this.options.fetch(`${base}/internal/entity-grants/revoke`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body,
           signal,
         }),
@@ -1538,7 +1547,7 @@ export class VerticalClient {
       shape: `app answered ${verb} with an unexpected shape`,
     };
     return this.parsedAnswer(verb, rule, roleSeats, () =>
-      this.options.fetch(`${base}/internal/role-seats?${q}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret } }),
+      this.options.fetch(`${base}/internal/role-seats?${q}`, { headers: { ...this.credential } }),
     );
   }
 
@@ -1566,7 +1575,7 @@ export class VerticalClient {
       this.parsedAnswer(verb, rule, roleSeatTakeBack, () =>
         this.options.fetch(`${base}/internal/role-seats/take-back`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body,
           signal,
         }),
@@ -1817,7 +1826,7 @@ export class VerticalClient {
       this.options.fetch(`${base}/internal/connector-attachment`, {
         method: 'POST',
         // No content-type here: fetch sets multipart/form-data with its boundary.
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
         body: form,
       }),
     );
@@ -1883,7 +1892,7 @@ export class VerticalClient {
       method: 'POST',
       headers: {
         'content-type': 'application/octet-stream',
-        [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
+        ...this.credential,
         [CONNECTOR_ATTACHMENT_META_HEADER]: encodedMeta,
       },
       body,
@@ -1977,7 +1986,7 @@ export class VerticalClient {
   }): Promise<OpenedAttachment | null> {
     const res = await this.reach('connector-attachment-open', () =>
       this.options.fetch(this.attachmentReadUrl(input), {
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
       }),
     );
     if (res.status === 404) return null;
@@ -2052,7 +2061,7 @@ export class VerticalClient {
     const res = (await this.reach(verb, async () => {
       try {
         return (await timed(this.attachmentReadUrl(input), {
-          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { ...this.credential },
         })) as unknown as Response;
       } catch (err) {
         // The same slowness as a stall in the body, so the same answer, not `reach`'s "unreachable".
@@ -2180,7 +2189,7 @@ export class VerticalClient {
     const res = await this.reach(verb, () =>
       this.options.fetch(`${base}/internal/lifecycle`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(input),
       }),
     );
@@ -2246,7 +2255,7 @@ export class VerticalClient {
       this.parsedAnswer(verb, rule, systemSwitchOutcome, () =>
         this.options.fetch(`${base}/internal/system-switch`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body: JSON.stringify(input),
           signal,
         }),
@@ -2275,7 +2284,7 @@ export class VerticalClient {
       this.routeAnswer(verb, rule, () =>
         this.options.fetch(`${base}/internal/switch-fence?scopeId=${encodeURIComponent(input.scopeId)}`, {
           method: 'GET',
-          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { ...this.credential },
           signal,
         }),
       ),
@@ -2310,7 +2319,7 @@ export class VerticalClient {
     return this.parsedAnswer(verb, rule, systemScheduleEntry.array(), () =>
       this.options.fetch(`${base}/internal/system-grants?scopeId=${encodeURIComponent(input.scopeId)}`, {
         method: 'GET',
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
       }),
     );
   }
@@ -2330,7 +2339,7 @@ export class VerticalClient {
     const answer = await this.routeAnswer(verb, { legacy501: true, lost: 'nothing was changed; the read is safe to repeat.' }, () =>
       this.options.fetch(`${base}/internal/role-state?${q}`, {
         method: 'GET',
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
       }),
     );
     if (answer === PREDATES) return 'predates';
@@ -2362,7 +2371,7 @@ export class VerticalClient {
     return this.parsedAnswer(verb, rule, peerGrantsEntry.array(), () =>
       this.options.fetch(`${base}/internal/peer-grants?scopeId=${encodeURIComponent(input.scopeId)}`, {
         method: 'GET',
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
       }),
     );
   }
@@ -2407,7 +2416,7 @@ export class VerticalClient {
       this.parsedAnswer(verb, rule, peerSwitchOutcome, () =>
         this.options.fetch(`${base}/internal/peer-switch`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body: JSON.stringify(input),
           signal,
         }),
@@ -2559,7 +2568,7 @@ export class VerticalClient {
       this.parsedAnswer(verb, rule, schema, () =>
         this.options.fetch(`${base}${path}`, {
           method,
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body: JSON.stringify(body),
           signal,
         }),
@@ -3024,7 +3033,7 @@ export class VerticalClient {
     const answer = await withDeadline('export-page', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('export-page', FENCED, () =>
         this.options.fetch(`${base}/internal/export-page?${query}`, {
-          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { ...this.credential },
           signal,
         }),
       ));
@@ -3065,7 +3074,7 @@ export class VerticalClient {
     const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('attachment-text', FENCED, () =>
         this.options.fetch(`${base}/internal/attachment-text?${query}`, {
-          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { ...this.credential },
           signal,
         }),
       ));
@@ -3134,7 +3143,7 @@ export class VerticalClient {
     const answer = await withDeadline('copy-estimate', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('copy-estimate', FENCED, () =>
         this.options.fetch(`${base}/internal/copy-estimate?${query}`, {
-          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { ...this.credential },
           signal,
         }),
       ));
@@ -3173,7 +3182,7 @@ export class VerticalClient {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     return this.options.fetch(`${base}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+      headers: { 'content-type': 'application/json', ...this.credential },
       body: JSON.stringify(body),
       ...(signal ? { signal } : {}),
     });
@@ -3212,7 +3221,7 @@ export class VerticalClient {
     const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/wipe-carried`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(input),
         ...(signal ? { signal } : {}),
       }),
@@ -3241,7 +3250,7 @@ export class VerticalClient {
       signInRecordsAnswer(op, await this.reach(verb, () =>
         this.options.fetch(`${base}${SIGN_IN_RECORDS_PATH}${op}`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { 'content-type': 'application/json', ...this.credential },
           body: JSON.stringify({ tenantId, scopeId, ...input }),
           signal,
         }))));
@@ -3257,7 +3266,7 @@ export class VerticalClient {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/load-marker?scopeId=${encodeURIComponent(scopeId)}`, {
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
         ...(signal ? { signal } : {}),
       }),
     ));
@@ -3301,7 +3310,7 @@ export class VerticalClient {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     const answer = await this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/kept-copy?scopeId=${encodeURIComponent(scopeId)}`, {
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
       }),
     );
     if (answer === PREDATES) return null;
@@ -3340,7 +3349,7 @@ export class VerticalClient {
     const answer = await this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/kept-copy/release`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(input),
       }),
     );
@@ -3369,7 +3378,7 @@ export class VerticalClient {
     const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/kept-copy/discard`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(input),
         ...(signal ? { signal } : {}),
       }),
@@ -3758,7 +3767,7 @@ export class VerticalClient {
     const res = await this.reach(verb, () =>
       this.options.fetch(`${base}${SOURCE_READ_REDEEM_PATH}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(body),
       }),
     );
@@ -3784,7 +3793,7 @@ export class VerticalClient {
     const res = await this.reach(verb, () =>
       this.options.fetch(`${base}${SOURCE_UPLOAD_REDEEM_PATH}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { 'content-type': 'application/json', ...this.credential },
         body: JSON.stringify(body),
       }),
     );
@@ -3841,7 +3850,7 @@ export class VerticalClient {
       const res = await this.reach(verb, () =>
         this.options.fetch(`${base}${STAFF_READ_PATH}${name}?${q}`, {
           method: 'GET',
-          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          headers: { ...this.credential },
           signal,
         }),
       );
@@ -4229,7 +4238,7 @@ export class VerticalClient {
       ? 'the write may have taken effect: read the edge before retrying.'
       : 'it may or may not have acted; repeating it is safe.';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const secret = { [PLATFORM_SECRET_HEADER]: this.options.platformSecret };
+    const secret = this.credential;
     const rule = {
       legacy501: false,
       lost,
@@ -4259,7 +4268,7 @@ export class VerticalClient {
           headers: {
             ...headers,
             'content-type': 'application/json',
-            [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
+            ...this.credential,
           },
           body: JSON.stringify(body),
           ...(signal ? { signal } : {}),
@@ -4282,7 +4291,7 @@ export class VerticalClient {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     return withDeadline(verb, deadlineMs, async (signal) => {
       const res = await this.reach(verb, () =>
-        this.options.fetch(`${base}${path}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret }, signal }),
+        this.options.fetch(`${base}${path}`, { headers: { ...this.credential }, signal }),
       );
       if (!res.ok) throw await this.refusal(verb, res);
       return this.parseInternal<T>(verb, path, res);
@@ -4294,7 +4303,7 @@ export class VerticalClient {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     const res = await this.reach('introspection', () =>
       this.options.fetch(`${base}${path}`, {
-        headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        headers: { ...this.credential },
       }),
     );
     if (!res.ok) throw await this.refusal('introspection', res);

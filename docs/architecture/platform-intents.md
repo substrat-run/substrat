@@ -297,7 +297,7 @@ pre-recorded sibling id makes a retried provision a no-op (K-31).
 Email was the first intent whose outcome an app must *act on* without a domain effect to
 watch. Module code calls `requestEmail(ctx, mail)`, which writes a `send-email` row with
 the operation, so a rolled-back operation sends nothing. The control plane's handler
-(`packages/control-plane-api/src/email-intent.ts`) routes it as the synchronous relay does:
+(`packages/control-plane-api/src/email-intent.ts`) routes it to
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
@@ -335,7 +335,7 @@ Five additions to the general mechanism, each usable by later kinds:
 - **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
   control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
   and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the
-  service's own code for a spent quota, so it waits as above; the synchronous relay answers `429`. Mail of
+  service's own code for a spent quota, so it waits as above. Mail of
   an app that provides `oidc-issuer`, and the platform's own, goes on until the service refuses. Mail that
   other workers of the account send is not counted. Off by default, and a count that cannot be read never
   stops a mail.
@@ -567,12 +567,14 @@ again.
 
 **What is not an intent, and why.** Storing a pasted credential (`/internal/connections/upsert`):
 its payload is the credential, and an intent row is in every dump, fork and recovery window of the
-scope. Its replacement asks by writing without carrying the value, §3h; the relay stays for versions
-not rebuilt, as the drain prompts do. Minting a mailed connect link is not a relay
+scope. Its replacement asks by writing without carrying the value, §3h; the relay is retired. Minting a mailed connect link is not a relay
 write either: its URL carries a state the platform signs for the link's life, up to thirty days, so a
 result holding it would be a bearer credential at rest. It has its own replacement, §3g.
 
-The relay routes stay accepted until K-58 step 7, so a version not rebuilt keeps working.
+The relay routes are retired (K-58 step 7). Each answers 410 `application/problem+json` naming the
+helper above, acts on nothing in the body, and writes a `relay-refused` log line with the reason
+`retired` when an app calls it. The one action left on `/internal/mail-in/address` is the read
+(`action: 'get'`), for the proven caller alone.
 
 ### 3g. A mailed connect link — the platform mints it and mails it (#3374, decision (b))
 
@@ -610,7 +612,7 @@ attempts the handler revokes the link and gives up with `gaveUp: true`. A mail a
 then lost is mailed again for the same link: the row still opens once.
 
 **Always on.** The setting that held it off until production had proven it is gone (#3374). The relay
-route stays accepted until K-58 step 7.
+route is retired (K-58 step 7).
 
 ### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
 
@@ -637,7 +639,7 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   random token.
 - **POST** is refused, storing and spending nothing, without that pair or from another origin. Only
   the fields the form asked for are read; a required one left empty shows the form again. The value
-  goes to the upsert relay's own core (`relayConnectionUpsert`) with the relay route's options and
+  goes to the upsert relay's own core (`relayConnectionUpsert`) with the options its route gave it and
   the scope proven, so the preview refusal, the scope-own rules, the account keying and the probe
   before the store (#605) are the relay's. Stored, the intent settles `done` with
   `connection.credential-stored` (`connectionId`, `created`); a provider's refusal (`422`) or another
@@ -665,7 +667,7 @@ transiently, and sent without its event only when the app's platform surface ref
 to check it, as on the relay; an unreachable provider not keyed on its account is stored unverified,
 as on the relay (#605). A
 double submission stores twice, the second a rotation of the first with the same value, and one
-settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
+settle lands. The upsert relay is retired (K-58 step 7); its core is the form's.
 
 ### 3i. A queued call to another app — it reports back (D-90)
 
@@ -793,8 +795,8 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   unshipped. Either arms the scope's one alarm, shared with the live reaper, earliest wins: two seconds
   for an intent, five minutes for the lake, which coalesces a busy scope's shipping.
 - The alarm checks again and, if the work is still there, posts the router's kick body to
-  `/internal/drain-scope` with `events` and `source: 'scope'`, over the `CONTROL_PLANE_URL` and
-  `PLATFORM_SECRET` every pushed app is given. Without them nothing is armed.
+  `/internal/drain-scope` with `events` and `source: 'scope'`, over the door its upload bound, or over the
+  `CONTROL_PLANE_URL` and the `PLATFORM_SECRET` minted for its script alone. Without them nothing is armed.
 - The answer's `wake` says who owns each phase. `scope`: the scope's drain object (`PlatformDrainKickDO`)
   drains it, and the scope looks again after one, two, four, eight and then every 15 minutes while
   the work stays. `pass`: the pass drains it as always, and the scope makes no retries, since an
@@ -870,8 +872,8 @@ every scope, so the idle cost falls only when that lands.
   privileged platform infrastructure, not a sandbox-clean app, so a service binding is
   legitimate — the same pattern the dashboard already uses). On seeing the
   `x-substrat-platform-request` response header from a dispatched app, it fires
-  `ctx.waitUntil(cp.drainScope(tenant, scope))` against a new **platform-secret-gated
-  `POST /internal/drain-scope`** on the control plane, which runs the drain-executor scoped to that
+  `ctx.waitUntil(cp.drainScope(tenant, scope))` against the drain on the control plane
+  (the router's own door, `RouterKicks`), which runs the drain-executor scoped to that
   one scope. Best-effort: a failed kick is caught by the 15-minute sweep.
 - **Result delivery.** v1 relied on the **domain-observable effect** — `provision-sibling` completes
   when the site shows up in the M2 registry, so the app polls `GET /api/sites`. The generic form

@@ -12,8 +12,8 @@ import {
  * ON BEHALF OF a hosted vertical that holds the `emailSender` grant. Outbound is a
  * platform concern (deploy.ts §4 keeps `send_email` out of the sandbox allowlist and a
  * WfP dispatch script cannot bind it anyway), so the credential lives here, in one
- * privileged top-level worker, and the vertical reaches it through the `/internal/email/send`
- * relay rather than by holding a binding of its own.
+ * privileged top-level worker. The vertical holds no binding: it writes the mail as an intent from
+ * its operation (`requestEmail`), and the drain sends it (`email-intent.ts`).
  *
  * The message body (recipient, subject, html/text) comes from the vertical; when this
  * transport sends it, the FROM address is ALWAYS the platform's onboarded sender, never the

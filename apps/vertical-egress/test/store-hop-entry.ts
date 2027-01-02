@@ -23,7 +23,7 @@ export class ScopeStoreCalls extends WorkerEntrypoint<{
       {
         STORE_CALLER_KEY: this.env.STORE_CALLER_KEY,
         STORE_ACTOR_KEY: this.env.STORE_ACTOR_KEY,
-        PLATFORM_SECRET: 'platform-secret',
+        signCall: async (unsigned) => unsigned(),
         DISPATCH: {
           get: (scriptName) => ({
             fetch: (req) => {

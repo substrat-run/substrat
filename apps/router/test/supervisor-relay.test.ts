@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 import { handleSupervisorRelay, supervisorRelayAdmission } from '../src/supervisor-relay.js';
 import type { Env } from '../src/worker.js';
 
@@ -71,7 +72,7 @@ const handoff = (message: Record<string, unknown> = {}) => ({
 function world(callerState?: 'ok' | 'unknown' | 'not-primary') {
   const cp = directory(callerState);
   const d = dispatch();
-  const env = { PLATFORM_SECRET: 'platform-shhh', CONTROL_PLANE: cp, DISPATCH: d } as unknown as Env;
+  const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: cp, DISPATCH: d } as unknown as Env;
   return { env, cp, d };
 }
 
@@ -124,7 +125,7 @@ describe('the broker relay over the supervisor transport (#3491)', () => {
     const send = async (environment: { environment: string; reach?: 'own' | 'none' }) => {
       const cp = directory('ok', environment);
       const d = dispatch();
-      const env = { PLATFORM_SECRET: 'platform-shhh', CONTROL_PLANE: cp, DISPATCH: d, ENVIRONMENT_BROKER_RELAY: 'on' } as unknown as Env;
+      const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: cp, DISPATCH: d, ENVIRONMENT_BROKER_RELAY: 'on' } as unknown as Env;
       return { out: await handleSupervisorRelay(env, PROPS, SENDER, handoff(), 'open'), sent: d.sent() };
     };
     // An environment declared with no effects, or taken back to none: the supervisor's claim is the scope, and it sends nothing.

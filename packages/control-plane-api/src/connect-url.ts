@@ -193,9 +193,8 @@ export interface ConnectRoundInput {
 }
 
 /**
- * Every check a round is held to before its state is signed, and the signing: the one place both
- * doors run, so the relay (kept until K-58 step 7) and the platform's redeem page (#3374) cannot
- * judge a round apart. Throws {@link ConnectUrlRelayError}; signs nothing on any refusal.
+ * Every check a round is held to before its state is signed, and the signing: the one place a
+ * consent round and the platform's redeem page (#3374) are judged. Throws {@link ConnectUrlRelayError}; signs nothing on any refusal.
  */
 export async function mintConnectRound(
   host: ScopeHost,
@@ -225,7 +224,7 @@ export async function mintConnectRound(
   if (!flow) {
     throw new ConnectUrlRelayError(
       `provider '${input.provider}' has no platform-hosted consent round — its credential is ` +
-        'pasted through /internal/connections/upsert instead',
+        'typed into the form a `connect-credential` request opens, or into the dashboard',
       404,
     );
   }

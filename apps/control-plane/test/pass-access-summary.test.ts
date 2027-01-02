@@ -54,7 +54,7 @@ afterEach(() => void vi.restoreAllMocks());
 const bindings = (during: (path: string) => Promise<void> = async () => {}) => ({
   ...env,
   DIRECTORY_BACKUPS: undefined,
-  PLATFORM_SECRET: 'test-secret',
+  WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
   SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
   DISPATCH: {
     get: () => ({
