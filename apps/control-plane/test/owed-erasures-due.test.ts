@@ -240,16 +240,17 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     // First run: the erasure lands at its scope, and the row settles with nothing kept owed.
     // It is the erasure itself, once. The copy ledger costs one row for the seek for a move in flight at the scope,
     // and the stranded entries, which the `(state, scope_id)` index reads for every tenant: one row per stranded
-    // entry in the directory, whosever it is (this file leaves one other).
+    // entry in the directory, whosever it is (this file leaves one other). One row of `scopes` is the question whether a
+    // plugin is inside (D-84), and its access row the three more written.
     const strandedInDirectory = await runInDurableObject(directory(), (_i, state) =>
       state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM scope_script_copies WHERE state = 'stranded'").one().n);
     const first = await rowsBy(() => fire(t, counted));
     expect(first.read, `read per table: ${JSON.stringify(first.read)}`).toEqual({
-      _substrat_owed_erasures: 9, route_read_model_outbox: 31, scopes: 9, _substrat_dependent_erasures: 2, _substrat_admin_log: 4,
+      _substrat_owed_erasures: 9, route_read_model_outbox: 33, scopes: 10, _substrat_dependent_erasures: 2, _substrat_admin_log: 4,
       _substrat_ops_failures: 1, _substrat_issues: 1, _substrat_sweep_runs: 2, scope_script_copies: strandedInDirectory + 1,
     });
     expect(first.written, `written per table: ${JSON.stringify(first.written)}`).toEqual({
-      _substrat_access_log: 33, _substrat_owed_erasures: 3, scopes: 1, _substrat_subject_keys: 3, _substrat_admin_log: 7,
+      _substrat_access_log: 36, _substrat_owed_erasures: 3, scopes: 1, _substrat_subject_keys: 3, _substrat_admin_log: 7,
     });
     expect((await h.admin.owedErasures!(actor, t)).erasures).toEqual([]);
     expect(calls).toBe(0);
