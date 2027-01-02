@@ -233,9 +233,9 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/read-subject': () => none.readSubjectLocal(s, 'sub-1'),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
-    // A door added to the table without a line here is not tested as held.
+    // A door added to the table without a line here is not tested as held. A plugin's scope is another object, held in `plugin-scope.test.ts`.
     const older = new Set(['/internal/export', '/internal/restore', '/internal/rewind', '/internal/redact-subject', '/internal/delete-scope', '/internal/attachment-text']);
-    expect(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).filter((r) => !(r in doors) && !older.has(r)).sort()).toEqual([]);
+    expect(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).filter((r) => !(r in doors) && !older.has(r) && !r.startsWith('/internal/plugins/')).sort()).toEqual([]);
   });
 
   it('refuses the plain name of a method held under a name of its own, from every caller', async () => {
