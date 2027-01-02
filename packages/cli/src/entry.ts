@@ -28,7 +28,7 @@ import { deployedEntryOf, entryWarnings, type ENTRY_KEYS } from '@substrat-run/b
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { assertHandWrittenScopes, HAND_WRITTEN_SCOPES, handWrittenVerdict } from './hand-written-entry.js';
+import { assertHandWrittenScopes, handWrittenVerdict } from './hand-written-entry.js';
 import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, readDeclaredScopes, resolveFromApp, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
