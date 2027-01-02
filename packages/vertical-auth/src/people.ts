@@ -450,6 +450,11 @@ export function migratePeople(sql: RegistrySql): void {
   if (!columns.includes('email')) sql.exec('ALTER TABLE person_profile ADD COLUMN email TEXT');
 }
 
+/** `PeopleStore.markErased`, for a caller that writes more in the same transaction. */
+export function writeErased(sql: RegistrySql, scopeId: string, principal: string): void {
+  sql.exec('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?) ON CONFLICT DO NOTHING', scopeId, principal);
+}
+
 /** A {@link PeopleStore} over the directory's own SQL seam. The caller runs {@link PEOPLE_DDL} first. */
 export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
   return {
@@ -530,7 +535,7 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
       return removed;
     },
     async markErased(scopeId, principal) {
-      sql.exec('INSERT INTO person_erased (scope_id, principal) VALUES (?, ?) ON CONFLICT DO NOTHING', scopeId, principal);
+      writeErased(sql, scopeId, principal);
     },
     async isErased(scopeId, principal) {
       return [...sql.exec('SELECT 1 AS erased FROM person_erased WHERE scope_id = ? AND principal = ?', scopeId, principal)].length > 0;

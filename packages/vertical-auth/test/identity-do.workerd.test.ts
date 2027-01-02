@@ -95,8 +95,9 @@ const source = `
         };
         const bound = {};
         for (const [way, [prepare, bind]] of Object.entries(ways)) {
-          await prepare(way + '-erased');
+          // Marked first: erasing closes a seat that waited before it.
           await d.markPersonErased(way + '-erased', 'P');
+          await prepare(way + '-erased');
           await prepare(way);
           bound[way] = { erased: [await bind(way + '-erased'), await d.boundPrincipal(way + '-erased', 'sub')], other: [await bind(way), await d.boundPrincipal(way, 'sub')] };
         }
@@ -116,6 +117,27 @@ const source = `
         const childSeat = await d.ownerSeat('child');
         await d.setPendingOwner('child2', 'P-sib', 'parent');
         return Response.json({ dropped, late, lateGone, bound, open, raw, renamed, childSeat: [childSeat.state, childSeat.firstSignIn?.open], logins: await loginsOf(d) });
+      }
+      if (path === '/erased-seat') {
+        const d = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-erased-seat'));
+        const seat = async (s) => {
+          const [row] = await d.run('SELECT (SELECT COUNT(*) FROM owner_claim_capability WHERE scope_id = ?) AS links, (SELECT email FROM owner_address WHERE scope_id = ?) AS address', s, s);
+          const now = await d.ownerSeat(s);
+          return [now.state, now.owner, row.links, row.address];
+        };
+        const waiting = async (s) => {
+          await d.setPendingOwner(s, 'P', undefined, 'p@example.test');
+          await d.recordOwnerClaim(s, 'P', { capabilityId: 'cap-' + s, tokenHash: 'h', expiresAt: 9e12 });
+        };
+        for (const s of ['s', 'other']) await waiting(s);
+        await d.markPersonErased('s', 'P-somebody');
+        const before = await seat('s');
+        await d.markPersonErased('s', 'P');
+        await d.markPersonErased('s', 'P');
+        const after = await seat('s');
+        const stranger = [await d.resolvePrincipal('s', 'x'), await d.claimOwnerByAddress('s', 'x', 'p@example.test')];
+        await d.bindPersona('s', 'new', 'P-new');
+        return Response.json({ before, after, other: await seat('other'), stranger, handed: (await d.transferOwner('s', 'P', 'P-new', true)).outcome });
       }
       if (path === '/sign-up-rate') {
         // #2773: over real RPC, in the object's own memory: two of two admitted, the third refused, another
@@ -318,6 +340,13 @@ it('keeps a refresh token only while its login is bound somewhere in the directo
     unboundPrincipal: ['both', 'cached', 'bob'],
     forgotten: ['both', 'bob'],
     unboundLogin: ['both'],
+  });
+});
+
+it("closes an erased owner's unclaimed seat with the mark, leaves every other seat waiting, and lets the seat be handed on", async () => {
+  const waiting = ['unclaimed', 'P', 1, 'p@example.test'];
+  expect(await (await runtime.dispatchFetch('http://x/erased-seat')).json()).toEqual({
+    before: waiting, after: ['claimed', 'P', 0, null], other: waiting, stranger: [null, null], handed: 'transferred',
   });
 });
 

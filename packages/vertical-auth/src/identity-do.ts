@@ -23,6 +23,7 @@ import {
   resolvePrincipal as resolvePrincipalRow,
   boundPrincipal as boundPrincipalRow,
   bindPersona as bindPersonaRow,
+  closeErasedSeat,
   bindNewcomer as bindNewcomerRow,
   ownerClaimTarget as ownerClaimTargetRow,
   recordOwnerClaim as recordOwnerClaimRow,
@@ -60,7 +61,7 @@ import {
   type MemberBinding,
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
-import { ERASED_LOGIN_DDL, PEOPLE_DDL, migratePeople, sqlPeopleStore, unlessErased, type CallLoginCopy, type LoginCopy } from './people.js';
+import { ERASED_LOGIN_DDL, PEOPLE_DDL, migratePeople, sqlPeopleStore, unlessErased, writeErased, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { forgetUnboundRefresh, SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry, type RefreshPut } from './session-refresh.js';
 import { ENDED_SESSION_DDL, sqlEndedSessions } from './ended-sessions.js';
@@ -561,9 +562,12 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return removed;
   }
 
-  /** `PeopleStore.markErased` (K-63): the master erased this person; a late admission write is refused. */
+  /** `PeopleStore.markErased` (K-63): the master erased this person; a late admission write is refused, and a seat waiting for them closed. */
   async markPersonErased(scopeId: string, principal: string): Promise<void> {
-    return sqlPeopleStore(this.registrySql).markErased(scopeId, principal);
+    this.ctx.storage.transactionSync(() => {
+      writeErased(this.registrySql, scopeId, principal);
+      closeErasedSeat(this.registrySql, scopeId, principal);
+    });
   }
 
   /** `PeopleStore.isErased`. */

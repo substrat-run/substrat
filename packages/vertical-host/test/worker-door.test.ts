@@ -464,6 +464,7 @@ describe('workerDoor — a seeded preview (#3108)', () => {
   const deployment = () => {
     const links = new Map<string, string>();
     const roles = new Set<string>();
+    const erased = new Set<string>();
     const host = {
       assignScopeRole: vi.fn(async (_s: string, principal: string) => void roles.add(principal)),
       grantEntityShapeLocal: vi.fn(async () => undefined),
@@ -473,6 +474,7 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     const directory = {
       boundPrincipal: vi.fn(async (_s: string, sub: string) => links.get(sub) ?? null),
       bindPersona: vi.fn(async (_s: string, sub: string, principal: string) => void links.set(sub, principal)),
+      personErased: vi.fn(async (_s: string, principal: string) => erased.has(principal)),
     };
     const built = workerDoor<object>({
       directory: () => directory as never,
@@ -481,7 +483,7 @@ describe('workerDoor — a seeded preview (#3108)', () => {
       envSpec: [],
       world,
     });
-    return { built, host, links, push: () => links.clear() };
+    return { built, host, links, erased, push: () => links.clear() };
   };
 
   it('offers the home cast, links it as the same principal after a push, and builds only where it is not seated', async () => {
@@ -497,6 +499,22 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     expect([...d.links.keys()]).toEqual(['dev|anna']);
     expect(d.host.assignScopeRole).toHaveBeenCalledWith(node.scopeId, anna, 'admin', 'person');
     expect(world.build).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives someone erased there neither a role nor a login, and seats the rest', async () => {
+    const d = deployment();
+    const hook = d.built.platform.seedWorld!;
+    await hook.seat({}, { ...node, build: false });
+    const anna = d.links.get('dev|anna')!;
+    d.push();
+    d.host.assignScopeRole.mockClear();
+    d.erased.add(anna);
+    await hook.seat({}, { ...node, build: false });
+    expect(d.host.assignScopeRole).not.toHaveBeenCalled();
+    expect(d.links.size).toBe(0);
+    d.erased.clear();
+    await hook.seat({}, { ...node, build: false });
+    expect(d.links.get('dev|anna')).toBe(anna);
   });
 
   // A build is not idempotent and the people are seated before it, so a build that did not finish
@@ -544,6 +562,7 @@ describe('workerDoor — a seeded preview (#3108)', () => {
         directory: () => ({
           boundPrincipal: async (_s: string, sub: string) => links.get(sub) ?? null,
           bindPersona: async (_s: string, sub: string, principal: string) => void links.set(sub, principal),
+          personErased: async () => false,
         }) as never,
         nodeFor: () => node,
         hostFor: () => host as never,
@@ -738,7 +757,7 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     };
     const facetBuild = vi.fn(() => new Promise<never>(() => undefined)); // never settles
     const built = workerDoor<object>({
-      directory: () => ({ boundPrincipal: async () => null, bindPersona: async () => undefined }) as never,
+      directory: () => ({ boundPrincipal: async () => null, bindPersona: async () => undefined, personErased: async () => false }) as never,
       nodeFor: () => node,
       hostFor: () => host as never,
       envSpec: [],

@@ -428,6 +428,18 @@ function bindSeat(sql: RegistrySql, scopeId: string, sub: string, principal: str
   return principal;
 }
 
+/**
+ * Close the seat an erased person had not claimed: the pending row goes, with the claim link and the address it was
+ * reserved for, so no sign-in can become them. The owner of record stays, an id, and the seat reads as claimed, so a
+ * new owner comes by the ordinary hand-over. A seat waiting for anybody else is left alone.
+ */
+export function closeErasedSeat(sql: RegistrySql, scopeId: string, principal: string): void {
+  if (pendingRow(sql, scopeId)?.principal !== principal) return;
+  sql.exec('DELETE FROM pending_owner WHERE scope_id = ?', scopeId);
+  sql.exec('DELETE FROM owner_claim_capability WHERE scope_id = ?', scopeId);
+  sql.exec('UPDATE owner_address SET email = NULL WHERE scope_id = ?', scopeId);
+}
+
 /** The scope's claim link (#1686), while it lives. */
 function liveCapabilityClaim(
   sql: RegistrySql,

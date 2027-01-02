@@ -247,12 +247,14 @@ function addEnded(sql: CarryStorage['sql'], shape: Shape, ended: readonly EndedS
 const erasedIn = (tables: Tables): string[] => (tables[ERASED_TABLE] ?? []).map((r) => String(r['principal']));
 
 /**
- * What the store is to hold after a replace: the rows sent, every erasure mark either side has, and
- * nothing else about anybody marked.
+ * What the store is to hold after a replace: every erasure mark either side has, the rows sent, and
+ * nothing else about anybody marked. The marks come first, so they stand when the rows after them are
+ * written and the store itself refuses a login of anybody marked.
  */
 function merged(sent: Tables, held: Tables, scopeId: string): Tables {
   const erased = new Set([...erasedIn(held), ...erasedIn(sent)]);
   const next: Tables = {};
+  if (erased.size > 0) next[ERASED_TABLE] = [...erased].map((principal) => ({ scope_id: scopeId, principal }));
   for (const [name, rows] of Object.entries(sent)) {
     if (name === ERASED_TABLE) continue;
     next[name] = PERSON_TABLES.includes(name) ? rows.filter((r) => !erased.has(String(r['principal']))) : rows;
@@ -264,7 +266,6 @@ function merged(sent: Tables, held: Tables, scopeId: string): Tables {
     delete next['owner_claim_capability'];
     if (next['owner_address']) next['owner_address'] = next['owner_address'].map((r) => ({ ...r, email: null }));
   }
-  if (erased.size > 0) next[ERASED_TABLE] = [...erased].map((principal) => ({ scope_id: scopeId, principal }));
   return next;
 }
 
