@@ -10,6 +10,7 @@ export { appEnvironmentsContractSuite, type AppEnvironmentsFixture } from './app
 export { heldHostnamesContractSuite, type HeldHostnamesFixture } from './held-hostnames-suite.js';
 export { keptAddressLimitContractSuite, type KeptAddressLimitFixture } from './kept-address-limit-suite.js';
 export { homeScopeContractSuite } from './home-scope-suite.js';
+export { scopeActivationContractSuite } from './scope-activation-suite.js';
 export { derivedDigestOf, heldMigrations, heldVersion } from './held-migrations.js';
 export type { ScopeHostFixture, ScopeHostSuiteOptions } from './scope-host-suite.js';
 export { permissionContractSuite } from './permission-suite.js';

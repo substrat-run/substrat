@@ -21,6 +21,9 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * The bind gate over HTTP (#1756): `POST /tenants/:t/scopes/:s/version`.
@@ -68,7 +71,7 @@ describe('the bind gate route (#1756)', () => {
     return scripts.get(ref)!;
   };
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       exportScope: async (sid: string) => {
         calls.push(`export ${ref}`);
         return storeOf(ref).get(sid) ?? [];
@@ -103,7 +106,7 @@ describe('the bind gate route (#1756)', () => {
         storeOf(ref).set(input.newScopeId, storeOf(ref).get(input.sourceScopeId) ?? []);
         return { tables: 1 };
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   const table = (...ids: string[]): ScopeDumpTable[] => [
     { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: ids.map((id) => [id]) },
   ];
@@ -149,7 +152,6 @@ describe('the bind gate route (#1756)', () => {
       authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(PUSH_SECRET)),
       tenantTokenSecret: TENANT_SECRET,
       pushTokenSecret: PUSH_SECRET,
-      movesOneWay: false, // the scope goes back to the exporting version, each on a script of its own
       resolveVerticalVersion: async (s, versionId) => {
         const ref = s === PRODUCER ? refOf.get(versionId) : undefined;
         return ref ? deployment(ref) : undefined;
@@ -468,7 +470,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
     return scripts.get(ref)!;
   };
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => ensure(ref).get(sc) ?? [],
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
@@ -491,7 +493,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
         ensure(ref).set(sc, tables);
         return { tables: tables.length };
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-bind-cascade-'));

@@ -371,6 +371,8 @@ function withoutRowCursors(input: unknown): unknown {
  * `DOOR_HANDS_SIGNED_KEY` needs a new value of both keys.** An app updates this package and vertical-host
  * apart: with the old values the upload would read a new supervisor behind an older door as able, and
  * that supervisor would refuse the added call, which the door hands on without its proof.
+ * **A new field on a route already here does the same harm:** an older door leaves it out, and the call is refused as
+ * not the signed one. So send it only where the call means nothing without it, as a load's `awaits`.
  */
 export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   '/internal/export': ['exportDump', 'exportDumpStamped'],
@@ -599,7 +601,7 @@ function fragmentsAsSigned(tables: unknown): unknown {
 }
 
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
-const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'owedErasures', 'owedStage', 'acceptSchemaLoss']);
+const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'awaits', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'owedErasures', 'owedStage', 'acceptSchemaLoss']);
 
 /**
  * The owed erasures a restore's body asks for, as the host hands them on (`owedLoadOptions`): the stage
@@ -645,6 +647,8 @@ function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>
       sourceScopeId: body.sourceScopeId,
       exact: body.exact,
       loadStamp: body.loadStamp,
+      // The move the store is shut for, until it is opened by that name.
+      ...(body.awaits !== undefined ? { awaits: body.awaits } : {}),
       markCopy: body.markCopy !== undefined,
       provisionedFor: body.tenantId,
       expect: body.expect,
@@ -776,7 +780,7 @@ export function signedArguments(
     case 'wipeCarriedPlatform': {
       const opts = args[3] as Record<string, unknown> | undefined;
       const asked = Object.fromEntries(
-        Object.entries({ expectRevision: body.expectRevision, protectIfChanged: body.protectIfChanged }).filter(([, v]) => v !== undefined),
+        Object.entries({ expectRevision: body.expectRevision, expectAwaits: body.expectAwaits, notAfter: body.notAfter, protectIfChanged: body.protectIfChanged }).filter(([, v]) => v !== undefined),
       );
       if (opts === undefined || opts === null || typeof opts !== 'object') return null;
       const { markCopy, ...rest } = opts;

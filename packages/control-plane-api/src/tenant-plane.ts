@@ -246,7 +246,7 @@ export class TenantPlane {
   provisionInstance(
     verticalSlug: string,
     input: { scopeId: ScopeId; owner: PrincipalId; slug: string; name: string; config?: Record<string, string>; ownerEmail?: string },
-  ): Promise<{ result?: Record<string, string>; ownerAddressReserved?: true } | undefined> {
+  ): Promise<{ result?: Record<string, string>; ownerAddressReserved?: true; boundVersionId?: string | null } | undefined> {
     return this.post(`/verticals/${encodeURIComponent(verticalSlug)}/instances`, { tenantId: this.tenantId, ...input });
   }
 

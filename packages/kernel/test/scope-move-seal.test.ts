@@ -34,6 +34,21 @@ describe('a store held still for a move', () => {
     expect(judgeMoveSeal(held, store, call, 1_000)).toEqual(answer);
   });
 
+  // A store that a move loaded and nobody is served from yet (`MoveAwaits`).
+  const shut = { ...store, awaits: 'm1' };
+  const target: MoveSeal = { ...source, side: 'target' };
+  it.each<[string, MoveSeal | null, MoveSealCall, unknown]>([
+    ['opens for the move it awaits, and that move holds it no longer', target, { act: 'open', moveId: 'm1' }, { seal: null, opened: true }],
+    ["opens under another move's hold, which stays", { ...target, moveId: 'm2' }, { act: 'open', moveId: 'm1' }, { seal: { ...target, moveId: 'm2' }, opened: true }],
+    ['says which move it awaits, and stays shut', target, { act: 'open', moveId: null }, { refused: 'changed', left: 'm1' }],
+    ['does not open for another move', null, { act: 'open', moveId: 'm2' }, { refused: 'changed', left: 'm1' }],
+    ['is let go by its move and stays shut', target, { act: 'release', moveId: 'm1' }, { seal: null }],
+    ['is held by its move and stays shut', null, hold, { seal: target }],
+    ['is the source of no move', null, { ...seal, moveId: 'm2' }, changed],
+  ])('that awaits its move %s', (_what, held, call, answer) => {
+    expect(judgeMoveSeal(held, shut, call, 1_000)).toEqual(answer);
+  });
+
   it('holds until its time and no longer, and one the scope left for good', () => {
     expect([1_099, 1_100].map((now) => moveSealInForce(source, now))).toEqual([source, null]);
     expect(moveSealInForce(left, 9_999_999)).toBe(left);

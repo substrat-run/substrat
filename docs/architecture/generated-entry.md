@@ -166,7 +166,10 @@ platform's version. The generated entry is the app's, at the version it pinned.
   signed in here is let in as the master answers, with the roles `rolesFromMaster` maps theirs to,
   and a call the master makes as a person is capped to the `delegations` the registered modules
   declare (`MODULES.flatMap((m) => m.manifest.delegations ?? [])`), so a narrowing lands with the
-  version that declares it. A dependent owns no people: it declares no `join`, and its `door`
+  version that declares it. `profile` names the master's profile operation (`<master>/person-profile`,
+  K-63): the door keeps each person's name as the platform's copy, and the entry hands the read behind
+  `ctx.personProfile` to the scope class, and to the supervisor where `scopes` has the entry export one.
+  A dependent owns no people: it declares no `join`, and its `door`
   module can name no `invites`, `inviteLinks` or `members` (a compile error, below).
 - `refreshTokens` (optional, `true`): the master's half. Each session keeps its refresh token in the
   tenant's identity directory, and sign-in asks for `offline_access`, so a route of the app's

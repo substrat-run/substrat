@@ -189,7 +189,7 @@ describe("a supervised scope's permission checks read the directory through its 
     // names no tenant reads nothing, not even this scope's own.
     expect((await stub(scope.s).directoryAsk('getRole', [scope.t, ROLE])).error).toMatch(/no tenant is pinned/);
 
-    // Pinned (provisioned with its receipt, then its tenant's first call), the scope's own tenant
+    // Pinned (provisioned with its receipt, which pins it), the scope's own tenant
     // alone. The handle is the call's: the runtime disposes it when the call returns.
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());

@@ -49,7 +49,7 @@ import { suppliedSweeper } from './worker.js';
  */
 const BUDGET: Budget = {
   objects: {
-    'app scope':        { read:   3356, written:  142, alarms: 13, wakes:  77 },
+    'app scope':        { read:   3356, written:  141, alarms: 13, wakes:  77 },
     'app sweeper':      { read:    144, written:   84, alarms: 60, wakes:  60 },
     'app switch holds': { read:    900, written:   60, alarms:  0, wakes:  60 },
     'directory':        { read: 53_704, written: 1026, alarms:  0, wakes:  17 },

@@ -206,6 +206,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   own directory binds to the person there. For a child scope it looks at the parent too, since the
   parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
   lookup existed) leaves the erasure owed, with nothing erased; naming the sign-ins skips the lookup.
+  Every other script that keeps sign-in records of the scope is asked as well, and what is found is kept
+  with the owed erasure and erased from the stores at each try, also while a script has not answered.
   An erasure that cannot finish for a reason that passes (a move or rollback holding the scope, a
   copy move in flight, a deployment or store out of reach) is **owed**: held before anything is
   erased, answered `202` with `{ owed, status }`, and tried again by the scheduled pass (15 minutes

@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-188 decisions · 101 plan · 87 kernel
+189 decisions · 102 plan · 87 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -199,3 +199,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-85](decisions/K-085-part-of-a-scope-may-need-a-second-key-which-every-read-asks-for-beneath-it.md) | 2026-12-24 | kernel | Part of a scope may need a second key, which every read asks for beneath it <br>*amends K-2* | #4855 |
 | [K-86](decisions/K-086-a-container-job-runs-at-most-its-declared-count-of-passes-at-once-in-one-scope-and-a-drive-seats-its-job-keys.md) | 2026-12-24 | kernel | A container job runs at most its declared count of passes at once in one scope, and a drive seats its job keys <br>*awaiting ratification* | #3823 |
 | [K-87](decisions/K-087-an-auth-server-is-taken-back-to-an-earlier-point-by-staff-and-stays-closed-until-what-came-back-has-ended.md) | 2026-12-29 | kernel | An auth server is taken back to an earlier point by staff, and stays closed until what came back has ended <br>*amends K-33, K-71* |  |
+| [D-102](decisions/D-102-scope-code-runs-as-a-facet-in-one-form-for-every-scope-and-existing-scopes-move-into-it-app-by-app.md) | 2027-01-01 | plan | Scope code runs as a facet, in one form for every scope, and existing scopes move into it app by app | #3466 |
