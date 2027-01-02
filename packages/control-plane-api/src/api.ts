@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
@@ -408,7 +408,7 @@ import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRe
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { AUDITED_CALL_DEADLINE_MS, COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -470,7 +470,7 @@ import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDelete
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
-import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource } from './scope-copy-cleanup.js';
+import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -500,6 +500,7 @@ import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type Preview
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { readUnboundInstalls } from './unbound-installs.js';
 import { LEFT_COPY_CALL_DEADLINE_MS, keptOutsideAMove, leftCopyIn, type LeftMarker } from './left-copy.js';
 import { askWhetherHeld, holdsData, holdsScopeData, NOTHING_HELD, storeHoldsData, UNVERIFIED } from './scope-held.js';
 import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
@@ -763,6 +764,7 @@ import {
   SCOPE_STATUSES_WITH_ROWS,
   INSTALLS_READ,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -6712,6 +6714,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
   });
 
+  // The installs with no version bound, and what each serves (`unbound-installs.ts`). Reads only. Staff only:
+  // on no tenant or builder allowlist.
+  app.get('/unbound-installs', async (c) => {
+    const status = c.req.queries('status');
+    const q = unboundInstallsQuery.parse({ ...c.req.query(), ...(status ? { status } : {}) });
+    const actor = c.get('actor');
+    // The ladder every call climbs, with nothing on the record. Its one forgiving read is made strict here: a
+    // tenant that cannot be read must not read as an app that resolves to nothing.
+    const ladder = {
+      ...deploymentLadder(c),
+      tenantSlugOf: async (a: PlatformActorId, t: TenantId) => (await c.var.admin.getTenant(a, t))?.slug ?? null,
+    };
+    return c.json(await readUnboundInstalls({
+      admin: c.var.admin,
+      actor,
+      routeOf: (scope) => routeOf(c, scope),
+      slugScript: async (scope) => {
+        if (!options.resolveVertical && !options.verticals?.[scope.vertical!]) throw new Error('this control plane resolves no app by name');
+        const reached = await scopeDeployment(ladder, actor, { ...scope, verticalVersionId: null, servingRef: null });
+        if (reached && !reached.client.scriptRef) throw new Error('the deployment reached names no script');
+        return reached?.client.scriptRef ?? null;
+      },
+      ...(options.listNamespaceScripts ? { listScripts: options.listNamespaceScripts } : {}),
+    }, q));
+  });
+
   // -- per-tenant stores (#301, #473) ----------------------------------------
   // The two ledgers as INVENTORY — what `listTenantStores`/`listBlobStores` were always
   // meant to answer for a staff surface: which database and which bucket hold this
@@ -8156,9 +8184,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
     // platform-intent drain's `provision-sibling` handler (platform-intents.md B2).
+    // A signed-in builder is the owner it names (`ownerNamingRefusal`), so the scope's first row records that
+    // person, whose retry completes the install. A team credential's view names its person already.
+    const as = p.kind === 'builder' && host.attributed
+      ? host.attributed({ principal: principalIdSchema.parse(input.owner), tenantId })
+      : c.var.host;
     try {
       const result = await provisionSiblingScope(
-        { host: c.var.host, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
+        { host: as, actor, resolveVerticalForScope: (scope) => verticalForScope(c, scope), scopeBackups: options.scopeBackups },
         {
           tenantId,
           parentScopeId: input.parentScopeId,
@@ -10841,22 +10874,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     protectIfChanged = false,
     /** The move whose load is to go, where it left the store shut: one opened since was served, and stays. */
     expectAwaits?: string,
+    /** Sent under the scope's mark (`whileRoutedTo`): once, since a call that gave no answer may still run. `notAfter`, where the store judges one. */
+    underMark?: { notAfter?: string },
   ): Promise<'wiped' | 'refused' | 'unfenced'> => {
     const at = new Date().toISOString();
     // #2005 (Codex #2008 r10): the directory's word that the scope is not primary goes with the
     // wipe, so a copy made before the marker leaves it marked — tombstoned or kept.
     const markCopy = copyLineageOf(scope);
-    const fenced = await retryTransient(() =>
+    const fenced = await (underMark ? <T>(send: () => Promise<T>) => send() : retryTransient)(() =>
       holder.wipeCarriedCopy({
         scopeId: scope.id,
         expectLoadStamp: expect.loadStamp,
         ...(expect.revision !== undefined ? { expectRevision: expect.revision } : {}),
         ...(protectIfChanged ? { protectIfChanged: true } : {}),
         ...(expectAwaits ? { expectAwaits } : {}),
+        ...(underMark?.notAfter ? { notAfter: underMark.notAfter } : {}),
         carriedTo,
         at,
         ...(markCopy ? { markCopy } : {}),
-      }),
+      }, ...(underMark ? [{ deadlineMs: AUDITED_CALL_DEADLINE_MS }] : [])),
     );
     if (fenced === 'unfenced') return 'unfenced';
     return fenced.wiped ? 'wiped' : 'refused';
@@ -11244,6 +11280,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * The source wipe, fenced on what the export read. Refused means the copy changed after the
    * export: a write from a request still routed there before the bind, which the carry never
    * copied. The copy is then kept, holding that write, and recorded so it can be recovered.
+   *
+   * Under the scope's mark, as the clean-up's own wipe is (`whileRoutedTo`), so no move brings the scope back while it is
+   * under way. Where the scope has no mark to give, or is routed elsewhere by now, the entry stays as it is, for the clean-up.
    */
   const keepOrWipeSource = async (
     c: ReqCtx,
@@ -11252,14 +11291,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     carried: Carried,
     expect: { loadStamp: string | null; revision: string | null },
   ): Promise<void> => {
+    const ids = { tenantId: scope.tenantId, scopeId: scope.id };
+    const underMark = <T>(act: (until: number) => Promise<T>) => whileRoutedTo({ admin: c.var.admin, actor: c.get('actor') }, ids, carried.to, act);
     const wipedNow = async (): Promise<void> => {
-      if (!isPrimaryScope(scope)) await dropPeopleLeft(carried.source, { tenantId: scope.tenantId, scopeId: scope.id, moveId: carried.moveId });
+      if (!isPrimaryScope(scope)) {
+        const gone = await underMark(async () => { await dropPeopleLeft(carried.source, { ...ids, moveId: carried.moveId }); return true; });
+        if (gone === null) return;
+      }
       await c.var.admin.settleScopeScriptCopy(c.get('actor'), scope.tenantId, scope.id, carried.from, carried.moveId, 'done', expect);
     };
     // The caller read the route elsewhere, so a copy that changed in any way since the export (a
     // load as much as a write: a staff restore-forward into it racing this carry, Codex #2008 r8)
     // is kept in the store rather than left an unmarked orphan.
-    const wiped = await wipeCarriedCopy(carried.source, scope, expect, carried.to, true);
+    const at = await retryTransient(() => carried.source.loadMarker(scope.id));
+    const judgesTime = at !== 'unfenced' && at.shutSince !== undefined;
+    const wiped = await underMark((until) => wipeCarriedCopy(carried.source, scope, expect, carried.to, true, undefined,
+      judgesTime ? { notAfter: new Date(until).toISOString() } : {}));
+    if (wiped === null) return;
     if (wiped === 'wiped') {
       await wipedNow();
       return;
@@ -19336,8 +19384,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? `no deployment is bound for app '${slug}'`
         : await diagnoseUnboundScope(c.var.admin, c.get('actor'), row));
     }
-    // A scope already in use is provisioned again only over its owner of record. A first install, and a
-    // retry of one, asks nothing.
+    // A scope already in use is provisioned again only over its owner of record. An unfinished install is
+    // completed only for its initiator.
     try {
       const established = await retryTransient(() =>
         establishedInstall(
@@ -23741,6 +23789,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // K-74: and whether they ask for it themselves, so the pass may leave them for good.
     const lakePruneAsk = platformLakePruneAskDecision(brokerSupply, { modules });
+    // K-69 (#3540): and whether, either way, only once their own alarm has judged it; without it the pass keeps them.
+    const lakePruneJudged = platformLakePruneJudgedDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
     // Read off every uploaded module, re-decided at each push and never inherited from the version before it.
     const kernelScope = platformKernelScopeDecision({ modules });
@@ -24020,7 +24070,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply,
+            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply, platformLakePruneJudged: lakePruneJudged.supply,
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
             platformScopeFacet: facetSupply.supply, platformBrokerFacet: brokerFacetSupply.supply }),

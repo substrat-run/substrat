@@ -7,7 +7,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pinHour, unpinHour } from './pin-hour.js';
-import { PLATFORM_LAKE_PRUNE_HANDOFF_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_LAKE_PRUNE_JUDGED_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { LOAD_STAMP_KEY, OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, dumpMetaValue, outboxPruneHour, outboxPruneHourStart, ulid, type OutboxAlarmPruned, type OutboxPruneAlarmAnswer, type OutboxPruneHandOffAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
@@ -62,11 +62,15 @@ afterAll(() => {
   delete slot[KEY];
 });
 
-/** A scope whose prune hour is now, or (`inHour` false) is not: a hand-over is taken in its own hour only. */
-const freshScope = async (inHour = true): Promise<ScopeId> => {
+/**
+ * A scope whose prune hour is now, or (`inHour` false) is not: a hand-over is taken in its own hour only. Its alarm has judged
+ * once, over an empty outbox, as a compare day leaves it; `judged` false leaves it as provisioned.
+ */
+const freshScope = async (inHour = true, judged = true): Promise<ScopeId> => {
   let scope = scopeId.parse(ulid());
   while ((outboxPruneHour(scope) === new Date().getUTCHours()) !== inHour) scope = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: tenant, scopeId: scope, owner, roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }], ownerRoleKey: 'boxer' });
+  if (judged) await runAlarmPrune(scope);
   return scope;
 };
 /** `A1` is owed to the mail executor; `B1` is prunable; `A2` and `B2` are the newest of their type. */
@@ -110,6 +114,33 @@ const take = (s: ScopeId, over: { versionId?: string; leaseMs?: number; executor
 describe("the pass hands a scope its outbox prune, and the scope's alarm deletes under it (#3540 c)", () => {
   it('names its taking verb by the mark the push route reads', () => {
     expect(typeof Reflect.get(ScopeDO.prototype, PLATFORM_LAKE_PRUNE_HANDOFF_MARK)).toBe('function');
+    expect(typeof Reflect.get(ScopeDO.prototype, PLATFORM_LAKE_PRUNE_JUDGED_MARK)).toBe('function');
+  });
+
+  it('refuses it until its own alarm has judged once with the subscribers it has now, pruned by the pass and armed meanwhile', async () => {
+    executors = [MAIL];
+    const s = await freshScope(true, false);
+    await plant(s);
+    // No compare visit ever reached it: the pass's prune runs in the same call, and the refusal sets its alarm.
+    expect(await take(s)).toEqual({ pruned: 1, handedOver: false, reason: 'its own alarm has not judged its prune yet' });
+    expect(await handOffOf(s)).toBeUndefined();
+    expect((await pruneState(s))!.armedFor).toBe(outboxPruneHourStart(s, Date.now()) + DAY);
+    expect(await runInDurableObject(scopeDo(s), (_i, state) => state.storage.getAlarm())).not.toBeNull();
+    // Armed and not yet run is still no judgement.
+    expect(await take(s)).toMatchObject({ handedOver: false, reason: 'its own alarm has not judged its prune yet' });
+    await runAlarmPrune(s);
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true });
+    // A promote gives it an executor: the pass and the scope agree on them, and its alarm has not judged with them.
+    const more = [MAIL, { deliveryId: 'executor:sms', eventType: 'b.sent' }];
+    try {
+      executors = more;
+      expect(await take(s, { executors: more })).toMatchObject({ handedOver: false, reason: expect.stringMatching(/other subscribers than it has now/) });
+      expect(await handOffOf(s)).toBeUndefined();
+      await runAlarmPrune(s);
+      expect(await take(s, { executors: more })).toMatchObject({ handedOver: true });
+    } finally {
+      executors = [MAIL];
+    }
   });
 
   it("takes it, pruning the call's batch only until its alarm has deleted in the hour; the alarm deletes what the pass would, and keeps an executor's event", async () => {
@@ -457,7 +488,7 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
   });
 
   it('a plain visit of a scope that never took part writes and keeps no key, even with a lap its cap left open', async () => {
-    const s = await freshScope();
+    const s = await freshScope(true, false);
     await plant(s);
     const keys = () => runInDurableObject(scopeDo(s), async (_i, state) => [...(await state.storage.list({ prefix: 'substrat:outbox-prune' })).keys()]);
     expect(await keys()).toEqual([]);

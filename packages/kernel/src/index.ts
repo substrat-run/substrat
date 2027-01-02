@@ -2212,9 +2212,11 @@ export {
   pruneScopeStorageRows,
   readBoundedTenantStorageGauge,
   recordScopeStorageRows,
+  ScopeVisitFailed,
   type ScopeStorageAttempt,
   type ScopeStorageFilter,
   type ScopeStorageReadingInput,
+  type ScopeVisitFailure,
   STORAGE_HISTORY_LIMIT_MAX,
 } from './storage-gauge.js';
 export { BILLING_ROLLUP_RETENTION_MONTHS, billingRollupHorizon } from './billing-retention.js';

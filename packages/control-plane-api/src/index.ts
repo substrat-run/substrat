@@ -662,6 +662,7 @@ export {
   kernelFreeMoveRefusal,
   versionsNotKnownKernelFree,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
@@ -1164,3 +1165,4 @@ export {
   type MintedConnectionBook,
   type MintedConnectionInput,
 } from './minted-connections.js';
+export { readUnboundInstalls, SCOPE_PROVISION_FAILED_OPERATION, SWEEP_PROVISION_FAILED_OPERATION, type UnboundInstallsDeps } from './unbound-installs.js';

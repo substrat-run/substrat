@@ -15,7 +15,9 @@ import {
   majorServingRefFor,
   MOVE_RETRY_WAITS_MS,
   MOVE_WAITS_CAP_MS,
+  retryScopeScriptCopies,
   stableDeploymentRefFor,
+  AUDITED_CALL_DEADLINE_MS,
   UNDER_MARK_MS,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
@@ -38,7 +40,7 @@ describe('a move whose source changes after its copy was read', () => {
   const publisher = tenantId.parse(ulid());
   const TYPED = { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] };
 
-  interface Store { ids: string[]; loadStamp: string | null; revision: number }
+  interface Store { ids: string[]; loadStamp: string | null; revision: number; carriedAway?: true }
   const stores = new Map<string, Store>();
   const signIn = new SignInStores();
   /** What the apps published from here on bind beside the scope's store. */
@@ -56,7 +58,7 @@ describe('a move whose source changes after its copy was read', () => {
   ];
   /** `found`: a scope with data in every script but the one it runs on. `listing`: its tables are asked for.
    *  What happens to one scope while a load of it into another script begins, once it has landed, and once a rollback point of it is taken. */
-  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; wiping?: () => void | Promise<void>; unmarked?: string } = {};
+  const hooks: { found?: { sid: string; from: string }; listing?: (ref: string) => void | Promise<void>; scope?: ScopeId; beforeLoad?: () => void; afterLoad?: () => void; snapshotTaken?: () => void; each?: (sid: string) => void; asked?: (ref: string) => void; delivering?: () => Promise<void>; seatRead?: () => Promise<void>; platformRows?: string; wiping?: (notAfter?: string) => void | Promise<void>; unmarked?: string } = {};
   /** The copies a reconcile reached, as `<script> <scope>`. */
   const reconciled: string[] = [];
   const deployment = (ref: string): VerticalClient =>
@@ -131,17 +133,17 @@ describe('a move whose source changes after its copy was read', () => {
         return { owner: null };
       },
       // Without `wiping`, a script from before the fenced wipe.
-      wipeCarriedCopy: async ({ scopeId: sid, expectLoadStamp, expectRevision }: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null }, opts?: { deadlineMs?: number }) => {
+      wipeCarriedCopy: async ({ scopeId: sid, expectLoadStamp, expectRevision, notAfter }: { scopeId: string; expectLoadStamp: string | null; expectRevision?: string | null; notAfter?: string }, opts?: { deadlineMs?: number }) => {
         if (!hooks.wiping) return 'unfenced';
         deadlines.push(['wipe', opts?.deadlineMs]);
-        await hooks.wiping();
+        await hooks.wiping(notAfter);
         const now = storeOf(ref, sid);
         if (now.loadStamp !== expectLoadStamp || (expectRevision !== undefined && String(now.revision) !== expectRevision)) {
           // Written and not loaded: the store marks the copy as kept, in its own transaction.
-          if (now.loadStamp === expectLoadStamp) kept.add(`${ref} ${sid}`);
+          if (now.loadStamp === expectLoadStamp && !now.carriedAway) kept.add(`${ref} ${sid}`);
           return { wiped: false };
         }
-        stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1 });
+        stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1, carriedAway: true });
         return { wiped: true };
       },
       keptCopy: async (sid: string) => (kept.has(`${ref} ${sid}`) ? { carriedTo: 'elsewhere', keptAt: '2026-10-03T00:00:00.000Z', revision: String(storeOf(ref, sid).revision) } : null),
@@ -153,7 +155,7 @@ describe('a move whose source changes after its copy was read', () => {
         stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1 });
         return { discarded: true };
       },
-      readTombstoneTable: async () => ({ columns: [], rows: [] }),
+      readTombstoneTable: async (sid: string) => ({ columns: ['key', 'value'], rows: storeOf(ref, sid).carriedAway ? [['carried_away', '{}']] : [] }),
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
     }) as unknown as VerticalClient;
 
@@ -1336,6 +1338,38 @@ describe('a move whose source changes after its copy was read', () => {
       hooks.unmarked = await refOf((await record(preview.sid)).vertical!, preview.to);
       expect((await preview.go()).status).toBe(200);
       expect(await routed(preview.sid)).toBe(hooks.unmarked);
+    });
+
+    it.each([['names the time it is good for, inside the mark', true], ['names none to a script from before it could say since when it is shut', false]])(
+      'the wipe of the copy a preview left %s, and one that gives no answer keeps its mark', async (_what, says) => {
+        const { sid, go } = await bindTo(false);
+        const from = await routed(sid);
+        if (!says) signIn.unsealed.add(from);
+        const named: (string | undefined)[] = [];
+        hooks.wiping = (notAfter) => { named.push(notAfter); throw new ControlPlaneError(503, 'no answer'); };
+        expect((await go()).status).toBe(200);
+        expect([named.length, of(sid, 'move:').length]).toEqual([1, 1]);
+        if (!says) return expect(named).toEqual([undefined]);
+        const ms = Date.parse(named[0]!) - Date.now();
+        expect(ms > AUDITED_CALL_DEADLINE_MS - 5_000 && ms <= UNDER_MARK_MS).toBe(true);
+      });
+
+    it('who the copy a preview left lets in stays where its wipe is made and the scope then gives no second mark, and goes with the clean-up', async () => {
+      const { sid, go } = await bindTo(false);
+      const from = await routed(sid);
+      signIn.fill(from, t, sid);
+      let delivery = '';
+      hooks.wiping = () => void (delivery = given('settings:', sid));
+      const seen = async () => [
+        storeOf(from, sid).ids, (await signIn.held(from, t, sid)).people,
+        (await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.scriptRef === from).map((c) => c.state),
+      ];
+      expect((await go()).status).toBe(200);
+      expect(await seen()).toEqual([[], ['member', 'owner'], ['eligible']]);
+      marks.delete(delivery);
+      hooks.wiping = () => {};
+      await retryScopeScriptCopies({ admin: host.admin, actor: staff, resolveRef: async (ref) => deployment(ref) }, 100, t, undefined, sid);
+      expect(await seen()).toEqual([[], [], ['done']]);
     });
 
     it.each(TWO)('%s given up on is not made later by the bind that was still under way', async (_what, make) => {
