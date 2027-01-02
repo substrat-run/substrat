@@ -27,7 +27,10 @@ import {
   SOURCE_READ_REASON,
   substratError,
   errorCodeOf,
+  isSubstratError,
   type ScopeId,
+  type SourceItemPresignRequest,
+  type SourceItemPresignResult,
   type SourceReadProof,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -59,8 +62,14 @@ export interface SourceItemOpenOptions<E extends Env = Env> {
   person: (c: Context<E>) => Awaitable<SourceOpenPerson | null>;
   /** The app's operation that checks the key and mints: handed `{ entityId, inline }`, answers the proof. */
   operation: string;
-  /** How the worker reaches the platform (`CONTROL_PLANE_URL`). */
-  access: (c: Context<E>) => ConnectionReadAccess;
+  /** How the worker reaches the platform (`CONTROL_PLANE_URL`). Not needed with `relay`. */
+  access?: (c: Context<E>) => ConnectionReadAccess;
+  /**
+   * Where the link is signed, for routes that run in their facet, which have no network: the door's
+   * `door.platform.presignSourceItem`. The platform holds the tenant and scope, so the request names neither.
+   * Left out, it is asked from the worker with `access`, as always.
+   */
+  relay?: (c: Context<E>, request: Omit<SourceItemPresignRequest, 'tenantId' | 'scopeId'>) => Promise<SourceItemPresignResult>;
   /** The fallback for a browser that sends no `Sec-Fetch-Site`. Absent: such a request is refused. */
   oneUseTokens?: { key: string; spent: SpentTokens };
   /** Test seam for the clock (epoch ms). */
@@ -161,6 +170,9 @@ export function mountSourceItemOpen<E extends Env>(app: Hono<E>, options: Source
   if (!options.path.includes(':entityId')) {
     throw new Error(`mountSourceItemOpen: the path '${options.path}' names no :entityId — the route is named by the app's entity`);
   }
+  if (options.relay === undefined && options.access === undefined) {
+    throw new Error('mountSourceItemOpen: name `relay` (routes that run in their facet, door.platform.presignSourceItem) or `access` (a worker, CONTROL_PLANE_URL) — the route has no way to reach the platform');
+  }
   app.get(options.path, async (c) => {
     try {
       // A browser session only: a bearer token is what an agent or a script holds (§4.2).
@@ -197,14 +209,21 @@ export function mountSourceItemOpen<E extends Env>(app: Hono<E>, options: Source
         if (code === 'permission_denied' || code === 'not_found') throw substratError('not_found', 'No such file.');
         throw err;
       }
-      const link = await reaching(() => presignSourceItem({
-        ...options.access(c),
-        tenantId: person.tenantId,
-        scopeId: person.scopeId,
-        proof: proof.proof,
-        connectionId: proof.connectionId,
-        itemId: proof.itemId,
-      }));
+      const asked = { proof: proof.proof, connectionId: proof.connectionId, itemId: proof.itemId };
+      const link = await reaching(async () => {
+        if (options.relay === undefined) {
+          const access = options.access?.(c) ?? ({ controlPlaneUrl: undefined } as unknown as ConnectionReadAccess);
+          return presignSourceItem({ ...access, tenantId: person.tenantId, scopeId: person.scopeId, ...asked });
+        }
+        try {
+          return await options.relay(c, asked);
+        } catch (err) {
+          // A refusal that crossed the door's handle, as the direct call raises it, so one rule answers both.
+          if (!isSubstratError(err)) throw err;
+          const { reason } = err.extensions as { reason?: unknown };
+          throw new ConnectionRequestError('the platform refused the link', err.status, err.code, typeof reason === 'string' ? reason : undefined);
+        }
+      });
       return c.body(null, 302, { location: link.url, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
     } catch (err) {
       // The platform's refusal is answered by its code alone, naming no link and no item.
