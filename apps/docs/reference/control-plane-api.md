@@ -208,6 +208,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   lookup existed) leaves the erasure owed, with nothing erased; naming the sign-ins skips the lookup.
   Every other script that keeps sign-in records of the scope is asked as well, and what is found is kept
   with the owed erasure and erased from the stores at each try, also while a script has not answered.
+  At an app that takes its people from this one, the store ids found for the person are kept with its
+  owed erasure before its people door is asked, and the sign-ins the body names are used for its stores
+  too, beside those found there. While they cannot be found or kept, the door is not asked and the
+  erasure stays owed at that app. Naming sign-ins does not skip that lookup: an app whose deployment
+  cannot answer it is pushed again. For a child scope among them, the ids its parent's logins give are
+  kept with its owed erasure before anything is erased at the parent.
   An erasure that cannot finish for a reason that passes (a move or rollback holding the scope, a
   copy move in flight, a deployment or store out of reach) is **owed**: held before anything is
   erased, answered `202` with `{ owed, status }`, and tried again by the scheduled pass (15 minutes

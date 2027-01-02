@@ -13,7 +13,7 @@ import { errorCodeOf, peopleOfManifestJson, shredStatusNoteOf, type DependentEra
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { RunningVersionNotOnRecord, runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { followBinding, changePeople, type ScopeMarks } from './sign-in-record.js';
+import { followBinding, changePeople, type ScopeMark, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /** A page of versions read while judging a scope whose serving script names no version. */
@@ -200,19 +200,33 @@ function notReachedReason(scopeId: string, via: string, { scopeId: link, vertica
  * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so. So does one
  * that is being moved (`changePeople`): nothing was erased there, and the next try asks where it then runs.
  */
-export function erasePersonAtScope(deps: {
+export function erasePersonAtScope<C extends Pick<VerticalClient, 'erasePerson'>>(deps: {
   admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch' | ScopeMarks>;
   actor: PlatformActorId;
   /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
   moveWaitMs?: number;
-  deploymentOf: (scope: Scope) => Promise<Pick<VerticalClient, 'erasePerson'> | undefined>;
+  deploymentOf: (scope: Scope) => Promise<C | undefined>;
+  /**
+   * K-67: keeps what the door removes and the person's own data is still erased by (`ControlPlaneApi.keepStoreActors`),
+   * at the very deployment the door is then asked at. A throw leaves the door not asked and the erasure owed: a later
+   * try can find them only while the door has not removed them. A plane with scope stores passes it.
+   */
+  beforeDoor?: (at: { scope: Scope; principal: string; deployment: C }) => Promise<void>;
 }): (owed: Pick<OwedDependentErasure, 'tenantId' | 'scopeId'>, principal: string) => Promise<unknown> {
   return async ({ tenantId, scopeId }, principal) => {
     const scope = await deps.admin.getScopeRecord(deps.actor, tenantId as TenantId, scopeId as ScopeId);
     if (!scope) throw new Error(`scope ${scopeId} is not in the directory`);
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
-    const at = followBinding(deps, scope, deployment, deps.deploymentOf);
+    const follow = followBinding(deps, scope, deployment, deps.deploymentOf);
+    const at = async (mark: ScopeMark | null): Promise<C> => {
+      const instance = await follow(mark);
+      // 409: nothing was sent, so the mark ends here, and it is never read as an app that runs no door.
+      await deps.beforeDoor?.({ scope, principal, deployment: instance }).catch((err: unknown) => {
+        throw new ControlPlaneError(409, `its people door was not asked: ${err instanceof Error ? err.message : String(err)}`);
+      });
+      return instance;
+    };
     const outcome = await changePeople(deps, scope.tenantId, scope.id, at, (instance) =>
       instance.erasePerson({ tenantId, scopeId, principal }),
     ).catch((err: unknown) => {

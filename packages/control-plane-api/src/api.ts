@@ -619,8 +619,8 @@ const STORE_ERASE_ACTORS_MAX = 64;
 
 /** What finds the store actors of a person whose erasure named no sign-in (`storeActorFinder`). */
 interface StoreActorFinder {
-  /** Those of the logins the script on record binds to them, and for a child scope its parent's. */
-  onRecord(ref: string | null, subjectId: string): Promise<string[]>;
+  /** Those of the logins the script on record (`at`, or its deployment) binds to them, and for a child scope its parent's. */
+  onRecord(at: string | null | VerticalClient, subjectId: string): Promise<string[]>;
   /** Those of logins another script of the scope binds to them. Absent where no sign-in is recorded for the scope. */
   of?(subs: readonly string[]): Promise<string[]>;
 }
@@ -2170,7 +2170,10 @@ class OtherScriptsLeft extends ControlPlaneError {
     super(503, `${left} more scripts, which may hold some of the app's data, are still to be asked`);
   }
 }
+/** A person's logins could not be read, where sign-ins the request names do not stand in for them: said on the owed row, since only a push may end it. */
+class LoginsNotRead extends ControlPlaneError {}
 const owedReasonOf = (err: unknown, status: number): string =>
+  err instanceof LoginsNotRead ? `${status}: the person's logins, which a child app's store needs, could not be read here; if the app cannot answer, push it again: naming them does not skip this` :
   err instanceof OtherScriptsLeft ? `${status}: ${err.left} more scripts of the app are still to be asked` :
   err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` :
   err instanceof OtherScriptSilent ? `${status}: script '${err.ref}' ${err.why}` : `${status}: ${err instanceof z.ZodError
@@ -4311,6 +4314,8 @@ export const MOVE_WAITS_CAP_MS = 30_000;
  */
 export type ControlPlaneApi = Hono<{ Variables: Vars }> & {
   retryOwedErasures(input: { actor: PlatformActorId; now?: string; limit?: number; due?: readonly DueOwedErasure[] }): Promise<{ erased: number; settled: number; owed: number }>;
+  /** `erasePersonAtScope`'s `beforeDoor`, for a run that asks the dependents' doors outside a request: the pass and the tenant's alarm. */
+  keepStoreActors(input: { actor: PlatformActorId; scope: Scope; principal: string; deployment: VerticalClient }): Promise<void>;
 };
 
 export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlPlaneApi {
@@ -8316,22 +8321,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * by the parent's recorded sign-in and the parent holds their login, for the same principal: for a
    * child both are read at the parent too.
    *
+   * `namingSkips`: whether sign-ins named in the body stand in for this lookup, for what a refusal tells the caller to do.
+   *
    * `of` is the same for the logins any other script of the scope had, which its mark removes (`SignInMarks.logins`).
    */
-  const storeActorFinder = async (c: ReqCtx, scope: Scope): Promise<StoreActorFinder | undefined> => {
+  const storeActorFinder = async (c: ReqCtx, scope: Scope, namingSkips = true): Promise<StoreActorFinder | undefined> => {
     const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
     if (keys === null) throw new ControlPlaneError(503, 'the store actor keys this control plane holds are not usable; nothing was erased');
     const scopeSignIn = c.var.admin.scopeSignIn?.bind(c.var.admin);
     if (!keys || keys.length === 0 || !scopeSignIn) return undefined;
     const unfound = (why: string) =>
-      new ControlPlaneError(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); nothing was erased. Name them in the body ({ signIns }) to erase without the lookup`);
+      new (namingSkips ? ControlPlaneError : LoginsNotRead)(503, `the person's sign-ins in scope ${scope.id} could not be found (${why}); ${namingSkips ? 'nothing was erased. Name them in the body ({ signIns }) to erase without the lookup' : 'if it cannot answer, push the app again: naming them does not skip this'}`);
     const actorsOf = async (issuer: string, subs: readonly string[]) => (await Promise.all(subs.map((sub) => storePersonActors(keys, issuer, sub)))).flat();
     const own = await scopeSignIn(c.get('actor'), scope.tenantId, scope.id);
     /** The person's actors as the router signs them for a call dispatched to `at`. */
-    const actorsAt = async (at: Scope, atRef: string | null, signIn: { issuer: string } | null, subjectId: string): Promise<string[]> => {
+    const actorsAt = async (at: Scope, atRef: string | null | VerticalClient, signIn: { issuer: string } | null, subjectId: string): Promise<string[]> => {
       if (!signIn) return [];
       // The deployment the erasure redacts through: the script the scope runs, else its vertical by slug.
-      const deployment = atRef ? await options.resolveVerticalRef?.(atRef, at) : await verticalForScope(c, at);
+      const deployment = !atRef ? await verticalForScope(c, at) : typeof atRef === 'string' ? await options.resolveVerticalRef?.(atRef, at) : atRef;
       if (!deployment) throw unfound('no deployment resolves for the scope');
       try {
         return await actorsOf(signIn.issuer, await deployment.personLogins({ tenantId: at.tenantId, scopeId: at.id, principal: subjectId }));
@@ -8349,6 +8356,43 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       },
       ...(own ? { of: (subs) => actorsOf(own.issuer, subs) } : {}),
     };
+  };
+
+  /**
+   * K-64: what each child of `scope` with a store, of those `owed` names, is still erased by: the store actors of the
+   * person's logins at `scope` (`at`, as `onRecord` takes it), since a child's store calls are signed by its parent's
+   * sign-in. Found before anything removes those logins. Sign-ins the request names do not stand in for a lookup that fails.
+   */
+  const childStoreActors = async (c: ReqCtx, scope: Scope, at: string | null | VerticalClient, subjectId: string, owed: () => Promise<ReadonlySet<string>>): Promise<Map<string, string[]>> => {
+    const children = options.storeActorKeys ? await c.var.admin.listScopes(c.get('actor'), { tenantId: scope.tenantId, parentScopeId: scope.id }) : [];
+    const ids = children.length > 0 ? await owed() : new Set<string>();
+    const withStore: string[] = [];
+    for (const child of children) if (ids.has(child.id) && await platformStoresOf(c, child)) withStore.push(child.id);
+    if (withStore.length === 0) return new Map();
+    const found = await (await storeActorFinder(c, scope, false))?.onRecord(at, subjectId) ?? [];
+    return new Map(withStore.map((id) => [id, found]));
+  };
+
+  /**
+   * K-63: a dependent's people door removes the logins its store actors are found by, and its own data is erased only
+   * after the door. So they are found before it, at the deployment the door is asked at, and kept on the owed row of its
+   * own data, which every later try of it reads (`erasePersonAtScope`'s `beforeDoor`), and on that of each child of it
+   * still owed an erasure of the person (`childStoreActors`). Whether the store can erase a person yet is not asked:
+   * they are kept for when it can. Answers the rows they were kept on.
+   */
+  const keepStoreActors = async (c: ReqCtx, { scope, principal, deployment }: { scope: Scope; principal: string; deployment: VerticalClient }): Promise<DueOwedErasure[]> => {
+    const { admin } = c.var;
+    if (!options.storeActorKeys || !admin.holdOwedErasure) return [];
+    const keep = await childStoreActors(c, scope, deployment, principal, async () => {
+      const owed = await admin.owedErasures?.(c.get('actor'), scope.tenantId);
+      return new Set([...(owed?.dependents ?? []), ...(owed?.erasures ?? [])].filter((o) => o.subjectId === principal).map((o) => o.scopeId as string));
+    });
+    if (await platformStoresOf(c, scope)) keep.set(scope.id, await (await storeActorFinder(c, scope, false))?.onRecord(deployment, principal) ?? []);
+    const rows: DueOwedErasure[] = [];
+    for (const [id, found] of keep) {
+      if (found.length > 0) rows.push(await admin.holdOwedErasure(c.get('actor'), scope.tenantId, id as ScopeId, principal, null, found));
+    }
+    return rows;
   };
 
   /** The deployment of `scope` as a call under a mark finds it (`followBinding`). */
@@ -15318,6 +15362,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...deliveryDeps(c),
       admin: c.var.admin,
       deploymentOf: (dependent) => verticalForScope(c, dependent),
+      beforeDoor: async (at) => {
+        // The rows as they are now, for the tries of the own data right after the doors.
+        for (const row of await keepStoreActors(c, at)) if (ownDataHeld.has(row.scopeId)) ownDataHeld.set(row.scopeId, row);
+      },
     });
     /** Each dependent's own data, held as owed beside its door (below), by scope. */
     let ownDataHeld = new Map<string, DueOwedErasure>();
@@ -15407,6 +15455,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // this (a door, the outcomes' write, the worker) leaves each one for the scheduled pass rather than
     // unrecorded; held after the refusals, so an erasure refused with nothing erased owes nothing, since
     // the scheduled pass asks a dependent's door without checking that the master erased.
+    // K-64: found here, before this scope's own logins go, for its children among them. A lookup that fails is such a refusal.
+    const ofChildren = ownDataOf.length > 0 ? await childStoreActors(c, scope, currentRef, subjectId, async () => new Set(ownDataOf.map((d) => d.scopeId as string))) : undefined;
     await holdDependents({ admin: c.var.admin, actor: c.get('actor'), tenantId, subjectId, dependents }).catch(relayHostRefusal);
     // K-63: each dependent's own data (its declared rows, event payloads, stores, key and tombstone) is owed from
     // here too, in the owed-erasure ledger its own scope's erasure uses, so a failure anywhere after this leaves it
@@ -15414,11 +15464,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // nothing of it.
     // Held after the doors, never before: an own-data row whose door is not owed is tried without waiting for one.
     // A stop between the two leaves a door with no own-data row, which the pass holds (`stillToHold`).
+    // K-67: the sign-ins the request names are kept as found ones there, never as all there are: the person may sign in
+    // to that app with others, which are still looked for.
     if (ownDataOf.length > 0 && c.var.admin.holdOwedErasure && c.var.admin.recordOwedErasure) {
       const hold = c.var.admin.holdOwedErasure;
       ownDataHeld = new Map();
       for (const d of ownDataOf) {
-        ownDataHeld.set(d.scopeId, await hold(c.get('actor'), tenantId, d.scopeId, subjectId, null).catch(relayHostRefusal));
+        ownDataHeld.set(d.scopeId, await hold(c.get('actor'), tenantId, d.scopeId, subjectId, null, [...(given ?? []), ...(ofChildren?.get(d.scopeId) ?? [])]).catch(relayHostRefusal));
       }
     }
     /**
@@ -31047,7 +31099,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });
   });
 
-  return Object.assign(app, { retryOwedErasures });
+  return Object.assign(app, {
+    retryOwedErasures,
+    keepStoreActors: async ({ actor, ...at }: Parameters<ControlPlaneApi['keepStoreActors']>[0]) =>
+      void (await keepStoreActors({ get: () => actor, var: { host, admin: host.admin } }, at)),
+  });
 }
 
 /** Why a store attach does not upload a script holding values of its own (`reuploadForStores`). */

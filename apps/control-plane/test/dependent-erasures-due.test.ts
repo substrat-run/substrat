@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
-import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, storePersonActors, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { DEPENDENT_ERASURE_PASS_MAX, DEPENDENT_ERASURE_RETRY_MS, nextDependentErasureAt, ulid } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 
@@ -32,6 +32,10 @@ const reach = {
     get: () => ({
       fetch: async (input: string | Request, init?: RequestInit) => {
         const request = new Request(input as string, init);
+        if (new URL(request.url).pathname === '/internal/people/logins') {
+          asked.push('logins');
+          return Response.json({ subs: ['user-1'] });
+        }
         if (new URL(request.url).pathname !== '/internal/people/erase') return new Response('not here', { status: 404 });
         const door = doorOf.get(((await request.json()) as { scopeId?: string }).scopeId ?? '');
         if (!door) return new Response('not here', { status: 404 });
@@ -180,6 +184,37 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const { row, alarm } = await itemOf(t);
     expect(row?.nextAt).toBe(Math.min(...next));
     expect(alarm).toBe(Math.min(...next));
+  });
+
+  it("finds the person's store actors before the door is asked, and keeps them on the row of the own data", async () => {
+    const h = host();
+    const slug = `acme/shelf-${t.toLowerCase().slice(-10)}`;
+    const versionId = ulid();
+    const ref = `shelf-${versionId.toLowerCase()}`;
+    await h.admin.registerVertical(actor, { slug, name: slug, source: 'cli', ownerTenant: t });
+    await h.admin.publishVersion(actor, {
+      id: versionId, verticalSlug: slug, version: `1.0.${versionId.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: ref,
+      manifestJson: JSON.stringify({
+        version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+        scopeStores: [{ binding: 'GRAPH', driver: 'graph' }],
+      }),
+    });
+    await h.admin.setVerticalServing(actor, slug, { versionId, ref, doClasses: [], migrationTag: 'v1' });
+    const s = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: s, vertical: slug });
+    await h.admin.activateScope(actor, t, s);
+    const signIn = { issuer: 'https://issuer.example', clientId: 'app' };
+    await h.admin.recordScopeSignIn!(actor, t, s, signIn);
+    doorOf.set(s, 'up');
+    const subject = ulid();
+    await h.admin.holdDependentErasures!(actor, t, subject, [{ vertical: slug, scopeId: s }]);
+    await dueIn(subject, { door: -1_000 });
+    asked.length = 0;
+    const KEY = 'store-actor-key-0123456789abcdef0123456789abcdef';
+    await fire(t, { STORE_ACTOR_KEYS: KEY });
+    expect(asked).toEqual(['logins', 'up']);
+    const [row] = (await h.admin.dueOwedErasures!(actor, '9999-01-01T00:00:00.000Z', 100, t)).filter((e) => e.subjectId === subject);
+    expect(row).toMatchObject({ scopeId: s, found: await storePersonActors([KEY], signIn.issuer, 'user-1') });
   });
 
   it('puts own data due 3 s before its door off to that door, counting no try, and takes it in the run the door answers in; with the door still down, nothing is due before the door', async () => {
