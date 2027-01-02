@@ -52,8 +52,8 @@ const pinHost = (root: string, version: string, body: string) => {
 };
 
 /** A pinned vertical-host at `version` with a `./connectors`, as every one from 0.164.0 has. */
-const pinConnectorsHost = (root: string, version = '0.164.0') => {
-  pinHost(root, version, 'export {};\n');
+const pinConnectorsHost = (root: string, version = '0.164.0', body = 'export {};\n') => {
+  pinHost(root, version, body);
   write(root, 'node_modules/@substrat-run/vertical-host/package.json',
     JSON.stringify({ name: '@substrat-run/vertical-host', version, type: 'module', exports: { '.': './index.js', './connectors': './connectors.js' } }));
   write(root, 'node_modules/@substrat-run/vertical-host/connectors.js', 'export function declareConnectorEvents() {}\n');
@@ -703,6 +703,23 @@ describe('substrat entry (#3525)', () => {
     // And the operations as data, made by the app's vertical-host: the entry imports none of its spec.
     expect(config.operationSurface).toEqual({ kind: 'substrat.operation-surface', by: 'pinned host', operations: ['desk/join'], options: null });
     expect(config.operations).toEqual([]);
+  });
+
+  it.each([
+    ["holds the app's own connectors as their routing, beside no code of theirs", RENDER_FACETS.replace('declaredApp(', 'facetConnectorCalls(declaredApp('), undefined],
+    ['refuses an emitter that would run none of them', RENDER_FACETS, /model-emit 9\.9\.9 does not run substrat\.entry\.connectors beside routesFacet[^]*Remedy: upgrade it/],
+  ])('an app with connectors and every scope and route in a facet (D-91): %s', async (_, emitter, refusal) => {
+    declareRoutes();
+    declareScopes((s) => (s.entry.routesFacet = true));
+    declareConnectors(true);
+    write(root, 'src/connectors.ts', "export const connectors = { declarations: () => [{ provider: 'acme.crm', label: 'CRM', events: ['desk.landed'] }] };\n");
+    pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinConnectorsHost(root, '8.8.8', SURFACING_HOST);
+    pinEmitter(root, '9.9.9', emitter);
+    if (refusal) return void (await expect(emitEntry(root)).rejects.toThrow(refusal));
+    await emitEntry(root);
+    const config = JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!);
+    expect(config).toMatchObject({ connectors: './connectors.js', connectorRouting: [{ provider: 'acme.crm', events: ['desk.landed'] }] });
   });
 
   it('carries the app\'s document inside the operations as data, from every bag the declaration names (25d A)', async () => {

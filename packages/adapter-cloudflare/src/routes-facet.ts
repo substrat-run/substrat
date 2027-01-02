@@ -20,6 +20,7 @@ import * as ambient from 'cloudflare:workers';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
   LIVE_MODE_HEADER,
+  PLATFORM_ROUTES_CONNECTORS_KEY,
   PLATFORM_ROUTES_DOOR_KEY,
   PLATFORM_ROUTES_HOOKS_KEY,
   PROBLEM_CONTENT_TYPE,
@@ -32,7 +33,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import type { LiveReadSurface } from '@substrat-run/kernel';
-import { readRoutesLiveAsk, ROUTES_FACET_HOOKS_ENTRYPOINT, type RoutesHooksLike } from './routes-live.js';
+import { readRoutesLiveAsk, ROUTES_FACET_CONNECTORS_ENTRYPOINT, ROUTES_FACET_HOOKS_ENTRYPOINT, type ConnectorCallsLike, type RoutesHooksLike } from './routes-live.js';
 import { SCOPE_FACET_COMPATIBILITY_DATE } from './scope-supervisor-do.js';
 
 /** The name the live-read handle has in a routes facet's env. */
@@ -236,6 +237,65 @@ export function routesScopeTarget<T extends RoutesScopeCallsLike>(calls: T): T {
   return new RoutesScopeTargetRpc(calls) as unknown as T;
 }
 
+/** What one connector call may do: vertical-host's `connectorFacetTargetOf`. */
+export interface ConnectorFacetCallsLike {
+  invoke(operation: string, input: unknown): Promise<unknown>;
+  upload(upload: never): Promise<unknown>;
+  open(attachmentId: string): Promise<unknown>;
+  send(request: never): Promise<unknown>;
+}
+
+/** One connector call's target, as RPC carries it: its four calls, made back here. */
+class ConnectorFacetTargetRpc extends RpcTarget {
+  readonly #calls: ConnectorFacetCallsLike;
+  constructor(calls: ConnectorFacetCallsLike) {
+    super();
+    this.#calls = calls;
+  }
+  invoke(operation: string, input: unknown): Promise<unknown> {
+    return this.#calls.invoke(operation, input);
+  }
+  upload(upload: unknown): Promise<unknown> {
+    return this.#calls.upload(upload as never);
+  }
+  open(attachmentId: string): Promise<unknown> {
+    return this.#calls.open(attachmentId);
+  }
+  send(request: unknown): Promise<unknown> {
+    return this.#calls.send(request as never);
+  }
+}
+
+/** A connector call's target for RPC: `facetConnectorCalls`' `target`, made for one call. */
+export function connectorFacetTarget<T extends ConnectorFacetCallsLike>(calls: T): T {
+  return new ConnectorFacetTargetRpc(calls) as unknown as T;
+}
+
+/** Whose connector isolate is asked for: one connection's (vertical-host's `ConnectorIsolateOf`). */
+export interface ConnectorIsolateOfLike {
+  readonly tenantId: TenantId;
+  readonly connectionId: string;
+}
+
+/**
+ * The loader id of an isolate that runs an app's own connectors: one per (release, tenant, app, connection),
+ * never the routes' own, so what a connector is handed is in no isolate the app's pages or another connection
+ * run in. A typed credential's trial names no connection, and is given an id nothing else ever asks for.
+ */
+export function connectorFacetId(release: string, of: ConnectorIsolateOfLike | null, app: string): string {
+  return of === null ? `connectors:${release}:typed-${crypto.randomUUID()}:${app}` : `connectors:${release}:${of.tenantId}:${app}:${of.connectionId}`;
+}
+
+/**
+ * The app's connector code as the platform's routes module loads it: the release's routes text, with no
+ * network and nothing in its env, so what a call may do is the target it is handed. Undefined in a script
+ * the platform supplies no routes module to.
+ */
+export function connectorCallsFrom(): ((of: ConnectorIsolateOfLike | null) => ConnectorCallsLike) | undefined {
+  const published = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_ROUTES_CONNECTORS_KEY)];
+  return typeof published === 'function' ? (published as (of: ConnectorIsolateOfLike | null) => ConnectorCallsLike) : undefined;
+}
+
 /**
  * The door handle's class. Export it from the main module and hand `ctx.exports.<name>({ props: {
  * tenantId } })` to `loadRoutesFacet` as `door`. `callsFor` is the platform's door for that tenant:
@@ -365,6 +425,8 @@ export interface LocalRoutesFacet {
    * network to name a scope to, so its isolate is the tenant's whatever scope is passed.
    */
   hooks(tenant: TenantId, scope?: ScopeId): RoutesHooksLike;
+  /** The app's own connectors from the same text, in an isolate of their own (`connectorCallsFrom`). */
+  connectors(of: ConnectorIsolateOfLike | null): ConnectorCallsLike;
 }
 
 type Loopback = (options: { props: { tenantId: string } }) => Fetcher;
@@ -395,5 +457,14 @@ export function localRoutesFacet(options: LocalRoutesFacetOptions): LocalRoutesF
   return {
     fetcher: (tenant) => worker(tenant).getEntrypoint(),
     hooks: (tenant) => worker(tenant).getEntrypoint(ROUTES_FACET_HOOKS_ENTRYPOINT) as unknown as RoutesHooksLike,
+    connectors: (of) => {
+      const env = ambient.env as unknown as Record<string, unknown>;
+      const loader = env.SCOPE_LOADER as WorkerLoader | undefined;
+      if (!loader) throw new Error('connectors: a local run needs the SCOPE_LOADER binding');
+      const id = connectorFacetId(String(env.SUBSTRAT_VERSION_ID ?? 'local'), of, options.app);
+      return loader
+        .get(id, () => ({ ...routesFacetCodeFrom(env), env: {}, globalOutbound: null }))
+        .getEntrypoint(ROUTES_FACET_CONNECTORS_ENTRYPOINT) as unknown as ConnectorCallsLike;
+    },
   };
 }

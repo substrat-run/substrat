@@ -77,6 +77,7 @@
     "@types/node": "catalog:",
     "@types/ws": "^8.5.10",
     "better-sqlite3": "catalog:",
+    "fflate": "^0.8.2",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

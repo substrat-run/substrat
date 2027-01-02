@@ -59,6 +59,7 @@
       "document": "src/api.ts",
       "routes": "src/entry-routes.ts",
       "scopes": "supervised",
+      "broker": "supervised",
       "routesFacet": true,
       "platformHost": true
     },

@@ -139,7 +139,10 @@ pnpm add @substrat-run/adapter-cloudflare
   ([`substrat.handWrittenEntry`](/reference/cli#entry)): `supervisedScopesFrom(env)`, spread into every
   `CloudflareScopeHost`, hands the host the second class where the push bound one and nothing where it did not.
   Registered with `keepObjectBrokers`, a broker object that already holds rows stays an object and every
-  other runs through the supervisor (`chooseBrokerForm`). It is shown
+  other runs through the supervisor (`chooseBrokerForm`). Staff can have one such broker moved into a
+  facet and back, with a limit on what it may copy, and one moved into a facet put back to its rows from
+  before. `BROKER_MOVES`, off by default, gates a move and shutting a broker to put it back; one that is
+  shut can be put back, opened or cancelled without it. It is shown
   in local workerd; an upload carries the scope's facet only for an app the platform has opened it for, and the
   broker's only where that is opened too; `substrat push` asks first and says no before it uploads.
 - **An app's routes in an isolate of their own** — `loadRoutesFacet` loads an app's routes per
@@ -154,7 +157,7 @@ pnpm add @substrat-run/adapter-cloudflare
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
   heal used to make, a scope's storage-gauge reading, an install's provision reconcile, the tenant's
-  meter reading of the day and a subject erasure still owed. A directory write arms it after commit,
+  meter reading of the day, and an erasure still owed, a dependent app's or a person's. A directory write arms it after commit,
   and the pass still hands it what a missed handoff left. Reaps, copy cleanup, lifecycle deliveries
   and gauge readings are the alarm's wherever the object is bound and the deployment can reach a
   script: the pass no longer does them itself. A custom hostname's issuance and heal still move behind

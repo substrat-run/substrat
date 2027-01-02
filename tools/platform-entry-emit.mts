@@ -98,10 +98,10 @@ const ROUTES_COMPATIBILITY = '__SUBSTRAT_ROUTES_COMPATIBILITY__';
  * check the entry already carries (9 164 bytes when written, 10 643 once it handed the door's paths on
  * and carried the platform's records to a rebuilt request, 12 071 once it carried the routes' exit
  * to the egress gate, 12 675 once that exit named the caller and the isolate its scope, D-91, 14 095
- * once it judged a path in one normal form, the one the router matches); this refuses one that grew a
- * dependency.
+ * once it judged a path in one normal form, the one the router matches, 14 556 once it loaded the app's own
+ * connectors in an isolate of their own, D-91); this refuses one that grew a dependency.
  */
-const ROUTES_CEILING_BYTES = 14_500;
+const ROUTES_CEILING_BYTES = 15_000;
 /**
  * #3466 (§8 of the target architecture): a supervised scope's exit to the egress gate, adapter-cloudflare's
  * `FacetEgressEntrypoint`, exported by the platform entry for a release carrying a scope facet under the
@@ -134,9 +134,9 @@ const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
  * It imports nothing but `cloudflare:workers` and contracts' zod-free gate rule and deny list (3 745
  * bytes when written, 5 832 once it was fed the platform's deny list and refused address literals, §8
  * row 39, 6 155 once it read the tenant a supervised scope's exit claims, #3466, 7 787 once it could be
- * handed a tenant's policy, #3476); this refuses one that grew a dependency.
+ * handed a tenant's policy, #3476, 8 160 once it answers a spent rate limit as one, D-91); this refuses one that grew a dependency.
  */
-const EGRESS_GATE_CEILING_BYTES = 8_000;
+const EGRESS_GATE_CEILING_BYTES = 8_500;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
 /**

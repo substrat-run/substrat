@@ -266,9 +266,9 @@ test('decide: a wrangler config selects contracts, the router source selects the
     decide({ event: 'pull_request', base: 'B', files, lockfile: () => assert.fail('not read'), all, selectChanged: (extra) => ((asked = extra), [all[1]]) });
     return asked;
   };
-  assert.deepEqual(ask(['apps/router/wrangler.jsonc', 'apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/contracts', '@substrat-run/control-plane', '@substrat-run/vertical-egress']);
+  assert.deepEqual(ask(['apps/router/wrangler.jsonc', 'apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/contracts', '@substrat-run/control-plane', '@substrat-run/demo-tock', '@substrat-run/vertical-egress']);
   assert.deepEqual(ask(['demos/auth-server/wrangler.jsonc']), ['@substrat-run/contracts']);
-  assert.deepEqual(ask(['apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane', '@substrat-run/vertical-egress']);
+  assert.deepEqual(ask(['apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane', '@substrat-run/demo-tock', '@substrat-run/vertical-egress']);
   assert.deepEqual(ask(['demos/todo/wrangler.jsonc', 'apps/router/test/a.test.ts', 'apps/router/src2/x.ts']), []);
 });
 test('decide: the adapter\'s scope DO selects the kernel and the store hops, other adapter source only what reads it back', () => {
@@ -343,7 +343,7 @@ test('readersOf: kernel and adapter-sqlite source select the CLI, whose push lin
 test('readersOf: what a suite reads by path with no declared edge selects that suite\'s package', () => {
   // The adapter and the control plane depend on control-plane-api, so no edge goes the other way.
   assert.deepEqual(readersOf(['packages/adapter-cloudflare/src/scope-work.ts']), ['@substrat-run/control-plane-api']);
-  assert.deepEqual(readersOf(['apps/control-plane/src/worker.ts']), ['@substrat-run/contracts', '@substrat-run/control-plane-api']);
+  assert.deepEqual(readersOf(['apps/control-plane/src/worker.ts']), ['@substrat-run/contracts', '@substrat-run/control-plane-api', '@substrat-run/demo-tock']);
   assert.deepEqual(readersOf(['apps/control-plane/test/idle-day/idle-day.test.ts']), []);
   // The CLI's bump suite reads ticket0's artifacts, and its routes-facet suite bundles vertical-host's source.
   assert.deepEqual(readersOf(['demos/ticket0/model.json', 'demos/ticket0/openapi.json']), ['@substrat-run/cli']);

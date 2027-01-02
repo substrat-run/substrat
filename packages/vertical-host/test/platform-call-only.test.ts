@@ -23,6 +23,7 @@ const ROUTES: readonly [string, string, unknown][] = [
   ['POST', '/internal/broker/queue', { tenantId: T }],
   ['POST', '/internal/broker/queue/resume', { tenantId: T, receiver: 'default' }],
   ['POST', '/internal/broker/queue/send-now', { tenantId: T, receiver: 'default' }],
+  ['POST', '/internal/broker/move', { tenantId: T, call: { do: 'state' } }],
   ['POST', '/internal/owner-claim', { tenantId: T, scopeId: S, origin: 'https://app.example' }],
   ['POST', '/internal/service-accounts', { tenantId: T, scopeId: S }],
   ['POST', '/internal/owner-transfer', {}],
@@ -113,6 +114,14 @@ describe('every internal prune route is held to the signed platform call', () =>
     const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.(?:post|get)\('(\/internal\/[a-z-]*prune[a-z-]*)'/g)].map((m) => m[1]!);
     expect(routes).toEqual(expect.arrayContaining(['/internal/prune-drained', '/internal/prune-report-ack']));
+    for (const route of routes) expect(wirePlatformCallOnlyPath(route), route).toBe(true);
+  });
+});
+
+describe("every one of the broker's staff routes is held to the signed platform call", () => {
+  it('lists each one', () => {
+    const routes = [...new Set(app.routes.map((r) => r.path).filter((p) => p.startsWith('/internal/broker/')))];
+    expect(routes).toEqual(expect.arrayContaining(['/internal/broker/queue', '/internal/broker/move']));
     for (const route of routes) expect(wirePlatformCallOnlyPath(route), route).toBe(true);
   });
 });

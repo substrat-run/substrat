@@ -11,6 +11,10 @@ import type {
   BrokerDeadLetterActionAnswer,
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
+  BrokerMoveAsk,
+  BrokerPutBackAsk,
+  BrokerMoveStep,
+  BrokerMoveView,
   BrokerQueuePage,
   BrokerQueueMoveAnswer,
   BrokerResumeTarget,
@@ -603,6 +607,14 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.post(`/tenants/${t}/scopes/${s}/broker/queue/resume`, target);
   sendBrokerMessageNow = (t: TenantId, s: ScopeId, target: BrokerSendNowTarget): Promise<BrokerQueueMoveAnswer> =>
     this.post(`/tenants/${t}/scopes/${s}/broker/queue/send-now`, target);
+  // #3466: where the app's delivery broker lives; a move of it, and the calls that put one back. `script` names
+  // one an earlier call was made on, whose instances have left it since.
+  brokerMove = (t: TenantId, s: ScopeId, script?: string): Promise<BrokerMoveView> =>
+    this.call(`/tenants/${t}/scopes/${s}/broker/move${script ? `?script=${encodeURIComponent(script)}` : ''}`);
+  moveBroker = (t: TenantId, s: ScopeId, ask: BrokerMoveAsk): Promise<BrokerMoveView> => this.post(`/tenants/${t}/scopes/${s}/broker/move`, ask);
+  // `put-back` is refused unless `ask` says what it loses and sends again.
+  brokerMoveStep = (t: TenantId, s: ScopeId, step: BrokerMoveStep, script?: string, ask?: BrokerPutBackAsk): Promise<BrokerMoveView> =>
+    this.post(`/tenants/${t}/scopes/${s}/broker/move/${step}${script ? `?script=${encodeURIComponent(script)}` : ''}`, ask ?? {});
   // …resend or discard one, audited on the admin log under the staff actor.
   moveBrokerDeadLetter = (
     t: TenantId,

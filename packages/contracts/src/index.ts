@@ -144,6 +144,7 @@ export * from './unbound-installs.js';
 export * from './facet-usage.js';
 export * from './broker-dead-letters.js';
 export * from './broker-queue.js';
+export * from './broker-move.js';
 export * from './edge-headers.js';
 export * from './relay-caller.js';
 export * from './errors.js';

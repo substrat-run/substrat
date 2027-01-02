@@ -26,6 +26,7 @@ import { requestIdOf } from './invocation-log.js';
 import { platformCall, type RoutesPlatformEnv } from './routes-platform.js';
 
 export * from './routes-wire.js';
+export * from './connector-facet.js';
 import {
   ROUTES_ATTACHMENT_VERBS,
   ROUTES_DESK_DIRECTORY_VERBS,

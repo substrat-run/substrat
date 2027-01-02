@@ -16,6 +16,7 @@ import {
   LAKE_SEALER_ENTRYPOINT,
   OUTBOX_LAKE_BINDING,
   OUTBOX_LAKE_TRACE_ID_BINDING,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_HOST_DATA_MODULE,
   PLATFORM_HOST_DATA_VERSION,
   PLATFORM_HOST_MODULE,
@@ -327,9 +328,10 @@ describe('createWfpUploader — version identity (#1242)', () => {
       bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live'), { type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text: '["api.example.com"]' }],
       modules: [
         { name: PLATFORM_HOST_MODULE, content: new TextEncoder().encode(HOST), contentType: 'application/javascript+module' },
-        text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, app: 'acme/shop' })),
+        text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, app: 'acme/shop', broker: true })),
         text(PLATFORM_SCOPE_FACET_MODULE, 'export {}'),
         text(PLATFORM_ROUTES_FACET_MODULE, 'export default {}'),
+        text(PLATFORM_BROKER_FACET_MODULE, 'export {}'),
       ],
     };
     const propsOf = async (b: VerticalBundle, builds: readonly PlatformHostBuild[]) => {

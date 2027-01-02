@@ -291,6 +291,16 @@ list that is one tenant's connections. A provider whose index
 outgrows that (a Microsoft 365 drive) is a platform connector's job; a document box of a few
 hundred items fits.
 
+State is stored as the connector wrote it. A connector that keeps a session there seals it itself, and
+one whose password is injected (D-91) has no key of its own to do that with. So a connector may declare
+`sessionKey`: each call for a stored connection then carries a random key the platform made for that
+connection, as `ctx.sessionKey`. The platform keeps it under the reserved key `vc:session-key`, in the
+same connector-state table, sealed by the control plane's `SecretBox` as a credential is; that needs no
+migration. The row goes in no call, and is deleted with the connection. The sealed value names the
+credential it was made for, by fingerprint, and a call gets the key only for the credential that same call
+opened: a replaced credential gets a new key, whichever door replaced it. A control plane that cannot open
+the stored key makes no call and replaces nothing.
+
 Two limits, stated: writes are applied key by key, so a platform fault partway through applying
 them can leave some applied (the call is then reported failed and re-run); and a sweep and a
 dispatch on the same scope each work from their own snapshot, so a key both write is
@@ -335,6 +345,51 @@ would reach any host. The router's `ConnectorCalls` entrypoint (beside `PeerCall
 `ScopeStoreCalls`) dispatches with `OUTBOUND_POLICY = { slug, tenant, hosts, scope, … }`, the hosts
 being the target version's declared `outbound`. The entrypoint is reachable only through the control
 plane's `CONNECTOR_CALLS` service binding, so the policy it is handed is the platform's.
+
+**Where the code runs when the script runs none of the app's** (D-91): an entry whose scopes and routes all
+run as facets, the platform's host included, mounts its connectors without importing them. `substrat push` packs
+the module `substrat.connectors` names into the routes facet's text, and the script answers both paths by
+handing the call to that text in an isolate of its own (`facetConnectorCalls`, the text's `ConnectorCalls`
+entrypoint). The app's source does not change.
+
+- One isolate per release, tenant, app and connection, never the one the app's pages run in: what a connector
+  is handed is in no page's memory, nor in another connection's. The trial of a typed credential names no
+  connection, and is given an isolate no other call gets.
+- It has no network and an empty env. What a call may do is one target the script makes for that call: invoke
+  an operation, store or open an attachment, and make a request. The scope, the connection and the event are
+  read off the platform's request, and the target takes none of them, so code cannot name another's. A call
+  that names no scope is refused the first three.
+- A request is made by the script, inside the router's dispatch, with four options of a `fetch` (method,
+  headers, body, redirect) and no `x-substrat-` header but the reference to a credential. So the egress worker
+  judges it under the policy the router set, as it always did. The script ends one no provider answers in 30
+  seconds, ends a call the code has not answered in 14 minutes (what the control plane waits), sends nothing for a connection answered from a recording, and drops a sweep's word that nothing
+  landed once the sweep has reached its scope.
+- The target ends with the call: a request still open is ended, and one the code kept is refused.
+- A file crosses between the isolate and the script, and one message there holds at most 32 MiB. A larger one is
+  uploaded as a stream, and a connector cannot open one it landed.
+- The one change an app can meet: a connector that calls the global `fetch` rather than `ctx.fetch` has no
+  network there.
+
+**The gate in front of it.** For a script the directory records as running on the platform's host, the control
+plane writes `hostRelease` on the call's target: the host build's digest and the team's own list for the app, both
+or neither, and the router carries it on the policy. Where
+`GATED_FENCE=on`, the egress worker runs each of the connector's requests through the gate before the fence
+(`apps/vertical-egress/src/connector-gate.ts`): the platform's deny list, the version's hosts with the address this
+one connection names, then the team's list, then the rate limit. So such a connector cannot call the platform's own domains, which one
+in an app's own script can. A build that is revoked, not known or older than the gate takes (`EGRESS_GATE_HOST_FLOOR`) and a list that cannot be read refuse the
+request; where the directory cannot give the team's list, the call itself is not made.
+
+The record behind `hostRelease` is written beside an upload and may be missing: a write that failed, an upload
+that is running, or a row that cannot be read. So the platform's host says itself, on each request it makes for a
+connector, that the gate must judge it (`x-substrat-egress-must-gate`, which the code can neither set nor take
+off). With the gate on, such a request without a record is refused, and the platform tries the call again. The
+egress worker removes the header from every call. A call into any other script, a generated entry's included,
+carries neither and is judged by the fence alone, as before.
+
+The rate limit is asked last: one count per team, app and host name, kept apart in each Cloudflare location, so it
+stops a runaway loop and is no quota. An app that declares a wildcard host has one count for each name under it, and
+a preview shares its install's count. A spent one answers 429 as the platform's own refusal: the sweep fails as one
+to try again, and the connection's credential is not blamed.
 
 **Authentication** is the platform surface's own: both paths sit behind `mountPlatformSurface`'s
 platform-secret gate, and `wireEndpoint` admits the router as a signer on exactly these two paths and

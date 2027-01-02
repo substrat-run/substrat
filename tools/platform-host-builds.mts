@@ -45,6 +45,20 @@ const DIGEST = /^[0-9a-f]{64}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** The oldest host each of these takes: the egress gate (D-91), and a script turned to the end form (scope-facets.md §7). */
+export const FLOORS = ['EGRESS_GATE_HOST_FLOOR', 'MOVED_APP_HOST_FLOOR'] as const;
+/** A floor as a table's source states it, or null for one without. */
+export const floorOf = (source: string, floor: (typeof FLOORS)[number]): string | null => new RegExp(`${floor} = '(\\d+\\.\\d+\\.\\d+)'`).exec(source)?.[1] ?? null;
+
+/** A floor may only rise: an older host lacks what it is the first to have. */
+export function floorProblems(base: string, head: string): string[] {
+  return FLOORS.flatMap((floor) => {
+    const [was, is] = [floorOf(base, floor), floorOf(head, floor)];
+    if (is === null) return [`${TABLE}: ${floor} is missing, or is not one version`];
+    return was !== null && was.localeCompare(is, 'en', { numeric: true }) > 0 ? [`${floor} was lowered from ${was} to ${is}`] : [];
+  });
+}
+
 /** The rows a table's source holds, or a problem naming the line that is not a row. */
 export function parseRows(source: string): { rows: Row[]; problems: string[] } {
   const lines = source.split('\n');
@@ -232,7 +246,9 @@ async function main(): Promise<void> {
   if (at >= 0) {
     const ref = args[at + 1];
     if (ref === undefined) return fail(['--base needs a ref']);
-    const base = parseRows(baseSource(ref!));
+    const before = baseSource(ref!);
+    fail(floorProblems(before, source));
+    const base = parseRows(before);
     fail(base.problems.map((p) => `at ${ref}: ${p}`));
     let digest: string | undefined;
     const version = currentVersion();

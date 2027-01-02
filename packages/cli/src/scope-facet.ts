@@ -158,7 +158,7 @@ export async function bundleRoutesFacet(dirArg: string, options: BundleRoutesFac
   if (!existsSync(pkgPath)) throw new CannotRun(`no package.json under ${dir}`);
   const s = (
     JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-      substrat?: { name?: string; slug?: string; entry?: { routes?: unknown; door?: unknown; world?: unknown; scopes?: unknown } };
+      substrat?: { name?: string; slug?: string; connectors?: unknown; entry?: { routes?: unknown; door?: unknown; world?: unknown; connectors?: unknown; scopes?: unknown } };
     }
   ).substrat ?? {};
   const routes = ownModule(dir, 'routes', s.entry?.routes);
@@ -167,6 +167,8 @@ export async function bundleRoutesFacet(dirArg: string, options: BundleRoutesFac
   // one whose every scope runs in its facet. `new-supervised` imports the world into the script and runs it there.
   const scopes = options.scopes ?? s.entry?.scopes;
   const world = s.entry?.world === undefined || scopes !== 'supervised' ? undefined : ownModule(dir, 'world', s.entry.world);
+  // And the app's own connectors, for the same entry: its script runs none of their code (D-91).
+  const connectors = s.entry?.connectors !== true || scopes !== 'supervised' ? undefined : ownModule(dir, 'connectors', s.connectors);
 
   const { emit, version } = await pinnedModelEmit(dir);
   if (typeof emit.renderRoutesFacet !== 'function') {
@@ -182,6 +184,7 @@ export async function bundleRoutesFacet(dirArg: string, options: BundleRoutesFac
       routes,
       ...(door !== undefined ? { door } : {}),
       ...(world !== undefined ? { world } : {}),
+      ...(connectors !== undefined ? { connectors } : {}),
     });
   } catch (e) {
     throw new CannotRun(`renderRoutesFacet refused substrat.entry: ${e instanceof Error ? e.message : String(e)}`);

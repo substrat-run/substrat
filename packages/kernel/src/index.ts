@@ -1058,7 +1058,11 @@ export { pruneSweepReports, SWEEP_REPORT_PRUNE_BATCH } from './sweep-report-prun
 export {
   advanceMarks,
   BROKER_HELD_RETENTION_MS,
+  BROKER_MOVING,
   BROKER_QUEUE_DEFAULT_LIMIT,
+  BROKER_SHUT,
+  brokerErrorOf,
+  BROKER_MOVE_REFUSED,
   BrokerStore,
   brokerIdsOf,
   brokerName,

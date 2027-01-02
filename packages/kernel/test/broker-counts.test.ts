@@ -133,6 +133,22 @@ describe('the broker counts exactly, per day (#3474)', () => {
     expect(await s.shipCounts(sink, 'shop', NOW)).toBe(0);
   });
 
+  it('goes on above what another copy of the store counted and shipped, however often it is told (#3466)', async () => {
+    const s = store(open().sql, () => NOW);
+    const key = { day: utcDay(NOW), tenantId: T, scopeId: S, channel: 'event', receiver: '', outcome: 'received' } as const;
+    s.accept(messages([event(), event()]), NOW);
+    // Two when the copy was made; the copy counted three more and shipped four of the five.
+    for (let i = 0; i < 2; i++) s.carryCounts([{ ...key, n: 5, shipped: 4 }, { ...key, receiver: 'b/on-b', outcome: 'dead', n: 1, shipped: 1 }], NOW);
+    s.accept(messages([event()]), NOW);
+    expect(s.counts()).toEqual([{ ...key, n: 6, shipped: 4 }, { ...key, receiver: 'b/on-b', outcome: 'dead', n: 1, shipped: 1 }].sort((x, y) => (x.receiver < y.receiver ? -1 : 1)));
+    // A lower number takes nothing back.
+    s.carryCounts([{ ...key, n: 1, shipped: 0 }], NOW);
+    expect(s.counts().find((c) => c.outcome === 'received')).toMatchObject({ n: 6, shipped: 4 });
+    const sent: BrokerLakeRow[] = [];
+    await s.shipCounts({ ship: async (rows) => void sent.push(...rows) }, 'shop', NOW);
+    expect(sent.map((r) => (JSON.parse(r.row) as { n: number }).n)).toEqual([6]);
+  });
+
   it('keeps the original deadline while a busy counter keeps increasing', async () => {
     const { sql } = open();
     const s = store(sql, () => NOW);

@@ -120,7 +120,8 @@ import {
   publicReadLineTarget,
   publicReadRedirect,
   publicReadRefusal,
-  platformHostBuildState,
+  EGRESS_GATE_HOST_FLOOR,
+  gateHostState,
   RELAY_CALLER_HEADER,
   substratError,
   tenantAddress,
@@ -132,9 +133,10 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
-import type { EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
+import { EGRESS_MUST_GATE_HEADER, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
-import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
+import { CREDENTIAL_ANSWER_WITHHELD, inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
+import type { EgressRateEnv } from './egress-rate.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
@@ -183,6 +185,12 @@ export interface OutboundPolicy {
    * Absent (a router that predates it, and every other dispatch): nothing changes.
    */
   connectionHost?: string;
+  /**
+   * D-91: on a connector's call into a release that runs on the platform's host, the host build the directory
+   * records for it and the team's own egress policy for the app, both written by the control plane. Such a call
+   * goes through the gate first (`connector-gate.ts`). Absent on every other dispatch, and on a connector's call into a script of the app's own, which the fence judges as before.
+   */
+  hostRelease?: { digest: string; egressPolicy: unknown };
   calls?: string[] | null;
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;
@@ -222,7 +230,7 @@ export interface OutboundPolicy {
   deploymentRef?: string | null;
 }
 
-export interface Env extends InjectionEnv {
+export interface Env extends InjectionEnv, EgressRateEnv {
   /**
    * The router's PEER entrypoint (#1706) — `substrat-router`'s `PeerCalls` class, bound with
    * `entrypoint`. A peer call is not an HTTP forward: what crosses is the CALLER, which the
@@ -476,6 +484,8 @@ function relayHost(env: Env): string | null {
 /** The response header that says the PLATFORM refused a subrequest, not the destination. A
  *  vertical's code sees a bare 403 either way; this is what tells them apart (#2192). */
 const EGRESS_HEADER = 'x-substrat-egress';
+/** The mark alone, for another module of this worker: an entry exports functions, never a constant. */
+export const refusedMark = (): Record<string, string> => ({ [EGRESS_HEADER]: 'refused' });
 
 /**
  * This worker's own refusals, as RFC 9457 problem documents (#113): the media type is the
@@ -483,7 +493,7 @@ const EGRESS_HEADER = 'x-substrat-egress';
  * `problemForStatus` emit it), so a reader of `error` keeps working. `carried` is what a body
  * answered beside the sentence before #113, kept so the body stays a superset of what it was.
  */
-function problemResponse(
+export function problemResponse(
   body: Problem,
   headers: Readonly<Record<string, string>> = {},
   carried?: Readonly<Record<string, unknown>>,
@@ -495,7 +505,7 @@ function problemResponse(
 }
 
 /** A refusal this worker decided, by its code: the status follows from the catalog. */
-const byCode = (code: ErrorCode, detail: string): Problem => toProblem(substratError(code, detail));
+export const byCode = (code: ErrorCode, detail: string): Problem => toProblem(substratError(code, detail));
 
 /**
  * The router's refusal of a peer call, relayed. By the router's code only when the catalog
@@ -522,7 +532,7 @@ function relayedProblem(status: number, code: string, message: string): Problem 
  * rather than duplicating `detail`: this body had both members, with these values, before
  * problem documents, and a vertical may match on it. `host` and `vertical` ride beside it.
  */
-function outboundRefused(
+export function outboundRefused(
   env: Env,
   verdict: 'refused' | 'inert',
   hostname: string,
@@ -536,6 +546,16 @@ function outboundRefused(
     { [EGRESS_HEADER]: 'refused' },
     { error: 'outbound refused', host: hostname, vertical: slug },
   );
+}
+
+/** Why an app on this host build sends nothing through the gate, and what its developer does about it. */
+export function hostRefusal(state: 'revoked' | 'too-old' | 'unknown'): string {
+  const host = '@substrat-run/platform-host';
+  const [why, want] =
+    state === 'too-old' ? [`its version of ${host} is older than ${EGRESS_GATE_HOST_FLOOR}`, `version ${EGRESS_GATE_HOST_FLOOR} or later`]
+    : state === 'revoked' ? [`its version of ${host} was withdrawn`, 'the newest version']
+    : [`its build of ${host} is not one this platform has published`, 'a published version'];
+  return `this app's calls to other hosts are not sent, because ${why}. Set ${host} to ${want} in the app's package.json, install, and push the app again`;
 }
 
 /** The structured `egress.refused` line; `verdict` tells the refusals apart (`peer` is a peer
@@ -577,7 +597,10 @@ async function injectAndSend(request: Request, hostname: string, reference: stri
     return credentialRefused(env, hostname, problem);
   }
   meter(env, hostname, 'injected');
-  return passThrough((r) => fetch(r), injected.request, hostname, env);
+  const response = await passThrough((r) => fetch(r), injected.request, hostname, env);
+  const shown = injected.screen ? await injected.screen(response) : response;
+  // `forbidden`, not `unavailable`: the same call again would sign in again, and be withheld again.
+  return shown ?? credentialRefused(env, hostname, byCode('forbidden', CREDENTIAL_ANSWER_WITHHELD));
 }
 
 /**
@@ -1375,7 +1398,7 @@ export interface GatedPolicy {
 export function gatedPolicy(request: Request, props: unknown, env: Env, trust?: GatedTrust): GatedPolicy | null {
   const caller = gatedCallerOf(props);
   if (caller === null || !caller.isolated || caller.hosts === null || env[GATED_FENCE_VAR] !== 'on') return null;
-  if (platformHostBuildState(caller.hostDigest, trust?.builds) !== 'trusted') return null;
+  if (gateHostState(caller.hostDigest, trust?.builds) !== 'trusted') return null;
   const identity = gatedIdentityOf(request.headers.get(GATED_CALLER_HEADER));
   if (identity === null) return null;
   let asked: Promise<GatedConfirmation> | undefined;
@@ -1464,15 +1487,15 @@ export async function fenceGatedCall(request: Request, props: unknown, env: Env,
   const named = request.headers.get(GATED_CALLER_HEADER);
   if (named !== null) (request = new Request(request)).headers.delete(GATED_CALLER_HEADER);
   if (caller !== null && caller.isolated && env[GATED_FENCE_VAR] === 'on') {
-    const state = platformHostBuildState(caller.hostDigest, trust?.builds);
-    if (state === 'revoked') {
+    const state = gateHostState(caller.hostDigest, trust?.builds);
+    if (state === 'revoked' || state === 'too-old') {
       const gated: Env = { ...env, OUTBOUND_POLICY: { slug: caller.app, tenant: '', hosts: caller.hosts, primary: false } };
       return outboundRefused(
         gated,
         'refused',
         hostname,
         caller.app,
-        'this release runs on a platform host build the platform has revoked, so nothing it asks for is sent; it runs again once pushed on a trusted build (D-91)',
+        `${hostRefusal(state)} (D-91)`,
       );
     }
     if (state === 'trusted') return trustedGatedCall(request, caller, gatedIdentityOf(named), env, ctx, confirmed);
@@ -1569,6 +1592,8 @@ async function trustedGatedCall(
 
 const fence = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    // What the platform's host says to this worker alone (D-91); `gateConnectorCall` has read it.
+    if (request.headers.has(EGRESS_MUST_GATE_HEADER)) (request = new Request(request)).headers.delete(EGRESS_MUST_GATE_HEADER);
     const hostname = new URL(request.url).hostname;
     // #3476: `null` unless injection is switched on AND the request names a credential, so with the
     // switch off nothing below reads the header and every path is the one it always was.

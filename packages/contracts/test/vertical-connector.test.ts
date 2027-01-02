@@ -216,6 +216,19 @@ describe('vertical-defined connectors', () => {
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [{ ...password({ hosts: ['a.example'] }), injectAs: { as: 'header', name: 'cookie' } }] }).success).toBe(false);
     });
 
+    it('sends a secret behind a login only when the login is a field of its own that is not secret and is always there', () => {
+      const pair = (login: string) => ({ ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'pair', name: 'authorization', login, encoding: 'plain' } });
+      const messages = (fields: object[]) => verticalConnectorDeclaration.safeParse({ ...DECL, fields }).error?.issues.map((i) => i.message) ?? [];
+      const decl = verticalConnectorDeclaration.parse({ ...DECL, fields: [user, pair('user')] });
+      // The login stays the code's to read; the secret does not.
+      expect(credentialForCode(decl, { user: 'u', password: 'p' })).toEqual({ user: 'u' });
+      expect(messages([user, pair('login')])).toEqual([expect.stringMatching(/'login', which is no field/)]);
+      expect(messages([{ ...user, secret: true, sentTo: { hosts: ['api.docbox.example'] } }, pair('user')])).toEqual([expect.stringMatching(/'user' holds the login .* not secret/)]);
+      expect(messages([pair('password')])).toEqual([expect.stringMatching(/'password' holds the login .* not secret/)]);
+      expect(messages([{ ...user, optional: true }, pair('user')])).toEqual([expect.stringMatching(/cannot be optional/)]);
+      expect(messages([{ ...user, optional: true }, { ...pair('user'), optional: true }])).toEqual([]);
+    });
+
     it('never hands code a field that declares injectAs, hands it every other, and names those it sees (D-91)', () => {
       const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
       const seen = { key: 'signingKey', label: 'Signing key', secret: true, sentTo: { hosts: [] } };

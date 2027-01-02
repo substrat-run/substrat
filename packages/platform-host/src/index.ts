@@ -33,6 +33,8 @@ import {
 import {
   brokerFacetCodeFrom,
   CloudflareScopeHost,
+  connectorCallsFrom,
+  connectorFacetTarget,
   defineDeliveryBrokerSupervisorDO,
   defineRoutesDoor,
   defineRoutesLiveDoor,
@@ -67,11 +69,14 @@ import {
 import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/vertical-host/worker-door';
 import {
   bridgedDoorOptions,
+  declareConnectorRouting,
+  facetConnectorCalls,
   pinnedNodeFor,
   RoutesDoorCalls,
   routesDoorHooks,
   routesFacetDispatch,
   routesWorldBuild,
+  type ConnectorFacetHandle,
   type RoutesHooksHandle,
 } from '@substrat-run/vertical-host/routes-door';
 
@@ -207,6 +212,8 @@ export function definePlatformHost(raw: unknown, options: PlatformHostOptions = 
       ...(data.services !== undefined ? { servicePrincipals: (t: TenantId, s: ScopeId) => door.servicePrincipals(env, { tenantId: t, scopeId: s }) } : {}),
     });
     for (const m of MODULES) host.registerModule(m);
+    // The events the app's own connectors take, for routing only: the platform dispatches each delivery.
+    if (data.connectors !== undefined) declareConnectorRouting(host, data.connectors);
     return host;
   }
 
@@ -298,6 +305,16 @@ export function definePlatformHost(raw: unknown, options: PlatformHostOptions = 
   mountPlatformSurface<Env>(app, {
     platformSecret: (env) => env.PLATFORM_SECRET,
     hostFor,
+    // The app's own connectors: each call run in the isolate that holds their code, never here (D-91).
+    ...(data.connectors !== undefined
+      ? {
+          connectorCalls: facetConnectorCalls({
+            isolateFor: (of) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(of) as ConnectorFacetHandle,
+            target: connectorFacetTarget,
+            mustGate: true,
+          }),
+        }
+      : {}),
     roles: ROLES,
     ownerRoleKey: data.ownerRole,
     ...door.platform,

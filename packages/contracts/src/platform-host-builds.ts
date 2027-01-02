@@ -87,3 +87,48 @@ export function platformHostBuildState(digest: unknown, builds: readonly Platfor
   const row = builds.find((b) => b.digest === digest);
   return row === undefined ? 'unknown' : row.state;
 }
+
+/**
+ * The oldest host build the egress gate (D-91) believes: the first whose scopes each have an isolate of their
+ * own while the gate is on. An older one stays `trusted` for everything else, a store's proof among it, so this
+ * is a floor and not a revocation. Only ever raised (`lint:platform-host-builds`).
+ */
+export const EGRESS_GATE_HOST_FLOOR = '0.313.0';
+
+/** Is `version` before `floor`, by their three numbers? A pre-release of the floor is before it. */
+function before(version: string, floor: string): boolean {
+  const [a, b] = [version, floor].map((v) => v.split('-')[0]!.split('.').map(Number));
+  for (let i = 0; i < 3; i++) if (a![i] !== b![i]) return !(a![i]! > b![i]!);
+  return version !== floor;
+}
+
+/**
+ * What the egress gate says of a host build: {@link platformHostBuildState}, but `too-old` for a trusted one before
+ * {@link EGRESS_GATE_HOST_FLOOR}. Asked at every call, so a release uploaded before the floor is held by it too.
+ */
+export function gateHostState(digest: unknown, builds: readonly PlatformHostBuild[] = PLATFORM_HOST_BUILDS): PlatformHostStateFrom {
+  return stateFrom(EGRESS_GATE_HOST_FLOOR, digest, builds);
+}
+
+type PlatformHostStateFrom = PlatformHostBuildState | 'too-old' | 'unknown';
+function stateFrom(floor: string, digest: unknown, builds: readonly PlatformHostBuild[]): PlatformHostStateFrom {
+  const state = platformHostBuildState(digest, builds);
+  return state === 'trusted' && before(builds.find((b) => b.digest === digest)!.version, floor) ? 'too-old' : state;
+}
+
+/**
+ * The oldest host build a script takes once its `SCOPE` binds the supervisor class (scope-facets.md §7): the first
+ * that exports the supervisor under that class's name too. Only ever raised.
+ */
+export const MOVED_APP_HOST_FLOOR = '0.314.0';
+
+/** What a host build is to such a script: {@link platformHostBuildState}, but `too-old` before {@link MOVED_APP_HOST_FLOOR}. */
+export function movedAppHostState(digest: unknown, builds: readonly PlatformHostBuild[] = PLATFORM_HOST_BUILDS): PlatformHostStateFrom {
+  return stateFrom(MOVED_APP_HOST_FLOOR, digest, builds);
+}
+
+/**
+ * The Durable Object classes the platform's host exports. A script that has run another class of the app's own
+ * cannot be served by it: the runtime refuses an upload that no longer exports a class the script has objects of.
+ */
+export const PLATFORM_HOST_CLASSES: readonly string[] = ['ScopeDO', 'SupervisedScopeDO', 'IdentityDO', 'SweeperDO', 'DeliveryBrokerDO'];

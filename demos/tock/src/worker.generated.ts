@@ -25,6 +25,9 @@ import {
   defineScopeSweeperDO,
   SCOPE_SWEEPER_NAME,
   scopeFacetCodeFrom,
+  brokerFacetCodeFrom,
+  defineDeliveryBrokerSupervisorDO,
+  registerSupervisedDeliveryBroker,
   defineRoutesDoor,
   defineRoutesLiveDoor,
   localRoutesFacet,
@@ -11429,6 +11432,19 @@ const OPERATIONS = readOperationSurface({
  */
 export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'tock' });
 
+/**
+ * The delivery broker, served through the platform's supervisor too (#3466): it holds the alarm and
+ * the platform's bindings, and runs the packaged broker as its facet, with no network and an empty
+ * env. A local run binds it as SUBSTRAT_DELIVERY_BROKER; an upload supplies the platform's broker
+ * class, which forwards to it once registered. The relay's scope ends run over this app's modules.
+ */
+export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({
+  code: brokerFacetCodeFrom,
+  app: 'tock',
+  relayHost: { modules: MODULES, permissions },
+});
+registerSupervisedDeliveryBroker(DeliveryBrokerDO);
+
 /** The tenant's identity directory. Re-exported: workerd reads a class from the entry's exports. */
 export { IdentityDO };
 
@@ -11450,6 +11466,9 @@ export interface Env {
   SCOPE_FACET?: string;
   /** The routes facet's bundle as text, in a local run only: an upload carries it as a module of the release. */
   ROUTES_FACET?: string;
+  /** The packaged broker facet as text, never imported here (#3466). */
+  SUBSTRAT_BROKER_FACET?: string;
+  SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
   SWEEPER: DurableObjectNamespace;
   AUTH: DurableObjectNamespace<IdentityDO>;
   /** Local `wrangler dev` only: fall back to DEV_NODE when no router asserted a node. */

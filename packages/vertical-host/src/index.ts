@@ -77,7 +77,7 @@ import {
   type WireVerifiedCaller,
 } from '@substrat-run/contracts/wire-signing';
 import { platformSweeperOf, registerScopeSweepHost } from './scope-sweep-host.js';
-import { isVerticalConnectors, mountConnectorCalls, type VerticalConnectors } from './connectors.js';
+import { isVerticalConnectors, mountConnectorCalls, type ConnectorCallRun, type VerticalConnectors } from './connectors.js';
 import {
   z,
   PROBLEM_CONTENT_TYPE,
@@ -315,6 +315,7 @@ import {
   BROKER_DEAD_LETTERS_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
   BROKER_DEAD_LETTER_DISCARD_PATH,
+  BROKER_MOVE_PATH,
   BROKER_QUEUE_PATH,
   BROKER_RECEIVER_RESUME_PATH,
   BROKER_SEND_NOW_PATH,
@@ -322,6 +323,7 @@ import {
   brokerSendNowRequest,
   brokerDeadLetterActionRequest,
   brokerDeadLettersRequest,
+  brokerMoveRequest,
   brokerQueueRequest,
   queueOnTheWire,
   queueView,
@@ -331,6 +333,7 @@ import {
   relayEnvelope,
   SCOPE_DUE_HOST_KEY,
   type RelayAnswer,
+  type BrokerMoveCall,
   type RelayEnvelope,
   personErasure,
   personErasureRequest,
@@ -2021,6 +2024,8 @@ export interface DeploymentBroker {
   resumeReceiver?(receiver: string): Promise<boolean>;
   /** #3877: a waiting delivery due now, its lane not jumped. Returns the deliveries moved. */
   sendNow?(messageId: string, receiver?: string): Promise<number>;
+  /** Track B, step B: one staff call on where the broker lives. A broker of one form alone refuses it. */
+  moveCall?(call: BrokerMoveCall): Promise<unknown>;
 }
 
 export interface PlatformSurfaceDeps<Env> {
@@ -2162,6 +2167,11 @@ export interface PlatformSurfaceDeps<Env> {
    * served at `/internal/connector-call`. Omit ⇒ that route answers 501.
    */
   connectors?: VerticalConnectors;
+  /**
+   * Instead of `connectors`, for a script that runs none of the app's code: each connector call handed to
+   * the isolate that holds it (`facetConnectorCalls`, `@substrat-run/vertical-host/routes-door`).
+   */
+  connectorCalls?: ConnectorCallRun;
 
   /**
    * K-74 (#3469): this deployment's delivery broker for a tenant, which takes what another app's
@@ -2343,6 +2353,10 @@ export function mountPlatformSurface<Env extends object>(
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(DOOR_HANDS_SIGNED_KEY)] = true;
   if (deps.connectors !== undefined && !isVerticalConnectors(deps.connectors)) {
     throw new Error('mountPlatformSurface: connectors must be the value defineConnectors returns');
+  }
+
+  if (deps.connectors !== undefined && deps.connectorCalls !== undefined) {
+    throw new Error('mountPlatformSurface: connectors run in this script or in their isolate (connectorCalls), never both');
   }
 
   // ── ONE gate for the entire surface (replaces the per-route copy-pasted try/catch) ──
@@ -3826,7 +3840,7 @@ export function mountPlatformSurface<Env extends object>(
   // The connection-level roles (the probes, and a whole connection's sweep, #3376) take their own
   // path (no scope, no nonce); each path serves only its own roles. `mountConnectorCalls` is the
   // same two routes a local run serves (`localConnectorCalls`).
-  mountConnectorCalls(app, { connectors: deps.connectors, hostFor: deps.hostFor });
+  mountConnectorCalls(app, { connectors: deps.connectors, run: deps.connectorCalls, hostFor: deps.hostFor });
 
   app.post('/internal/connector-grant', async (c) => {
     const body = connectorGrantBody.parse(await c.req.json());
@@ -4078,6 +4092,23 @@ export function mountPlatformSurface<Env extends object>(
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     if (!broker.sendNow) return refuseStatus(c, 501, "this deployment's broker cannot send a message now (#3877) — redeploy it. Nothing was moved.");
     return externalJson(c, { moved: await broker.sendNow(body.messageId, body.receiver) });
+  });
+
+  // Track B, step B: where the broker lives, asked for by staff alone. The control plane holds the script, reads
+  // the erasures and writes the rows around it. 404 with no broker; 501 where this deployment's cannot move.
+  app.post(BROKER_MOVE_PATH, async (c) => {
+    const body = brokerMoveRequest.parse(await c.req.json());
+    const broker = brokerFor(c.env, body.tenantId, body.environment);
+    if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
+    const cannot = () => refuseStatus(c, 501, "this deployment's delivery broker has one form only, so it cannot be moved (#3466). Nothing was changed.");
+    if (!broker.moveCall) return cannot();
+    try {
+      return externalJson(c, (await broker.moveCall(body.call)) ?? null);
+    } catch (err) {
+      // An RPC stub has every method, so a broker without this one says so as it is called.
+      if (err instanceof Error && /has no 'moveCall'|does not implement.*moveCall/.test(err.message)) return cannot();
+      throw err;
+    }
   });
 
   app.post(BROKER_DEAD_LETTER_RESEND_PATH, async (c) => brokerDeadLetterMove(c, 'resend'));

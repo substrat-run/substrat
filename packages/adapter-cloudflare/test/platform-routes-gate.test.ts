@@ -25,6 +25,14 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The routes whose callee is the tenant's delivery broker and which reach no scope, with their caller: no scope's
+ * supervisor is there to hold them. The broker's older routes are still among the counted ones.
+ */
+const ANSWERED_BY_THE_BROKER: Readonly<Record<string, string>> = {
+  '/internal/broker/move': "staff's calls on where the delivery broker lives; the broker's own object answers them",
+};
+
+/**
  * The routes that reach a scope's object form alone, with the host method each calls and the scope method that one
  * asks. No supervisor stands before an object form, so none can hold the call; a facet refuses the method by name.
  */
@@ -69,7 +77,9 @@ function internalRoutes(supplied = false): string[] {
 describe('the control plane routes the supervisor holds', () => {
   const routes = internalRoutes(true);
   const held = new Set(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS));
-  const named = new Set([...Object.keys(ANSWERED_BY_THE_APP), ...Object.keys(ANSWERED_BY_THE_OBJECT_FORM), ...Object.keys(ANSWERED_FOR_THE_DEPLOYMENT)]);
+  const named = new Set(
+    [ANSWERED_BY_THE_APP, ANSWERED_BY_THE_BROKER, ANSWERED_BY_THE_OBJECT_FORM, ANSWERED_FOR_THE_DEPLOYMENT].flatMap((r) => Object.keys(r)),
+  );
 
   it('holds or names every route, and counts the rest', () => {
     const rest = routes.filter((r) => !held.has(r) && !named.has(r));
@@ -146,8 +156,8 @@ describe('the control plane routes the supervisor holds', () => {
     }
   });
 
-  it("reaches no host from a route it names as the app's own", async () => {
-    // The named routes are answered by hooks the app supplies, each ending in the app's own directory and in no scope method. Mounted over a host that throws when
+  it("reaches no host from a route it names as the app's own or the broker's", async () => {
+    // The app's are answered by hooks it supplies, each ending in the app's own directory and in no scope method; the broker's by the broker. Mounted over a host that throws when
     // touched, each still answers: nothing in the route's own code reaches a scope.
     const touched: string[] = [];
     const host = new Proxy({}, { get: (_t, key) => { touched.push(String(key)); throw new Error(`host touched: ${String(key)}`); } });
@@ -161,6 +171,7 @@ describe('the control plane routes the supervisor holds', () => {
       onReadPreviewConfig: async () => ({}),
       ownerSeat: async () => ({ state: 'unknown', owner: null, firstSignIn: null, claimLink: null }),
       loginsOf: async () => [],
+      deliveryBroker: () => ({ moveCall: async () => ({ form: 'object' }) }) as never,
     });
     const ref = { tenantId: ulid(), scopeId: ulid() };
     const call = (path: string, body?: unknown) =>
@@ -174,8 +185,9 @@ describe('the control plane routes the supervisor holds', () => {
       call('/internal/preview-config', { ...ref, keys: ['k'] }),
       call('/internal/owner-seat'),
       call('/internal/people/logins', { ...ref, principal: ulid() }),
+      call('/internal/broker/move', { tenantId: ref.tenantId, call: { do: 'state' } }),
     ]);
-    expect(await Promise.all(answers.map(async (a) => a.status === 200 ? 200 : await a.text()))).toEqual([200, 200, 200, 200]);
+    expect(await Promise.all(answers.map(async (a) => a.status === 200 ? 200 : await a.text()))).toEqual([200, 200, 200, 200, 200]);
     expect(touched).toEqual([]);
   });
 

@@ -2,13 +2,12 @@
  * #3476, #3466, owner decision 2026-12-08: a supervised scope's facet reaches the internet only
  * through the platform's egress gate, when its supervisor's `SUBSTRAT_FACET_EGRESS` is `gate`. The
  * gate judges on the static props its binding was given (the app, the version, the declared hosts);
- * the tenant reaches it as a claim the supervisor's exit writes from its pin, used for the rate limit
- * and the log alone. In local workerd, through `EgressScopeDO` (fixture/worker.ts), whose gate
+ * the tenant reaches it as a claim the supervisor's exit writes from its pin, used for the log alone. In local workerd, through `EgressScopeDO` (fixture/worker.ts), whose gate
  * records what it would have sent instead of sending it.
  *
  * What it holds:
- *   - a declared host is sent, judged as the app's, with the pinned tenant claimed for the limit and
- *     the log, and the claim stripped before the call leaves;
+ *   - a declared host is sent, judged as the app's, with the pinned tenant claimed for the log and
+ *     counted by no limiter, since a claim could spend another's, and the claim stripped before the call leaves;
  *   - a claim the bundle writes itself is replaced by the pin, and on a scope with no pin there is
  *     no claim at all;
  *   - each scope calls out as itself, whichever scope of its tenant called first;
@@ -61,7 +60,7 @@ async function pinnedScope(): Promise<{ t: TenantId; s: ScopeId }> {
 const sentTo = (path: string) => gateForwarded.filter((f) => new URL(f.url).pathname === path);
 
 describe("a supervised scope's facet reaches the internet only through the egress gate (#3476, #3466)", () => {
-  it('sends a declared host as the app, with the pinned tenant claimed for the limit and the log only', async () => {
+  it('sends a declared host as the app, with the pinned tenant claimed for the log only', async () => {
     const { t, s } = await pinnedScope();
     const path = `/${ulid()}`;
     const lines = gateLines.length;
@@ -88,7 +87,30 @@ describe("a supervised scope's facet reaches the internet only through the egres
         method: 'GET',
       },
     ]);
-    expect(gateLimited.slice(limited)).toEqual([{ tenant: t, app: EGRESS_APP, host: EGRESS_DECLARED_HOST }]);
+    expect(gateLimited.slice(limited)).toEqual([]);
+  });
+
+  it("names each scope itself after the install has called, so a preview, a fork and a child never go out as the install (D-91)", async () => {
+    const { t, s: install } = await pinnedScope();
+    const caller = async (s: ScopeId) => {
+      const path = `/${ulid()}`;
+      expect(await stub(s).egressFetch(`https://${EGRESS_DECLARED_HOST}${path}`, {})).toEqual({ status: 200, body: 'sent' });
+      return sentTo(path).map((f) => JSON.parse(f.caller!) as unknown);
+    };
+    const provision = async (more: { parentScopeId?: ScopeId } = {}) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY, ...more });
+      return s;
+    };
+    // The install loads first: an isolate it shared would keep naming it.
+    expect(await caller(install)).toEqual([{ tenant: t, scope: install }]);
+
+    const preview = await provision();
+    const child = await provision({ parentScopeId: install });
+    const fork = await provision();
+    await host.restoreScopeLocal(fork, await host.exportScopeLocal(install), { tenantId: t, sourceScopeId: install });
+    for (const s of [preview, fork, child]) expect(await caller(s)).toEqual([{ tenant: t, scope: s }]);
+    expect(await caller(install)).toEqual([{ tenant: t, scope: install }]);
   });
 
   it("names each scope itself after the install has called, so a preview, a fork and a child never go out as the install (D-91)", async () => {

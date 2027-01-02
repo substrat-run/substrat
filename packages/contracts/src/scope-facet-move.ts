@@ -349,3 +349,86 @@ export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): s
     'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it.'
   );
 }
+
+/**
+ * Why a version that runs every scope in a facet, and ships no object form beside it, is not served onto a
+ * script that still holds scopes in the object form (Track B). Its scope class opens the storage those scopes
+ * wrote and refuses every call there, so nothing would be lost and every such install would be down. The
+ * control plane refuses it before anything is uploaded or moved. There is no override.
+ */
+export const OBJECT_SCOPES_LEFT_REASON = 'object_scopes_left';
+
+/** What the refusal counts on the script the version would replace. */
+export interface ObjectScopesLeft {
+  /** Scopes it serves in the object form. */
+  installs: number;
+  /** Scopes served elsewhere by now, whose copy it still keeps in the object form. */
+  copies: number;
+  /** Scopes of the app that may be there, since the directory places them on no script; `all` when none could be listed. */
+  unread: number | 'all';
+  /** Whether the version has the object form could not be read. */
+  versionUnread?: boolean;
+}
+
+/** The refusal's text, the same everywhere. Null when nothing is refused. It names no app and no tenant, as its counterpart above. */
+export function objectScopesLeftRefusal({ installs: left, copies, unread, versionUnread }: ObjectScopesLeft): string | null {
+  if (left <= 0 && copies <= 0 && unread === 0) return null;
+  const counted = [
+    ...(left > 0 ? [`${installs(left)} of this app`] : []),
+    ...(copies > 0 ? [`${copies} kept cop${copies === 1 ? 'y' : 'ies'} of installs served elsewhere`] : []),
+  ].join(' and ');
+  const lead = versionUnread
+    ? 'Whether this version can serve scopes in the object form could not be read, so the platform refuses rather than guess'
+    : 'This version runs every scope in a facet and cannot serve one in the object form';
+  const said = [
+    ...(counted ? [`${counted} ${left + copies === 1 ? 'is' : 'are'} still in the object form on the script it would replace`] : []),
+    ...(unread === 'all'
+      ? ['how many installs of this app are still in the object form could not be read, so the platform refuses rather than guess']
+      : unread > 0 ? [`where ${installs(unread)} of this app ${unread === 1 ? 'keeps its' : 'keep their'} data could not be read`] : []),
+  ].join(', and ');
+  return (
+    `${lead}: ${said}. Nothing was moved or changed. Push a version whose package.json declares substrat.entry.scopes: "new-supervised" and promote it, ` +
+    'and keep that declaration, also once every install is in a facet: platform staff move the installs, and then turn the script to facets alone, which takes no push. ' +
+    'A version that runs every scope in a facet is for an app that started as one, or for the first version of a new major.'
+  );
+}
+
+/**
+ * Why a version that serves delivery brokers in their facet alone, as the platform's own host does, is not served onto
+ * a script where one is still an object (scope-facets.md §9): such a broker would refuse every
+ * call and its deliveries would stand still. Refused before anything is uploaded or moved, with no override.
+ */
+export const OBJECT_BROKERS_LEFT_REASON = 'object_brokers_left';
+
+/** What that refusal counts: brokers still in the object form, or on their way between the two, and those that did not say. */
+export interface ObjectBrokersLeft {
+  /** The version: on the platform's host, the app's own with the broker's facet and no object form, or one whose forms could not be read. */
+  version: 'host' | 'facets' | 'unread';
+  left: number;
+  /** `all` when the teams whose brokers they are could not be listed. */
+  unread: number | 'all';
+  /** Scopes of the app the directory places on no script: their team's broker may be there. */
+  unplaced: number;
+}
+
+/** Its text, the same everywhere. Null when nothing is refused. It names no app and no tenant. */
+export function objectBrokersLeftRefusal({ version, left, unread, unplaced }: ObjectBrokersLeft): string | null {
+  if (left <= 0 && unread === 0 && unplaced === 0) return null;
+  const brokers = (n: number) => `${n} delivery broker${n === 1 ? '' : 's'}`;
+  const said = [
+    ...(left > 0 ? [`${brokers(left)} of this app ${left === 1 ? 'is' : 'are'} still in the object form, or being moved`] : []),
+    ...(unread === 'all' ? ['which delivery brokers this app has could not be read'] : unread > 0 ? [`the form of ${brokers(unread)} could not be read`] : []),
+    ...(unplaced > 0 ? [`where ${installs(unplaced)} of this app ${unplaced === 1 ? 'keeps its' : 'keep their'} data could not be read`] : []),
+  ].join(', and ');
+  const lead = {
+    host: "This version runs on the platform's host, which serves delivery brokers in their facet alone",
+    facets: 'This version serves delivery brokers in their facet alone',
+    unread: 'Whether this version can serve a delivery broker in the object form could not be read, so the platform refuses rather than guess',
+  }[version];
+  return (
+    `${lead}: ${said}. Nothing was moved or changed. The version that runs now goes on serving them. ` +
+    (version === 'host'
+      ? 'Push a version without substrat.entry.platformHost, and keep to that until platform staff say the app can go onto the host: they move its delivery brokers into their facet first.'
+      : 'Push a version whose package.json declares substrat.entry.scopes: "new-supervised" and keep that declaration: it goes on serving them, and platform staff move them into their facet.')
+  );
+}

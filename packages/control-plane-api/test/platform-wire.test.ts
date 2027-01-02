@@ -374,6 +374,7 @@ describe('every call a client makes, resolved for a scope', () => {
     moveBrokerQueue: [T, { verb: 'resume', target: {} }],
     signInRecords: ['read', T, S, {}],
     moveBrokerDeadLetter: [T, 'resend', {}],
+    brokerMove: [T, { do: 'state' }],
     snapshotScope: [{ tenantId: T, sourceScopeId: S, newScopeId: Y }],
     restoreScope: [T, S, []],
     exportScopePage: [S, null],

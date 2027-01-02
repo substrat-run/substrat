@@ -150,6 +150,15 @@ export interface DeletedAppScripts {
   readonly kept: { ref: string; reason: string }[];
 }
 
+/** The scripts the delete of an app reaches: those its slug names. */
+export function deletedAppScriptRefs({ vertical }: DeletedAppBefore): string[] {
+  return [...new Set([
+    stableDeploymentRefFor(vertical.slug),
+    vertical.servingRef,
+    ...(vertical.earlierMajors ?? []).map((m) => m.ref),
+  ].filter((r): r is string => typeof r === 'string' && isSlugServingScript(vertical.slug, r)))];
+}
+
 /**
  * Delete the scripts a deleted app's slug names ({@link isSlugServingScript}), each past
  * {@link deletedAppScriptDeleteRefusal}, whose holds are read here, after the rows are gone. A script the
@@ -162,11 +171,7 @@ export async function deleteDeletedAppScripts(
 ): Promise<DeletedAppScripts> {
   const { admin, actor } = deps;
   const slug = before.vertical.slug;
-  const refs = [...new Set([
-    stableDeploymentRefFor(slug),
-    before.vertical.servingRef,
-    ...(before.vertical.earlierMajors ?? []).map((m) => m.ref),
-  ].filter((r): r is string => typeof r === 'string' && isSlugServingScript(slug, r)))];
+  const refs = deletedAppScriptRefs(before);
   const out: DeletedAppScripts = { deleted: [], kept: [] };
   if (refs.length === 0) return out;
   const keepAll = (reason: string): DeletedAppScripts => ({ deleted: [], kept: refs.map((ref) => ({ ref, reason })) });

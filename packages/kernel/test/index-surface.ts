@@ -85,9 +85,13 @@ export const INDEX_VALUE_EXPORTS = [
   'BROKER_HELD_RETENTION_MS',
   // #3474: the Pipelines binding a broker ships its exact counts through.
   'BROKER_LAKE_BINDING',
+  'BROKER_MOVE_REFUSED',
+  'BROKER_MOVING',
   // B18: the room a broker-live scope keeps for its own operations' intents, apart from routed deliveries.
   // #3877: how many waiting deliveries a queue read returns when it names no limit.
   'BROKER_QUEUE_DEFAULT_LIMIT',
+  // #3466: what a broker answers with while staff hold it shut.
+  'BROKER_SHUT',
   'BROKER_TELEMETRY_BINDING',
   // K-74 (A4): the platform's pause, slow-down and retention for every receiver, production's values.
   'BROKER_TIMING',
@@ -908,6 +912,7 @@ export const INDEX_VALUE_EXPORTS = [
   'breakingWithinMajorRefusal',
   // #3474: a broker point or state report as the data point it becomes.
   'brokerDataPoint',
+  'brokerErrorOf',
   // #3639 (D-83): a broker's (tenant, app, environment) from its name, `brokerName`'s inverse.
   'brokerIdsOf',
   // #3474: a broker's counts as the lake rows both adapters' brokers ship.

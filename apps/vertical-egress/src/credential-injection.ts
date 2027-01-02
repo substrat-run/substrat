@@ -5,7 +5,8 @@
  * by reference (`x-substrat-credential`), never holds it; here the reference is resolved with the
  * caller the router set on the dispatch, the field's D-81 binding is checked against the request's
  * host, method and path, the reference is removed and the value is added as the connector declares.
- * The value is never logged, metered, put in a refusal or handed back.
+ * The value is never logged, metered, put in a refusal or handed back. One placed in a JSON body
+ * (`credential-body.ts`) is looked for in the answer too, which is withheld when it repeats it.
  *
  * **Off by default, and off means untouched.** Only `CREDENTIAL_INJECTION=on` makes this worker
  * read the reference header at all; otherwise every request is judged and sent exactly as before,
@@ -30,6 +31,8 @@ import {
   type CredentialResolver,
   type ErrorCode,
 } from '@substrat-run/contracts';
+
+import { answerWithoutCredential, fillCredentialBody } from './credential-body.js';
 
 export interface InjectionEnv {
   /** `on` turns injection on. Anything else, or absent: off, and the reference header is never read. */
@@ -64,8 +67,13 @@ export function injectionReference(request: Request, env: InjectionEnv): string 
   return request.headers.get(CREDENTIAL_REF_HEADER);
 }
 
+/** Told when an answer is withheld. The request itself was sent, so this says so. */
+export const CREDENTIAL_ANSWER_WITHHELD =
+  'the request was sent, and its answer is withheld: it repeats the credential the platform placed in the request, or is too long to be checked for it (D-91)';
+
 export type Injection =
-  | { ok: true; request: Request; ref: CredentialRef }
+  /** `screen`: set for a value placed in a body. The answer passes through it, and null means it is withheld. */
+  | { ok: true; request: Request; ref: CredentialRef; screen?: (response: Response) => Promise<Response | null> }
   | { ok: false; code: ErrorCode; detail: string }
   | { ok: false; status: number; detail: string };
 
@@ -131,7 +139,16 @@ export async function inject(
   }
   const headers = new Headers(request.headers);
   headers.delete(CREDENTIAL_REF_HEADER);
-  const header = injectedHeader(resolved.data.scheme, resolved.data.value);
+  const { scheme, value } = resolved.data;
+  if (scheme.as === 'json') {
+    const filled = await fillCredentialBody(request, scheme, value);
+    if (!filled.ok) return { ok: false, code: 'validation_failed', detail: `${ref.provider}: the credential field '${ref.field}' was not placed in this request: ${filled.detail} (D-91)` };
+    // The runtime counts the body it is handed; the app's count is of the marker.
+    headers.delete('content-length');
+    const sent = new Request(request.url, { method: request.method, headers, body: filled.body, redirect: 'manual' });
+    return { ok: true, request: sent, ref, screen: (response) => answerWithoutCredential(response, value) };
+  }
+  const header = injectedHeader(scheme, value);
   headers.set(header.name, header.value);
   return { ok: true, request: new Request(request, { headers, redirect: 'manual' }), ref };
 }

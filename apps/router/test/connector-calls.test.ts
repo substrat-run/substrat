@@ -79,6 +79,25 @@ const call = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown) =>
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("a connector's call into a release on the platform's host (D-91)", () => {
+  const digest = 'a'.repeat(64);
+  it.each([
+    ["the build and the team's own list", { digest, egressPolicy: { deny: ['a.example'] } }],
+    ['a team with no list', { digest, egressPolicy: null }],
+    ['nothing, on a script of the app\'s own', undefined],
+  ])("carries what the control plane wrote on the target: %s", async (_, hostRelease) => {
+    const ns = dispatch();
+    expect((await call({ DISPATCH: ns }, { ...target(), ...(hostRelease ? { hostRelease } : {}) }, sweep())).status).toBe(200);
+    expect((ns.seen()[0]!.outbound!.OUTBOUND_POLICY as { hostRelease?: unknown }).hostRelease).toEqual(hostRelease);
+  });
+
+  it('dispatches nothing for a mark that came without its policy', async () => {
+    const ns = dispatch();
+    expect((await call({ DISPATCH: ns }, { ...target(), hostRelease: { digest } }, sweep())).status).toBe(400);
+    expect(ns.seen()).toEqual([]);
+  });
+});
+
 describe('ConnectorCalls', () => {
   it.each([
     ['PLATFORM_SECRET', { PLATFORM_SECRET: undefined }],

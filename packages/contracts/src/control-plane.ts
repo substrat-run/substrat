@@ -372,6 +372,9 @@ export const adminAction = z.enum([
   // delivery broker queue. Names the app instance, the receiver or message, and how much moved. No content.
   'resumeBrokerReceiver',
   'sendBrokerMessageNow',
+  // Track B, step B: one staff call on where an app's delivery broker lives (`brokerMoveAudit`): written before the
+  // broker is asked and again with how it ended. Names the broker, its script and counts; no content and no list of people.
+  'moveDeliveryBroker',
   // RFC wire-signing §7 (Q8) — the capability record of one upload: what the uploader gave the
   // script it went to (the state, the audience, the key ids of each list, or why it gave none).
   // Names the vertical, the script and the version; never a key.
@@ -4048,6 +4051,11 @@ export const scriptScopeForm = z.object({
    * named here, in every later state, until the object form answers for the scope's facet.
    */
   left: z.array(scopeId).optional(),
+  /**
+   * The version with both scope classes the script ran when the platform's host was first served over it: the way
+   * back goes through it, since the host has no object form. Its archive script is kept while it is named here.
+   */
+  wayBack: z.string().min(1).optional(),
 });
 export type ScriptScopeForm = z.infer<typeof scriptScopeForm>;
 /** One step of it: written only where the script's record still holds `expected`. `next` null forgets it. */

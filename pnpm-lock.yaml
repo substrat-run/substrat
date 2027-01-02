@@ -2894,6 +2894,9 @@ importers:
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.4
       typescript:
         specifier: 'catalog:'
         version: 7.1.2

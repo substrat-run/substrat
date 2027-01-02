@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { appendRow, baseProblems, baseSource, bundledDigest, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
+import { appendRow, baseProblems, baseSource, bundledDigest, floorProblems, FLOORS, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
 
 const D = (c: string) => c.repeat(64);
 const table = (...lines: string[]) => ['export const X = [', '  // platform-host-builds: rows', ...lines.map((l) => `  ${l},`), '  // platform-host-builds: end', '];'].join('\n');
@@ -49,6 +49,15 @@ test("a new row is the version this tree releases, trusted, with the digest this
   assert.match(baseProblems([], [A, B], '0.2.0', () => D('b')).join('\n'), /2 rows were added/);
 });
 
+test('a floor may rise and never fall, and is never dropped', () => {
+  const at = (...v: string[]) => FLOORS.map((floor, i) => `export const ${floor} = '${v[i]}';`).join('\n');
+  const now = at('0.313.0', '0.314.0');
+  assert.deepEqual([floorProblems(at('0.99.0', '0.99.0'), now), floorProblems('', now)], [[], []]);
+  assert.match(floorProblems(now, at('0.99.0', '0.314.0')).join('\n'), /^EGRESS_GATE_HOST_FLOOR was lowered from 0\.313\.0 to 0\.99\.0$/);
+  assert.match(floorProblems(now, at('0.313.0', '0.99.0')).join('\n'), /^MOVED_APP_HOST_FLOOR was lowered from 0\.314\.0 to 0\.99\.0$/);
+  assert.equal(floorProblems(now, '').length, 2);
+});
+
 test('appends a row the parser reads back', () => {
   const out = appendRow(table(JSON.stringify(A)), B);
   assert.deepEqual(parseRows(out), { rows: [A, B], problems: [] });
@@ -65,6 +74,8 @@ test('the release step runs twice over unchanged bytes: each version is its own 
   assert.deepEqual(problems, []);
   assert.deepEqual(rows.map((r) => [r.version, r.state]), [['0.1.0', 'trusted'], ['0.1.1', 'trusted']]);
   assert.notEqual(rows[0]!.digest, rows[1]!.digest);
+  // One version is one digest, built again. That it is so on another machine too: vertical-host's pack-renderer.test.ts.
+  assert.equal(await build('0.1.1'), await build('0.1.1'));
   assert.ok((await bundledDigest('0.1.1')).text.startsWith('/* @substrat-run/platform-host@0.1.1 */'));
   // Run again for a version that has its row: nothing changes.
   assert.equal(((await recordRow(second.source, '0.1.1', never)) as { source: string }).source, second.source);

@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_HOST_DATA_MODULE,
   PLATFORM_HOST_DATA_VERSION,
   PLATFORM_HOST_MODULE,
@@ -30,7 +33,12 @@ import { heldManifest } from './held-manifest.js';
  * the upload. Through the real push and promote routes over the pure host's directory; the uploader is a
  * spy that keeps what each script was sent, which the serving upload reads back.
  */
-const HOST_TEXT = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; export default {}`;
+/** The `Symbol.for` keys an upload is read by: the scope's facet, the routes door, the platform's broker and its facet. */
+const KEYS = [PLATFORM_SCOPE_FACET_KEY, PLATFORM_ROUTES_DOOR_KEY, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_BROKER_FACET_KEY]
+  .map((key) => `globalThis[Symbol.for("${key}")];`)
+  .join(' ');
+const HOST_TEXT = `${KEYS} export default {}`;
+const OWN_TEXT = `${KEYS} export default { fetch() { return new Response("ok") } }`;
 const DIGEST = createHash('sha256').update(HOST_TEXT).digest('hex');
 
 describe('the platform host a capability record names follows the code a serving script runs (K-64, #4187)', () => {
@@ -87,13 +95,16 @@ describe('the platform host a capability record names follows the code a serving
     });
     fd.set('manifest', JSON.stringify(manifest));
     fd.set('tenant', tenant);
+    const module = (name: string, body: string, type = 'text/plain') => fd.set(name, blob(body, type), name);
+    // Its brokers stay in their facets on the app's own entry too: an upload without the facet is refused.
+    module(PLATFORM_SCOPE_FACET_MODULE, 'export class ScopeFacet {}');
+    module(PLATFORM_BROKER_FACET_MODULE, 'export class BrokerFacet {}');
     if (onHost) {
-      fd.set(PLATFORM_HOST_MODULE, blob(HOST_TEXT, 'application/javascript+module'), PLATFORM_HOST_MODULE);
-      fd.set(PLATFORM_HOST_DATA_MODULE, blob(JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION }), 'text/plain'), PLATFORM_HOST_DATA_MODULE);
-      fd.set(PLATFORM_SCOPE_FACET_MODULE, blob('export class ScopeFacet {}', 'text/plain'), PLATFORM_SCOPE_FACET_MODULE);
-      fd.set(PLATFORM_ROUTES_FACET_MODULE, blob('export default {}', 'text/plain'), PLATFORM_ROUTES_FACET_MODULE);
+      module(PLATFORM_HOST_MODULE, HOST_TEXT, 'application/javascript+module');
+      module(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, broker: true }));
+      module(PLATFORM_ROUTES_FACET_MODULE, 'export default {}');
     } else {
-      fd.set('worker.js', blob('export default { fetch() { return new Response("ok") } }', 'application/javascript+module'), 'worker.js');
+      module('worker.js', OWN_TEXT, 'application/javascript+module');
     }
     const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);

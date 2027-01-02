@@ -1,7 +1,7 @@
 import { errorCodeOf, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, SIGN_IN_RECORDS_MOVE_ID, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, metaValueIn, moveMarkOf, MOVE_SEAL_MS, ulid, type HostAdmin, type LoadMarker, type ScopeScriptCopy } from '@substrat-run/kernel';
-import { endFormBindings } from './deploy.js';
+import { turnedBindings } from './deploy.js';
 import type { ClientScope } from './platform-wire.js';
 import type { ScopeDeployment } from './scope-deployment.js';
 import { unrecordedMovesRefusal } from './moved-from-scripts.js';
@@ -1057,7 +1057,7 @@ export async function strandedClassOf(
     if (!slug || !versionId) return null;
     const manifest = await admin.versionManifest(actor, slug, versionId);
     if (!manifest) return null;
-    const bindings = (JSON.parse(manifest) as { bindings?: unknown }).bindings;
+    const { bindings, entry } = JSON.parse(manifest) as { bindings?: unknown; entry?: string };
     if (!Array.isArray(bindings)) return null;
     const scope = bindings.find((b): b is { class_name: string } =>
       typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'durable_object_namespace'
@@ -1066,7 +1066,7 @@ export async function strandedClassOf(
     // end form. Half-way there or back it may be either class, so neither is named.
     const form = (await admin.scriptScopeForm?.(actor, ref)) ?? null;
     if (form && form.state !== 'supervised') return null;
-    if (form) return endFormBindings(bindings as { name: string; class_name?: unknown }[])?.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name as string | undefined ?? null;
+    if (form) return turnedBindings(bindings as { name: string; class_name?: unknown }[], entry)?.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name as string | undefined ?? null;
     return scope?.class_name ?? null;
   } catch {
     return null;

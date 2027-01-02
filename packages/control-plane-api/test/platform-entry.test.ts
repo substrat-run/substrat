@@ -32,6 +32,7 @@ import {
   PLATFORM_HOST_DATA_VERSION,
   PLATFORM_HOST_MODULE,
   PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_ROUTES_CONNECTORS_KEY,
   PLATFORM_ROUTES_HOOKS_KEY,
   PLATFORM_ROUTES_LIVE_ENTRYPOINT,
   PLATFORM_ROUTES_EGRESS_ENTRYPOINT,
@@ -941,6 +942,7 @@ describe('the platform\'s routes module in front of a routes facet (25d A, scope
     for (const name of [
       PLATFORM_ROUTES_DOOR_KEY,
       PLATFORM_ROUTES_HOOKS_KEY,
+      PLATFORM_ROUTES_CONNECTORS_KEY,
       PLATFORM_ROUTES_LIVE_ENTRYPOINT,
       PLATFORM_ROUTES_DOOR_ENTRYPOINT,
       PLATFORM_ROUTES_EGRESS_ENTRYPOINT,
@@ -1002,8 +1004,8 @@ describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope
   const HOST = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; export default {}`;
   const text = (name: string, body: string) => ({ name, content: new TextEncoder().encode(body), contentType: TEXT_MODULE });
   const host = js(PLATFORM_HOST_MODULE, HOST);
-  const data = text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, app: 'widgets' }));
-  const facets = [text(PLATFORM_SCOPE_FACET_MODULE, 'export {}'), text(PLATFORM_ROUTES_FACET_MODULE, 'export default {}')];
+  const data = text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION, app: 'widgets', broker: true }));
+  const facets = [text(PLATFORM_SCOPE_FACET_MODULE, 'export {}'), text(PLATFORM_ROUTES_FACET_MODULE, 'export default {}'), text(PLATFORM_BROKER_FACET_MODULE, 'export {}')];
   const release = (modules: VerticalBundle['modules'], entry = PLATFORM_HOST_MODULE) => ({ entry, modules });
 
   it('names the build by the digest of the host\'s bytes, and a build this deployment has no row for is unknown', async () => {
@@ -1015,7 +1017,7 @@ describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope
     expect(await platformHostDecision(bundle())).toEqual({ supply: false });
   });
 
-  it('refuses a release that is not the host alone over its data and both facets', async () => {
+  it('refuses a release that is not the host alone over its data and its three facets', async () => {
     const cases: [VerticalBundle['modules'], string, RegExp][] = [
       [[data, ...facets], PLATFORM_HOST_MODULE, /carries the host's data .* and no host/],
       [[host, data, ...facets, js('worker.js', 'export default {}')], 'worker.js', /its entry is 'worker\.js'/],
@@ -1027,6 +1029,8 @@ describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope
       [[host, text(PLATFORM_HOST_DATA_MODULE, '{"v":2}'), ...facets], PLATFORM_HOST_MODULE, /version 2, and this platform reads version 1/],
       [[host, data, facets[0]!], PLATFORM_HOST_MODULE, /its routes do not run in their facet/],
       [[host, data, facets[1]!], PLATFORM_HOST_MODULE, /its scopes do not run in their facet/],
+      [[host, data, facets[0]!, facets[1]!], PLATFORM_HOST_MODULE, /has to declare its delivery broker/],
+      [[host, text(PLATFORM_HOST_DATA_MODULE, JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION })), ...facets], PLATFORM_HOST_MODULE, /has to declare its delivery broker/],
     ];
     for (const [modules, entry, why] of cases) {
       expect(await platformHostDecision(release(modules, entry)), String(why)).toEqual({ refuse: expect.stringMatching(why) });

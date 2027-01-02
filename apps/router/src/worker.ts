@@ -45,6 +45,7 @@ import {
   CONNECTOR_CALL_FRAME_CONTENT_TYPE,
   connectorCallFrame,
   connectorCallTarget,
+  type ConnectorHostRelease,
   connectorScriptCallBody,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
@@ -347,6 +348,12 @@ interface OutboundPolicy {
    * no other connection's call and no request the app serves gets it. Absent on every other dispatch.
    */
   connectionHost?: string;
+  /**
+   * D-91: on a connector's call into a release on the platform's host, what the control plane wrote on the
+   * target: the host build the directory records for the script, and the team's own egress policy for the app.
+   * The egress worker then runs the call through its gate. Absent on every other dispatch.
+   */
+  hostRelease?: ConnectorHostRelease;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -1900,6 +1907,7 @@ export async function handleConnectorCall(
     slug: target.slug,
     tenant: target.tenantId,
     hosts: target.hosts,
+    ...(target.hostRelease === undefined ? {} : { hostRelease: target.hostRelease }),
     // A probe (probe, probe-candidate) serves no scope. `scope` is a string on the
     // policy, and egress reads an empty one as "no identity": a peer call or a store call from it is
     // refused, and a relay call carries no caller. Nothing it could name would be truer.

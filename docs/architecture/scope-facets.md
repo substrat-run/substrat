@@ -276,7 +276,20 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    by the forward fence (`ScopeFacetFenced`), and an app that opts out again has every supervised
    scope refused by the rollback fence (`ScopeSupervisedFenced`). Either mistake fails loudly, and
    neither shows an empty scope. A switch is therefore for an app with no scopes yet, whose every
-   scope is fresh.
+   scope is fresh. The control plane refuses the first mistake before anything moves (409,
+   `object_scopes_left`, no override, `object-scopes-left.ts` in `control-plane-api`): a version that runs every scope in a
+   facet is not served onto a script that still holds a scope in the object form, an archived one and
+   a kept copy included. It says how many there are and names the way forward: the app declares `"new-supervised"` (below)
+   and keeps to it, staff move its installs, and then turn its script to the end form (§7), which takes no push. A version
+   of facets alone is never the step after the moves: a moved scope lives under `SupervisedScopeDO`, and that version
+   has its supervisor over `ScopeDO`'s storage, so `facet_scopes_need_class` refuses it then, before the turn and after
+   it. It is for an app that starts so, and for a new major's own script. A promote, a
+   release into an earlier major and an environment's serve ask, and the first two ask again right
+   before the upload. Not asked are a new major's fresh script, a script whose own version already runs every
+   scope in a facet, and one turned to the end form (§7). A scope the directory places on no script, and a
+   script whose scopes cannot all be listed, refuse it as unread. An install that moves to such a script is
+   loaded there as a new scope, in a facet. An install that begins on the script in the seconds between the last look
+   and the upload is not seen: it is down, answering `ScopeFacetFenced`, and nothing of it is lost.
 3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
    time, a list) that sent an existing scope to the new class would open that class's own empty
@@ -1473,8 +1486,10 @@ route refuses a two-class bundle whose adapter-cloudflare does not keep the obje
 serves, an empty broker over a tenant's object scopes delivers each intent once, the emptied broker
 wakes as the supervisor, and the read budget.
 
-**Moving a broker between the two forms** (step B, `broker-mover.ts`). The move is written and tested, and
-nothing asks for one: no route reaches `askMove`, so no broker changes form by it. Every broker of an app
+**Moving a broker between the two forms** (step B, `broker-mover.ts`). Staff ask for one, through the control
+plane, for one broker on one script (`POST …/broker/move`, `broker-move-door.ts`), and only where
+`BROKER_MOVES` is on; it is off by default. The control plane asks the app's own deployment, on
+`/internal/broker/move`, and the supplied broker class forwards the call. Every broker of an app
 that keeps both forms is opened through `MovableBroker`, which answers through the form the storage chose.
 Asked, it stops at its own alarm: from there every call, an erasure included, is refused with
 `BrokerMoving`, which every caller takes as "ask again". The rows are copied into the other database and
@@ -1485,8 +1500,79 @@ itself, and the next call opens the new form. On the way back the facet's rows a
 object answers. A stop at any point leaves one whole side: the next wake begins another copy, and past the
 deadline the source serves again. Two key-value entries in the object hold it, `broker:moving` while a
 move runs and `broker:last-move` after one, which also keeps a broker without rows in the object form it
-was moved to. A version from before the move does not know a half copy, so whoever comes to ask for one
-must hold the script while it runs. Held by `packages/adapter-cloudflare/broker-facets/mover.test.ts`.
+was moved to. Held by `packages/adapter-cloudflare/broker-facets/mover.test.ts`.
+
+A move is asked with a limit on rows and bytes, both or neither, and never above a fixed most; the usual and
+the most are chosen, and not measured on a deployed object. It is also given a last moment, after which it
+copies nothing, and is refused where the served version was not pushed with both forms.
+
+**The hold on the script** (`broker-script-hold.ts`). A version from before the move does not know a half
+copy, nor a broker that is shut. So a move holds its script, exclusively, for five minutes at most, and every
+upload onto a script and every deletion of one takes a shared hold: a promote, a serve, a release into an
+earlier major, the platform's own rebuilds, and the passes that delete scripts. Whoever comes second is
+refused with a conflict before anything moved. An upload's or a deletion's
+hold is fifteen minutes, taken anew every five for as long as the write is waited for. A move's is dropped when the
+broker itself says that nothing moves; a call that got no answer leaves it to lapse. **Owed before the first turn of a script** (a change of what it
+binds as `SCOPE`): a turn and a broker's move have to refuse each other. This hold alone does not do that.
+
+**Putting a broker back** (`broker-door.ts`). The rows from before a move into the facet are deleted in the
+switch, so the way back to them is a point-in-time recovery of the object. That brings back rows of people
+erased since, so a recovered object must not answer before those erasures have run again. It therefore opens
+shut: the switch reads the object's bookmark after it wrote a note into the move's mark, and the note comes
+back with the recovery. Shut, a broker answers nobody, an erasure included, which stays owed; its alarm does
+nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/broker/move/<step>`:
+
+| Step | What it does |
+|---|---|
+| `shut` | shuts the facet, then reads its numbering, its daily counts, its erased people and the messages it took since the switch and still holds |
+| `put-back` | recovers the object to the bookmark of the switch; it comes back shut. Refused unless the call says `{ losesTaken: <the number shut read> }`, and where the broker was opened and shut again since that was read |
+| `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
+| `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
+| `undo` | recovers the object to where `shut` left it |
+
+**The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a
+served version with both forms, so an app on the platform's host goes back in this order: serve such a version,
+move each broker, then the script. The script itself goes back only to a version that still ships the broker's
+facet, wherever its brokers live by then: the upload of any other is refused (below).
+
+A put-back is for a facet whose own rows can be read but not trusted. It restores none of the messages the facet
+took since the switch. **A facet that cannot be read has no way back for staff today**: `shut` reads it, and where
+it does not answer the broker stays shut and nothing is recorded, which `put-back` needs; a move to `object` reads
+the same rows. Owed before the first real move of a broker.
+
+After a put-back, a message that waited at the switch and was delivered since is offered again and not acted on
+again, however long ago the switch was:
+
+- **An intent, a peer call, an event for the lake**: the receiver first asks the sending scope, and a row the scope
+  has settled or pruned since reads as done (`liveIntentReceiver`, `peerIntentReceiver`, `lakeEventReceiver`). Tested
+  over a put-back for an intent alone (`door.test.ts`), and for the other two in the receivers' own kernel tests.
+- **An event for another app**: that app's scope drops it by its id, which its import journal keeps without an end
+  (`_substrat_imports`; only a replay staff ask for clears it). Read from the code, not tested over a put-back.
+- **Owed before the relay is bound anywhere** (`SUPERVISOR_RELAY_SERVICE`, unset everywhere): the outcome of a
+  request to another app is handed to the waiting scope under an idempotency key kept for 24 hours
+  (`relayResumeKey`), so one handed over before the put-back and older than that would run again.
+
+The control plane writes each call to the admin log before it is made and again with how it ended
+(`moveDeliveryBroker`). What `shut` read stands in that row: numbers, and the ids of erased people the
+directory does not know, of which none is expected. It also has the ids of the messages taken since the
+switch, at most 1,000 of them (`BROKER_TAKEN_KEPT`) beside their full number: past that the list does not name every
+message a put-back loses. Without that row nothing is put back, and what was put
+back is not opened. A facet that answers after a recovery was asked for is shut again and compared with the
+row: it answers only if it has everything the row says, and after every erasure ran in it. Where no recovery
+was asked for, the facet's rows are the newest there are, so `cancel` needs no row, and a `shut` that failed
+halfway is ended with it. An instance that has left the app since is still asked about, where the directory
+says it was on this script; any other the broker names is refused, by its id. The script is held
+for as long as the broker is shut, thirty days from the last read of its state (a read after that takes the
+hold again), and staff see an issue that says since when. A `shut` taking the hold and a read letting go of it
+wait for each other (`brokerShutLockKey`). An object also opens shut, with no call made, on the mark of a move that stopped at its
+switch; `open` opens that one too. **Not shown on a deployed object**: what a recovery of the object does to
+the facet's own rows, so nothing should rely on `undo`. Messages the facet took since the switch are listed
+and not put back. The facet's daily counts from the day of the switch on are read by `shut`, kept in its
+row (a thousand at most, the newest days first) and carried over by `open`, the higher number of each. A broker
+built before that says none: its counts go on from those of the switch, what the facet had not sent to the lake
+is lost, and on a day it had sent more, new counts are not seen there until they pass that number. Nothing
+bills or limits by these counts today. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
+`packages/control-plane-api/test/broker-move-door.test.ts`.
 
 **A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its
 brokers are facets, and the broker class as an object refuses every one of them. So pushing such a
@@ -1938,19 +2024,27 @@ exactly as the rendered entry does, and Todo's world is seated and built through
 
 **The host as the main module.** It is published prebuilt (`dist/platform-host.js`, one deterministic module), and
 the platform knows a build only by the sha256 of those bytes, `trusted` or `revoked`, in contracts'
-`PLATFORM_HOST_BUILDS`. An app opts in with `substrat.entry.platformHost: true`, beside `scopes: "supervised"` and
-`routesFacet`: `substrat push` then ships, in place of its worker build, the host the app pins
+`PLATFORM_HOST_BUILDS`. An app opts in with `substrat.entry.platformHost: true`, beside `scopes: "supervised"`,
+`broker: "supervised"` and `routesFacet`: `substrat push` then ships, in place of its worker build, the host the app pins
 (`substrat-platform-host.js`) and the app's data (`substrat-platform-host-data.txt`, a Text module, made by the
-pinned model-emit from the declaration `substrat entry` renders), beside the two facets, and only to a plane that
+pinned model-emit from the declaration `substrat entry` renders), beside the three facets, and only to a plane that
 lists `platform-host`. The uploader takes such a release behind its own switch (`PLATFORM_HOST=on`, set in no
 environment): `platformHostDecision` refuses one whose entry is not the host, that carries any script of its own
-beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, and
-names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
+beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, or that does not declare its
+delivery broker, and names the build by its digest and what this deployment's table says of it. The broker is asked for
+twice, in the host's data and as the broker facet's module, so neither says what the other does not: the host registers a
+broker only where its data declares one, while its file always carries the key the platform supplies its broker class by, and
+that class with nothing registered behind it would answer no message. So the setting that
+opens the broker's facet for the app (`BROKER_FACETS`) is opened before its push onto the host, also for an app that was never
+pushed, and an app whose brokers are objects moves them first (below). `PLATFORM_HOST` is not turned on on a control plane
+older than this rule. Read from the bundle, so every later
 upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
 `PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
 switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
-release on the host. Nothing measures such a release's startup. `buildRelease` skips the measurement it makes of
-a pushed app, since the app's build is not what ships, and `lint:worker-startup` has no row for the host. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+release on the host. Its startup is measured as it ships: `buildRelease` imports the host beside the app's data
+(the measure loads a `.txt` import as workerd loads a Text module), which builds the app at module scope, so the
+number is what Cloudflare's validation 10021 judges; and `lint:worker-startup` holds Tock's release on the host to
+a budget (21.5 MB on the heap and a 5.0 MB script when the row was added, budgets 40 and 8). Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
 app's routes.
 
@@ -1959,18 +2053,62 @@ adds `isolated: true` and the build's digest to the egress gate binding's props,
 exits name the caller on every call they hand the gate: the scope facet's the tenant and scope its supervisor pinned,
 the routes' the asserted tenant and scope, the routes isolate being one per scope while the gate is on, so an install
 and a fork of one tenant never share one. The fence, behind `GATED_FENCE=on`, reads the build's state again at every
-call (a revoked build's calls are refused, an unknown build is no mark), takes only which scope from the caller, and
+call (a revoked build's calls are refused, and those of one before `EGRESS_GATE_HOST_FLOOR`, the
+first whose scopes each have an isolate of their own; an unknown build is no mark), takes only which scope from the caller, and
 asks the directory whose scope it is, whether it is active and whether it is the install. Injection follows that
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
 
-**An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
+**Not while a broker is an object.** The host registers the supervised broker alone, which refuses an object holding
+a broker's rows. So where a promote, a release into an earlier major or an environment's serve would put a
+version on the host onto a script that runs the platform's broker, the control plane first asks the broker of
+each team with a scope on that script which form it has (and so for an app's own version that ships the
+broker's facet and no object form, which serves no broker as an object either), and refuses while one is an object, is being moved or
+does not say (409, `object_brokers_left`, no override, `object-brokers-left.ts`), with how many and nothing
+written. A scope the directory places on no script refuses too, since its team's broker may be there. Not asked where the script's own version is on the host, or ships the broker's facet without the
+object form beside it (§8). A broker tells its form through the read staff make before they move one
+(`/internal/broker/move`). A script from before that read answers that it knows no such address, which counts as
+not said, so until a script has the read every such version is refused there. A broker of a team
+whose every scope of the app is reaped is not asked for: nothing is left to deliver to.
+
+**An app whose installs were moved.** Its script binds both scope classes until it is turned to the end form (§7),
+and the host is refused there (`facet_scopes_need_class`): on such a script `ScopeDO` is where the scopes were moved
+out of, and the host's class of that name would mark each of those objects as its own, so the version with both forms
+could not find its facets through them again. Once the script's record says `supervised`, and only then, it takes a
+version on the host. One function answers that at every door (`hostOnTurned`, `host-on-turned.ts`): a promote, a
+release into an earlier major, an environment's serve, a move between majors, and the upload itself. It judges the host
+by its digest: a trusted build of `MOVED_APP_HOST_FLOOR` (0.314.0) or later, the first that exports the supervisor as
+`SupervisedScopeDO` too. A script whose record names a scope in `left` (§7) takes no host: the second copy in that
+scope's old object would be out of reach of whoever has to clear it. A build that was revoked, or that a
+risen floor left behind, is refused to a new version, and still taken when the version the script runs is uploaded
+again, for its keys or a store. Every other version with `SCOPE` over `ScopeDO` alone stays refused, before the turn and
+after it. The upload binds `SCOPE` to `SupervisedScopeDO`, so each scope is found in the facet it has, and the platform
+puts a class of its own in the place of the host's `ScopeDO`, which answers no call and writes nothing: a late
+alarm on an object a scope was moved out of changes nothing in it. An app that has kept data in a class of its own
+is refused before its channel moves, since the host exports no such class.
+
+The way back is through the version with both forms: promote it onto the turned script, and then take the script back
+(§7). From the host itself that is refused, since the host has no object form. The version the script ran before its first
+host is named on the script's record (`wayBack`), and the retention keeps its archive script while it stands there. A script
+that runs the host is not turned either: that is refused before its record changes.
+
+What §7 says of a script with a state holds here too: no control plane that can upload to it goes back to a release
+from before that record, which would bind the object form again. A release that has the record and not this refuses the host.
+
+Its teams' delivery brokers are moved first, while the script runs the version with both forms: the host serves them in
+their facets alone, and moves none back.
+
+Held in local workerd over one app all the way, its broker with what waited in it too
+(`packages/adapter-cloudflare/facet-move-fixture/onto-host.test.ts`),
+and through the routes in `packages/control-plane-api/test/host-on-turned.test.ts`. No app has taken this way yet.
+
+**An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `broker: "supervised"`, `routesFacet` and `platformHost`,
 so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the
 facet's `RoutesEnv`, which holds the two handles and nothing else. Tock has no deploy workflow and is pushed nowhere,
 so the declaration changes no deployed app. `demos/tock/test/hosted.test.ts` holds it as the uploader ships it:
-the release the CLI's `buildRelease` makes, the push route's five decisions over it, `withPlatformEntry`, and
+the release the CLI's `buildRelease` makes, the push route's six decisions over it, `withPlatformEntry`, and
 workerd through Miniflare with the bindings an upload gives, including the attachment bucket the platform binds per
-installed tenant. In it, Tock's routes answer from their facet, a person signs in through the real round trip
+installed tenant. In it, Tock's delivery broker takes a message in its facet, its routes answer from theirs, a person signs in through the real round trip
 at the dev issuer and claims the owner seat reserved for their address, and a chunked upload streams through the
 host and the facet to Tock's route, which opens a run whose hash is the hash of the bytes sent. A session from one
 install is refused at another. A routes facet that fails to load gets the platform's `500` problem document,
@@ -1983,8 +2121,8 @@ none (the egress gate is off in every environment): there is no `CONTROL_PLANE_U
 refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
 to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
 `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
-`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
-them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem` and `bindConnectionOnEntity`, and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`, unless they are given a `relay` (below). What an
 operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
 mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
 a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
@@ -1997,14 +2135,22 @@ facet.
 The reads have one: `door.platform`, a group of calls on the door handle, answered in the script, which holds
 `CONTROL_PLANE_URL` and makes the one `fetch` the app's own worker would (`routes-platform.ts` in `vertical-host`,
 the only place the call is made). They are `listBindings`, `listOwnConnections`, `syncConnections`,
-`requestCheckout`, `listConnectLinks` and `mailInAddress`: a fixed list, each with a strict schema, no path or URL
-to name, and arguments bounded to 64 KiB. The tenant is the handle's, pinned when the platform made it, and the
+`requestCheckout`, `listConnectLinks`, `mailInAddress` and the source calls `presignSourceItem`,
+`processSourceItem` and `uploadSourceItem` (one of its five steps): a fixed list, each with a strict schema, no path or URL
+to name, and arguments bounded to 64 Ki characters, and 1 Mi characters (and a margin) for an upload step, whose completion may report 10 000 ETags; the bound counts characters of the JSON, not bytes. Only control
+data crosses: the file's bytes go from the browser to the customer's own storage by the links the platform signs, never
+through the host or the handle. The tenant is the handle's, pinned when the platform made it, and the
 scope is the routed one; a call that names either is refused, not overridden. The handle sends no credential. The
 platform takes the call from the caller the dispatch proves, as for an app's own worker, and an unproven one is
 refused: the bindings relay, the connect-link list, the checkout and the sync each refuse a call with neither a
 proven caller nor a credential, and the mail-in address reads only on a proven one. A host older than the verb
-answers that the call is not available, so the group is additive. The source calls (the upload steps, the open,
-the presign and the process) and the call that redeems a proof are not in it yet.
+answers that the call is not available, so the group is additive. The mounts take the source calls as `relay`:
+`mountSourceUpload(app, { …, relay: door.platform.uploadSourceItem })` and
+`mountSourceItemOpen(app, { …, relay: door.platform.presignSourceItem })`; they answer a refusal in the
+platform's code and reason alone, as from a worker, and a source call's refusal through the handle carries no detail text. A `Retry-After` survives the handle for a `rate_limited` refusal, the one code with a field for it; a `503`'s does not, and the caller sees the plain refusal.
+A mount given neither `relay` nor `access` refuses when it is set up, so it fails as the app starts. One given an `access` that reads
+`CONTROL_PLANE_URL` from a facet's env cannot be told from one on a worker, neither by the mount nor by the build check, so it
+fails at the first request with the helper's own error ("none was given").
 What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
 upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
 and app. An active sibling scope of the same tenant and app is admitted for a proven caller, by the relay's existing
@@ -2013,14 +2159,16 @@ which answers its scope lookup for a sibling, another app's scope, an inactive o
 Cloudflare applying a dispatch's parameters to a fetch made inside a loopback entrypoint a facet called, which is
 held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
 
-The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
-needed:
+The trusted table holds every build published from 0.287.0 on. The fixture to push is `examples/platform-host`
+(one entity, three operations and four routes of its own: one answers the caller and the routed tenant and scope
+from the routes facet, one reads the scope's mail-in address through `door.platform`, and two call outside, to a host it
+declares and to one it does not, run through the gate and its fence in `apps/vertical-egress`), installed from npm like `examples/supervised-broker`; it runs as uploaded in local
+workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, these are still needed:
 
-- An app on the host, pushed. Tock declares it and runs as uploaded in local workerd only. Nothing pushes it, and
-  no fixture to push exists as `examples/supervised-broker` does for the broker.
-- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
-  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which must open the app. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+- An app on the host, pushed: the fixture above.
+- The switches, all off today: `ROUTES_FACETS` and `PLATFORM_HOST` on the control plane, beside its
+  `SCOPE_FACETS` and `BROKER_FACETS`, which must both open the app, and the same on the builder, since `substrat push` sends the source and the
+  builder builds it. The control plane names the switches that are on with every request to the
   builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
   what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
   `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
@@ -2032,17 +2180,16 @@ needed:
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
 - Switching the fence on. `GATED_FENCE=on` is set in one step on both workers of the environment: the egress
-  worker (`apps/vertical-egress/wrangler.jsonc`), which holds the calls, and the control plane
-  (`apps/control-plane/wrangler.jsonc`), which tells a team whether its own list of outside hosts is in effect.
+  worker (`apps/vertical-egress`), which holds the calls, and the control plane (`apps/control-plane`), which tells a team whether its own list of outside hosts is in effect.
   It says so for an app named in `FACET_EGRESS_APPS` whose scripts were all uploaded on a trusted host build. Push an
   app again after naming it there, since the exit is set at the upload: until then its facets reach no network,
   while the answer already counts it. The version pushed must declare its outbound hosts (an empty list counts),
   or the upload is refused and the answer stays `none`.
-  It is a var in both files, never a secret, and `pnpm lint:wrangler-config` refuses one without the other. A
+  It is a secret on both workers (`wrangler secret put GATED_FENCE`), the egress worker first, in TEST and in
+  production, so it goes on or off within a minute and needs no release. Neither config file states it; should one,
+  `pnpm lint:wrangler-config` refuses it without the other. Off, an app behind the gate has its outside calls refused, not sent round it. A
   list a team saved before that day holds from the app's next call, so every team that keeps one is told first,
   with the date: the teams are those whose `tenants` row has an `egress_policies`.
-- A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
-  measures it, so Cloudflare's validation 10021 would be the first to say it is too much.
 
 ## 10. The scope of a plugin inside its host app (D-84)
 

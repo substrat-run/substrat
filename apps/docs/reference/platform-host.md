@@ -39,30 +39,34 @@ nothing), in one of two states:
 Only a trusted build may carry what the platform gives a release that runs no app code, and the
 state is read again where that is used, so a revocation reaches a release that is already deployed.
 
+The egress gate also has a lowest version, `EGRESS_GATE_HOST_FLOOR`: `gateHostState(digest)` answers `too-old`
+for a trusted build before it, and the gate sends nothing for a release on one. Push the app again on a newer host.
+
 A row is recorded when a version is cut (`pnpm version-packages`), and never changed afterwards except
 from `trusted` to `revoked`. `pnpm lint:platform-host-builds` holds that against the base branch and,
 after a release, holds each row to the bytes npm serves for its version.
 
 ## Running an app on it
 
-An app opts in in its `package.json`, beside every scope and its routes in their facets:
+An app opts in in its `package.json`, beside every scope, its delivery broker and its routes in their facets:
 
 ```json
 "substrat": {
-  "entry": { "scopes": "supervised", "routes": "src/routes.ts", "routesFacet": true, "platformHost": true }
+  "entry": { "scopes": "supervised", "broker": "supervised", "routes": "src/routes.ts", "routesFacet": true, "platformHost": true }
 }
 ```
 
 with `@substrat-run/platform-host` among its dependencies. `substrat entry` then also makes the host's data
 from the same declaration, with the model-emit the app pins, and refuses the field anywhere else. `substrat
 push` ships, in place of the app's worker build, the host the app pins as the release's main module
-(`substrat-platform-host.js`) and that data (`substrat-platform-host-data.txt`), beside the two facets, and
+(`substrat-platform-host.js`) and that data (`substrat-platform-host-data.txt`), beside the three facets, and
 says whether the platform knows the build. It ships them only to a control plane that lists `platform-host`
 among its features.
 
 The control plane takes such a release only behind a switch of its own, off by default, and refuses one
-that carries any script of its own beside the host, whose data is missing or of another version, or whose
-scopes or routes are not in their facets.
+that carries any script of its own beside the host, whose data is missing or of another version, whose
+scopes or routes are not in their facets, or that does not declare its delivery broker.
+Set `substrat.entry.broker` to `"supervised"`, run `substrat entry`, and push again.
 
 ## Versions
 

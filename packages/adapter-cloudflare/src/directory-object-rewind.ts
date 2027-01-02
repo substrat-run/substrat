@@ -70,7 +70,7 @@ interface PitrStorage {
   onNextSessionRestoreBookmark?: (bookmark: string) => Promise<string>;
 }
 
-const pitrOf = (storage: DurableObjectStorage): PitrStorage => storage as unknown as PitrStorage;
+export const pitrOf = (storage: DurableObjectStorage): PitrStorage => storage as unknown as PitrStorage;
 
 /** The digest of the statements an object builds its schema with. */
 export async function schemaDigestOf(statements: unknown): Promise<string> {

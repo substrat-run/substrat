@@ -41,6 +41,7 @@ import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run
 
 const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
 const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
+const PLATFORM_ROUTES_CONNECTORS_KEY = 'substrat.routes-connectors';
 const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
 const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
 const PLATFORM_SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
@@ -49,6 +50,8 @@ const ROUTES_FACET_LIVE_BINDING = 'SUBSTRAT_LIVE';
 const ROUTES_FACET_DOOR_BINDING = 'SUBSTRAT_DOOR';
 /** The routes facet's hooks entrypoint (`ROUTES_FACET_HOOKS_ENTRYPOINT`). */
 const ROUTES_FACET_HOOKS_ENTRYPOINT = 'RoutesHooks';
+/** The entrypoint of the same text that serves the app's own connectors (`ROUTES_FACET_CONNECTORS_ENTRYPOINT`). */
+const ROUTES_FACET_CONNECTORS_ENTRYPOINT = 'ConnectorCalls';
 /** The routes' exit (`PLATFORM_ROUTES_EGRESS_ENTRYPOINT`). */
 const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
 /** The switch and the gate a supervisor reads for its facet's network (`facet-egress.ts`). */
@@ -191,22 +194,30 @@ export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, u
   // D-91: with the gate on, one isolate per scope, so its exit names the one scope every call in it is
   // for: an install and a fork of the same tenant on the same release never share one. Off, one per
   // tenant, as before.
-  const worker = (env: Record<string, unknown>, exports: Record<string, Loopback>, tenantId: string, scopeId?: string) => {
-    const loader = env[PLATFORM_SCOPE_LOADER_BINDING] as WorkerLoader;
-    const scope = gated(env) && scopeId ? scopeId : undefined;
-    const id = `routes:${String(env[VERSION_VAR] ?? 'unversioned')}:${tenantId}:${String(env[APP_VAR] ?? 'app')}${scope === undefined ? '' : `:${scope}`}`;
-    return loader.get(id, () => ({
+  // One isolate of the release's routes text, loaded once per id, holding what `env` and the exit give it.
+  const isolate = (env: Record<string, unknown>, kind: string, who: string, scope: string, holds: () => Record<string, Fetcher>, exit: () => Fetcher | null) =>
+    (env[PLATFORM_SCOPE_LOADER_BINDING] as WorkerLoader).get(`${kind}:${String(env[VERSION_VAR] ?? 'unversioned')}:${who}:${String(env[APP_VAR] ?? 'app')}${scope}`, () => ({
       compatibilityDate: compatibility.date,
       compatibilityFlags: [...compatibility.flags],
       mainModule: 'routes.js',
       modules: { 'routes.js': code },
-      env: {
+      env: holds(),
+      // None, or the exit to the platform's gate: never the script's own network.
+      globalOutbound: exit(),
+    }));
+  const worker = (env: Record<string, unknown>, exports: Record<string, Loopback>, tenantId: string, scopeId?: string) => {
+    const scope = gated(env) && scopeId ? scopeId : undefined;
+    return isolate(
+      env,
+      'routes',
+      tenantId,
+      scope === undefined ? '' : `:${scope}`,
+      () => ({
         [ROUTES_FACET_LIVE_BINDING]: exports[PLATFORM_ROUTES_LIVE_ENTRYPOINT]!({ props: { tenantId } }),
         [ROUTES_FACET_DOOR_BINDING]: exports[PLATFORM_ROUTES_DOOR_ENTRYPOINT]!({ props: { tenantId } }),
-      },
-      // None, or the exit to the platform's gate: never the script's own network.
-      globalOutbound: routesOutbound(env, exports, tenantId, scope),
-    }));
+      }),
+      () => routesOutbound(env, exports, tenantId, scope),
+    );
   };
   // The door hooks' way into the same isolate, for the door the app's entry builds (`routesFacetHooksFrom`).
   // A hook is called from inside the door, where no request's context is in reach: the script's own env
@@ -215,6 +226,14 @@ export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, u
     value: (tenantId: string, scopeId?: string) =>
       worker(ambientEnv as unknown as Record<string, unknown>, ambientExports as unknown as Record<string, Loopback>, tenantId, scopeId).getEntrypoint(
         ROUTES_FACET_HOOKS_ENTRYPOINT,
+      ),
+  });
+  // The app's own connectors (D-91): the same text in an isolate per connection (`connectorFacetId`), holding
+  // neither handle and no network. What a call may do is the target the app's entry makes for it.
+  Object.defineProperty(globalThis, Symbol.for(PLATFORM_ROUTES_CONNECTORS_KEY), {
+    value: (of: { tenantId: string; connectionId: string } | null) =>
+      isolate(ambientEnv as unknown as Record<string, unknown>, 'connectors', of?.tenantId ?? `typed-${crypto.randomUUID()}`, of ? `:${of.connectionId}` : '', () => ({}), () => null).getEntrypoint(
+        ROUTES_FACET_CONNECTORS_ENTRYPOINT,
       ),
   });
   const onward = (request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> => {

@@ -20,6 +20,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type ArchiveScriptHolds,
 } from '../src/index.js';
+import { brokerSafeDeleter, brokerScriptHoldKey } from '../src/broker-script-hold.js';
 
 const DAY = 86_400_000;
 
@@ -40,6 +41,7 @@ describe('archiveScriptDeleteRefusal', () => {
   const holds: ArchiveScriptHolds = {
     vertical: { servingRef: 'acme-ledger', servingVersionId: ulid(), earlierMajors: [] },
     recentlyPromoted: new Set(),
+    wayBacks: new Set(),
     unreadablyPromoted: new Set(),
     scopes: [],
     environments: [],
@@ -64,6 +66,7 @@ describe('archiveScriptDeleteRefusal', () => {
     ['a copy not done', { holds: { ...holds, copies: [{ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state: 'kept' as const }] } }, 'kept copy'],
     ['a living scope moved from it, its own copy there done', { holds: { ...holds, scopes: [{ ...scope, status: 'archived' as const, servingRef: slug }], copies: [{ tenantId: scope.tenantId, scopeId: scope.id, scriptRef: ref, state: 'done' as const }] } }, '(archived) was moved from it'],
     ['a push inside the grace', { version: { ...version, createdAt: new Date(now - 13 * DAY).toISOString() } }, 'less than 14 days'],
+    ['the way back of a script on the host', { holds: { ...holds, wayBacks: new Set([id]) } }, 'way back'],
     ['a recent promotion', { holds: { ...holds, recentlyPromoted: new Set([id]) } }, 'last 5 promotions'],
     ['a history row that cannot be read', { holds: { ...holds, unreadablyPromoted: new Set([id]) } }, 'cannot read'],
   ])('keeps it for %s', (_what, change, reason) => {
@@ -95,6 +98,85 @@ it('keeps the last N promotions, a version counted once, and every version an un
   ];
   const admin = { listStoredChannelHistory: async () => history } as unknown as HostAdmin;
   expect([...(await recentlyPromotedVersions(admin, platformActorId.parse(ulid()), 'ledger', 2))].sort()).toEqual(['a', 'c', 'd', 'e', 'f', 'g', 'h']);
+});
+
+/** #3466: the deleter every pass is given takes a hold on the script, two calls more a version. */
+it('takes the versions its budget pays for, and leaves the script whose broker is held', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-archive-budget-'));
+  const host = new SqliteScopeHost({ dir });
+  try {
+    const staff = platformActorId.parse(ulid());
+    const owner = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug: 'ledger', name: 'Ledger', source: 'cli', ownerTenant: owner });
+    const refs: string[] = [];
+    const publish = async (i: number) => {
+      const id = ulid();
+      refs.push(deploymentRefFor('ledger', id));
+      await host.admin.publishVersion(staff, { id, verticalSlug: 'ledger', version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: refs[i]!, manifestJson: PLAIN });
+      await host.admin.admitVersion(staff, id);
+    };
+    for (const i of [0, 1, 2]) await publish(i);
+    let calls = 0;
+    const owner2 = tenantId.parse(ulid());
+    /** How many pages the copy ledger answers with, all of another script. */
+    let pages = 0;
+    let at = 0;
+    const ledger = async () => {
+      at = (at + 1) % pages;
+      return Array.from({ length: at === 0 ? 1 : 100 }, () => ({ scriptRef: 'another', moveId: ulid(), state: 'live' }));
+    };
+    const counted = new Proxy(host.admin, {
+      get: (admin, key) => {
+        const value = (key === 'listScopeScriptCopies' && pages > 0 ? ledger : Reflect.get(admin, key)) as unknown;
+        return typeof value === 'function' ? (...args: unknown[]) => (calls++, (value as (...a: unknown[]) => unknown).apply(admin, args)) : value;
+      },
+    });
+    const deleteScript = brokerSafeDeleter(counted, staff, async () => (calls++, { deleted: true }));
+    const run = (subrequests: number, { now = Date.now() + 30 * DAY, ...opts }: { now?: number; graceDays?: number } = {}) => {
+      [calls, at] = [0, 0];
+      return pruneArchiveScripts({ admin: counted, actor: staff, deleteScript, readBindings: async () => (calls++, plainBindings()), now }, { mode: 'delete', rotation: 0, subrequests, ...opts });
+    };
+    // The first reads, the holds twice, the names and the serving script twice, and three calls for each of the
+    // three scripts read are 24; each version deleted is five more.
+    expect(await run(28)).toMatchObject({ skipped: ['ledger'], deleted: [] });
+    const first = await run(34);
+    expect([first.skipped, first.failed, first.deleted.length]).toEqual([[], [], 2]);
+    expect(first.subrequests).toBe(calls);
+    expect(calls).toBeLessThanOrEqual(34);
+
+    const [left] = refs.filter((ref) => !first.deleted.includes(ref));
+    await host.admin.holdStoreDriver(staff, { driver: brokerScriptHoldKey(left!), holder: 'move', mode: 'exclusive', ttlMs: 60_000 });
+    const kept = await run(150);
+    // Nothing was sent, so its version is no pruned one: it is served and judged again.
+    expect([kept.failed, kept.held]).toEqual([[], [{ ref: left, reason: expect.stringMatching(/is being moved, or is shut/) }]]);
+    expect(kept.deleted).not.toContain(left);
+    const leftVersion = async () => (await host.admin.listVersions(staff, 'ledger')).find((v) => v.deploymentRef === left)!;
+    expect((await leftVersion()).bundlePrunedAt ?? null).toBeNull();
+    // An earlier pass's mark is taken back too: the script is there.
+    await host.admin.markVersionBundlePruned(staff, 'ledger', (await leftVersion()).id);
+    const again = await run(150, { now: Date.now() + 1000, graceDays: 0 });
+    expect([again.failed, again.held.map((h) => h.ref)]).toEqual([[], [left]]);
+    expect((await leftVersion()).bundlePrunedAt ?? null).toBeNull();
+
+    // A ledger longer than the page the estimate counts: read whole where that fits, and else not used.
+    await host.admin.releaseStoreDriverHold(staff, { driver: brokerScriptHoldKey(left!), holder: 'move' });
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner2, slug: 'other', name: 'Other' });
+    await host.provisionScope(staff, { tenantId: owner2, scopeId: s, vertical: 'ledger' });
+    for (const i of [3, 4]) await publish(i);
+    pages = 6;
+    const short = await run(40);
+    expect([short.skipped, short.deleted]).toEqual([['ledger'], []]);
+    expect(calls).toBeLessThanOrEqual(40);
+    // By the estimate all three fit; by what the read cost, one.
+    const whole = await run(41);
+    expect([whole.skipped, whole.deleted.length]).toEqual([[], 1]);
+    expect(calls).toBeLessThanOrEqual(41);
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('the retention and the refusals it leads to, over the pure host', () => {
@@ -299,6 +381,21 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(pass.subrequests).toBeLessThanOrEqual(3);
   });
 
+  it('spends no more than its budget where the app has environments, each with a script of its own to ask about', async () => {
+    const verticals = (await host.admin.listVerticals(staff)).filter((v) => v.slug === slug).map((v) => ({ ...v, ownerTenant: ulid() }));
+    const environments = Array.from({ length: 8 }, (_, i) => ({ serving: { ref: `${slug}-env${i}` }, earlierMajors: [{ ref: `${slug}-env${i}-old` }] }));
+    const apps = vi.spyOn(host.admin, 'listVerticals').mockResolvedValue(verticals as never);
+    const envs = vi.spyOn(host.admin, 'listEnvironments').mockResolvedValue(environments as never);
+    const run = (subrequests?: number) => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, readBindings: plainBindings, now: later() + 3000 }, { mode: 'report', rotation: 0, ...(subrequests ? { subrequests } : {}) });
+    try {
+      const whole = (await run()).subrequests;
+      for (let budget = 4; budget <= whole; budget++) expect((await run(budget)).subrequests, `a budget of ${budget}`).toBeLessThanOrEqual(budget);
+    } finally {
+      apps.mockRestore();
+      envs.mockRestore();
+    }
+  });
+
   it('reads the whole copy ledger of a scope, past its first page, and keeps a script an entry on a later page names', async () => {
     const id = ulid();
     await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.11', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id), manifestJson: PLAIN });
@@ -383,7 +480,7 @@ describe("a script that declares a data class of the app's own", () => {
         const value = Reflect.get(target, key, receiver) as unknown;
         if (typeof value !== 'function') return value;
         return async (...args: unknown[]) => {
-          if (!/^(list|version|scriptHolds)/.test(String(key))) writes.push(String(key));
+          if (!/^(list|version|scriptHolds|scriptScopeForm)/.test(String(key))) writes.push(String(key));
           if (key === 'listVerticals') return (await real.listVerticals(staff)).filter((v) => v.slug === slug).map((v) => ({ ...v, servingRef: slug }));
           return (value as (...a: unknown[]) => unknown).apply(target, args);
         };
@@ -480,8 +577,8 @@ describe("a script that declares a data class of the app's own", () => {
     const asked = () => new Set(w.readBindings.mock.calls.map(([ref]) => ref).filter((ref) => ref !== w.slug));
     const first = await w.run('report', 0);
     expect([first.held.length, first.unread, first.candidates, asked().size]).toEqual([ARCHIVE_SCRIPTS_READ_PER_APP, 2, 0, ARCHIVE_SCRIPTS_READ_PER_APP]);
-    // The app list, its versions, scopes, environments (none: no owner) and history, the moves by name, the serving script, and two a script.
-    expect(first.subrequests).toBe(6 + 2 * ARCHIVE_SCRIPTS_READ_PER_APP);
+    // The app list, its versions, scopes, environments (none: no owner) and history, what the serving script goes back through, the moves by name, the serving script, and two a script.
+    expect(first.subrequests).toBe(7 + 2 * ARCHIVE_SCRIPTS_READ_PER_APP);
     await w.run('report', 1);
     expect(asked().size).toBe(ARCHIVE_SCRIPTS_READ_PER_APP + 2);
   });

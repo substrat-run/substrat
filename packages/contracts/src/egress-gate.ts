@@ -3,7 +3,7 @@ import { matchesOutboundHost } from './outbound-match.js';
 
 /**
  * The gate's decision (broker RFC §8.1, Track D, #3476): whether one outward call from an app may
- * leave, judged on three levels of rule, then a rate limit. The gate is the app's common exit to the
+ * leave, judged on three levels of rule. The gate then counts an admitted call against a rate limit. The gate is the app's common exit to the
  * internet; the fence behind it (`apps/vertical-egress`) is the only place a credential is injected.
  *
  * **The gate never touches a credential, and its input cannot carry one.** It is handed the host and
@@ -18,8 +18,10 @@ import { matchesOutboundHost } from './outbound-match.js';
  * 2. the hosts the app's version declares (D-46); `null` is a version pushed before the declaration,
  *    passed as `unenforced` exactly as the fence passes it today;
  * 3. the tenant's own policy, which narrows and never widens: a host it denies is refused, and when it
- *    names an allow list, a host outside it is refused;
- * 4. a rate limit per (tenant, app, host), through a port the gate's host supplies.
+ *    names an allow list, a host outside it is refused.
+ *
+ * The rate limit per (tenant, app, host) is the gate's own step after these, since a counter is asked and not
+ * judged: `gateEgress` in adapter-cloudflare, over the port below ({@link EgressRateLimiter}).
  *
  * Not wired: the gate's entrypoint is adapter-cloudflare's `defineEgressGate`, which an app's script
  * exports and a supervisor points a facet's `fetch` at (Track B, #3466). Nothing points at it yet, and
@@ -73,21 +75,20 @@ export interface EgressRateKey {
 
 /** Counts one call against its key's limit. `false`: the limit is spent, and the call is refused. */
 export interface EgressRateLimiter {
-  take(key: EgressRateKey): boolean;
+  take(key: EgressRateKey): boolean | Promise<boolean>;
 }
 
-export type EgressGateRefusal = 'platform-denied' | 'undeclared' | 'tenant-denied' | 'rate-limited';
+export type EgressGateRefusal = 'platform-denied' | 'undeclared' | 'tenant-denied';
 
 /** What the gate decided, as the meter records it. A refusal says which rule refused, never a value. */
 export type EgressGateVerdict =
   | { allowed: true; verdict: 'allowed' | 'unenforced' }
   | { allowed: false; verdict: EgressGateRefusal; detail: string };
 
-/** Judge one call. Pure but for the limiter, which is asked only once every rule has admitted the call. */
+/** Judge one call. Pure. */
 export function judgeEgress(
   target: EgressGateTarget,
   rules: EgressGateRules,
-  limit?: { limiter: EgressRateLimiter; key: Omit<EgressRateKey, 'host'> },
 ): EgressGateVerdict {
   // The canonical DNS name, as `publicReadRefusal` takes it: `metadata.internal.` is the same host as
   // `metadata.internal`, and every rule and the rate key below judge that one name. The shared
@@ -110,9 +111,6 @@ export function judgeEgress(
   if (rules.tenant?.allow && !matchesOutboundHost(host, rules.tenant.allow)) {
     return { allowed: false, verdict: 'tenant-denied', detail: `'${host}' is outside the hosts this tenant lets the app call` };
   }
-  if (limit && !limit.limiter.take({ ...limit.key, host })) {
-    return { allowed: false, verdict: 'rate-limited', detail: `the rate limit for '${host}' is spent` };
-  }
   return { allowed: true, verdict: declared ? 'allowed' : 'unenforced' };
 }
 
@@ -127,6 +125,15 @@ export function judgeEgress(
  * anything is sent.
  */
 export const EGRESS_CALLER_HEADER = 'x-substrat-egress-caller';
+
+/**
+ * What the platform's host puts on each request it makes for an app's own connector code (D-91): "this must be
+ * gated". The control plane's record of which host a release runs is written beside the upload and may be missing,
+ * so the host says it too, and the egress worker sends such a request only with that record of a build it trusts.
+ * The code can neither set it nor take it off. An app's own script that writes it is refused, and gains nothing.
+ * Removed from every call before anything is sent.
+ */
+export const EGRESS_MUST_GATE_HEADER = 'x-substrat-egress-must-gate';
 
 /** The caller header's value for a pinned tenant and scope, or null when either is not pinned yet. */
 export function egressCallerHeaderValue(tenant: unknown, scope: unknown): string | null {

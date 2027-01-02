@@ -101,6 +101,22 @@ const dayOf = (r: CountRow): BrokerCountDay => ({
   shipped: Number(r.shipped_n),
 });
 
+/**
+ * Counts another copy of this store made (#3466): the higher of the two stands, of what was counted and of what was
+ * shipped, so the next increase passes what the lake has. The same rows again change nothing.
+ */
+export function carryBrokerCounts(sql: BrokerSql, rows: readonly BrokerCountDay[], now: number): void {
+  for (const r of rows) {
+    sql.run(
+      `INSERT INTO broker_count_days (day, tenant_id, scope_id, channel, receiver, outcome, n, shipped_n, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (day, tenant_id, scope_id, channel, receiver, outcome)
+       DO UPDATE SET n = MAX(n, excluded.n), shipped_n = MAX(shipped_n, excluded.shipped_n)`,
+      r.day, r.tenantId, r.scopeId, r.channel, r.receiver, r.outcome, r.n, r.shipped, now,
+    );
+  }
+}
+
 /** The counts on or after `since` (a UTC day), oldest first: what a billing read or a test asks. */
 export function readBrokerCounts(sql: BrokerSql, since = '0000-00-00'): BrokerCountDay[] {
   return sql
