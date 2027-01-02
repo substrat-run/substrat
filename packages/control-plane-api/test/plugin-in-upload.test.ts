@@ -11,7 +11,7 @@ import {
 } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { ulid } from '@substrat-run/kernel';
-import { DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
 import { pluginForUpload, SCRIPT_WITH_PLUGIN_MAX_BYTES } from '../src/plugin-in-upload.js';
 import { StoreAttachRefused } from '../src/wfp.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
