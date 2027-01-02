@@ -212,13 +212,16 @@ describe("a driver's alarm behind the supervised store entry (D-70)", () => {
   const alarms = async (objectName: string) => (await call(objectName, 'alarms')).result;
 
   it('runs when its time comes, is not run once deleted, and reads back as the driver set it', async () => {
-    const armed = await call(ALARM, 'arm');
+    // Read back and deleted an hour ahead: no slow call can let it run first.
+    const armed = await call(ALARM, 'arm-far');
     expect(armed.result).toEqual(expect.any(Number));
     // The supervisor's header is its own: the caller never sees it.
     expect(armed.headers.has('x-substrat-store-alarm')).toBe(false);
     expect((await call(ALARM, 'alarm-at')).result).toBe(armed.result);
     await call(ALARM, 'disarm');
     expect((await call(ALARM, 'alarm-at')).result).toBeNull();
+    // Past the time of one that was deleted before it was due.
+    await call(ALARM, 'arm-and-disarm');
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(await alarms(ALARM)).toBe(0);
 
