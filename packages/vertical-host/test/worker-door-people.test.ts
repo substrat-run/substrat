@@ -44,6 +44,8 @@ vi.mock('@substrat-run/vertical-auth', async () => {
       return {
         identity,
         settings: {},
+        // D-84: the plugin this home scope had inside it, taken out again.
+        config: { 'substrat:plugin:pad@1': '' },
         provider: () => ({
           resolve: async () => subject,
           handle: async () => new Response('login'),
@@ -563,6 +565,16 @@ describe('a master calls its plugin as the signed-in person: peerAs (#3161)', ()
     expect(res.headers.get('content-type')).toBe('application/problem+json');
     expect(await res.json()).toMatchObject({ code });
     expect(net.peer.filter((b) => b['operation'] === 'notes/list')).toEqual([]);
+  });
+
+  // D-84: the contract of a plugin that was removed is nobody's until a person binds an app for it. The platform
+  // resolves it by that binding alone (`peer-resolution.test.ts`), and the door names no app in its place.
+  it('asks for a removed plugin\'s contract by its name alone, and with no app bound for it calls nobody', async () => {
+    const { door, app } = master();
+    app.get('/pad', async (c: Context<{ Bindings: object }>) => c.json(await door.peerAs(c, { contract: '@acme/pad@1' }, 'list', {})));
+    expect((await app.request('/pad')).status).toBe(403);
+    expect(net.peer.map((b) => [b['contract'] ?? b['vertical'], b['operation']])).toEqual([['@acme/pad@1', PEER_CLIENT_OPERATION]]);
+    expect(net.issuer).toEqual([]);
   });
 
   // The team's apps on one script share these tokens.

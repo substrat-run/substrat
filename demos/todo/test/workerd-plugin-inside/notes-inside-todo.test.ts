@@ -4,12 +4,14 @@
  */
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PLATFORM_PLUGINS_KEY, PLUGIN_SCOPE_BINDING, principalId, scopeId, tenantId, type PrincipalId } from '@substrat-run/contracts';
+import { PLATFORM_PLUGINS_KEY, PLUGIN_SCOPE_BINDING, pluginSetting, principalId, scopeId, tenantId, type PrincipalId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { NOTEPAD_CONTRACT } from '../../spec/model.js';
 
 interface Directory {
   authWiring(scopeId: string): Promise<{ sessionSecret: string }>;
+  getScopeConfig(scopeId: string): Promise<Record<string, string>>;
+  setScopeConfig(scopeId: string, entries: { key: string; value: string }[]): Promise<void>;
 }
 const e = env as unknown as { AUTH: DurableObjectNamespace; PLATFORM_SECRET: string; ROUTER_SECRET: string } & Record<typeof PLUGIN_SCOPE_BINDING, DurableObjectNamespace>;
 const PLUGIN = 'notes@0';
@@ -116,12 +118,16 @@ describe('Notes inside Todo', () => {
   });
 
   it('is removed with its data kept, comes back with it, and is deleted only once it is out', async () => {
-    const { notes, ref, install, texts, write } = await world();
+    const { at, notes, ref, install, texts, write } = await world();
     await write('kept');
+    const record = (await (e.AUTH.get(e.AUTH.idFromName(at.tenantId)) as unknown as Directory).getScopeConfig(at.scopeId))[pluginSetting(PLUGIN)]!;
     expect((await platform('plugins/delete-scope', ref)).status).toBe(409);
     expect((await platform('plugins/remove', ref)).body).toEqual({ removed: true, unbound: true });
     // The contract is no longer answered here, so the call goes the way to another app, which needs more than this session.
     expect(await texts()).toBe(401);
+    // And the plugin's own scope refuses its old home, whatever that home's settings say.
+    await (e.AUTH.get(e.AUTH.idFromName(at.tenantId)) as unknown as Directory).setScopeConfig(at.scopeId, [{ key: pluginSetting(PLUGIN), value: record }]);
+    expect(await texts()).toBe(403);
     await install({ existing: true });
     expect(await texts()).toEqual(['kept']);
 
@@ -129,6 +135,21 @@ describe('Notes inside Todo', () => {
     expect((await platform('plugins/delete-scope', ref)).status).toBe(200);
     expect((await platform(`plugins/state?scopeId=${notes}&plugin=${PLUGIN}`)).body).toMatchObject({ plugin: PLUGIN, deleted: true });
     expect((await install()).status, 'a deleted scope is not opened again').toBe(409);
+  });
+
+  it('is removed and deleted only under its own home and tenant, whether the script carries it or not', async () => {
+    const { ref, texts, write } = await world();
+    const other = await world();
+    await write('kept');
+    const wrong = [{ ...ref, home: other.home }, { ...ref, home: scopeId.parse(ulid()) }, { ...ref, tenantId: other.at.tenantId, home: other.home }, { ...ref, tenantId: other.at.tenantId }];
+    for (const script of [PLUGINS, {}]) {
+      carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = script;
+      for (const body of wrong) {
+        for (const route of ['remove', 'delete-scope']) expect((await platform(`plugins/${route}`, body)).status, `${route} ${JSON.stringify(body)}`).toBe(409);
+      }
+    }
+    carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = PLUGINS;
+    expect([await texts(), await other.texts()]).toEqual([['kept'], []]);
   });
 
   it('is shut, not looked for elsewhere, while the script does not carry it, and can still be removed and deleted', async () => {

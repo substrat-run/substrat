@@ -4447,6 +4447,15 @@ export function mountPlatformSurface<Env extends object>(
     return deps.pluginSettings;
   };
 
+  // Whose a plugin's scope is, its own object says, from its birth and with no code of the plugin's. A caller that
+  // names another home or tenant would otherwise read THAT home's record, which says nothing of this plugin.
+  const refuseAnothersPlugin = async (view: Pick<PluginScopeVerbs, 'pluginStateLocal'>, at: { tenantId: string; scopeId: ScopeId; home: string; plugin: string }) => {
+    const born = await view.pluginStateLocal(at.scopeId);
+    if (born.plugin !== at.plugin || born.tenantId !== at.tenantId || born.home !== at.home) {
+      throw substratError('conflict', `this scope is not '${at.plugin}' inside that home scope of that tenant: nothing was changed`);
+    }
+  };
+
   // Into the app: the plugin's scope, bound to the home scope it is for, and then the home's record of it, from
   // which the door answers the contracts. Safe to repeat, and what an update, a restore or a new script of the
   // app's needs. Nobody is seated: the scope's owner is a principal no login has (the scope's own id), and a
@@ -4497,6 +4506,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/plugins/remove', async (c) => {
     const { tenantId, scopeId, home, plugin } = pluginOfHomeBody.parse(await c.req.json());
     const view = pluginView(await signedHostFor(c), plugin);
+    await refuseAnothersPlugin(view, { tenantId, scopeId, home, plugin });
     const settings = pluginSettings();
     const at = { tenantId, scopeId: home };
     const held = pluginsInstalledIn(await settings.read(c.env, at)).some((p) => p.plugin === plugin && p.scopeId === scopeId);
@@ -4511,6 +4521,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/plugins/delete-scope', async (c) => {
     const { tenantId, scopeId, home, plugin } = pluginOfHomeBody.parse(await c.req.json());
     const view = pluginView(await signedHostFor(c), plugin);
+    await refuseAnothersPlugin(view, { tenantId, scopeId, home, plugin });
     if (pluginsInstalledIn(await pluginSettings().read(c.env, { tenantId, scopeId: home })).some((p) => p.scopeId === scopeId)) {
       throw substratError('conflict', `'${plugin}' still runs inside this app: remove it first`);
     }

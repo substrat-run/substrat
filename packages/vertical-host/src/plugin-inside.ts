@@ -25,6 +25,7 @@ import type { InvokeOptions, ScopeHost } from '@substrat-run/kernel';
 export interface PluginScopeStateHere {
   readonly plugin: string | null;
   readonly tenantId: string | null;
+  readonly home: string | null;
   readonly carried: 'yes' | 'missing' | 'protocol' | null;
   readonly deleted: boolean;
 }

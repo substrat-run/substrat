@@ -1959,8 +1959,8 @@ supervisor of §1 stands in front of an app's. **No deployed app defines it**: a
   call carries no handle. So no clock runs a plugin's code, and what would need one (a schedule, a purge, a job that
   continues) does not run.
 - **Which plugin a scope is for is a fact from its birth.** A provision records the plugin and its major
-  (`<app>@<major>`) and the tenant in the object's own table, once. The same again changes nothing. Another plugin,
-  another major or another tenant is refused. The facet's storage never holds the record.
+  (`<app>@<major>`), the tenant and the home scope in the object's own table, once. The same again changes nothing. Another
+  plugin, another major, another tenant or another home is refused. The facet's storage never holds the record.
 - **The caller names the plugin.** `forPlugin('<app>@<major>')` on the app's scope host is a view whose every call goes
   to this class and names the plugin. The scope is never opened as one of the app's, and a name that is not the
   scope's own is refused. (A deployment's rewind holds are kept in one place for all its scopes, a plugin's too.) An object no provision reached is refused too.
@@ -2010,7 +2010,8 @@ call: the scope's object checks the export, the load and the deletion itself, an
   binding, so every call is refused until the scope is provisioned again. Loading the home scope back leaves the plugin's
   data as it is.
 - **`remove`** takes it out of the home's settings first and then unbinds it. The data stays. **`delete-scope`** is refused
-  until then.
+  until then. Both are refused, with nothing changed, unless the caller names the home and the tenant the plugin's own
+  object holds.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
 anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the
@@ -2022,7 +2023,8 @@ plugin and its host have the same owner; another owner waits until the host's ow
 
 Not done: the door does not hold an answer to the contract's output schema, a person's erasure does not reach the
 plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
-door's question, which no router signed, so the plugin is shut there.
+door's question, which no router signed, so the plugin is shut there. Before any plugin is installed anywhere, the control
+plane must refuse the home's record of a plugin (`substrat:plugin:…`) at every door that takes a caller's settings.
 
 `scope-facets/plugin-scope.test.ts` holds the class. `demos/todo/test/workerd-plugin-inside/` takes `demos/notes` from install to
 removal inside Todo's own generated entry; after `pnpm build`, `pnpm --filter @substrat-run/demo-todo dev:plugin-inside`
