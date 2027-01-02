@@ -65,6 +65,13 @@ export const SCOPE_WAKE_CHECK_GRACE_MS = 60 * 60_000;
  */
 export const SCOPE_WAKE_KICK = 'scope-wake';
 
+/**
+ * In a kick's `wants`, beside `intents`: the scope was told to stop asking (it is held, or its tenant is), so its
+ * drain object owns what waits in it. Kept with the ask while the scope is held; the drain that runs it once the
+ * scope is back comes back by itself for what it left pending, as the scope's own wake would have.
+ */
+export const RETURNED_KICK = 'returned';
+
 /** #3461: the storage key of the scope's drain object that holds its wake's last ask (ISO 8601). */
 export const SCOPE_WOKE_AT_KEY = 'scope-woke-at';
 

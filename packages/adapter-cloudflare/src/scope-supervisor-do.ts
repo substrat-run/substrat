@@ -331,6 +331,7 @@ export const SUPERVISED_READS: ReadonlySet<string> = new Set([
   'lifecycle',
   'migrationFailure',
   'peerDoorState',
+  'refuseUnlessServed',
   'scheduleLastRun',
   'scopeTypeHere',
   'systemDoorState',

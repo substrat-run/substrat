@@ -24,7 +24,9 @@ export interface ScopePromptDeps {
 /**
  * The line the door writes when a binding names no app: its props are absent, which an upload never
  * leaves them, so the script's bindings were written without them since (a settings write cannot carry
- * them). Every drain ask from that script is refused until it is pushed again.
+ * them). Every drain ask from that script is refused until it is pushed again. `app` is the app to push:
+ * the one the directory has the named scope on record as, since the binding cannot say. It is null where
+ * `record` is not `read`: `none` (no such scope in that tenant), `unreadable`, or `not-asked` (no valid ids).
  */
 export const SCOPE_PROMPT_NO_APP = 'scope-prompts refused a drain ask: its binding names no app (no props); push the script again';
 
@@ -38,13 +40,28 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
   const props = scopePromptsProps.safeParse(deps.props);
   const body: unknown = await request.json().catch(() => null);
   if (!props.success) {
-    // One line, so a binding that lost its props is seen: the scope it was asked for, never anything else.
+    // One line, so a binding that lost its props is seen: the scope it was asked for and that scope's app, never
+    // anything else. The record is read for the line alone, on this refusal alone: it never changes the answer.
     const ids = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
     const t = tenantId.safeParse(ids.tenantId);
     const s = scopeId.safeParse(ids.scopeId);
+    let app: string | null = null;
+    let record: 'read' | 'none' | 'unreadable' | 'not-asked' = 'not-asked';
+    if (t.success && s.success) {
+      try {
+        const rec = await deps.record(t.data, s.data);
+        const own = rec !== undefined && rec.id === s.data && rec.tenantId === t.data;
+        record = own ? 'read' : 'none';
+        if (own) app = rec.vertical ?? null;
+      } catch {
+        record = 'unreadable';
+      }
+    }
     console.warn(
       JSON.stringify({
         message: SCOPE_PROMPT_NO_APP,
+        app,
+        record,
         tenantId: t.success ? t.data : null,
         scopeId: s.success ? s.data : null,
       }),

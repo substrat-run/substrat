@@ -21,7 +21,7 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { LEFT_COPY_CALL_DEADLINE_MS } from '../src/left-copy.js';
-import { MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
+import { leftWithoutData, MOVE_SEAL_TIMES } from '../src/scope-move-seal.js';
 import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
@@ -88,11 +88,11 @@ describe('a move whose source changes after its copy was read', () => {
       loadMarker: async (sid: string) => {
         if (sid === hooks.scope) hooks.asked?.(ref);
         if (ref === hooks.unmarked) return 'unfenced';
-        return { loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) };
+        return signIn.marked(ref, sid, { loadStamp: storeOf(ref, sid).loadStamp, revision: String(storeOf(ref, sid).revision) });
       },
       restoreScope: async (
         _t: string, sid: string, dump: ScopeDumpTable[],
-        opts?: { loadStamp?: string; expect?: { loadStamp: string | null; revision: string | null } },
+        opts?: { loadStamp?: string; awaits?: string; expect?: { loadStamp: string | null; revision: string | null } },
       ) => {
         if (sid === hooks.scope) hooks.beforeLoad?.();
         const now = storeOf(ref, sid);
@@ -100,6 +100,7 @@ describe('a move whose source changes after its copy was read', () => {
           throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
         }
         stores.set(`${ref} ${sid}`, { ids: dump[0]!.rows.map((r) => String(r[0])), loadStamp: opts?.loadStamp ?? null, revision: now.revision + 1 });
+        signIn.loaded(ref, sid, opts);
         if (sid === hooks.scope) hooks.afterLoad?.();
         hooks.each?.(sid);
         return { tables: dump.length };
@@ -152,6 +153,7 @@ describe('a move whose source changes after its copy was read', () => {
         stores.set(`${ref} ${sid}`, { ids: [], loadStamp: null, revision: now.revision + 1 });
         return { discarded: true };
       },
+      readTombstoneTable: async () => ({ columns: [], rows: [] }),
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => void stores.delete(`${ref} ${sid}`),
     }) as unknown as VerticalClient;
 
@@ -483,8 +485,9 @@ describe('a move whose source changes after its copy was read', () => {
       const from = await routed(sid);
       betweenCopies(sid, from, (to) => void stores.set(`${to} ${sid}`, { ids: ['theirs'], loadStamp: 'the-other-load', revision: 9 }));
       const other = ulid();
-      await host.admin.recordScopeScriptCopy(staff, t, sid, from, other, { role: 'source' });
-      await host.admin.recordScopeScriptCopy(staff, t, sid, stableDeploymentRefFor(slug), other, { role: 'destination', loadStamp: 'the-other-load' });
+      // Past its lease, or this move would not have begun.
+      await host.admin.recordScopeScriptCopy(staff, t, sid, from, other, { role: 'source', leaseMs: 0 });
+      await host.admin.recordScopeScriptCopy(staff, t, sid, stableDeploymentRefFor(slug), other, { role: 'destination', loadStamp: 'the-other-load', leaseMs: 0 });
       const res = await post(`/tenants/${t}/scopes/${sid}/adopt-serving`);
       expect(res.status, await res.clone().text()).toBe(412);
       expect([heldBy(sid), await told(sid)]).toEqual([[['first', 'late'], ['theirs']], []]);
@@ -519,9 +522,9 @@ describe('a move whose source changes after its copy was read', () => {
     });
 
     /** An install on its first version's own script, and the scripts of both. */
-    const twoScripts = async () => {
+    const twoScripts = async (more: Record<string, unknown> = {}) => {
       const { slug, v1, v2 } = await pushed();
-      const sid = await scopeOn(slug, v1);
+      const sid = await scopeOn(slug, v1, more);
       const to = (versionId: string) => post(`/tenants/${t}/scopes/${sid}/version`, { versionId });
       return { sid, one: await refOf(slug, v1), two: await refOf(slug, v2), back: () => to(v1), there: () => to(v2) };
     };
@@ -570,6 +573,199 @@ describe('a move whose source changes after its copy was read', () => {
       const res = await there();
       expect(res.status, await res.clone().text()).toBe(status);
       expect(storeOf(two, sid).ids).toEqual(status === 200 ? ['first'] : ['theirs']);
+    });
+  });
+
+  describe('an install is moved by one move at a time', () => {
+    const ALREADY = /already being moved.*nothing was changed.*again in a few minutes, at the latest after \d\d:\d\d UTC/;
+    const COPIES = { 'a preview': { kind: 'preview' }, 'a fork': {} } as const;
+    const ledger = (sid: ScopeId) => host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+    const ok = async (res: Response | Promise<Response>) => {
+      const text = await (await res).text();
+      expect([(await res).status, (JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved], text).toEqual([200, undefined]);
+    };
+    const bind = (sid: ScopeId, versionId: string) => post(`/tenants/${t}/scopes/${sid}/version`, { versionId });
+    /** An install, a preview or a fork on its first version's own script, and the scripts of both. */
+    const world = async (what: 'an install' | keyof typeof COPIES = 'an install') => {
+      const { slug, v1, v2 } = await pushed();
+      const more = what === 'an install' ? {} : { ...COPIES[what], slug: `copy-${ulid().toLowerCase()}`, ...(what === 'a fork' ? { forkedFrom: await scopeOn(slug, v1) } : {}) };
+      const sid = await scopeOn(slug, v1, more);
+      const [one, two] = [await refOf(slug, v1), await refOf(slug, v2)];
+      storeOf(one, sid).loadStamp = ulid(); // what an export leaves in a real store
+      return { slug, sid, v1, v2, one, two };
+    };
+    /** Another move of the scope, as its request left the ledger: open for `leaseMs`. */
+    const another = async (sid: ScopeId, script: string, leaseMs: number) =>
+      void await host.admin.recordScopeScriptCopy(staff, t, sid, script, ulid(), { role: 'source', leaseMs });
+
+    const INSTALLS: typeof PATHS = [
+      ...PATHS.filter(([name]) => !name.includes('environment') && !name.startsWith('a promote')),
+      ["a bind onto a version's own script", async () => {
+        const { sid, v2 } = await world();
+        return { sid, go: () => bind(sid, v2) };
+      }],
+    ];
+    it.each(INSTALLS)('%s is refused while the same move is open, says when to try again, and the open one lands', async (_, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      let second: Promise<string> | undefined;
+      hooks.scope = sid;
+      const recorded = host.admin.recordScopeScriptCopy.bind(host.admin);
+      const spy = vi.spyOn(host.admin, 'recordScopeScriptCopy').mockImplementation(async (...args) => {
+        const answer = await recorded(...args);
+        // Its first entry is in: the second move begins here, and is through before the first goes on.
+        if (args[2] === sid && !second) await (second = go().then((r) => r.text()));
+        return answer;
+      });
+      const text = await (await go().finally(() => spy.mockRestore())).text();
+      expect(await second).toMatch(ALREADY);
+      expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved, text).toBeUndefined();
+      expect(await routed(sid)).not.toBe(from);
+      expect(new Set((await ledger(sid)).map((c) => c.moveId)).size).toBe(1);
+    });
+
+    it('a move whose request died holds the next one off until its time is up, and no longer', async () => {
+      const [held, free] = [await world(), await world()];
+      await another(held.sid, held.one, 60 * 60_000);
+      const until = Date.parse((await ledger(held.sid))[0]!.leaseUntil!);
+      const res = await bind(held.sid, held.v2);
+      const text = await res.text();
+      expect([res.status, text]).toEqual([409, expect.stringMatching(ALREADY)]);
+      expect(text).toContain(`after ${new Date(until + 60_000).toISOString().slice(11, 16)} UTC`);
+      expect([await routed(held.sid), storeOf(held.two, held.sid).ids, (await ledger(held.sid)).length]).toEqual([held.one, [], 1]);
+      await another(free.sid, free.one, 0);
+      await ok(bind(free.sid, free.v2));
+    });
+
+    describe('a move without its data onto a script an earlier move was to load', () => {
+      const TAKEN = /has been on .*, or a move took its data there.*Nothing was moved.*with its data/;
+      const settingUp = async (more: Record<string, unknown> = {}) => {
+        const [from, to] = [await legacy(), await legacy()];
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: from.slug, ...more } as never);
+        await host.admin.setScopeServingRef(staff, t, sid, null);
+        await host.admin.bindScopeVersion(staff, t, sid, from.v2);
+        storeOf(await refOf(from.slug, from.v2), sid).ids = ['first'];
+        const rebind = (abandonData: boolean) => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical: to.slug, ...(abandonData ? { abandonData } : { ackMigrations: true }) });
+        hooks.scope = sid;
+        /** A move with its data there, whose load ends with `status`, or whose bind is refused once it has loaded. */
+        const fail = async (status?: number) => {
+          const bind = status === undefined ? vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new ControlPlaneError(412, 'the bind was refused')) : undefined;
+          if (status !== undefined) hooks.beforeLoad = () => { throw new ControlPlaneError(status, 'from the app'); };
+          expect((await rebind(false).finally(() => bind?.mockRestore())).status).toBeGreaterThanOrEqual(400);
+          delete hooks.beforeLoad;
+        };
+        return { sid, to: stableDeploymentRefFor(to.slug), rebind, fail };
+      };
+
+      it.each([['failed after its load', undefined], ['got no answer to it', 503]] as const)('is refused where that one %s, and with its data it goes through', async (_, status) => {
+        const { sid, to, rebind, fail } = await settingUp();
+        await fail(status);
+        const target = (await ledger(sid)).find((c) => c.scriptRef === to)!;
+        expect([target.state, target.loadStamp]).toEqual([status ? 'pending' : 'retained', expect.any(String)]);
+        const before = [await record(sid), await ledger(sid), [...stores].filter(([key]) => key.endsWith(` ${sid}`)).map(([key, s]) => [key, { ...s }])];
+        const res = await rebind(true);
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(TAKEN)]);
+        expect([await record(sid), await ledger(sid), [...stores].filter(([key]) => key.endsWith(` ${sid}`))]).toEqual(before);
+        await ok(rebind(false));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is refused too where that one came and went as this one began', async () => {
+        const { sid, to, rebind, fail } = await settingUp();
+        const from = await routed(sid);
+        const recorded = host.admin.recordScopeScriptCopy.bind(host.admin);
+        const spy = vi.spyOn(host.admin, 'recordScopeScriptCopy').mockImplementationOnce(async (...args) => {
+          await fail();
+          return recorded(...args);
+        });
+        const res = await rebind(true).finally(() => spy.mockRestore());
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(TAKEN)]);
+        expect([await routed(sid), (await ledger(sid)).filter((c) => c.scriptRef === to && c.state === 'pending')]).toEqual([from, []]);
+      });
+
+      it('is made again after one without data that failed', async () => {
+        const { sid, to, rebind } = await settingUp();
+        const spy = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new ControlPlaneError(412, 'the bind was refused'));
+        expect((await rebind(true).finally(() => spy.mockRestore())).status).toBe(412);
+        await ok(rebind(true));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is refused onto a script a move took the app from, also once that entry has ended, and with its data it goes through', async () => {
+        const { sid, to, rebind } = await settingUp();
+        const from = await routed(sid);
+        const moveId = ulid();
+        await host.admin.recordScopeScriptCopy(staff, t, sid, to, moveId, { role: 'source' });
+        for (const state of ['eligible', 'done'] as const) {
+          await host.admin.settleScopeScriptCopy(staff, t, sid, to, moveId, state, { loadStamp: ulid(), revision: '1' });
+          const res = await rebind(true);
+          expect([res.status, await res.text(), await routed(sid)]).toEqual([409, expect.stringMatching(TAKEN), from]);
+        }
+        await ok(rebind(false));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is not refused for a move from there that did not land', async () => {
+        const { sid, to, rebind } = await settingUp();
+        const moveId = ulid();
+        await host.admin.recordScopeScriptCopy(staff, t, sid, to, moveId, { role: 'source' });
+        await host.admin.settleScopeScriptCopy(staff, t, sid, to, moveId, 'done');
+        await ok(rebind(true));
+        expect(await routed(sid)).toBe(to);
+      });
+
+      it('is refused to a preview too, and with its data it goes through', async () => {
+        const { sid, to, rebind, fail } = await settingUp({ kind: 'preview', slug: `copy-${ulid().toLowerCase()}` });
+        const from = await routed(sid);
+        await fail(422);
+        const res = await rebind(true);
+        expect([res.status, await res.text(), await routed(sid)]).toEqual([409, expect.stringMatching(TAKEN), from]);
+        await ok(rebind(false));
+        expect(await routed(sid)).toBe(to);
+      });
+    });
+
+    it.each(Object.keys(COPIES) as (keyof typeof COPIES)[])('%s is moved while another move of it is open, and back again', async (what) => {
+      const { sid, v1, v2, one } = await world(what);
+      await another(sid, one, 60 * 60_000);
+      await ok(bind(sid, v2));
+      await ok(bind(sid, v1));
+      expect(await routed(sid)).toBe(one);
+    });
+
+    it('a restore into an install that was moved, with a move of it open, loads as before', async () => {
+      const { sid, v2, one, two } = await world();
+      await ok(bind(sid, v2));
+      await another(sid, one, 60 * 60_000);
+      await ok(post(`/tenants/${t}/scopes/${sid}/restore`, { tenantId: t, scopeId: sid, capturedAt: new Date().toISOString(), tables: tables(['from a backup']) }));
+      expect([await routed(sid), storeOf(two, sid).ids]).toEqual([two, ['from a backup']]);
+    });
+
+    it('a move that failed is undone, and made again at once', async () => {
+      const { sid, v2, one, two } = await world();
+      const spy = vi.spyOn(host.admin, 'bindScopeVersion').mockRejectedValueOnce(new ControlPlaneError(412, 'the bind was refused'));
+      expect((await bind(sid, v2).finally(() => spy.mockRestore())).status).toBe(412);
+      expect(await routed(sid)).toBe(one);
+      expect((await ledger(sid)).map((c) => c.state)).not.toContain('pending');
+      write(one, sid, 'after');
+      await ok(bind(sid, v2));
+      expect([await routed(sid), storeOf(two, sid).ids]).toEqual([two, ['first', 'after']]);
+    });
+
+    it('a promote and a rollback within one script go through, whatever moves the install has had', async () => {
+      const { slug, sid, v1, v2 } = await world();
+      const promote = (versionId: string) => post(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { versionId });
+      await ok(promote(v2));
+      const at = await routed(sid);
+      const moves = await ledger(sid);
+      expect([at, moves.length]).toEqual([stableDeploymentRefFor(slug), 2]);
+      await another(sid, at, 60 * 60_000);
+      for (const versionId of [v1, v2]) {
+        await ok(promote(versionId));
+        expect(await record(sid)).toMatchObject({ servingRef: at, versionId });
+      }
+      expect(await ledger(sid)).toHaveLength(moves.length + 1);
     });
   });
 
@@ -746,11 +942,11 @@ describe('a move whose source changes after its copy was read', () => {
       for (const verb of ['markScopeSettings', 'markScopeMove', 'releaseScopeSettings'] as const) delete host.admin[verb];
     });
 
-    const bindTo = async (pinned: boolean): Promise<Move> => {
+    const bindTo = async (pinned: boolean): Promise<Move & { to: string }> => {
       const { slug, v1, v2 } = await pushed();
       const sid = await scopeOn(slug, v1, { kind: 'preview', slug: previewScopeSlug(slug, 'branch') });
       if (pinned) await host.admin.setScopeServingRef(staff, t, sid, await refOf(slug, v1));
-      return { sid, go: () => post(`/tenants/${t}/scopes/${sid}/version`, { versionId: v2 }) };
+      return { sid, to: v2, go: () => post(`/tenants/${t}/scopes/${sid}/version`, { versionId: v2 }) };
     };
     const MOVES: typeof PATHS = [...PATHS, ['a bind onto a version with its own script', () => bindTo(false)], ['a bind that clears a pin too', () => bindTo(true)]];
     const deliver = (sid: ScopeId) => post(`/tenants/${t}/scopes/${sid}/configure`, { entries: [{ key: 'GREETING', value: 'hi' }] });
@@ -1068,6 +1264,80 @@ describe('a move whose source changes after its copy was read', () => {
       expect(await record(sid)).toEqual(before);
     });
 
+    describe('a target that is shut for a move which has not opened it', () => {
+      const awaited = (ref: string, sid: string) => signIn.marked(ref, sid, { loadStamp: storeOf(ref, sid).loadStamp, revision: null }).awaits;
+      /** An id drawn at `ms`; `ulid` never goes back in time. */
+      const idOf = (ms: number) => {
+        let time = '';
+        for (let left = ms; time.length < 10; left = Math.floor(left / 32)) time = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'[left % 32] + time;
+        return time + ulid().slice(10);
+      };
+      /** An install, or a preview of its app, on its first version's own script; in the second's, the load of a move that died `ago` with its mark standing. */
+      const dead = async (what: 'install' | 'preview', ago: number, ends: 'open' | 'landed' = 'open') => {
+        const { slug, v1, v2 } = await pushed();
+        const sid = await scopeOn(slug, v1, what === 'preview' ? { kind: 'preview', slug: previewScopeSlug(slug, 'branch') } : {});
+        const [from, to, moveId, loadStamp] = [await refOf(slug, v1), await refOf(slug, v2), idOf(Date.now() - ago), ulid()];
+        const leaseMs = 30 * 60_000 - ago;
+        await host.admin.recordScopeScriptCopy(staff, t, sid, from, moveId, { role: 'source', leaseMs });
+        await host.admin.recordScopeScriptCopy(staff, t, sid, to, moveId, { role: 'destination', loadStamp, leaseMs });
+        if (ends === 'landed') {
+          await host.admin.settleScopeScriptCopy(staff, t, sid, to, moveId, 'done');
+          await host.admin.settleScopeScriptCopy(staff, t, sid, from, moveId, 'eligible', { loadStamp: ulid(), revision: '1' });
+        }
+        Object.assign(storeOf(to, sid), { ids: ['first'], loadStamp, revision: 1 });
+        signIn.loaded(to, sid, { awaits: moveId, loadStamp });
+        given('move:', sid, moveId);
+        return { slug, sid, v1, v2, from, to, moveId, go: () => post(`/tenants/${t}/scopes/${sid}/version`, { versionId: v2 }) };
+      };
+      const MINUTE = 60_000;
+
+      it.each([['install', 31], ['preview', 31], ['preview', 6]] as const)("is loaded over, for %s, %i minutes after that one began, whose bind then changes nothing", async (what, ago) => {
+        const { sid, v2, to, moveId, go } = await dead(what, ago * MINUTE);
+        const res = await go();
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect([await routed(sid), awaited(to, sid), of(sid, '')]).toEqual([to, null, []]);
+        expect((await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid })).filter((c) => c.moveId === moveId).map((c) => c.state)).toEqual(['retained', 'retained']);
+        await expect(host.admin.bindScopeVersion(staff, t, sid, v2, { confirmMove: { moveId, source: 'retained', marked: true } } as never)).rejects.toThrow(/reload the scope/);
+      });
+
+      it.each([['preview', 1, 'open'], ['install', 40, 'landed']] as const)('is left alone, for %s %i minutes after that one began, where it is %s', async (what, ago, ends) => {
+        const { sid, from, to, moveId, go } = await dead(what, ago * MINUTE, ends);
+        const res = await go();
+        expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/has not ended yet.*again in a few minutes/)]);
+        expect([await routed(sid), awaited(to, sid), of(sid, 'move:')]).toEqual([from, moveId, [`move:${moveId}`]]);
+      });
+
+      it('is where no install that never came up is bound to without its data', async () => {
+        const target = await legacy();
+        const { slug, v1 } = await pushed();
+        const sid = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+        await host.admin.bindScopeVersion(staff, t, sid, v1);
+        const to = (await host.admin.verticalServing(staff, target.slug))!.ref;
+        const loadStamp = ulid();
+        Object.assign(storeOf(to, sid), { ids: ['theirs'], loadStamp });
+        signIn.loaded(to, sid, { awaits: ulid(), loadStamp });
+        const go = () => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical: target.slug, abandonData: true });
+        const res = await go();
+        expect([res.status, await res.text(), (await record(sid)).vertical]).toEqual([409, expect.stringMatching(/another move took there and did not finish/), slug]);
+        signIn.loaded(to, sid);
+        expect((await go()).status).toBe(200);
+      });
+    });
+
+    it('an install goes to no script that could not keep its copy shut; a preview does, and is opened by nobody', async () => {
+      const [install, preview] = [await major('install'), await bindTo(false)];
+      const before = await record(install.sid);
+      const to = (await host.admin.verticalServing(staff, before.vertical!))!.ref;
+      hooks.unmarked = to;
+      const res = await install.go();
+      expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/older kernel.*Nothing was changed.*Release it again with a current kernel/)]);
+      expect([await record(install.sid), await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: install.sid })]).toEqual([before, []]);
+      hooks.unmarked = await refOf((await record(preview.sid)).vertical!, preview.to);
+      expect((await preview.go()).status).toBe(200);
+      expect(await routed(preview.sid)).toBe(hooks.unmarked);
+    });
+
     it.each(TWO)('%s given up on is not made later by the bind that was still under way', async (_what, make) => {
       const { sid, go } = await make();
       const before = await record(sid);
@@ -1192,6 +1462,96 @@ describe('a move whose source changes after its copy was read', () => {
       };
     };
 
+    describe('the copy an install left without its data', () => {
+      /** An install that never came up, moved without its data to another app and then sent back with what is there. */
+      const leftBehind = async () => {
+        const { slug, sid, to, leave } = await comingUp();
+        const from = await routed(sid);
+        const { versionId } = await record(sid);
+        storeOf(from, sid).ids = ['left here'];
+        expect((await leave()).status).toBe(200);
+        await serve(slug, from, versionId!);
+        hooks.wiping = async () => {};
+        const shown = async () => (await (await app.request(`/tenants/${t}/scopes/${sid}/kept-copy?script=${encodeURIComponent(from)}`, { headers })).json()) as
+          { left: { marker: unknown; discards: string[] } | null; refusal: string | null };
+        return {
+          sid, from, to: to.ref, shown,
+          back: () => post(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { vertical: slug, ackMigrations: true }) as Promise<Response>,
+          discard: (expect: unknown) => post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { action: 'discard', script: from, acknowledge: { discard: true }, expect }) as Promise<Response>,
+        };
+      };
+
+      it('is not loaded over by a move back with the data, and staff are told once', async () => {
+        const { sid, from, to, back } = await leftBehind();
+        for (let i = 0; i < 2; i++) {
+          const res = await back();
+          expect([res.status, await res.text()]).toEqual([409, expect.stringMatching(/that the scope left there when it was moved without its data, so nothing was loaded over it/)]);
+        }
+        expect([storeOf(from, sid).ids, await routed(sid)]).toEqual([['left here'], to]);
+        expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).map((f) => f.stage)).toEqual(['target-holds-data']);
+      });
+
+      it('is let go by staff while the install has still not come up, and the move back goes through', async () => {
+        const { sid, from, shown, back, discard } = await leftBehind();
+        const seen = await shown();
+        expect(seen).toMatchObject({ refusal: null, left: { discards: ['data'] } });
+        expect((await discard(seen.left!.marker)).status).toBe(200);
+        expect(storeOf(from, sid).ids).toEqual([]);
+        const res = await back();
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect(await routed(sid)).toBe(from);
+      });
+
+      it('is refused again where the script was written to after staff let the copy go, and that row stays', async () => {
+        const { sid, from, to, shown, back, discard } = await leftBehind();
+        expect((await discard((await shown()).left!.marker)).status).toBe(200);
+        write(from, sid, 'after');
+        const res = await back();
+        expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('Write to us')]);
+        expect([storeOf(from, sid).ids, await routed(sid)]).toEqual([['after'], to]);
+      });
+
+      it.each([
+        ['as it was left', [], true],
+        ['as it was left by a move that named no target', [], false, []],
+        ['after a move back that loaded nothing', [{ role: 'destination', state: 'retained', loadStamp: 'L' }], true],
+        ['after a move back that loaded it', [{ role: 'destination', state: 'done', loadStamp: 'here' }], false],
+        ['after the scope left it again with its data', [{ role: 'source', state: 'eligible', loadStamp: 'here' }], false],
+      ] as [string, object[], boolean, object[]?][])('is told by the ledger: %s', (_when, since, is, to = [{ scriptRef: 'b', moveId: '1', role: 'destination', state: 'done', loadStamp: null, revision: null }]) => {
+        const at = { loadStamp: 'here', revision: '1' };
+        const copies = [
+          { scriptRef: 'a', moveId: '1', role: 'source', state: 'retained', loadStamp: null, revision: null },
+          ...to,
+          ...since.map((c) => ({ scriptRef: 'a', moveId: '2', revision: null, ...c })),
+        ] as never;
+        expect(leftWithoutData(copies, 'a', at)).toBe(is);
+      });
+
+      it('goes by the ordinary rules where the move named no target: the app may have been in use', async () => {
+        const { slug, v1, v2 } = await pushed();
+        const sid = await scopeOn(slug, v1);
+        const from = await refOf(slug, v2);
+        storeOf(await routed(sid), sid).ids = [];
+        storeOf(from, sid).ids = ['one', 'two'];
+        const moveId = ulid();
+        await host.admin.recordScopeScriptCopy(staff, t, sid, from, moveId, { role: 'source' });
+        await host.admin.settleScopeScriptCopy(staff, t, sid, from, moveId, 'retained');
+        hooks.wiping = async () => {};
+        const seen = (await (await app.request(`/tenants/${t}/scopes/${sid}/kept-copy?script=${encodeURIComponent(from)}`, { headers })).json()) as { left: { marker: unknown }; refusal: string | null };
+        expect(seen.refusal).toContain('may be the only one');
+        const res = (await post(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, { action: 'discard', script: from, acknowledge: { discard: true }, expect: seen.left.marker })) as Response;
+        expect([res.status, storeOf(from, sid).ids]).toEqual([409, ['one', 'two']]);
+      });
+
+      it('stays where it changed after staff were shown it', async () => {
+        const { sid, from, shown, discard } = await leftBehind();
+        const seen = await shown();
+        write(from, sid, 'later');
+        expect((await discard(seen.left!.marker)).status).toBe(412);
+        expect(storeOf(from, sid).ids).toEqual(['left here', 'later']);
+      });
+    });
+
     it('an install under way is not left behind by a rebind without its data, and is whole', async () => {
       const { slug, sid, leave, copies } = await comingUp();
       const from = await routed(sid);
@@ -1219,6 +1579,39 @@ describe('a move whose source changes after its copy was read', () => {
         finish();
         app = keep;
       }
+    });
+
+    it.each([...TWO, ['a rebind without its data', async () => { const { sid, leave } = await comingUp(); return { sid, go: leave }; }]] as const)(
+      '%s that the directory gives no mark binds nothing', async (_what, make) => {
+        const { sid, go } = await make();
+        const before = await record(sid);
+        const give = host.admin.markScopeMove!;
+        host.admin.markScopeMove = async () => { throw new Error('the directory did not answer'); };
+        let binds = 0;
+        atBind = async (land) => { binds++; return land(); };
+        await go().finally(() => { host.admin.markScopeMove = give; });
+        expect([binds, await record(sid), of(sid, '')]).toEqual([0, before, []]);
+      });
+
+    it.each(TWO)('%s leaves a script whose store was not opened when the scope came there', async (_what, make) => {
+      const { sid, go } = await make();
+      const from = await routed(sid);
+      const loadStamp = ulid();
+      Object.assign(storeOf(from, sid), { loadStamp });
+      signIn.loaded(from, sid, { awaits: ulid(), loadStamp });
+      const res = await go();
+      expect([res.status, await routed(sid) !== from], await res.clone().text()).toEqual([200, true]);
+    });
+
+    it('a rebind without its data leaves a script whose store was not opened when the install came there', async () => {
+      const { sid, to, leave } = await comingUp();
+      const from = await routed(sid);
+      const loadStamp = ulid();
+      Object.assign(storeOf(from, sid), { loadStamp });
+      signIn.loaded(from, sid, { awaits: ulid(), loadStamp });
+      const res = await leave();
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await routed(sid)).toBe(to.ref);
     });
 
     it('an install that came up while a rebind without its data waited is in use, and stays', async () => {

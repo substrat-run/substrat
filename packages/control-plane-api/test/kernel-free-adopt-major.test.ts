@@ -8,6 +8,9 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { supersedeMajor, ulid } from '@substrat-run/kernel';
 import { migrationDigestOf, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, majorServingRefFor, stableDeploymentRefFor, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * K-74: an install of a listed app moves to a newer major by its own choice (adopt-major), which restores its data onto the new script
@@ -28,7 +31,7 @@ describe('adopt-major onto a version with no kernel scope (K-74)', () => {
   let app: ReturnType<typeof createControlPlaneApi>;
   const restores: string[] = [];
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       exportScope: async () => [],
       exportScopeStamped: async () => ({ tables: [] as ScopeDumpTable[], loadStamp: null, revision: null }),
       databaseSize: async () => 1024,
@@ -42,7 +45,7 @@ describe('adopt-major onto a version with no kernel scope (K-74)', () => {
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   const publish = async (version: string, extra: object): Promise<string> => {
     const id = ulid();
     await host.admin.publishVersion(staff, {

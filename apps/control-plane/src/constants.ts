@@ -28,9 +28,26 @@ export const BROKER_INTENT_RETURNS_MS: readonly number[] = [15_000, 60_000, 4 * 
 
 /**
  * How long a scope's drain object leaves an archived or suspended scope alone before it reads the scope's
- * record again. Only a check: bringing the scope back kicks the object (`afterScopeReturns`).
+ * record again. Only a check: bringing the scope or its tenant back kicks the object (`afterScopeReturns`).
  */
 export const HELD_SCOPE_REST_MS = 24 * 60 * 60_000;
+
+/**
+ * How long after a lost kick the one later try is made, for a kick no scope's own ask stands behind
+ * (`kickPlatformDrainUnasked`). Past the 10 seconds over which the runtime counts an object's requests before it calls
+ * it overloaded, and well inside the 30 seconds a request's work may go on after its answer.
+ */
+export const DRAIN_KICK_LATER_TRY_MS = 15_000;
+
+/** In the worker's env: another wait than {@link DRAIN_KICK_LATER_TRY_MS}. A symbol, so that no binding or var can be it. */
+export const KICK_LATER_TRY = Symbol('kick later try');
+
+/**
+ * How long a scope's drain object leaves a scope alone whose store a move holds: one whose route changes now, which takes
+ * seconds, and one that is not opened yet. Only a check: a store that is opened asks for what waits in it, which ends the rest.
+ */
+export const MOVING_SCOPE_REST_MS = 30_000;
+export const SHUT_SCOPE_REST_MS = 15 * 60_000;
 
 /** #3365: one kicked drain's bound — rounds of re-listing and refilling, and wall time. */
 export const PLATFORM_DRAIN_KICK_ROUNDS = 25;

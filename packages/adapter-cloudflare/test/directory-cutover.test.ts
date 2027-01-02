@@ -2841,6 +2841,9 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     expect(await directory.recordScopeScriptCopy(t, a, 'script-2', 'move-1', 'destination')).toBe('recorded');
     expect(await directory.recordScopeScriptCopy(t, a, 'script-2', 'move-1', 'destination')).toBe('recorded');
     expect(await directory.recordScopeScriptCopy(t, ulid(), 'script-1', 'move-1')).toBe('missing');
+    // Judged in the object's own write: not while another move is open, and its own do not count.
+    expect(await directory.recordScopeScriptCopy(t, a, 'script-9', 'move-9', 'source', null, 60_000, [])).toMatch(/^moving:\d{4}-/);
+    expect(await directory.recordScopeScriptCopy(t, a, 'script-2', 'move-1', 'destination', null, 60_000, [])).toBe('recorded');
     await both(directory, t, ['script-1 move-1 pending', 'script-2 move-1 pending']);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('pending');
     expect(await directory.renewScopeScriptCopy(t, a, 'move-1')).not.toBeNull();
