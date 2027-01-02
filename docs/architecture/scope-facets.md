@@ -2089,7 +2089,11 @@ that runs the host is not turned either: that is refused before its record chang
 What §7 says of a script with a state holds here too: no control plane that can upload to it goes back to a release
 from before that record, which would bind the object form again. A release that has the record and not this refuses the host.
 
-Held in local workerd over one app all the way (`packages/adapter-cloudflare/facet-move-fixture/onto-host.test.ts`),
+Its teams' delivery brokers are moved first, while the script runs the version with both forms: the host serves them in
+their facets alone, and moves none back.
+
+Held in local workerd over one app all the way, its broker with what waited in it too
+(`packages/adapter-cloudflare/facet-move-fixture/onto-host.test.ts`),
 and through the routes in `packages/control-plane-api/test/host-on-turned.test.ts`. No app has taken this way yet.
 
 **An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,

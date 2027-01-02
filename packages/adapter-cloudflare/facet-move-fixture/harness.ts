@@ -17,12 +17,14 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { MOVED_APP_HOST_FLOOR, PLATFORM_HOST_MODULE, PLATFORM_SECRET_HEADER, SCOPE_FACET_MOVE_VAR, SUPERVISED_SCOPE_CLASS, type DeployManifest } from '@substrat-run/contracts';
+import { MOVED_APP_HOST_FLOOR, PLATFORM_BROKER_BINDING, PLATFORM_HOST_MODULE, PLATFORM_SECRET_HEADER, SCOPE_FACET_MOVE_VAR, SCOPE_PROMPTS_BINDING, SUPERVISED_SCOPE_CLASS, type DeployManifest } from '@substrat-run/contracts';
 import { emitEntry } from '../../cli/dist/entry.js';
 import { buildRelease, readVerticalMeta } from '../../cli/dist/push.js';
 import { bundleOnTurned } from '../../control-plane-api/dist/scope-end-form.js';
-import { platformBrokerDecision, platformRoutesFacetDecision, platformScopeFacetDecision, platformSweeperDecision, TEXT_MODULE, withPlatformEntry } from '../../control-plane-api/dist/platform-entry.js';
+import { platformBrokerDecision, platformBrokerFacetDecision, platformRoutesFacetDecision, platformScopeFacetDecision, platformSweeperDecision, TEXT_MODULE, withPlatformEntry } from '../../control-plane-api/dist/platform-entry.js';
 import type { VerticalBundle } from '../../control-plane-api/dist/deploy.js';
+import { brokerName } from '@substrat-run/kernel';
+import type { DeliveryBrokerDeadLetterRpc, DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { createDevIssuer } from '../../dev-issuer/dist/index.js';
 import { pick } from '../../../examples/facet-move/pick-version.mjs';
 
@@ -41,6 +43,8 @@ const ISSUER = 'https://issuer.test';
 export const OWNER = { sub: 'dev|owner', name: 'Olle Owner', email: 'owner@example.test' };
 
 /** What this suite uses of Miniflare. Control-plane-api declares it, for its own suites that start workerd; this package does not. */
+/** What this suite asks of the broker over RPC. */
+type Broker = Pick<DeliveryBrokerRpc & DeliveryBrokerDeadLetterRpc, 'handOff' | 'marks' | 'deliveryQueue' | 'resumeReceiver' | 'sendNow'>;
 interface Runtime {
   dispatchFetch(url: string, init?: RequestInit): Promise<Response>;
   setOptions(options: object): Promise<void>;
@@ -63,6 +67,12 @@ async function releaseOf(version: Version, dir: string): Promise<Release> {
   if (version === 'h') {
     const pkg = JSON.parse(picked.packageJson) as { substrat: { entry: object } };
     Object.assign(pkg.substrat.entry, { scopes: 'supervised', routesFacet: true, platformHost: true });
+    picked.packageJson = JSON.stringify(pkg);
+  }
+  // The team's delivery broker in its facet too, which the host serves it from alone.
+  if (version === 'b2' || version === 'h') {
+    const pkg = JSON.parse(picked.packageJson) as { substrat: { entry: object } };
+    Object.assign(pkg.substrat.entry, { broker: 'supervised' });
     picked.packageJson = JSON.stringify(pkg);
   }
   writeFileSync(join(dir, 'package.json'), picked.packageJson);
@@ -98,6 +108,7 @@ async function script({ manifest, modules, turned }: Release & { turned?: boolea
     return d;
   };
   const facet = taken('scope facet', platformScopeFacetDecision(manifest, bundle));
+  const broker = platformBrokerDecision(manifest, bundle);
   const declared = {
     ...bundle,
     doClasses: manifest.doClasses,
@@ -105,7 +116,8 @@ async function script({ manifest, modules, turned }: Release & { turned?: boolea
     compatibilityDate: manifest.compatibilityDate,
     compatibilityFlags: manifest.compatibilityFlags ?? [],
     supplySweeper: taken('sweeper', platformSweeperDecision(manifest, bundle)).supply,
-    supplyBroker: platformBrokerDecision(manifest, bundle).supply,
+    supplyBroker: broker.supply,
+    supplyBrokerFacet: taken('broker facet', platformBrokerFacetDecision(bundle, broker, facet, manifest.doClasses.includes(SUPERVISED_SCOPE_CLASS))).supply,
     supplyScopeFacet: facet.supply,
     supplyRoutesFacet: taken('routes facet', platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags ?? [] } as never, facet as never)).supply,
   } as VerticalBundle;
@@ -142,6 +154,8 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
   mkdirSync(WORK, { recursive: true });
   const storage = mkdtempSync(join(WORK, 'facet-move-storage-'));
   const issuer = createDevIssuer({ personas: [OWNER], issuer: ISSUER, allowedRedirectPrefixes: [`${APP}/`] });
+  /** The control plane's end of a broker's ask to run what waits in a scope. Away, as it is until a test says what it does. */
+  let drain: ((scope: string) => Promise<boolean>) | undefined;
   const options = async (release: Release & { turned?: boolean }) => ({
     ...(await script(release)),
     name: 'facet-move',
@@ -150,6 +164,13 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
     durableObjectsPersist: join(storage, 'do'),
     r2Persist: join(storage, 'r2'),
     r2Buckets: [`ATTACHMENTS__${at.tenant}`],
+    serviceBindings: {
+      [SCOPE_PROMPTS_BINDING]: async (request: Request) => {
+        const ask = (await request.json()) as { scopeId: string; broker?: boolean };
+        if (!ask.broker || !(await drain?.(ask.scopeId))) throw new Error('the control plane is away');
+        return Response.json({});
+      },
+    },
     // The script's requests out: the issuer, and nothing else.
     outboundService: (request: Request) => {
       if (new URL(request.url).origin !== ISSUER) throw new Error(`no network but the issuer: ${request.url}`);
@@ -190,6 +211,13 @@ export async function deployment(first: Release, at: { tenant: string; scope: st
     async sweep(): Promise<unknown> {
       const sweepers = await mf.getDurableObjectNamespace('SWEEPER');
       return sweepers.get(sweepers.idFromName(SWEEPER_NAME)).sweepNow();
+    },
+    /** From now on the control plane answers a broker's ask: `true` where it ran something. */
+    answerDrains: (run: (scope: string) => Promise<boolean>) => { drain = run; },
+    /** The team's delivery broker, as the platform's own code reaches it. */
+    async broker(): Promise<Broker> {
+      const brokers = await mf.getDurableObjectNamespace(PLATFORM_BROKER_BINDING);
+      return brokers.get(brokers.idFromName(brokerName(at.tenant, 'facet-move'))) as never;
     },
     /** Every store the objects of a class have on disk, their facets' included, and all that is in each. */
     stores(className: string): Record<string, Record<string, unknown[]>> {
