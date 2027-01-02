@@ -368,6 +368,71 @@ describe("R3 in an app's connector file", () => {
   });
 });
 
+describe('R3 in the routes file a generated entry mounts', () => {
+  const CALL = `export const mountRoutes = (app) => app.get('/api/x', async () => fetch('https://x.example'));`;
+  const ENTRY = `import { mountRoutes } from './entry-routes.js';\nexport default mountRoutes;`;
+  const withRoutes = (files: Record<string, string>, entry: object | null = { routes: 'src/entry-routes.ts' }) =>
+    lint(
+      project({
+        'package.json': JSON.stringify({ name: 'my-vertical', substrat: { runtimeNeeds: { entry: 'src/worker.generated.ts' }, ...(entry ? { entry } : {}) } }),
+        'src/worker.generated.ts': ENTRY,
+        'src/entry-routes.ts': CALL,
+        'src/module.ts': 'export const m: ModuleRegistration = {};',
+        ...files,
+      }),
+    ).map((v) => `${v.rule} ${v.file}`);
+
+  it('admits its fetch and its HTTP client, and holds every other rule there', () => {
+    expect(withRoutes({})).toEqual([]);
+    expect(withRoutes({}, { routes: './src/entry-routes.ts' })).toEqual([]);
+    expect(withRoutes({ 'src/entry-routes.ts': `import ky from 'ky';\nimport { readFileSync } from 'node:fs';\n${CALL}` })).toEqual(['R2 src/entry-routes.ts']);
+  });
+
+  it.each<[string, Record<string, string>, string[]]>([
+    ['the module next to it', { 'src/module.ts': CALL }, ['R3 src/module.ts']],
+    ['a file it imports', { 'src/entry-routes.ts': `import './outside.js';\n${CALL}`, 'src/outside.ts': CALL }, ['R3 src/outside.ts']],
+  ])('admits nothing in %s', (_where, files, found) => expect(withRoutes(files)).toEqual(found));
+
+  it.each<[string, Record<string, string>]>([
+    ['a module imports it', { 'src/module.ts': `import './entry-routes.js';` }],
+    ['a module imports it through another file', { 'src/module.ts': `export * from './deep/index.js';`, 'src/deep/index.ts': `await import('../entry-routes');` }],
+    ['a module imports it through a harness file', { 'src/module.ts': `import './routes.js';`, 'src/routes.ts': `export * from './entry-routes.js';` }],
+    ['a module imports it by an alias', { 'src/module.ts': `import '#src/entry-routes.js';` }],
+    ['a module imports it by an alias with no folder', { 'src/module.ts': `import '#entry-routes';` }],
+    ['a harness file that registers a module imports it', { 'src/index.ts': `import './entry-routes.js';\nexport const m: ModuleRegistration = {};` }],
+    ['it registers a module itself', { 'src/entry-routes.ts': `${CALL}\nexport const m = { operations: operationsFor(ops)({}) };` }],
+  ])('is module code where %s', (_how, files) => expect(withRoutes(files)).toContain('R3 src/entry-routes.ts'));
+
+  it.each([
+    ['a list over lines', `import {\n  a,\n} from './entry-routes.js';`],
+    ['a re-export over lines', `export {\n  a,\n} from './entry-routes.js';`],
+    ['from on a line of its own', `import a\n  from\n  './entry-routes.js';`],
+    ['after another statement', `const b = 1; import { a } from './entry-routes.js';`],
+    ['a bare import after another statement', `const b = 1; import './entry-routes.js';`],
+    ['no blanks at all', `import{a}from'./entry-routes.js';`],
+    ['a comment in the list', `import {\n  a, // it's ours\n} from './entry-routes.js';`],
+    ['import() of a template string', 'export const f = () => import(`./entry-routes.js`);'],
+    ['import() with a comment and attributes', `export const f = () => import(/* why */ './entry-routes.js', {});`],
+  ])('is module code however a module writes the import: %s', (_how, source) => expect(withRoutes({ 'src/module.ts': source })).toEqual(['R3 src/entry-routes.ts']));
+
+  it('is host code still where a comment or a string alone names it', () => {
+    expect(withRoutes({ 'src/module.ts': `export const s = "say; import './entry-routes.js'";\n/* so; import a from './entry-routes.js' */` })).toEqual([]);
+  });
+
+  it('is module code where a module names its folder by an alias', () => {
+    const at = (module: string) => withRoutes({ 'src/routes/index.ts': CALL, 'src/entry-routes.ts': '', 'src/module.ts': module }, { routes: 'src/routes/index.ts' });
+    expect(at('')).toEqual([]);
+    expect(at(`import '@/routes';`)).toEqual(['R3 src/routes/index.ts']);
+  });
+
+  it('is not one where the app names none, and the name alone buys nothing', () => {
+    expect(withRoutes({}, null)).toEqual(['R3 src/entry-routes.ts']);
+    expect(withRoutes({ 'src/other.ts': CALL }, { routes: 'src/other.ts' })).toEqual(['R3 src/entry-routes.ts']);
+    // `routes.ts` is harness by its place, named or not.
+    expect(withRoutes({ 'src/routes.ts': CALL }, null)).toEqual(['R3 src/entry-routes.ts']);
+  });
+});
+
 describe('harness exemption', () => {
   it('server.ts may touch node and the adapter; module code may not', () => {
     const harnessSrc = `
