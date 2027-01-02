@@ -221,6 +221,10 @@ describe("a tenant's own egress policy for one app (D-91)", () => {
       const other = plane({ apps: new Set(['board']), builds });
       expect([(await read(t, 'crm', as, other.on)).body.inEffect, other.asked]).toEqual(['none', []]);
 
+      // A host older than the gate takes sends nothing, so no list is in effect for it.
+      const old = plane({ apps: 'all', builds: [{ ...builds[0]!, version: '0.312.0' }, builds[1]!] });
+      expect((await read(t, 'crm', as, old.on)).body.inEffect).toBe('none');
+
       // Two installs on one script: one read for the page, one for the save.
       const on = plane({ apps: new Set(['crm']), builds });
       expect([(await read(t, 'crm', as, on.on)).body.inEffect, on.asked]).toEqual(['all', [script]]);

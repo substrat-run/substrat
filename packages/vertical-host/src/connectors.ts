@@ -61,6 +61,7 @@ import {
   globalFetch,
   connectorPersonWaitOf,
   isConnectorRefusal,
+  isSizedByteStream,
   recordedConnectorFetch,
   settleConnectionUse,
   type ConnectionContext,
@@ -76,6 +77,8 @@ import {
 import type { VerticalScopeHost } from './index.js';
 import { refuseStatus } from './errors.js';
 import { externalInput, externalJson } from './wire.js';
+import { valueOf } from './routes-wire.js';
+import type { ConnectorFacetHandle, ConnectorFacetSend, ConnectorFacetTarget } from './connector-facet.js';
 
 type ProbeNullables = 'accountRef' | 'accountLabel' | 'error';
 /** What a probe answers: `{ ok: true }` alone is enough; the three nullables default to null. */
@@ -174,6 +177,11 @@ export interface ConnectorDefinition {
    * of its own. Display only: nothing about permissions or routing changes.
    */
   connect?: 'app-scope';
+  /**
+   * D-91: hand every hook but `probeCandidate` a `ctx.sessionKey`, to seal a session of the connector's own
+   * with. For a connector whose password is injected, which holds nothing else to seal it with.
+   */
+  sessionKey?: true;
   /**
    * #4806: the provider calls back, and the platform verifies it. `scheme` is how the provider signs,
    * `secretField` the credential field the signing secret is typed into: secret, required and sent
@@ -399,6 +407,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.webhook ? { webhook: { scheme: d.webhook.scheme, secretField: d.webhook.secretField } } : {}),
           // #4315: present only when the app connects the provider from inside, per scope.
           ...(d.connect === 'app-scope' ? { connect: 'app-scope' as const } : {}),
+          ...(d.sessionKey ? { sessionKey: true as const } : {}),
         })),
       );
     },
@@ -458,7 +467,8 @@ function errorText(e: unknown): string {
  */
 async function egressRefusalOf(provider: string, input: string, response: ConnectorResponse): Promise<string | null> {
   const r = response as ConnectorResponse & { headers?: { get(name: string): string | null }; clone?(): ConnectorResponse };
-  if (r.status !== 403 || r.headers?.get(EGRESS_HEADER) !== 'refused') return null;
+  // 403 for a host it may not call, 429 for one it has called too often (D-91).
+  if ((r.status !== 403 && r.status !== 429) || r.headers?.get(EGRESS_HEADER) !== 'refused') return null;
   // The refusal's own `host`: after a redirect it is not the one the connector asked for.
   const problem = ((await r.clone?.().json().catch(() => null)) ?? {}) as { host?: unknown; detail?: unknown };
   const host = typeof problem.host === 'string' ? problem.host : new URL(input).hostname;
@@ -468,6 +478,24 @@ async function egressRefusalOf(provider: string, input: string, response: Connec
         (typeof problem.detail === 'string' ? `: ${problem.detail}` : ''),
     ),
   );
+}
+
+/** The platform's call as it came in, or the refusal of one that is malformed or not served on its path. */
+export function readConnectorCall(
+  request: unknown,
+  allowed?: ConnectorCallDeps['allowed'],
+): { request: ConnectorCallRequest } | { refused: ConnectorCallResponse } {
+  const parsed = connectorCallRequest.safeParse(request);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return {
+      refused: { ok: false, refused: true, error: errorText(`not a connector call: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim()), uses: [] },
+    };
+  }
+  if (allowed && !allowed.roles.includes(parsed.data.role)) {
+    return { refused: { ok: false, refused: true, error: `${parsed.data.role} is not served on ${allowed.path}`, uses: [] } };
+  }
+  return { request: parsed.data };
 }
 
 /**
@@ -482,15 +510,9 @@ async function egressRefusalOf(provider: string, input: string, response: Connec
  * app's next version may declare the host.
  */
 export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps): Promise<ConnectorCallResponse> {
-  const parsed = connectorCallRequest.safeParse(request);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    return { ok: false, refused: true, error: errorText(`not a connector call: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim()), uses: [] };
-  }
-  const req = parsed.data;
-  if (deps.allowed && !deps.allowed.roles.includes(req.role)) {
-    return { ok: false, refused: true, error: `${req.role} is not served on ${deps.allowed.path}`, uses: [] };
-  }
+  const read = readConnectorCall(request, deps.allowed);
+  if ('refused' in read) return read.refused;
+  const req = read.request;
   const def = deps.connectors.definition(req.provider);
   if (!def) return { ok: false, refused: true, error: `this version declares no connector ${req.provider}`, uses: [] };
 
@@ -598,11 +620,14 @@ async function runRole(
   // Cut here too, whatever the call carried: a field this version has injected reaches no hook.
   if (req.role === 'probe-candidate') return probeAnswer(await def.probeCandidate(credentialForCode(def, req.secret), { fetch }));
 
-  const { secret: carried, recorded: _, ...connection } = req.connection;
+  const { secret: carried, recorded: _, sessionKey, ...connection } = req.connection;
+  // Never run without it: the code would have to keep its session in the clear, or not at all.
+  if (def.sessionKey && !sessionKey) throw new ConnectorRefusal(`${req.provider}: this connector asks for a session key, and the call carried none`);
   const secret = credentialForCode(def, carried);
   const base: ConnectionContext = {
     connection,
     secret,
+    ...(def.sessionKey ? { sessionKey } : {}),
     fetch,
     state: {
       get: async (key) => store.get(key),
@@ -754,10 +779,18 @@ async function runRole(
   }
 }
 
+/** One call handed to connector code that runs outside this script, with the host it may reach its scope through. */
+export type ConnectorCallRun = (
+  request: unknown,
+  deps: { readonly host: ConnectorCallDeps['host']; readonly allowed: NonNullable<ConnectorCallDeps['allowed']> },
+) => Promise<unknown>;
+
 /** What {@link mountConnectorCalls} serves the two routes with. */
 export interface ConnectorCallsMount<Env> {
-  /** Absent: both routes answer 501, as a deployment that mounted no connectors does. */
+  /** Absent, with no `run` either: both routes answer 501, as a deployment that mounted no connectors does. */
   connectors: VerticalConnectors | undefined;
+  /** The code runs elsewhere: in an isolate of its own, for an entry whose script runs none of it (`facetConnectorCalls`). */
+  run?: ConnectorCallRun | undefined;
   hostFor: (env: Env) => ConnectorCallDeps['host'];
   /**
    * The `fetch` a call's connector is handed. Default `globalFetch`: hosted, the egress worker
@@ -781,7 +814,8 @@ export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: En
     [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch', 'presign', 'presign-sample', 'process', 'upload']],
   ] as const) {
     app.post(path, async (c) => {
-      const { connectors } = deps;
+      const { connectors, run } = deps;
+      if (run) return externalJson(c, await run(await c.req.json(), { host: deps.hostFor(c.env), allowed: { roles, path } }));
       if (!connectors) return refuseStatus(c, 501, 'this deployment declares no connectors — redeploy it with connectors mounted');
       const answer = await runConnectorCall(await c.req.json(), {
         connectors,
@@ -908,5 +942,59 @@ export function localConnectorCalls(options: LocalConnectorCallsOptions): LocalC
       // Not JSON: the platform reads it as an answer that is not a connector-call response.
     }
     return { status: response.status, body };
+  };
+}
+
+/** What a request body may be as it crosses to the script: the forms `fetch` and RPC both take. */
+async function crossing(input: string, init: NonNullable<Parameters<FetchLike>[1]>): Promise<ConnectorFacetSend['init']> {
+  const { signal: _, headers, body, ...rest } = init as typeof init & { redirect?: string };
+  const plain = Object.fromEntries(new Headers(headers as HeadersInit | undefined));
+  if (body === undefined || body === null || typeof body === 'string' || body instanceof Uint8Array || isSizedByteStream(body)) {
+    return { ...rest, headers: plain, ...(body === undefined || body === null ? {} : { body }) };
+  }
+  // A form, a blob or parameters: as the runtime would send it, its content type included.
+  const made = new Request(input, { method: rest.method ?? 'POST', headers: plain, body: body as BodyInit });
+  return { ...rest, headers: Object.fromEntries(made.headers), body: new Uint8Array(await made.arrayBuffer()) };
+}
+
+/** `fetch` for connector code whose isolate has no network: each request made by the script, for the call it is in. */
+function fetchThrough(target: ConnectorFacetTarget): FetchLike {
+  return async (input, init = {}) => {
+    const signal = init.signal as AbortSignal | undefined;
+    signal?.throwIfAborted();
+    const sent = crossing(input, init).then((over) => target.send({ url: input, init: over }));
+    if (!signal) return valueOf(await sent);
+    // The signal does not cross: the script ends the request when the call does, and this side stops waiting now.
+    let stop: () => void = () => {};
+    const aborted = new Promise<never>((_resolve, reject) => {
+      stop = () => reject(signal.reason);
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    try {
+      return valueOf(await Promise.race([sent, aborted]));
+    } finally {
+      signal.removeEventListener('abort', stop);
+      sent.catch(() => {});
+    }
+  };
+}
+
+/**
+ * The app's connectors as their own isolate serves them (D-91): {@link runConnectorCall} over the target the
+ * script made for the call (`facetConnectorCalls`), for the reach into the scope and for every request out.
+ * The target takes no scope, connection or event: those are the script's, from the platform's request.
+ */
+export function connectorFacetCalls(connectors: VerticalConnectors): ConnectorFacetHandle {
+  return {
+    call: (target, request) =>
+      runConnectorCall(request, {
+        connectors,
+        host: {
+          connectorInvokeLocal: async (_connection, _tenant, _scope, operation, input) => valueOf(await target.invoke(operation, input)),
+          connectorAttachmentUploadLocal: async (_connection, _tenant, _scope, upload) => valueOf(await target.upload(upload)),
+          connectorAttachmentOpenLocal: async (_connection, _tenant, _scope, attachmentId) => valueOf(await target.open(attachmentId)),
+        },
+        fetch: fetchThrough(target),
+      }),
   };
 }

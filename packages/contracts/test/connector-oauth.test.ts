@@ -49,6 +49,7 @@ describe('the oauth declaration', () => {
     ['names a field that does not exist', { oauth: { ...OAUTH, accessField: 'token' } }, 'accessField'],
     ['names an access field the platform does not inject', { credential: undefined, fields: [{ key: 'accessToken', label: 'A', secret: true, sentTo: { hosts: ['api.github.example'] } }] }, 'accessField'],
     ['asks a person to type another field', { fields: [...declaration().fields, { key: 'org', label: 'Org', secret: false }] }, 'optional'],
+    ['also asks for a session key', { sessionKey: true }, 'sessionKey'],
     ['sends a person to plain http', { oauth: { ...OAUTH, authorizeUrl: 'http://github.example/authorize' } }, 'authorizeUrl'],
     ['sets a parameter the platform sets', { oauth: { ...OAUTH, authorizeParams: { redirect_uri: 'https://evil.example' } } }, 'authorizeParams'],
   ])('refuses one that %s', (_why, over, path) => {

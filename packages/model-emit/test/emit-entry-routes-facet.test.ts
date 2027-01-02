@@ -175,11 +175,35 @@ describe('renderEntry with the routes facet (25d A)', () => {
       /worldDeclaration: only an entry that holds its modules as data/,
     ],
     ['a host module', { host: './host.js' }, /host: an entry whose scopes and routes all run in their facets runs none of the app's code/],
+    ['a connectors module without its routing (D-91)', { connectors: './connectors.js' }, /connectorRouting: every scope and the routes run in their facets/],
+    ['routing without a connectors module', { connectorRouting: [] }, /connectorRouting: only an entry that holds its modules as data/],
     ['an MCP apps register (#4532)', { mcpApps: './mcp-apps.js' }, /mcpApps: an entry whose scopes and routes all run in their facets runs none of the app's code/],
   ])('refuses %s', (_case, patch, message) => {
     const config = { ...FACETS, ...patch } as EntryConfig;
     expect(() => renderEntry(config)).toThrow(EntryEmitError);
     expect(() => renderEntry(config)).toThrow(message);
+  });
+});
+
+describe("an app's own connectors with every scope and the routes in their facets (D-91)", () => {
+  const ROUTING = [{ provider: 'acme.crm', events: ['desk.landed'] }];
+
+  it('holds their routing as data and runs each call in the isolate that holds their code, importing none of it', () => {
+    const out = renderEntry({ ...FACETS, connectors: './connectors.js', connectorRouting: ROUTING });
+    expect(out).not.toMatch(/'\.\/connectors\.js'|declareConnectorEvents/);
+    expect(out).toContain(`const CONNECTORS = ${JSON.stringify(ROUTING, null, 2)};`);
+    expect(out).toContain('  declareConnectorRouting(host, CONNECTORS);\n  return host;');
+    expect(out).toContain('  connectorCalls: facetConnectorCalls({\n    isolateFor: (of) => (connectorCallsFrom() ?? LOCAL_ROUTES.connectors)(of) as ConnectorFacetHandle,\n    target: connectorFacetTarget,\n  }),');
+    expect(platformHostDataOf({ ...FACETS, connectors: './connectors.js', connectorRouting: ROUTING })).toMatchObject({ connectors: ROUTING });
+    // A module that defines none is an app with none.
+    expect(platformHostDataOf({ ...FACETS, connectors: './connectors.js', connectorRouting: [] })).not.toHaveProperty('connectors');
+  });
+
+  it('serves them from the routes text, by an entrypoint of their own', () => {
+    const out = renderRoutesFacet({ name: 'Todo', routes: '../src/export-routes.js', connectors: '../src/connectors.js' });
+    expect(out).toContain("import { connectors } from '../src/connectors.js';");
+    expect(out).toContain('export const ConnectorCalls = defineConnectorCalls(connectorFacetCalls(connectors) as never);');
+    expect(renderRoutesFacet({ name: 'Todo', routes: '../src/export-routes.js' })).not.toMatch(/onnector/);
   });
 });
 

@@ -8,7 +8,14 @@
  * A named entrypoint must be exported from the script's main module, which is why this file exists
  * rather than the class living beside the fetch handler.
  */
-export { default, PublicReadBudget } from './worker.js';
+import fence, { type Env } from './worker.js';
+import { gateConnectorCall } from './connector-gate.js';
+
+/** The outbound worker: a connector's call from a release on the platform's host meets the gate first (D-91). */
+export default {
+  fetch: (request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> => gateConnectorCall(request, env, ctx) ?? fence.fetch(request, env, ctx),
+};
+export { PublicReadBudget } from './worker.js';
 export { PassPublicReads } from './pass-public-reads-entry.js';
 export { EgressGate } from './egress-gate-entry.js';
 export type { Env, OutboundPolicy } from './worker.js';

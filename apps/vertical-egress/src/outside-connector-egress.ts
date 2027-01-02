@@ -121,6 +121,8 @@ export async function outsideConnectorEgress(request: Request, env: OutsideConne
       const problem = 'code' in injected ? byCode(injected.code, injected.detail) : problemForStatus(injected.status, injected.detail);
       return refusal(env, call, hostname, problem);
     }
+    // A release's manifest declares a header scheme alone; a value placed in a body needs its answer read.
+    if (injected.screen) return refusal(env, call, hostname, byCode('forbidden', `${named} may have a credential injected into a header only (#2614)`));
     outgoing = injected.request;
     verdict = 'injected';
   }

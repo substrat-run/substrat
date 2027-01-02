@@ -1,4 +1,4 @@
-import { isVerticalConnectorProvider, parsePlatformBaseDomains, type PlatformActorId } from '@substrat-run/contracts';
+import { egressPolicyAnswerOf, isVerticalConnectorProvider, parsePlatformBaseDomains, type ConnectorHostRelease, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import {
   resolveVerticalConnectorTarget,
   sealCredentialCandidate,
@@ -6,9 +6,11 @@ import {
   verticalConnectorReadsOf,
   type SourceHeaderCheckDeps,
   type VerticalConnectorDeps,
+  type VerticalConnectorTarget,
 } from '@substrat-run/control-plane-api';
 import type { ConnectionBinder } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { createDeploymentHostReader } from '@substrat-run/adapter-cloudflare/routing';
 import type { ConnectorScriptCallsBinding } from './connector-scripts.js';
 import { secretBoxFor } from './secret-box.js';
 import { typedHostsSentBy, type TypedHostEnv } from './typed-hosts.js';
@@ -25,6 +27,36 @@ import { typedHostsSentBy, type TypedHostEnv } from './typed-hosts.js';
  */
 export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
   call(target: unknown, request: unknown): Promise<{ status: number; body: unknown }>;
+}
+
+/**
+ * D-91: what the egress worker needs to run a connector's call through its gate, when the script it goes to
+ * runs on the platform's host by the directory's own record (written by the uploader from what it sent).
+ * Undefined for a script of the app's own, so its calls carry nothing new. The build is not judged here: the
+ * egress worker does, against its own table.
+ *
+ * Undefined, and logged, for a record that cannot be read or names another app: every app's connectors pass here,
+ * and one in an app's own script needs no mark. It opens nothing. The platform's host marks its own requests
+ * (`EGRESS_MUST_GATE_HEADER`), and the egress worker sends none of them without this. A build that IS known comes
+ * with the team's list or not at all: a list that cannot be read fails the call, which is made again.
+ */
+async function hostReleaseOf(
+  env: { CONTROL_PLANE?: DurableObjectNamespace },
+  host: CloudflareScopeHost,
+  actor: PlatformActorId,
+  target: VerticalConnectorTarget,
+): Promise<ConnectorHostRelease | undefined> {
+  if (!env.CONTROL_PLANE) throw new Error('this control plane has no CONTROL_PLANE binding');
+  let record: Awaited<ReturnType<ReturnType<typeof createDeploymentHostReader>>>;
+  try {
+    record = await createDeploymentHostReader(env.CONTROL_PLANE)(target.deploymentRef);
+    if (record && record.verticalSlug !== target.slug) throw new Error('it is of another app');
+  } catch (error) {
+    console.error(JSON.stringify({ substrat: 'connector-host-record-unusable', vertical: target.slug, deploymentRef: target.deploymentRef, error: error instanceof Error ? error.message : 'error' }));
+    return undefined;
+  }
+  if (!record || record.digest === null) return undefined;
+  return { digest: record.digest, egressPolicy: egressPolicyAnswerOf(await host.admin.egressPolicyOf!(actor, target.tenantId as TenantId, target.slug)) };
 }
 
 /**
@@ -48,6 +80,7 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
 export function verticalConnectorDepsFor(
   env: {
     CONNECTOR_CALLS?: ConnectorCallsBinding;
+    CONTROL_PLANE?: DurableObjectNamespace;
     VERTICAL_CONNECTOR_FAILURE_FACTS?: string;
     CREDENTIAL_RESOLVER?: string;
     SECRET_BOX_KEY?: string;
@@ -70,7 +103,7 @@ export function verticalConnectorDepsFor(
     actor,
     ...uploads,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
-    ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
+    ...(box ? { sessionKeyBox: box, sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     typedHosts: typedHostsSentBy(env),
     ...(env.SOURCE_ITEM_PRESIGN === 'on' ? { sourceHeaderCheck: sourceHeaderCheckFor(env) } : {}),
     // The uploads' own gate is `SOURCE_ITEM_UPLOAD` alone (#4315 §18): the sender is built for either
@@ -80,7 +113,8 @@ export function verticalConnectorDepsFor(
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {
       if (!env.CONNECTOR_CALLS) throw new Error('this control plane has no CONNECTOR_CALLS binding');
-      return env.CONNECTOR_CALLS.call(target, request);
+      const hostRelease = await hostReleaseOf(env, host, actor, target);
+      return env.CONNECTOR_CALLS.call(hostRelease === undefined ? target : { ...target, hostRelease }, request);
     },
   };
 }

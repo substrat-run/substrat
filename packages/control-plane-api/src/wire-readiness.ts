@@ -38,7 +38,7 @@
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
  */
-import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { gateHostState, instant, PLATFORM_HOST_BUILDS, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import { READ_SIGNALS_BINDING, type HostAdmin } from '@substrat-run/kernel';
@@ -125,6 +125,12 @@ export interface WireReadinessScript {
    * digest. Absent when that is unknown: no record, or one the walk holds or has not verified.
    */
   readonly perDeployment?: boolean;
+  /**
+   * D-91: the platform host build the script runs on and what the egress gate says of it (`gateHostState`), so
+   * staff see which app must be pushed again before the gate is switched on or its lowest host raised. `version` is
+   * null for a build this control plane has no row for. Absent for a script of the app's own, or with no record.
+   */
+  readonly platformHost?: { readonly version: string | null; readonly state: ReturnType<typeof gateHostState> };
   /**
    * K-78: whether the script's settings hold the plain-text `SUBSTRAT_READ_SIGNALS` binding the uploader
    * gives an app it binds signals for, judged by its name and type, never its value. Only on a page that
@@ -694,7 +700,9 @@ export async function wireReadinessReport(
   const judge = async (script: InventoryScript): Promise<WireReadinessScript> => {
     const stored = await recordOf(script);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });
-    const base = { deploymentRef: script.deploymentRef, vertical: script.vertical, versionId: script.versionId, kind: script.kind };
+    const digest = stored?.record.platformHost?.digest;
+    const host = digest === undefined ? {} : { platformHost: { version: PLATFORM_HOST_BUILDS.find((b) => b.digest === digest)?.version ?? null, state: gateHostState(digest) } };
+    const base = { deploymentRef: script.deploymentRef, vertical: script.vertical, versionId: script.versionId, kind: script.kind, ...host };
     const unknown = unknownReason(stored);
     if (unknown !== null || !stored) {
       const blocker = named(unknown ?? R.noRecord);

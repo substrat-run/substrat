@@ -37,6 +37,7 @@ import {
   z,
   type ConnectionProbe,
   type ConnectorCallConnection,
+  type ConnectorHostRelease,
   type ConnectorCallRequest,
   type ConnectorCallFailure,
   type ConnectorCallResponse,
@@ -71,7 +72,8 @@ import {
   type SourceUploadCall,
   type SourceUploadDeclaration,
 } from '@substrat-run/contracts';
-import { isPrimaryScope, lifecycleRefusal, runningVersionOf, ulid, type ConnectionBinder, type ConnectorSweeper, type ScopeHost, type ServingPointer } from '@substrat-run/kernel';
+import { isPrimaryScope, lifecycleRefusal, runningVersionOf, ulid, type ConnectionBinder, type ConnectorSweeper, type ScopeHost, type SecretBox, type ServingPointer } from '@substrat-run/kernel';
+import { sessionKeyFor } from './connector-session-key.js';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionInspector } from './api.js';
 import { unboundSecretFields } from './credential-binding-reads.js';
@@ -109,6 +111,8 @@ export interface VerticalConnectorTarget {
   connectionHost?: string;
   /** A typed credential's trial alone: that credential, sealed (`connectorCallTarget.candidate`). */
   candidate?: string;
+  /** D-91: this release runs on the platform's host (`connectorCallTarget.hostRelease`); the transport writes it. */
+  hostRelease?: ConnectorHostRelease;
 }
 
 export interface VerticalConnectorDeps {
@@ -161,6 +165,11 @@ export interface VerticalConnectorDeps {
    * for the platform's missing half.
    */
   sealCandidate?(candidate: { tenantId: TenantId; vertical: string; provider: string; secret: Record<string, string> }): Promise<string>;
+  /**
+   * What a connection's session key is kept sealed with (`connector-session-key.ts`). Absent, a call of a
+   * connector that declares `sessionKey` is not made.
+   */
+  sessionKeyBox?: SecretBox;
   /**
    * #4315 §4.9: run the header check of a connector that declares `presign` when a folder is bound and
    * when the connection is tested, and record it on the connection. Absent, neither runs, and a read
@@ -307,8 +316,10 @@ async function callThrough(
   deps: VerticalConnectorDeps,
   resolved: { declaration: VerticalConnectorDeclaration; target: VerticalConnectorTarget },
   opened: ConnectorCallConnection,
+  row: ConnectionRow,
 ): Promise<{ target: VerticalConnectorTarget; connection: ConnectorCallConnection }> {
   const connection = callConnectionFor(resolved.declaration, opened);
+  if (resolved.declaration.sessionKey) connection.sessionKey = await sessionKeyFor(deps, opened, () => openFor(deps, row));
   // A connection answered from a recording reaches no host (D-93 Q4).
   const host = opened.recorded ? null : typedHostIn(deps, resolved.declaration, opened.secret);
   if (host === null) return { target: resolved.target, connection };
@@ -722,7 +733,7 @@ async function sweepBinding(
     const held = heldLease(deps, lease);
     try {
       const state = await stateOf(deps.host, connection, scopeId);
-      const through = await callThrough(deps, resolved, await opened());
+      const through = await callThrough(deps, resolved, await opened(), connection);
       called = true;
       const outcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'sweep',
@@ -880,7 +891,7 @@ async function sweepWholeConnection(
   };
   try {
     const state = await stateOf(deps.host, connection, null);
-    const through = await callThrough(deps, level, open);
+    const through = await callThrough(deps, level, open, connection);
     const answered = await answerOf(deps, connection, through.target, {
       role: 'sweep-connection',
       provider: connection.provider,
@@ -1059,7 +1070,7 @@ export async function runVerticalConnectorWebhook(
   if (carried.length === 0) return reported();
   try {
     const open = await openFor(deps, connection);
-    const through = await callThrough(deps, level, open);
+    const through = await callThrough(deps, level, open, connection);
     const answered = await answerOf(deps, connection, through.target, {
       role: 'webhook',
       provider: connection.provider,
@@ -1185,7 +1196,7 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   try {
     const before = await host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId });
     if (resolved.declaration.binds) {
-      const through = await callThrough(deps, resolved, await openFor(deps, connection));
+      const through = await callThrough(deps, resolved, await openFor(deps, connection), connection);
       const outcome: CallOutcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'bind',
         provider: connection.provider,
@@ -1262,7 +1273,7 @@ export function verticalConnectorPresigner(deps: VerticalConnectorDeps) {
     if ('refused' in resolved) return { ok: false, why: 'disconnected' };
     const presign = resolved.declaration.presign;
     if (!presign) return { ok: false, why: 'unsupported' };
-    const through = await callThrough(deps, resolved, await openFor(deps, connection));
+    const through = await callThrough(deps, resolved, await openFor(deps, connection), connection);
     // A link is judged against the address the customer typed in; a connection without one gets none.
     if (through.target.connectionHost === undefined) return { ok: false, why: 'unsupported' };
     const binding = stored.data;
@@ -1336,7 +1347,7 @@ export function verticalConnectorProcessor(deps: VerticalConnectorDeps) {
     if ('refused' in resolved) return { ok: false, why: 'disconnected' };
     const process = resolved.declaration.process;
     if (!process) return { ok: false, why: 'unsupported' };
-    const through = await callThrough(deps, resolved, await openFor(deps, connection));
+    const through = await callThrough(deps, resolved, await openFor(deps, connection), connection);
     const binding = stored.data;
     return {
       ok: true,
@@ -1404,7 +1415,7 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
     const sender = deps.typedHostSender ?? deps.sourceHeaderCheck;
     if (!presign?.signing || !upload || !sender) return { ok: false, why: 'unsupported' };
     const opened = await openFor(deps, connection);
-    const through = await callThrough(deps, resolved, opened);
+    const through = await callThrough(deps, resolved, opened, connection);
     const typedHost = through.target.connectionHost;
     if (typedHost === undefined) return { ok: false, why: 'unsupported' };
     const binding = stored.data;
@@ -1553,7 +1564,7 @@ export function verticalConnectorInspector(
       try {
         const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
         if ('refused' in resolved) return probeFailure(resolved.refused);
-        const through = await callThrough(deps, resolved, await openFor(deps, connection));
+        const through = await callThrough(deps, resolved, await openFor(deps, connection), connection);
         const state = await stateOf(host, connection, null);
         const probed = probeOf(
           await applyConnectorCall(deps, connection, null, through.target, { role: 'probe', provider: connection.provider, connection: through.connection, state }),
@@ -1697,7 +1708,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     }
     const resolved = await deps.resolve({ tenantId: ctx.tenantId, vertical: ctx.vertical, scopeId: ctx.scopeId, provider, connectionOwner: row.ownerScopeId });
     if ('refused' in resolved) throw new Error(resolved.refused);
-    const through = await callThrough(deps, resolved, await openFor(deps, row));
+    const through = await callThrough(deps, resolved, await openFor(deps, row), row);
     const stored = await deps.host.admin.getConnectorState(row.id, verticalConnectorBindingKey(ctx.scopeId), { tenantId: row.tenantId });
     let binding: VerticalConnectorBinding | null = null;
     if (stored !== undefined && stored !== null) {

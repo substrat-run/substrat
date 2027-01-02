@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CREDENTIAL_REF_HEADER, credentialRefHeader } from '@substrat-run/contracts';
@@ -56,8 +57,8 @@ beforeEach(() => {
 });
 
 const DIGEST = 'f'.repeat(64);
-const TRUSTED = [{ digest: DIGEST, version: '0.1.0', state: 'trusted' }];
-const REVOKED = [{ digest: DIGEST, version: '0.1.0', state: 'revoked', revoked: { on: '2026-12-24', reason: 'a hole in the host' } }];
+const TRUSTED = [{ digest: DIGEST, version: '999.0.0', state: 'trusted' }];
+const REVOKED = [{ digest: DIGEST, version: '999.0.0', state: 'revoked', revoked: { on: '2026-12-24', reason: 'a hole in the host' } }];
 /** The props an upload writes for a release on the platform's host (`wfp.ts`), and for one that is not. */
 const ISOLATED = { app: 'acme', version: '01VERSION', hosts: ['api.declared.example'], isolated: true, hostDigest: DIGEST };
 const PLAIN = { app: 'acme', version: '01VERSION', hosts: ['api.declared.example'] };
@@ -249,5 +250,51 @@ describe("a call through the egress gate, narrowed by the tenant's own policy", 
     const tries = at('https://api.declared.example/v1');
     expect((await run({ upload: UP, directory: under(null), pin: install, tries })).calls[0]!.status).toBe(200);
     expect((await run({ upload: UP, directory: under({ deny: ['api.declared.example'] }), pin: install, tries })).calls[0]!.code).toBe('tenant-denied');
+  });
+});
+
+/**
+ * `examples/platform-host`, the app a person pushes to TEST to see the gate there: its own routes and the hosts its
+ * package.json declares. Its `whoami` and its door are stand-ins; its two outside calls are its own code.
+ */
+describe("the platform-host fixture's outside calls", () => {
+  const FIXTURE = fileURLToPath(new URL('../../../examples/platform-host/', import.meta.url).href);
+  const declared = (JSON.parse(readFileSync(`${FIXTURE}package.json`, 'utf8')) as { substrat: { outbound: string[] } }).substrat.outbound;
+  let app: string;
+  beforeAll(async () => {
+    const out = await build({
+      stdin: {
+        contents: `import { mountRoutes } from './src/routes.ts';
+          const routes = new Map();
+          mountRoutes({ get: (path, handler) => routes.set(path, handler) }, { stub: async () => ({ invoke: async () => ({}) }) });
+          export default {
+            async fetch(request) {
+              const out = [];
+              for (const path of await request.json()) out.push(await (await routes.get(path)({ json: (v) => Response.json(v) })).json());
+              return Response.json(out);
+            },
+          };`,
+        resolveDir: FIXTURE,
+      },
+      bundle: true,
+      format: 'esm',
+      write: false,
+    });
+    app = out.outputFiles[0]!.text;
+  });
+
+  it('reaches the host it declares, and is refused the one it does not, for which nothing is sent', async () => {
+    const out = await run({
+      app,
+      upload: { ...ISOLATED, hosts: declared },
+      pin: { tenant: 't1', scope: 'install' },
+      tries: ['/api/fixture/outbound', '/api/fixture/outbound-undeclared'],
+    });
+
+    expect(out.calls).toEqual([
+      { host: declared[0], status: 200, firstLine: 'out there' },
+      { host: 'example.com', status: 403, code: 'undeclared' },
+    ]);
+    expect(sent.map((r) => new URL(r.url).hostname)).toEqual([declared[0]]);
   });
 });

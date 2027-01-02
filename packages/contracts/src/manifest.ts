@@ -626,6 +626,11 @@ export const PLATFORM_ROUTES_FACET_MODULE = 'substrat-routes-facet.txt';
 export const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
 /** The `Symbol.for` key the platform's routes module publishes its loader of the app's door hooks under. */
 export const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
+/**
+ * The `Symbol.for` key the platform's routes module publishes its loader of the app's own connector code
+ * under: the same text in an isolate of its own, with no network and nothing in its env (D-91).
+ */
+export const PLATFORM_ROUTES_CONNECTORS_KEY = 'substrat.routes-connectors';
 /** The live-read handle's entrypoint, a fetcher: a WebSocket does not cross RPC. */
 export const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
 /** The door handle's entrypoint, RPC. */

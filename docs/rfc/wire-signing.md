@@ -920,7 +920,8 @@ or on a kernel from before it, asks on the shared credential as it did.
      withdraws the shared credential, and no tooling enforces it until follow-on 7. Read-only: it reads
      the registry, the capability records and the walk's admin rows, and nothing else, and writes
      nothing; its record reads leave their access-log rows. A staff sign-in, never a service token.
-     Paged like the walk, the same scripts in the same order.
+     Paged like the walk, the same scripts in the same order. It also names the platform host build each
+     script runs on and what the egress gate says of it (D-91), which gates nothing here.
    - **Unknown is never fact.** A script with no record, a held record and an `unverified` one are
      listed as unknown, and every gate blocks on unknown.
    - **Confirmed.** A record is trusted as current only when it was written after the last applied

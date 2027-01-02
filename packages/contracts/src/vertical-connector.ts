@@ -10,7 +10,7 @@ import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS } from './connector-call-limits.js';
 import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connector-webhook.js';
-import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
+import { connectorFieldInjection, type CredentialInjectionScheme, type CredentialJsonScheme, type CredentialPairScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
 import { sourceBindingLabel, sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
@@ -51,7 +51,7 @@ export const verticalConnectorProvider = connectionProvider.refine(
  *
  * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
  * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
- * bearer token, or alone in one named header, and takes it from the connector's code on every call
+ * bearer token, alone in one named header, or behind its login in one (`pair`), or in one member of a JSON body (`json`), and takes it from the connector's code on every call
  * (D-91). Absent: the field is never injected, and the code is handed it. Only a secret
  * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
  * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
@@ -81,7 +81,7 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
  * host or is bound to none (`hosts: []`), or declares no `injectAs` is never injected, whatever a
  * version stored before the push check holds.
  */
-export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
+export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | CredentialPairScheme | CredentialJsonScheme | null {
   // #4315: a key the platform signs with is never injected into a request.
   return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs && field.injectAs.as !== 'sigv4' ? field.injectAs : null;
 }
@@ -161,6 +161,10 @@ export const verticalConnectorDeclaration = z
     // scope, so the dashboard lists them and offers no Connect of its own. Display only: it changes no
     // permission and no routing. Optional, so a manifest without it reads as before.
     connect: z.literal('app-scope').optional(),
+    // D-91 (#3476): every call for a stored connection carries a key of that connection, for the code to
+    // seal its own session with (`ConnectionContext.sessionKey`). Optional, so a manifest without it reads
+    // as before; a control plane older than the field refuses the push instead of making calls without a key.
+    sessionKey: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -194,6 +198,11 @@ export const verticalConnectorDeclaration = z
         if (field.reaches) refuse(`'${key}' holds the webhook's signing secret, not an address`);
       }
     }
+    // The platform signs in and renews there, so the code keeps no session; and a consent round can move the
+    // connection to another account without changing anything a person typed, which is what the key follows.
+    if (d.sessionKey && d.oauth) {
+      ctx.addIssue({ code: 'custom', path: ['sessionKey'], message: 'a connector the platform connects by OAuth keeps no session of its own, so it is given no session key' });
+    }
     if (d.upload && !d.presign) {
       ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
     }
@@ -219,6 +228,16 @@ export const verticalConnectorDeclaration = z
       if (f.injectAs?.as === 'sigv4' && !signedBy.has(f.key)) {
         ctx.addIssue({ code: 'custom', path: ['fields', i, 'injectAs'], message: `'${f.key}' is signed with by the platform (sigv4), and presign.signing names no such part` });
       }
+    }
+    for (const [i, f] of d.fields.entries()) {
+      if (f.injectAs?.as !== 'pair') continue;
+      const { login } = f.injectAs;
+      const refuse = (message: string) => ctx.addIssue({ code: 'custom', path: ['fields', i, 'injectAs', 'login'], message });
+      const field = d.fields.find((other) => other.key === login);
+      if (!field) refuse(`'${f.key}' is sent behind the login in '${login}', which is no field of this connector`);
+      // A second secret in the pair would be sent without its own sentTo being asked.
+      else if (field.secret) refuse(`'${login}' holds the login '${f.key}' is sent behind, so it is not secret`);
+      else if (field.optional && !f.optional) refuse(`'${login}' holds the login '${f.key}' is sent behind, so it cannot be optional where '${f.key}' is not`);
     }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
@@ -334,6 +353,13 @@ export const VERTICAL_CONNECTOR_STATE_PREFIX = 'vc:state:';
 export const VERTICAL_CONNECTOR_HOST_KEY = 'vc:host';
 export const verticalConnectorHost = z.object({ host: z.string().min(1), typedAt: z.string().min(1) }).strict();
 export type VerticalConnectorHost = z.infer<typeof verticalConnectorHost>;
+
+/**
+ * The connector-state key holding the connection's session key, sealed (control-plane-api's
+ * `connector-session-key.ts`). The platform's alone, as the host above is: no call carries the row and no
+ * answer writes it.
+ */
+export const VERTICAL_CONNECTOR_SESSION_KEY = 'vc:session-key';
 
 export function verticalConnectorBindingKey(scopeId: string): string {
   return `${VERTICAL_CONNECTOR_BINDING_PREFIX}${scopeId}`;
@@ -501,7 +527,11 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>, E extend
  * it refuses the call before the connector runs. A first-party call carries none: the platform serves
  * those itself.
  */
-const recordedConnectionExtra = { recorded: recordedConnector.optional() };
+const recordedConnectionExtra = {
+  recorded: recordedConnector.optional(),
+  /** The connection's session key, only when the version declares `sessionKey`. */
+  sessionKey: z.string().min(1).max(200).optional(),
+};
 
 /** The connection a call is made for, with its opened credential. Never anything else's. */
 export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider, recordedConnectionExtra);

@@ -32,6 +32,12 @@ export interface ConnectionContext {
   };
   /** The credential the tenant connected. This connection's, nothing else. */
   readonly secret: Readonly<Record<string, string>>;
+  /**
+   * Base64url of 32 random bytes, kept by the platform for this connection: what the connector seals a
+   * session of its own with before it stores it. Present when the connector declares `sessionKey`. It is
+   * the same in every call until a person replaces the credential, and then another.
+   */
+  readonly sessionKey?: string;
   /** Deadline-bound; every call is recorded as a use of this connection (health, §3.7). */
   readonly fetch: FetchLike;
   /** Key/value state kept for this connection (and, on a scoped call, this scope). */

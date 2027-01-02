@@ -151,6 +151,8 @@ async function publish(sweepsConnection: boolean): Promise<string> {
 /** The control plane's environment, its router reached over workerd. */
 const envWith = (SUBSTRAT_PLATFORM_DOMAINS = 'substrat.run,substrat.net') => ({
   SUBSTRAT_PLATFORM_DOMAINS,
+  // The app runs its connector in its own script: the directory records no platform host build for it (D-91).
+  CONTROL_PLANE: { idFromName: (n: string) => n, get: () => ({ deploymentPlatformHost: async () => undefined }) } as never,
   CONNECTOR_CALLS: {
     call: async (target: unknown, call: unknown) =>
       (await (await mf.dispatchFetch('http://router/', { method: 'POST', body: JSON.stringify({ target, call }) })).json()) as { status: number; body: unknown },

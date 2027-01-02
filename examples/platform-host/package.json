@@ -1,0 +1,67 @@
+{
+  "name": "platform-host-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.10.0",
+  "description": "A test fixture, pushed to TEST by hand: an app whose scopes and routes run in their facets and whose script runs the platform's own host and none of the app's code (RFC §6.4, scope-facets.md §9). Not a workspace member, and not an example to copy",
+  "substrat": {
+    "slug": "platform-host",
+    "permissions": "src/provision.ts",
+    "connectors": "src/connectors.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": "fixtureOperations",
+      "ownerRole": "operator",
+      "routes": "src/routes.ts",
+      "scopes": "supervised",
+      "routesFacet": true,
+      "platformHost": true
+    },
+    "outbound": [
+      "raw.githubusercontent.com",
+      "api.github.com"
+    ],
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "entry": "substrat entry",
+    "typecheck": "substrat entry && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat entry && substrat push --check",
+    "push": "substrat entry && substrat push"
+  },
+  "dependencies": {
+    "@substrat-run/adapter-cloudflare": "^0.304.0",
+    "@substrat-run/attachment-extractors": "^0.2.165",
+    "@substrat-run/contracts": "^0.292.0",
+    "@substrat-run/kernel": "^0.304.0",
+    "@substrat-run/platform-host": "^0.304.0",
+    "@substrat-run/vertical-host": "^0.304.0",
+    "hono": "^4.12.30"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@substrat-run/cli": "^0.112.1",
+    "@substrat-run/model-emit": "^0.41.3",
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.0",
+    "wrangler": "^4.151.0"
+  }
+}

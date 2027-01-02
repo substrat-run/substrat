@@ -1949,8 +1949,10 @@ names the build by its digest and what this deployment's table says of it. Read 
 upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
 `PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
 switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
-release on the host. Nothing measures such a release's startup. `buildRelease` skips the measurement it makes of
-a pushed app, since the app's build is not what ships, and `lint:worker-startup` has no row for the host. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+release on the host. Its startup is measured as it ships: `buildRelease` imports the host beside the app's data
+(the measure loads a `.txt` import as workerd loads a Text module), which builds the app at module scope, so the
+number is what Cloudflare's validation 10021 judges; and `lint:worker-startup` holds Tock's release on the host to
+a budget (21.5 MB on the heap and a 5.0 MB script when the row was added, budgets 40 and 8). Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
 app's routes.
 
@@ -1959,7 +1961,8 @@ adds `isolated: true` and the build's digest to the egress gate binding's props,
 exits name the caller on every call they hand the gate: the scope facet's the tenant and scope its supervisor pinned,
 the routes' the asserted tenant and scope, the routes isolate being one per scope while the gate is on, so an install
 and a fork of one tenant never share one. The fence, behind `GATED_FENCE=on`, reads the build's state again at every
-call (a revoked build's calls are refused, an unknown build is no mark), takes only which scope from the caller, and
+call (a revoked build's calls are refused, and those of one before `EGRESS_GATE_HOST_FLOOR`, the
+first whose scopes each have an isolate of their own; an unknown build is no mark), takes only which scope from the caller, and
 asks the directory whose scope it is, whether it is active and whether it is the install. Injection follows that
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
@@ -1983,8 +1986,8 @@ none (the egress gate is off in every environment): there is no `CONTROL_PLANE_U
 refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
 to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
 `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
-`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
-them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem` and `bindConnectionOnEntity`, and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`, unless they are given a `relay` (below). What an
 operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
 mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
 a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
@@ -1997,14 +2000,22 @@ facet.
 The reads have one: `door.platform`, a group of calls on the door handle, answered in the script, which holds
 `CONTROL_PLANE_URL` and makes the one `fetch` the app's own worker would (`routes-platform.ts` in `vertical-host`,
 the only place the call is made). They are `listBindings`, `listOwnConnections`, `syncConnections`,
-`requestCheckout`, `listConnectLinks` and `mailInAddress`: a fixed list, each with a strict schema, no path or URL
-to name, and arguments bounded to 64 KiB. The tenant is the handle's, pinned when the platform made it, and the
+`requestCheckout`, `listConnectLinks`, `mailInAddress` and the source calls `presignSourceItem`,
+`processSourceItem` and `uploadSourceItem` (one of its five steps): a fixed list, each with a strict schema, no path or URL
+to name, and arguments bounded to 64 Ki characters, and 1 Mi characters (and a margin) for an upload step, whose completion may report 10 000 ETags; the bound counts characters of the JSON, not bytes. Only control
+data crosses: the file's bytes go from the browser to the customer's own storage by the links the platform signs, never
+through the host or the handle. The tenant is the handle's, pinned when the platform made it, and the
 scope is the routed one; a call that names either is refused, not overridden. The handle sends no credential. The
 platform takes the call from the caller the dispatch proves, as for an app's own worker, and an unproven one is
 refused: the bindings relay, the connect-link list, the checkout and the sync each refuse a call with neither a
 proven caller nor a credential, and the mail-in address reads only on a proven one. A host older than the verb
-answers that the call is not available, so the group is additive. The source calls (the upload steps, the open,
-the presign and the process) and the call that redeems a proof are not in it yet.
+answers that the call is not available, so the group is additive. The mounts take the source calls as `relay`:
+`mountSourceUpload(app, { …, relay: door.platform.uploadSourceItem })` and
+`mountSourceItemOpen(app, { …, relay: door.platform.presignSourceItem })`; they answer a refusal in the
+platform's code and reason alone, as from a worker, and a source call's refusal through the handle carries no detail text. A `Retry-After` survives the handle for a `rate_limited` refusal, the one code with a field for it; a `503`'s does not, and the caller sees the plain refusal.
+A mount given neither `relay` nor `access` refuses when it is set up, so it fails as the app starts. One given an `access` that reads
+`CONTROL_PLANE_URL` from a facet's env cannot be told from one on a worker, neither by the mount nor by the build check, so it
+fails at the first request with the helper's own error ("none was given").
 What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
 upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
 and app. An active sibling scope of the same tenant and app is admitted for a proven caller, by the relay's existing
@@ -2013,14 +2024,16 @@ which answers its scope lookup for a sibling, another app's scope, an inactive o
 Cloudflare applying a dispatch's parameters to a fetch made inside a loopback entrypoint a facet called, which is
 held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
 
-The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
-needed:
+The trusted table holds every build published from 0.287.0 on. The fixture to push is `examples/platform-host`
+(one entity, three operations and four routes of its own: one answers the caller and the routed tenant and scope
+from the routes facet, one reads the scope's mail-in address through `door.platform`, and two call outside, to a host it
+declares and to one it does not, run through the gate and its fence in `apps/vertical-egress`), installed from npm like `examples/supervised-broker`; it runs as uploaded in local
+workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, these are still needed:
 
-- An app on the host, pushed. Tock declares it and runs as uploaded in local workerd only. Nothing pushes it, and
-  no fixture to push exists as `examples/supervised-broker` does for the broker.
-- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
-  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which must open the app. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+- An app on the host, pushed: the fixture above.
+- The switches, all off today: `ROUTES_FACETS` and `PLATFORM_HOST` on the control plane, beside its
+  `SCOPE_FACETS`, which must open the app, and the same on the builder, since `substrat push` sends the source and the
+  builder builds it. The control plane names the switches that are on with every request to the
   builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
   what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
   `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
@@ -2032,17 +2045,16 @@ needed:
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
 - Switching the fence on. `GATED_FENCE=on` is set in one step on both workers of the environment: the egress
-  worker (`apps/vertical-egress/wrangler.jsonc`), which holds the calls, and the control plane
-  (`apps/control-plane/wrangler.jsonc`), which tells a team whether its own list of outside hosts is in effect.
+  worker (`apps/vertical-egress`), which holds the calls, and the control plane (`apps/control-plane`), which tells a team whether its own list of outside hosts is in effect.
   It says so for an app named in `FACET_EGRESS_APPS` whose scripts were all uploaded on a trusted host build. Push an
   app again after naming it there, since the exit is set at the upload: until then its facets reach no network,
   while the answer already counts it. The version pushed must declare its outbound hosts (an empty list counts),
   or the upload is refused and the answer stays `none`.
-  It is a var in both files, never a secret, and `pnpm lint:wrangler-config` refuses one without the other. A
+  It is a secret on both workers (`wrangler secret put GATED_FENCE`), the egress worker first, in TEST and in
+  production, so it goes on or off within a minute and needs no release. Neither config file states it; should one,
+  `pnpm lint:wrangler-config` refuses it without the other. Off, an app behind the gate has its outside calls refused, not sent round it. A
   list a team saved before that day holds from the app's next call, so every team that keeps one is told first,
   with the date: the teams are those whose `tenants` row has an `egress_policies`.
-- A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
-  measures it, so Cloudflare's validation 10021 would be the first to say it is too much.
 
 ## 10. The scope of a plugin inside its host app (D-84)
 

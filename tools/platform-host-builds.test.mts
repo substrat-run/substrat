@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { appendRow, baseProblems, baseSource, bundledDigest, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
+import { appendRow, baseProblems, baseSource, bundledDigest, floorProblems, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
 
 const D = (c: string) => c.repeat(64);
 const table = (...lines: string[]) => ['export const X = [', '  // platform-host-builds: rows', ...lines.map((l) => `  ${l},`), '  // platform-host-builds: end', '];'].join('\n');
@@ -49,6 +49,13 @@ test("a new row is the version this tree releases, trusted, with the digest this
   assert.match(baseProblems([], [A, B], '0.2.0', () => D('b')).join('\n'), /2 rows were added/);
 });
 
+test("the gate's floor may rise and never fall, and is never dropped", () => {
+  const at = (v: string) => `export const EGRESS_GATE_HOST_FLOOR = '${v}';`;
+  assert.deepEqual([floorProblems(at('0.99.0'), at('0.313.0')), floorProblems('', at('0.313.0'))], [[], []]);
+  assert.match(floorProblems(at('0.313.0'), at('0.99.0'))[0]!, /lowered from 0\.313\.0 to 0\.99\.0/);
+  assert.equal(floorProblems(at('0.313.0'), '').length, 1);
+});
+
 test('appends a row the parser reads back', () => {
   const out = appendRow(table(JSON.stringify(A)), B);
   assert.deepEqual(parseRows(out), { rows: [A, B], problems: [] });
@@ -65,6 +72,8 @@ test('the release step runs twice over unchanged bytes: each version is its own 
   assert.deepEqual(problems, []);
   assert.deepEqual(rows.map((r) => [r.version, r.state]), [['0.1.0', 'trusted'], ['0.1.1', 'trusted']]);
   assert.notEqual(rows[0]!.digest, rows[1]!.digest);
+  // One version is one digest, built again. That it is so on another machine too: vertical-host's pack-renderer.test.ts.
+  assert.equal(await build('0.1.1'), await build('0.1.1'));
   assert.ok((await bundledDigest('0.1.1')).text.startsWith('/* @substrat-run/platform-host@0.1.1 */'));
   // Run again for a version that has its row: nothing changes.
   assert.equal(((await recordRow(second.source, '0.1.1', never)) as { source: string }).source, second.source);

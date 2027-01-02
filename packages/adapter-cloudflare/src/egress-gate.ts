@@ -43,9 +43,9 @@ export const EGRESS_GATE_PLATFORM_DOMAINS_VAR = 'SUBSTRAT_PLATFORM_DOMAINS';
  * The tenant a supervised scope's own exit (`SubstratFacetEgress`, `facet-egress.ts`) names on a
  * facet's call, for a gate whose props name no tenant: a gate in a platform worker, bound to the
  * app's script with static props. It is a **claim**: until no code the app wrote runs in the script's
- * isolate (broker RFC §6.4), app code there could send any tenant to the gate's binding. So it keys
- * the rate limit and the log line alone, and the log says it was claimed; what the gate judges, and
- * what any meter bills, reads only the props an upload set (owner decision 2026-12-08). The gate
+ * isolate (broker RFC §6.4), app code there could send any tenant to the gate's binding. So it is in
+ * the log line alone, and the log says it was claimed; what the gate judges and counts, and what any
+ * meter bills, reads only the props an upload set (owner decision 2026-12-08). The gate
  * removes it before a call goes on, so it never leaves the platform.
  */
 export const EGRESS_CLAIMED_TENANT_HEADER = 'x-substrat-egress-tenant';
@@ -69,7 +69,8 @@ export interface EgressGateProps {
 /** One verdict, as the gate logs it. Deliberately no header, body, path or credential. */
 export interface EgressGateLine {
   substrat: 'egress-gate';
-  verdict: EgressGateVerdict['verdict'] | 'no-caller' | 'no-deny-list' | 'tenant-unproven' | 'tenant-policy-unavailable';
+  /** `rate-limit-unavailable`: the counter failed, and the call went on uncounted. */
+  verdict: EgressGateVerdict['verdict'] | 'rate-limited' | 'rate-limit-unavailable' | 'no-caller' | 'no-deny-list' | 'tenant-unproven' | 'tenant-policy-unavailable';
   tenant: string | null;
   /** The tenant is the call's claim (`EGRESS_CLAIMED_TENANT_HEADER`), never the props'. */
   tenantClaimed?: true;
@@ -88,7 +89,12 @@ export interface EgressGateOptions {
   platformDeny?: readonly string[];
   /** Where an admitted call goes, handed the request exactly as the facet made it. */
   forward(request: Request): Promise<Response>;
-  /** A rate limit per (tenant, app, host); none without one. */
+  /**
+   * A rate limit per (tenant, app, host); none without one. Asked last, once every rule has admitted the call,
+   * and only for a tenant the props name: a claimed one could spend another's. Spent, the call is refused 429 and
+   * nothing is sent. A limiter that throws lets the call through, logged, as the router's does: it guards the
+   * platform's name with a provider, and no tenant's data.
+   */
   limiter?: EgressRateLimiter;
   /**
    * The calling tenant's policy for this app (§8, the gate's row): `undefined` or `null` when the
@@ -116,10 +122,13 @@ const isProps = (p: unknown): p is EgressGateProps => {
   );
 };
 
-const refusal = (code: string, detail: string): Response =>
+/** The window a limiter counts in, and so the longest a refused caller has to wait. */
+const RATE_WINDOW_SECONDS = '60';
+
+const refusal = (code: string, detail: string, status = 403): Response =>
   Response.json(
-    { type: 'about:blank', title: 'egress refused', status: 403, code, detail },
-    { status: 403, headers: { 'content-type': 'application/problem+json' } },
+    { type: 'about:blank', title: 'egress refused', status, code, detail },
+    { status, headers: { 'content-type': 'application/problem+json', ...(status === 429 ? { 'retry-after': RATE_WINDOW_SECONDS } : {}) } },
   );
 
 /**
@@ -178,12 +187,12 @@ async function tenantPolicyOf(
 export async function gateEgress(request: Request, props: unknown, options: EgressGateOptions, env?: unknown): Promise<Response> {
   const host = new URL(request.url).hostname.toLowerCase();
   const method = request.method;
-  const log = options.log ?? ((line: EgressGateLine) => console.log(JSON.stringify(line)));
+  const log = options.log ?? ((line: EgressGateLine) => console[line.verdict === 'rate-limit-unavailable' ? 'error' : 'log'](JSON.stringify(line)));
   if (!isProps(props)) {
     log({ substrat: 'egress-gate', verdict: 'no-caller', tenant: null, app: null, version: null, host, method });
     return refusal('no-caller', 'the gate was reached without a caller its loader named, so nothing is sent');
   }
-  // The tenant the props name, else the one the call claims: for the rate limit and the log alone.
+  // The tenant the props name, else the one the call claims: for the log alone.
   // The claim never leaves: it is removed whichever tenant is used.
   const claimed = request.headers.get(EGRESS_CLAIMED_TENANT_HEADER);
   if (claimed !== null) (request = new Request(request)).headers.delete(EGRESS_CLAIMED_TENANT_HEADER);
@@ -195,11 +204,9 @@ export async function gateEgress(request: Request, props: unknown, options: Egre
     return refusal('no-deny-list', "the gate's deployment names none of the platform's domains, so its deny list is incomplete and nothing is sent");
   }
   const target = { hostname: host, method };
-  // The limiter counts a call only once every rule has admitted it, the tenant's policy included.
-  const limit = options.limiter ? { limiter: options.limiter, key: { tenant: who.tenant ?? '', app: props.app } } : undefined;
   let verdict: EgressGateVerdict;
   if (options.tenantPolicy === undefined) {
-    verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts }, limit);
+    verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts });
   } else {
     // The platform's rules and the declared hosts first, so a call they refuse asks no one.
     verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts });
@@ -213,11 +220,28 @@ export async function gateEgress(request: Request, props: unknown, options: Egre
         log({ ...line, verdict: 'tenant-policy-unavailable' });
         return refusal('tenant-policy-unavailable', "the tenant's policy for this app could not be read, so nothing is sent");
       }
-      verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts, tenant }, limit);
+      verdict = judgeEgress(target, { platformDeny, appHosts: props.hosts, tenant });
+    }
+  }
+  if (!verdict.allowed) {
+    log({ ...line, verdict: verdict.verdict });
+    return refusal(verdict.verdict, verdict.detail);
+  }
+  if (options.limiter && props.tenant !== undefined) {
+    // One count per host by its canonical name, so another spelling of it has no count of its own.
+    const key = { tenant: props.tenant, app: props.app, host: host.replace(/\.$/, '') };
+    let within = true;
+    try {
+      within = await options.limiter.take(key);
+    } catch {
+      log({ ...line, verdict: 'rate-limit-unavailable' });
+    }
+    if (!within) {
+      log({ ...line, verdict: 'rate-limited' });
+      return refusal('rate-limited', `this team's app has called '${key.host}' as often as the platform lets it for now; try again in a minute`, 429);
     }
   }
   log({ ...line, verdict: verdict.verdict });
-  if (!verdict.allowed) return refusal(verdict.verdict, verdict.detail);
   return options.forward(request);
 }
 

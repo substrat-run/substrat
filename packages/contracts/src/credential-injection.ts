@@ -13,7 +13,8 @@ import { credentialBinding } from './credential-binding.js';
  * resolver says, and sends it. The value is never in the app's request, its response, a log line
  * or a meter point.
  *
- * What it covers is what §8.3 says: a credential sent as it is, as a bearer token or one header.
+ * What it covers is what §8.3 says: a credential sent as it is, as a bearer token or one header, alone or
+ * behind its login (`<login>:<secret>`), or in the one member of a JSON body its connector declares.
  * A signed request, a JWT client assertion, mTLS or an OAuth refresh needs the platform to run the
  * scheme, and is not offered here.
  *
@@ -100,6 +101,69 @@ export const credentialInjectionScheme = z.discriminatedUnion('as', [bearerSchem
 export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme>;
 
 /**
+ * A secret that rides beside a login, as `<login>:<secret>` in one header. `login` names the
+ * connector's own field holding the login, which is not secret (`verticalConnectorDeclaration` holds it to
+ * that). `plain` sends the pair as it is; `basic` sends HTTP Basic, `Basic ` and the pair's base64.
+ *
+ * A declaration only: the resolver joins the two stored values ({@link pairedCredential}) and answers the
+ * result as a `header` scheme, so the fence reads no scheme of its own for it.
+ */
+const pairScheme = z
+  .object({
+    as: z.literal('pair'),
+    name: injectableHeaderName,
+    login: z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier'),
+    encoding: z.enum(['plain', 'basic']),
+  })
+  .strict();
+export type CredentialPairScheme = z.infer<typeof pairScheme>;
+
+/**
+ * The header value of a login and its secret, or why there is none, naming neither value. A login holding
+ * a colon is refused: the receiver splits at the first one and would read another login and another
+ * secret. So is a control character, which base64 would otherwise hide from the check on a header's value.
+ */
+export function pairedCredential(encoding: CredentialPairScheme['encoding'], login: string, secret: string): { ok: true; value: string } | { ok: false; problem: string } {
+  if (login.includes(':')) return { ok: false, problem: 'the login holds a colon, which ends the login in a login:secret pair' };
+  const pair = `${login}:${secret}`;
+  if (/[\u0000-\u001f\u007f]/.test(pair)) return { ok: false, problem: 'the login or the secret holds a control character' };
+  if (encoding === 'plain') return { ok: true, value: pair };
+  let bytes = '';
+  for (const b of new TextEncoder().encode(pair)) bytes += String.fromCharCode(b);
+  return { ok: true, value: `Basic ${btoa(bytes)}` };
+}
+
+/** The most a JSON body may hold that a credential is placed in: a sign-in's, never a document. */
+export const CREDENTIAL_BODY_MAX_BYTES = 64 * 1024;
+
+const credentialBodyEncoding = z.enum(['plain', 'base64']);
+export type CredentialBodyEncoding = z.infer<typeof credentialBodyEncoding>;
+
+/** What app code writes in a JSON body where the credential goes, in the encoding the provider takes there. A name, never a value. */
+export function credentialBodyMarker(encoding: CredentialBodyEncoding): string {
+  return `substrat-credential:${encoding}`;
+}
+
+/**
+ * A secret a provider takes in a request's JSON body, as a sign-in does. `member` is the path of names to
+ * the one member it goes in, and `encodings` how a request may ask for it there: as typed, or the base64
+ * of its UTF-8 bytes. The request names the field in {@link CREDENTIAL_REF_HEADER} as for any other, and
+ * holds {@link credentialBodyMarker} at that member. The member is the connector's to declare, so app code
+ * cannot have the value written where the provider would show it back, such as a user name.
+ */
+const jsonScheme = z
+  .object({
+    as: z.literal('json'),
+    member: z.array(z.string().min(1).max(100)).min(1).max(4),
+    encodings: z.array(credentialBodyEncoding).min(1).max(2).refine((es) => new Set(es).size === es.length, 'an encoding is named once'),
+  })
+  .strict();
+export type CredentialJsonScheme = z.infer<typeof jsonScheme>;
+
+/** How the fence is told to send a value: in a header, or in the declared member of a JSON body. */
+export const credentialResolutionScheme = z.discriminatedUnion('as', [bearerScheme, headerScheme, jsonScheme]);
+
+/**
  * #4315 (`docs/rfc/source-item-presign.md` §17): a field the platform SIGNS with and sends on no request,
  * SigV4's access key id, secret and session token. Like any `injectAs`, it keeps the value from the
  * connector's code on every call (D-91); unlike a header scheme, the fence never injects it, since the
@@ -108,8 +172,8 @@ export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme
  */
 export const platformSignedField = z.object({ as: z.literal('sigv4') }).strict();
 
-/** What a connector's field may declare as `injectAs`: a header scheme the fence injects, or a key the platform signs with. */
-export const connectorFieldInjection = z.discriminatedUnion('as', [bearerScheme, headerScheme, platformSignedField]);
+/** What a connector's field may declare as `injectAs`: a header scheme the fence injects, a pair the resolver joins into one, a member of a JSON body, or a key the platform signs with. */
+export const connectorFieldInjection = z.discriminatedUnion('as', [bearerScheme, headerScheme, pairScheme, jsonScheme, platformSignedField]);
 export type ConnectorFieldInjection = z.infer<typeof connectorFieldInjection>;
 
 /** The header a scheme writes, and its value. */
@@ -153,23 +217,25 @@ export const credentialResolutionCaller = z.union([
 export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
 
 /**
- * No control character, so a value that could end a header line is never sent; and no leading or
- * trailing space, which a header's value loses on the way (`Headers.set` strips it), so the value
+ * No control character, so a value that could end a header line is never sent. In a header, no leading or
+ * trailing space either, which its value loses on the way (`Headers.set` strips it), so the value
  * sent would not be the value stored. Refused, never trimmed.
  */
 const injectableValue = z
   .string()
   .min(1)
   .max(8192)
-  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character')
-  .refine((v) => !v.startsWith(' ') && !v.endsWith(' '), 'a credential to inject has no leading or trailing space, which a header would drop');
+  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character');
 
 /**
  * The resolver's answer. `ok`: the value, the field's D-81 binding and how to inject it. Otherwise
  * the status the fence answers with and a reason it may show the app, which names no value.
  */
 export const credentialResolution = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), value: injectableValue, binding: credentialBinding, scheme: credentialInjectionScheme }).strict(),
+  z
+    .object({ ok: z.literal(true), value: injectableValue, binding: credentialBinding, scheme: credentialResolutionScheme })
+    .strict()
+    .refine((r) => r.scheme.as === 'json' || (!r.value.startsWith(' ') && !r.value.endsWith(' ')), 'a credential to inject has no leading or trailing space, which a header would drop'),
   z.object({ ok: z.literal(false), status: z.number().int().min(400).max(599), reason: z.string().min(1).max(600) }).strict(),
 ]);
 export type CredentialResolution = z.infer<typeof credentialResolution>;

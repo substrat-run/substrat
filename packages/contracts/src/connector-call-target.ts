@@ -4,6 +4,18 @@ import { credentialCandidateToken } from './credential-injection.js';
 import { outboundHost } from './deploy.js';
 import { CONNECTOR_SCRIPT_PREFIX } from './script-names.js';
 import { connectorLandingDoorAsk } from './connector-landing-door.js';
+import { egressTenantPolicySchema, type EgressPolicyAnswer } from './egress-policy.js';
+
+/**
+ * D-91: what the egress worker runs a connector's call through its gate by, for a release on the platform's
+ * host: the host build the directory records for the script, and the team's own egress policy for the app
+ * (`null`: none; `'unreadable'`: what is stored is not one, and nothing is sent). Both or neither: a mark
+ * without its policy is no target.
+ */
+export const connectorHostRelease = z
+  .object({ digest: z.string().regex(/^[0-9a-f]{64}$/), egressPolicy: z.union([egressTenantPolicySchema, z.literal('unreadable')]).nullable() })
+  .strict();
+export type ConnectorHostRelease = { readonly digest: string; readonly egressPolicy: EgressPolicyAnswer };
 
 /**
  * Where the router dispatches one connector call (vertical-connectors.md §6.3), as the control
@@ -35,6 +47,11 @@ export const connectorCallTarget = z
      * never in the request, so the app cannot read it, and it opens only in the control plane.
      */
     candidate: credentialCandidateToken.optional(),
+    /**
+     * D-91: set by the control plane on a call into a release on the platform's host, and on no other, so a
+     * connector an app's own script runs is judged as it always was.
+     */
+    hostRelease: connectorHostRelease.optional(),
   })
   .strict();
 export type ConnectorCallTarget = z.infer<typeof connectorCallTarget>;

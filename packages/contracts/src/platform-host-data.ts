@@ -13,6 +13,8 @@
  * leaves those four opaque. Strict: a key this version does not know is refused, never ignored.
  */
 import { z } from 'zod';
+import { eventType } from './events.js';
+import { verticalConnectorProvider } from './vertical-connector.js';
 
 /** The version of {@link platformHostData}: a host refuses data of another. */
 export const PLATFORM_HOST_DATA_VERSION = 1;
@@ -55,6 +57,15 @@ export const PLATFORM_HOST_DOOR_OPTIONS: readonly string[] = [
   'worldBuildCloseDelaysMs',
 ];
 
+/**
+ * One of the app's own connectors as the host holds it: the provider and the events routed to it, which is
+ * all the script needs. Its code is in the routes facet's text and runs in an isolate of its own.
+ */
+export const platformHostConnector = z
+  .object({ provider: verticalConnectorProvider, events: z.array(eventType).max(8) })
+  .strict();
+export type PlatformHostConnector = z.infer<typeof platformHostConnector>;
+
 /** The data the platform host serves one app version from. */
 export const platformHostData = z
   .object({
@@ -88,6 +99,12 @@ export const platformHostData = z
     refreshTokens: z.literal(true).optional(),
     /** A route's store call follows the platform's switch (K-67). */
     storeCalls: z.literal(true).optional(),
+    /** The providers the app defines itself (#3525). Absent: it mounts none, and a connector call answers 501. */
+    connectors: z
+      .array(platformHostConnector)
+      .min(1)
+      .refine((cs) => new Set(cs.map((c) => c.provider)).size === cs.length, { message: 'a provider is named once' })
+      .optional(),
     /** The delivery broker is served through the supervisor too (#3466). */
     broker: z.literal(true).optional(),
   })

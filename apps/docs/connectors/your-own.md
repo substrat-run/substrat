@@ -119,12 +119,53 @@ A value that is never sent, such as a key that signs something locally, says `se
 
 A secret field can instead be added to your requests by the platform, so your app never sees its
 value: `injectAs: { as: 'bearer' }` for an `Authorization: Bearer` header, or
-`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. The field is then
-missing from `ctx.secret`, and from what `probeCandidate` is handed, in every call. Your code names it in
+`injectAs: { as: 'header', name: 'x-api-key' }` for the value alone in one header. A secret that is sent
+behind a login, as `<login>:<secret>`, names the field the login is typed in:
+
+```ts
+{ key: 'user', label: 'User', secret: false },
+{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] },
+  injectAs: { as: 'pair', name: 'authorization', login: 'user', encoding: 'basic' } },
+```
+
+`encoding: 'basic'` sends HTTP Basic (`Basic ` and the pair in base64), and `'plain'` sends the pair as it
+is. The login is a field that is not secret, and a login with a colon in it is refused.
+
+A sign-in that takes the password in its JSON body names the one member it goes in:
+
+```ts
+{ key: 'password', label: 'Password', secret: true,
+  sentTo: { hosts: ['*.docbox.example'], methods: ['POST'], paths: ['/v1/signin'] },
+  injectAs: { as: 'json', member: ['password'], encodings: ['plain', 'base64'] } },
+```
+
+Your request names the field in the header below, and its body holds `credentialBodyMarker('plain')` (or
+`'base64'`) from `@substrat-run/contracts` at that member. The platform puts the password there and leaves
+every other byte as you wrote it. The body is `application/json`, not compressed, and at most 64 KiB. The
+answer comes back to you, unless it repeats the password or is over 1 MiB: then you get a `403` that says
+the request was sent. The marker stands in the body once, or nothing is sent. A
+password shorter than 8 characters is looked for only where no letter or digit touches it. A withheld answer
+tells you that the provider repeated the password, so it can also confirm a guess your own code put in
+another member. The session token the answer carries is yours to keep and to send, so your app still
+holds that.
+
+Keep that session sealed, never as readable text. Declare `sessionKey: true` on the connector, and every call but
+`probeCandidate` hands you `ctx.sessionKey`: 32 random bytes in base64url that the platform makes and
+keeps for this connection alone. Encrypt the session with it (AES-GCM from Web Crypto, with a new IV each
+time) before you store it, in `ctx.state` or in your app. The key is the same in every call, in every scope
+of the connection, so name the scope in what you encrypt if each has a session of its own. When a person
+replaces the credential the key becomes another one: what you sealed before does not open, and you sign in
+again. Never log or store the key itself. A control plane older than this option refuses the push, and a
+connector the platform connects by OAuth cannot declare it.
+
+A field with `injectAs` is missing from `ctx.secret`, and from what `probeCandidate` is handed, in every call. Your code names it in
 the request header `x-substrat-credential` instead, and the value goes only where the field's `sentTo`
 admits. While `probeCandidate` runs, leave `account` out of that reference: the trial is what finds it
 out. Nothing is stored before the trial passes. A push refuses `injectAs` on a field that is not secret,
 or on one sent nowhere.
+
+To move a connector you already have, keep the field keys as they are. The connections your customers made
+keep working, and nobody types anything in again.
 
 The header's value is JSON: the connector, the field and, for a connector with one connection per
 account, the account. `credentialRefHeader` from `@substrat-run/contracts` writes it and refuses one
@@ -255,6 +296,7 @@ credential to the request outside your code, so a connector can use a credential
 | | |
 |---|---|
 | `ctx.secret` | the fields the tenant entered, for this connection |
+| `ctx.sessionKey` | with `sessionKey: true`: this connection's key, for sealing a session your code keeps |
 | `ctx.fetch` | bounded by a deadline, every call recorded on the connection's health, and a secret refused anywhere its field's `sentTo` does not name |
 | `ctx.state` | `get` / `put` / `list`, kept by the platform between calls; `put(key, null)` deletes |
 | `ctx.scope` | on a sweep, bind or dispatch: the scope, and the binding's operation and options |

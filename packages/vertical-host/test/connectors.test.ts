@@ -289,6 +289,14 @@ describe('runConnectorCall', () => {
       expect(body).toMatchObject({ host: HOST, vertical: 'todo' });
     });
 
+    it("a sweep that fails on the platform's own rate limit may be tried again, and blames no credential (D-91)", async () => {
+      const spent: FetchLike = async () =>
+        Response.json({ host: HOST, detail: 'try again in a minute' }, { status: 429, headers: { 'x-substrat-egress': 'refused', 'retry-after': '60' } }) as unknown as ConnectorResponse;
+      const answer = await harness(def({ sweep: async (ctx) => void (await throwing(ctx)) }), spent).run(sweepReq());
+      expect(answer).toMatchObject({ ok: false, refused: false, nothingLanded: true, error: expect.stringMatching(new RegExp(`${blockedBy.source}: try again in a minute`)), uses: [{ ok: false }] });
+      expect(answer).not.toHaveProperty('status');
+    });
+
     it('a later answer, and a refusal of another kind, are not blamed on it', async () => {
       let n = 0;
       const second: FetchLike = async (...args) => (n++ === 0 ? refusedByPlatform(...args) : refusedByProvider(...args));
@@ -467,6 +475,20 @@ describe('runConnectorCall', () => {
     const answer = await run({ ...call, provider: P, connection, state: [] });
     expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a namespaced connector answers no ${words}`, uses: [], origin: 'unknown' });
     expect(calls).toEqual([]);
+  });
+
+  it('hands a connector that asks for it the session key, and never runs one without it (D-91)', async () => {
+    let seen: { sessionKey?: string; connection: object } | undefined;
+    const sweep = async (ctx: NonNullable<typeof seen>) => void (seen = ctx);
+    const keyed = { ...sweepReq(), connection: { ...connection, sessionKey: 'k'.repeat(43) } };
+    expect(await harness(def({ sessionKey: true, sweep })).run(keyed)).toMatchObject({ ok: true });
+    expect(seen!.sessionKey).toBe('k'.repeat(43));
+    expect(seen!.connection).not.toHaveProperty('sessionKey');
+    seen = undefined;
+    expect(await harness(def({ sessionKey: true, sweep })).run(sweepReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/asks for a session key, and the call carried none/) });
+    expect(seen).toBeUndefined();
+    await harness(def({ sweep })).run(keyed);
+    expect(seen).not.toHaveProperty('sessionKey');
   });
 
   it('binds through the hook, or refuses options a connector without one cannot take', async () => {
