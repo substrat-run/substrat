@@ -139,6 +139,7 @@ describe('the relay holds a proven caller to its own scope', () => {
     ['/internal/connections/bind', '`requestConnectionBind`', { connectionId: ulid(), options: {}, boundBy: admin }],
     ['/internal/connections/unbind', '`requestConnectionUnbind`', { connectionId: ulid(), unboundBy: admin }],
     ['/internal/connections/bind-entity', '`requestConnectionBind` with `entity`', { connectionId: ulid(), entity: { entityType: 'folder', entityId: 'f1' }, options: {}, boundBy: admin }],
+    ...(['request', 'rotate', 'revoke'] as const).map((action) => ['/internal/mail-in/address', '`requestMailInAddressChange`', { action, createdBy: admin }] as const),
   ];
 
   it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
@@ -335,7 +336,7 @@ describe('the relay holds a proven caller to its own scope', () => {
 
   describe('a synchronous read is made on the proof alone (#3374 (d)(2))', () => {
     // Every read a worker makes on its own request path, named by route and body. Each answers on
-    // the proof with no credential; a write is still refused without it.
+    // the proof with no credential.
     const reads = (t: string, s: string): [string, object][] => [
       ['/internal/connections/bindings', { tenantId: t, scopeId: s }],
       ['/internal/connections/sync', { tenantId: t, scopeId: s, provider: PROVIDER }],
@@ -354,9 +355,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       ],
       ['/internal/connections/connect-links/list', { tenantId: t, scopeId: s, linkIds: [ulid()] }],
       ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'get' }],
-    ];
-    const writes = (t: string, s: string): [string, object][] => [
-      ['/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'request', createdBy: admin }],
     ];
     /** No credential: only what the request itself carries. */
     const bare = (path: string, body: object, headers: Record<string, string> = {}) =>
@@ -389,11 +387,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(await statuses([...neither, ...forged])).toEqual(Array(10).fill(403));
     });
 
-    it('a write still needs the credential, proven or not; with it, the same proven write goes through to the relay', async () => {
-      expect(await statuses(writes(tA, sA).map(([path, body]) => provenBare(path, body, callerHeader(tA, sA))))).toEqual(writes(tA, sA).map(() => 403));
-      const credentialed = await statuses(writes(tA, sA).map(([path, body]) => viaGateway(path, body, callerHeader(tA, sA))));
-      expect(credentialed).not.toContain(403);
-    });
   });
 
   describe('the source read relays (#4315)', () => {

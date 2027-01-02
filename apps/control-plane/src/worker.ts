@@ -574,7 +574,6 @@ import { intentNetUnwoken, INTENT_NET_UNWOKEN_MS } from './intent-net-unwoken.js
 import { beginIntentNetDay, renoteIncompleteIndex, type IntentNetDay, type IntentNetFellBack } from './intent-net-day.js';
 import { handleInboundEmail, mailInAddressBook, mailInAddressDeps, mailInTenantDoor } from './mail-in.js';
 import {
-  MailInError,
   mailInAddressOf,
   requestMailInAddress,
   revokeMailInAddress,
@@ -5468,9 +5467,9 @@ function provenCallRefusal(c: Context<{ Bindings: Env }>, named: { tenantId: str
  * The answer of a retired route (K-58 step 7): a 410 that says what an app does instead, whoever calls and
  * whatever it presents. Nothing in the body is acted on. A version still calling it is named in the log.
  */
-function retiredRelayAnswer(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute, instead: string): Response {
+function retiredRelayAnswer(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute, instead: string, what: string = route): Response {
   afterAnswer(c, writeAppRefusedLine(c.req.raw, c.env, route, named, deploymentValuesFor(c.env), 'retired'));
-  return refuseStatus(410, `${route} is retired: ${instead}`);
+  return refuseStatus(410, `${what} is retired: ${instead}`);
 }
 
 /**
@@ -10864,52 +10863,34 @@ export default {
       'an app revokes a connect link by writing it from its operation (`requestConnectLinkRevoke`)',
     );
 
-    // The mail-in relay (#2611) — a vertical's worker asks for, rotates or gives up its own
-    // scope's inbound address, the authorizing act having been its own operation's `ctx.check`
-    // (named as `createdBy`). Unlike the connect relays above, a PROVEN caller is required for
-    // every action, a read included: an address is a capability that delivers into the scope it
-    // names, so minting one for a scope on the shared platform secret alone would let any
-    // dispatched script open a door into another tenant's scope. Which vertical, operation and key
-    // the address lands through is re-read from this directory, never taken from the body.
-    //
-    // #3374 (d)(2): reading the address (`get`) is a read on the worker's own request path, so the
-    // proof stands in for the credential. Requesting, rotating and giving one up are writes, and
-    // keep the credential. The action is read loosely here, and strictly below.
+    // The mail-in relay (#2611): a vertical's worker reads its own scope's inbound address to show it. An
+    // address is a capability that delivers into the scope, so only the caller the egress proved is
+    // answered, and no credential stands in for the proof. Requesting, rotating and giving one up by
+    // calling here are retired with K-58 step 7: an operation writes each, and the drain runs it.
     relayRoute('/internal/mail-in/address', async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      if (!caller.proven) {
-        return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
+      const named = scopeNamedBy(body);
+      const action = body !== null && typeof body === 'object' ? (body as { action?: unknown }).action : undefined;
+      if (action === 'request' || action === 'rotate' || action === 'revoke') {
+        return retiredRelayAnswer(
+          c,
+          named,
+          route,
+          'an app requests, rotates or gives up its address by writing it from its operation (`requestMailInAddressChange`)',
+          `changing the mail-in address through ${route}`,
+        );
       }
+      const unproven = provenCallRefusal(c, named, route);
+      if (unproven) return unproven;
+      const caller = await relayCallerFor(c, named, route);
+      if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = mailInRelayRequest.safeParse(body);
       if (!parsed.success) {
         const first = parsed.error.issues[0];
         return refuse('validation_failed', `invalid mail-in request: ${first ? `${first.path.join('.') || '(root)'} — ${first.message}` : 'malformed body'}`);
       }
-      const input = parsed.data;
-      if (input.action !== 'get' && !input.createdBy) return refuse('validation_failed', `'${input.action}' names the principal whose check authorized it (createdBy)`);
-      const host = hostFor(c.env);
-      const deps = mailInAddressDeps(c.env, host);
       // The caller was proven as this scope of this tenant: the address book is bound to that tenant.
-      const book = mailInAddressBook(host, input.tenantId);
-      const key = { scopeId: input.scopeId };
-      try {
-        if (input.action === 'get') return c.json({ address: await mailInAddressOf(book, key.scopeId) });
-        if (input.action === 'revoke') {
-          await revokeMailInAddress(book, deps, key);
-          return c.json({ address: null });
-        }
-        const act = input.action === 'request' ? requestMailInAddress : rotateMailInAddress;
-        const address = await act(book, deps, { ...key, createdBy: input.createdBy!, ...(input.allowlist ? { allowlist: input.allowlist } : {}) });
-        return c.json({ address });
-      } catch (e) {
-        if (e instanceof MailInError) return refuseRelayed(e);
-        throw e;
-      }
+      return c.json({ address: await mailInAddressOf(mailInAddressBook(hostFor(c.env), parsed.data.tenantId), parsed.data.scopeId) });
     });
 
     // The connector webhook ingresses (#574 phase 2, #96): for a CP-less dispatch vertical

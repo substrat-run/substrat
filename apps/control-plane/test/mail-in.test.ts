@@ -215,18 +215,6 @@ describe('inbound mail on the control plane', () => {
       expect(((await res.json()) as { address: { address: string } }).address.address).toBe(address);
     });
 
-    it('refuses to mint an address for a vertical whose running version declares no landing', async () => {
-      const res = await new RelayGateway(createExecutionContext(), testEnv()).fetch(
-        request({ tenantId: t, scopeId: s, action: 'rotate', createdBy: principalId.parse(ulid()) }, caller()),
-      );
-      expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toContain('declares no mail-in landing');
-    });
-
-    it('refuses an act with no principal behind it', async () => {
-      const res = await new RelayGateway(createExecutionContext(), testEnv()).fetch(request({ tenantId: t, scopeId: s, action: 'request' }, caller()));
-      expect(res.status).toBe(400);
-    });
   });
 });
 

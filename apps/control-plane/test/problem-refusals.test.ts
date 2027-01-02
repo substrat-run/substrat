@@ -9,13 +9,12 @@ import {
   platformActorId,
   problem,
   problemTypeFor,
-  scopeId,
   substratError,
   tenantId,
   z,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { ulid } from '@substrat-run/kernel';
 import { mintSession, SESSION_COOKIE, pkceS256, type OidcEnv } from '@substrat-run/oidc-rp';
 import worker, { RelayGateway } from '../src/worker.js';
 import { problemForThrow, refuseRelayed } from '../src/problem.js';
@@ -210,7 +209,7 @@ describe('the /internal relay routes answer problem documents', () => {
     await expectProblem(
       await relay('/internal/mail-in/address', { ...ids, action: 'get' }),
       403,
-      "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object",
+      "this call is made only on the proven caller the platform's egress attaches, and none was proved: make it from the app's worker while it serves a request, not from inside a Durable Object",
       'forbidden',
     );
     const ok = await relay('/internal/drain-scope', { ...ids, platformRequests: false });
@@ -318,41 +317,16 @@ describe('worker.ts and relay-caller.ts answer no bare { error } again', () => {
 
 /**
  * #113 PR B: the relay error classes carry the code their status does, and every catch site
- * answers by it. The classes are held directly; each of the worker's six catch sites, and the
- * tenant connection route under `/api`, through a real refusal of its class.
+ * answers by it. The classes are held directly, and the tenant connection route under `/api` through a
+ * real refusal of its class.
  */
 describe("the relay classes' codes reach the wire", () => {
-  const SECRET = 'problem-refusals-codes-secret';
-  const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
-  const vertical = `codes-${t.slice(-8).toLowerCase()}`;
-  let s: string;
-  const codesEnv = { ...env, PLATFORM_SECRET: SECRET } as never;
-  const request = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-    new Request(`https://cp.test${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET, ...headers },
-      body: JSON.stringify(body),
-    });
-  /** Through the gateway, as the egress worker sends it: a proven caller, for the scope it names. */
-  const proven = (path: string, body: unknown) =>
-    new RelayGateway(createExecutionContext(), codesEnv).fetch(
-      request(path, body, { 'x-substrat-relay-caller': JSON.stringify({ vertical, tenantId: t, scopeId: s }) }),
-    );
 
   beforeAll(async () => {
     await warmControlPlane(env.CONTROL_PLANE);
-    const host = new CloudflareScopeHost({
-      scope: env.SCOPE,
-      controlPlane: env.CONTROL_PLANE,
-      secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
-    });
-    await host.admin.registerVertical(staff, { slug: vertical, name: 'Codes', source: 'cli' });
-    await host.admin.setVerticalEmailSender(staff, vertical, true);
-    await host.admin.createTenant(staff, { id: t, slug: `codes-${t.toLowerCase()}`, name: 'Codes' });
-    s = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: s as never, vertical });
-    await host.admin.activateScope(staff, t, s as never);
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    await host.admin.createTenant(platformActorId.parse(ulid()), { id: t, slug: `codes-${t.toLowerCase()}`, name: 'Codes' });
   });
 
   it('every relay class carries the code its status does, and none where the catalog has none', () => {
@@ -362,16 +336,6 @@ describe("the relay classes' codes reach the wire", () => {
     expect(new MailInError('x', 409).code).toBe('conflict');
     expect(new TenantMailRefusal(403, 'x').code).toBe('forbidden');
     expect(new TenantMailRefusal(503, 'x', { code: null }).code).toBeUndefined();
-  });
-
-  it('/internal/mail-in/address: a MailInError answers coded', async () => {
-    const res = await proven('/internal/mail-in/address', { tenantId: t, scopeId: s, action: 'request', createdBy: 'p' });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({
-      type: problemTypeFor('conflict'),
-      code: 'conflict',
-      detail: expect.stringMatching(/declares no mail-in landing/),
-    });
   });
 
   it('the tenant connection route under /api answers a relay refusal coded', async () => {
