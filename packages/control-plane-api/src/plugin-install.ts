@@ -134,3 +134,22 @@ export async function deletePlugin(at: At, plugin: string, scopeId: string): Pro
   }
   await write(at, plugin, held, null);
 }
+
+/**
+ * The plugins of a scope whose own object holds data, each with its address: what a person's erasure and a subject
+ * access request ask beside the scope itself. One taken out is among them, since its data stays. One that was
+ * never made, or whose data is deleted already, holds nothing.
+ */
+export async function pluginsHolding(
+  deps: { readonly admin: Pick<HostAdmin, 'scopePlugins'>; readonly actor: PlatformActorId },
+  scope: Scope,
+  app: Pick<VerticalClient, 'pluginState'>,
+): Promise<PluginAt[]> {
+  const holding: PluginAt[] = [];
+  for (const held of await deps.admin.scopePlugins(deps.actor, scope.tenantId, scope.id)) {
+    const at = addressOf(scope, held);
+    const there = await app.pluginState(at);
+    if (there.plugin !== null && !there.deleted) holding.push(at);
+  }
+  return holding;
+}

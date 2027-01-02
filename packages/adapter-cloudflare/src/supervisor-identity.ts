@@ -444,6 +444,8 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/plugins/export': ['exportDump'],
   '/internal/plugins/restore': ['importDumpChecked', 'importDumpJudged'],
   '/internal/plugins/delete-scope': ['destroyStorage'],
+  '/internal/plugins/redact-subject': ['redactSubject'],
+  '/internal/plugins/read-subject': ['readSubjectPlatform'],
 });
 
 /**

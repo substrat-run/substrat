@@ -2122,8 +2122,13 @@ call: the scope's object checks the export, the load and the deletion itself, an
   the plugin's object would stay behind, and neither it nor its tenant is deleted, by a person or by a deadline, until staff deleted the
   data (`plugin_inside`). That is judged before the first scope, child or copy is touched, and again in the directory's own
   write. A deadline that meets it tells staff once a day and asks again. A scope that changes form (§6) keeps its script, so it may.
-- **What does not reach a plugin's data yet refuses** instead of passing it over: a person's erasure, which stays owed, a
-  subject access request and a tenant's export.
+- **A person's erasure and a subject access request reach the plugin's data too**, taken out or not
+  (`/internal/plugins/redact-subject` and `…/read-subject`, under the plugin's own home and tenant only). The app is erased first, and
+  then lets the person in no more, so they write nothing in the plugin meanwhile. Both need the plugin's code in the app's script: without
+  it the erasure stays owed and the access request fails, and neither answers that the plugin holds nothing. To finish such an erasure, upload the
+  app with the plugin again, or delete the plugin's data. What a plugin erases of its own rows is what its model declares (`erasable`, `erasure`),
+  as for any app. One that declares nothing has its events redacted and its rows left, and the receipt names its module (`remaining.undeclared`, and in words).
+- **A tenant's export does not reach it yet, so it refuses** instead of passing it over.
 - **Install nothing before the control plane you would step back to has this code.**
 
 Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,

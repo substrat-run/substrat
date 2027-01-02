@@ -127,7 +127,7 @@ export function tablesCreatedBy(migrations: readonly { readonly sql: string }[])
 }
 
 /**
- * The erasure plan for one registration, or undefined when it has nothing to erase. Throws,
+ * The erasure plan for one registration, or undefined when it keeps no table. Throws,
  * at registration, for every way a module can claim an erasure it cannot deliver, or one that
  * would reach past itself:
  *
@@ -152,7 +152,9 @@ export function moduleErasurePlan(registration: ModuleRegistration): ModuleErasu
           "hook's reach is that block's `tables`. Spread `manifestEntities(...)` into the manifest",
       );
     }
-    return undefined;
+    // It erases nothing, and is planned all the same, so the receipt names it (`undeclared`).
+    const tables = [...tablesCreatedBy(registration.migrations ?? [])];
+    return tables.length === 0 ? undefined : { moduleId: manifest.id, declaration: { tables, entities: [] }, ownTables: new Set() };
   }
   const declaration = subjectErasureDeclaration.parse(manifest.erasure);
   const custom = declaration.entities.filter((e) => e.mode === 'custom');
@@ -620,6 +622,8 @@ function remainderOf(sql: ScopedSql, plans: readonly ModuleErasurePlan[], subjec
   // outbox indexes; `null` once a reached entity has no single-column key, as its files are not counted.
   const onRecords: { entityType: string; where: string; params: SqlValue[] }[] = [];
   let eventsCountable = true;
+  const undeclared = plans.filter((p) => p.declaration.entities.length === 0 && !p.hook).map((p) => p.moduleId);
+  if (undeclared.length > 0) out.undeclared = undeclared;
   for (const plan of plans) {
     for (const entity of plan.declaration.entities) {
       if (entity.mode === 'custom' || entity.mode === 'unreached') {

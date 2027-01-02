@@ -1610,6 +1610,10 @@ const stageChangesBody = z.object({
 /** D-84: a plugin's own scope, and the home scope of this app it is for. */
 const pluginScopeRef = z.object({ scopeId: scopeIdOf, plugin: z.string().min(1) });
 const pluginOfHomeBody = pluginScopeRef.extend({ tenantId: tenantIdOf, home: scopeIdOf }).strict();
+const pluginSubjectBody = pluginOfHomeBody.extend({ subjectId: z.string().min(1) }).strict();
+const pluginSubjectReadBody = pluginSubjectBody
+  .extend({ cursor: z.string().min(1).optional(), limit: z.number().int().positive().optional() })
+  .strict();
 const pluginProvisionBody = pluginOfHomeBody
   .extend({
     /** This app, as the plugin's scope is to know its caller. */
@@ -4562,6 +4566,23 @@ export function mountPlatformSurface<Env extends object>(
     const unbound = state.carried === 'yes' && !state.deleted;
     if (unbound) await view.applyContractBindingsLocal(tenantId, scopeId, []);
     return c.json({ removed: held, unbound });
+  });
+
+  // What the plugin's scope holds of one person, erased or read. It runs the plugin's code, which its own modules'
+  // erasures are in, so a script that no longer carries the plugin refuses: never an answer that it holds nothing.
+  app.post('/internal/plugins/redact-subject', async (c) => {
+    const { subjectId, ...at } = pluginSubjectBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), at.plugin);
+    await refuseAnothersPlugin(view, at);
+    if (!view.redactSubjectLocal) return refuseStatus(c, 501, 'subject redaction is unavailable in this deployment');
+    return c.json(await view.redactSubjectLocal(at.scopeId, subjectId));
+  });
+  app.post('/internal/plugins/read-subject', async (c) => {
+    const { subjectId, cursor, limit, ...at } = pluginSubjectReadBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), at.plugin);
+    await refuseAnothersPlugin(view, at);
+    if (!view.readSubjectLocal) return refuseStatus(c, 501, 'subject access is unavailable in this deployment');
+    return c.json(await view.readSubjectLocal(at.scopeId, subjectId, { ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }));
   });
 
   // The plugin's data, gone for good: only once it is out of the home scope. No code of the plugin's runs.

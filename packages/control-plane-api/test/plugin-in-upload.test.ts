@@ -11,7 +11,7 @@ import {
 } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { ulid } from '@substrat-run/kernel';
-import { DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
 import { pluginForUpload, SCRIPT_WITH_PLUGIN_MAX_BYTES } from '../src/plugin-in-upload.js';
 import { StoreAttachRefused } from '../src/wfp.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
@@ -413,10 +413,6 @@ describe('an app\'s serving script and the plugin it holds', () => {
       const other = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: 'acme/board', kind: 'preview', forkedFrom: home, forkedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() } as never);
       const inside = { status: 409, body: expect.objectContaining({ reason: 'plugin_inside' }) };
-      const who = ulid();
-      expect(await call(`subjects/${who}/access`, { reference: 'case 1', requesterVerified: true })).toEqual(inside);
-      const erasure = await call(`subjects/${who}/shred`, {});
-      expect([erasure.status, JSON.stringify(erasure.body)]).toEqual([202, expect.stringMatching(/holds a plugin's data, which an erasure does not reach yet/)]);
       const tenant = async (path: string, init: RequestInit) => {
         const res = await plane(BOARD).request(`/tenants/${t}/${path}`, { headers: json, ...init });
         return { status: res.status, body: await res.json() };
@@ -426,6 +422,38 @@ describe('an app\'s serving script and the plugin it holds', () => {
       expect(await tenant('reap', { method: 'POST', body: '{}' })).toEqual(inside);
       expect((await host.admin.getScopeRecord(staff, t, other))!.status).not.toBe('reaped');
       expect((await tenant('status', { method: 'PATCH', body: JSON.stringify({ status: 'active' }) })).status).toBe(200);
+    });
+
+    it("is asked for a person's erasure and for what it holds of them, taken out or not, and neither is done without it", async () => {
+      const [{ scopeId: held }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
+      const who = ulid();
+      const at = { tenantId: t, home, plugin: 'pad@1', scopeId: held };
+      const counts = { events: 1, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
+      const page = { events: [], records: [], unreachedEntities: [], hookEntities: [], nextCursor: null };
+      const of: unknown[] = [];
+      let shut = true;
+      Object.assign(app, {
+        signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
+        redactSubject: async (scope: string, _who: string, { inside }: { inside?: unknown } = {}) => {
+          of.push(inside ?? scope);
+          if (inside && shut) throw new ControlPlaneError(503, 'the script carries no pad@1');
+          return counts;
+        },
+        readSubject: async (scope: string, _who: string, _page: unknown, inside?: unknown) => {
+          of.push(inside ?? scope);
+          return page;
+        },
+      });
+      expect((await call(`subjects/${who}/access`, { reference: 'case 1', requesterVerified: true })).status).toBe(200);
+      expect(of.splice(0)).toEqual([home, at]);
+
+      expect((await call(`subjects/${who}/shred`, {})).status, 'owed while the plugin does not answer').toBe(202);
+      shut = false;
+      of.length = 0;
+      await call('plugins/remove', { plugin: 'pad@1' });
+      const erased = await call(`subjects/${who}/shred`, {});
+      expect([erased.status, of.slice(0, 2)], 'the app, which lets the person in no more, and then the plugin').toEqual([200, [home, at]]);
+      expect((await call('plugins', PAD_ONE)).status).toBe(201);
     });
 
     it('has a scope no other door knows', async () => {

@@ -33,6 +33,13 @@ describe('a receipt remainder from the answers of every store an erasure reached
   });
 });
 
+it('names each module that declares no erasure, from every place asked, and says its rows are kept', () => {
+  const fields = erasureRemainderFields([{ remaining: { ...one(0, 0, 0), undeclared: ['@app/a'] } }, { remaining: { ...one(0, 0, 0), undeclared: ['@app/a', '@app/b'] } }, { remaining: one(0, 0, 0) }]);
+  expect(fields.remaining?.undeclared).toEqual(['@app/a', '@app/b']);
+  expect(fields.remainingNotes.filter((n) => n.includes('does not declare'))).toEqual(['@app/a', '@app/b'].map((m) => expect.stringContaining(`'${m}'`)));
+  expect(erasureRemainderFields([{ remaining: one(0, 0, 0) }]).remaining).not.toHaveProperty('undeclared');
+});
+
 describe('the file events a remainder counts', () => {
   const events = (attachmentEvents: number | null | undefined): ErasureRemainder =>
     ({ ...one(0, 0, 0), ...(attachmentEvents === undefined ? {} : { attachmentEvents }) });

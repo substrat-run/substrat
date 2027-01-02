@@ -198,15 +198,17 @@ function fold(pages: readonly SubjectReadPage[]) {
       else records.set(key, { ...r, rows: [...r.rows] });
     }
   }
-  const first = pages[0];
+  // Every page of one scope names the same ones, and a plugin inside the app names its own (D-84).
+  const named = (of: (page: SubjectReadPage) => readonly UnreachedEntity[]): UnreachedEntity[] =>
+    [...new Map(pages.flatMap(of).map((e) => [JSON.stringify([e.module, e.entityType]), e])).values()];
   return {
     events,
     fileEvents,
     runs,
     requests,
     records: [...records.values()],
-    unreachedEntities: first?.unreachedEntities ?? [],
-    hookEntities: first?.hookEntities ?? [],
+    unreachedEntities: named((page) => page.unreachedEntities),
+    hookEntities: named((page) => page.hookEntities),
   };
 }
 

@@ -83,6 +83,8 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'GET /internal/plugins/export': { query: { scopeId, plugin: 'notes@0' }, onlyHost: true },
   'POST /internal/plugins/restore': { body: { tenantId, scopeId, plugin: 'notes@0', tables: [] }, onlyHost: true },
   'POST /internal/plugins/delete-scope': { body: { tenantId, scopeId, home: ulid(), plugin: 'notes@0' }, onlyHost: true },
+  'POST /internal/plugins/redact-subject': { body: { tenantId, scopeId, home: ulid(), plugin: 'notes@0', subjectId: 'person-1' }, onlyHost: true },
+  'POST /internal/plugins/read-subject': { body: { tenantId, scopeId, home: ulid(), plugin: 'notes@0', subjectId: 'person-1' }, onlyHost: true },
   // The app's own declared read, run by name; its statements go to the scope through the host made for the call.
   'GET /internal/staff-read/:name': { query: { tenantId, scopeId }, path: '/internal/staff-read/probe' },
 };

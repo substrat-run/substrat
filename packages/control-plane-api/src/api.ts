@@ -415,7 +415,7 @@ import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRe
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { isRouteMiss, AUDITED_CALL_DEADLINE_MS, COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { isRouteMiss, AUDITED_CALL_DEADLINE_MS, COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type PluginAt, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -800,7 +800,7 @@ import {
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
 import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
-import { deletePlugin, installPlugin, pluginOnOffer, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
+import { deletePlugin, installPlugin, pluginOnOffer, pluginsHolding, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -2191,7 +2191,7 @@ const owedReasonOf = (err: unknown, status: number): string =>
   err instanceof OtherScriptSilent ? `${status}: script '${err.ref}' ${err.why}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
     : err instanceof RunningVersionNotOnRecord ? err.message
-    : err instanceof SubstratError && err.extensions['reason'] === PLUGIN_INSIDE_REASON ? "the app holds a plugin's data, which an erasure does not reach yet"
+    : err instanceof SubstratError && err.extensions['reason'] === PLUGIN_INSIDE_REASON ? "the app holds a plugin's data, and the script it is in was not reached"
     : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
 /** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
@@ -15387,8 +15387,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<SubjectShredReceipt> => {
     const tenantId = scope.tenantId;
     const scopeId = scope.id;
-    // D-84: the plugin's data is out of this erasure's reach yet, so it is owed rather than called complete.
-    await assertNoPluginInside(c.var.admin, c.get('actor'), [scope], 'an erasure does not reach it yet, so this one is not complete; nothing was erased');
     const actors = new Set([...(given ?? []), ...found]);
     /** What a script's mark removes is on the owed row before it does: a later try cannot ask that script again. */
     const keepActors = async (more: readonly string[]): Promise<void> => {
@@ -15553,6 +15551,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     };
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
+      // D-84: a plugin's data is in a script, and none is reached on this path.
+      await assertNoPluginInside(c.var.admin, c.get('actor'), [scope], 'no deployment of the app was reached, so the person is not erased in it; nothing was erased');
       const storeErasures = await eraseStores();
       const receipt = await c.var.admin.shredSubject(c.get('actor'), tenantId, scopeId, subjectId, fence).catch(relayHostRefusal);
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
@@ -15588,9 +15588,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const missed = await unmarkedSignIn({ admin: c.var.admin, actor: c.get('actor'), gone, logins: actorsOfLogins }, scope, subjectId, ref, script);
       if (missed) unmarked.push(missed);
     };
+    /** The script the scope runs in, where its plugins' data is too: a scope with a plugin is never moved (D-84). */
+    let home = bySlug;
     const redactIn = async (ref: string) => {
       const script = earlier.get(ref) ?? await options.resolveVerticalRef!(ref, { tenantId, id: scopeId });
       if (!script) throw new ControlPlaneError(502, `scope ${scopeId}'s copy in '${ref}' cannot be reached for erasure`);
+      if (ref === currentRef) home = script;
       await markedIn(ref, script);
       if (earlier.has(ref)) {
         otherScriptsAsked.set(c, (otherScriptsAsked.get(c) ?? 0) + 1);
@@ -15651,6 +15654,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!missed) continue;
       failures.push(new OtherScriptSilent(ref, 502, `has not taken the person's mark${missed.slice(ref.length + 2)}`, !missed.endsWith('(not reached)')));
       part!.silent(ref);
+    }
+    // D-84: then the plugins inside the app, which has stopped letting the person in, so they write nothing there meanwhile.
+    // One that does not answer leaves the erasure owed.
+    try {
+      if (!home) await assertNoPluginInside(c.var.admin, c.get('actor'), [scope], 'the script it runs in was not reached, so the person is not erased in it');
+      else for (const inside of await pluginsHolding({ admin: c.var.admin, actor: c.get('actor') }, scope, home)) {
+        redactions.push(await home.redactSubject(inside.scopeId, subjectId, { inside }));
+      }
+    } catch (e) {
+      failures.push(e);
     }
     part?.passed();
     if (failures.length > 0 || (part && part.left > 0)) await eraseStoresMeanwhile();
@@ -16952,7 +16965,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (scope.status === 'reaped') {
       return refuse(c, 'conflict', `scope ${scopeId} is reaped — its storage is gone and cannot be read`);
     }
-    await assertNoPluginInside(c.var.admin, actor, [scope], 'a subject access request does not reach it yet, so the answer would not be complete; nothing was read');
     try {
       // A scope store may hold the subject, and no driver can answer `substrat.access` yet (P3). An
       // incomplete answer that does not say it is incomplete is the failure worth avoiding, so the
@@ -16996,10 +17008,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // Every page is access-logged as it is read, whichever side serves it: the host logs its own,
       // and a page a deployment served is logged here before the next one is asked for, so a request
       // that fails part-way (a 413, a broken page) still leaves a row for each page it read.
-      const readPage = async (cursor: string | undefined): Promise<SubjectReadPage> => {
+      // D-84: what its plugins hold is the app's to answer for too, each read to its end after the app's own.
+      if (!vertical) await assertNoPluginInside(c.var.admin, actor, [scope], 'no deployment of the app was reached, so the answer would not be complete; nothing was read');
+      const places: (PluginAt | undefined)[] = [undefined, ...(vertical ? await pluginsHolding({ admin: c.var.admin, actor }, scope, vertical) : [])];
+      const readPage = async (cursor: string | undefined, inside: PluginAt | undefined): Promise<SubjectReadPage> => {
         const page = { limit: SUBJECT_READ_PAGE_MAX, ...(cursor ? { cursor } : {}) };
         if (!vertical) return c.var.admin.readSubject(actor, tenantId, scopeId, subjectId, page).catch(relayHostRefusal);
-        const read = await vertical.readSubject(scopeId, subjectId, page);
+        const read = await vertical.readSubject(inside?.scopeId ?? scopeId, subjectId, page, inside);
         await c.var.admin.recordSubjectRead(actor, tenantId, scopeId, subjectId, subjectReadPageCount(read)).catch(relayHostRefusal);
         return read;
       };
@@ -17010,27 +17025,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // pages are a small package, not a full one.
       const maxItems = maxPages * SUBJECT_READ_PAGE_MAX;
       let carried = 0;
-      let walked = 0;
-      let notSearched: SubjectNotSearched[] = [];
-      let cursor: string | undefined;
-      do {
-        if (carried >= maxItems) {
-          throw new ControlPlaneError(
-            413,
-            `subject ${subjectId} has more than ${maxItems} events, rows and file events in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
-          );
-        }
-        const page = await readPage(cursor);
-        pages.push(page);
-        carried += subjectReadPageCount(page);
-        if (page.scans?.length) walked++;
-        cursor = page.nextCursor ?? undefined;
-        // The walks' own limit: the package is returned, and says where they stopped.
-        if (cursor && walked >= walkPages) {
-          notSearched = notSearchedOf(page);
-          break;
-        }
-      } while (cursor);
+      const notSearched: SubjectNotSearched[] = [];
+      for (const inside of places) {
+        // Counted for each place: a page of a plugin's rows never counts as walks the app's own history used up.
+        let walked = 0;
+        let cursor: string | undefined;
+        do {
+          if (carried >= maxItems) {
+            throw new ControlPlaneError(
+              413,
+              `subject ${subjectId} has more than ${maxItems} events, rows and file events in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
+            );
+          }
+          const page = await readPage(cursor, inside);
+          pages.push(page);
+          carried += subjectReadPageCount(page);
+          if (page.scans?.length) walked++;
+          cursor = page.nextCursor ?? undefined;
+          // The walks' own limit: the package is returned, and says where they stopped.
+          if (cursor && walked >= walkPages) {
+            notSearched.push(...notSearchedOf(page));
+            break;
+          }
+        } while (cursor);
+      }
       const { package: pkg, receipt } = await assembleSubjectAccess({
         tenantId,
         scopeId,
