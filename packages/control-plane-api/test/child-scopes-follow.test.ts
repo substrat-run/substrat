@@ -341,6 +341,8 @@ describe("a child scope follows an environment's preview onto the environment's 
     expect([seatedIn, await host.admin.getScopeRecord(staff, t, record)]).toMatchObject([[script], { status: 'provisioning', verticalVersionId: v1.id }]);
 
     expect((await post(`/tenants/${t}/scopes/${record}/archive`, {})).status).toBe(200);
+    // It never started, so it is not restored, whatever version is on its record.
+    expect((await post(`/tenants/${t}/scopes/${record}/unarchive`, {})).status).toBe(409);
     const reaped = await post(`/tenants/${t}/scopes/${record}/reap`, { backup: false });
     expect(reaped.status, JSON.stringify(reaped.body)).toBe(200);
     expect(deleted).toContain(`${script} ${record}`);

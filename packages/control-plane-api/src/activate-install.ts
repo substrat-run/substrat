@@ -64,10 +64,12 @@ export async function activateInstall(admin: Admin, actor: PlatformActorId, tena
 
 /**
  * The refusal of an unarchive of an install that never started: archived while it was `provisioning`, with no version
- * on record. It would come up active without one, and as an app nobody finished setting up. Null for any other scope.
+ * on record, or as a child served per version, whose version is on record before it is seated. It would come up active
+ * as an app nobody finished setting up. Null for any other scope.
  */
 export const neverStartedRefusal = (scope: Scope | undefined): string | null =>
-  scope?.status === 'archived' && scope.vertical && isPrimaryScope(scope) && !scope.verticalVersionId && scope.archivedFromStatus === 'provisioning'
+  scope?.status === 'archived' && scope.vertical && isPrimaryScope(scope) && scope.archivedFromStatus === 'provisioning' &&
+    (!scope.verticalVersionId || (scope.parentScopeId && !scope.servingRef))
     ? `scope ${scope.id} was archived before its app was ever started in it, so there is nothing to restore. Install the app again`
     : null;
 
