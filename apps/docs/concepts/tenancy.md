@@ -12,8 +12,8 @@ to retrofit — which is why it's kernel-owned and first-class rather than a con
 ## The entities
 
 ::: info Target architecture
-This page describes what runs today. A scope is to have a declared type and may have a parent, and
-an app is to have a home scope for what concerns the whole tenant.
+This page describes what runs today. A plugin is to run inside the app it extends, as a child of
+that app's home scope. Today a plugin is an app of its own, with scopes of its own.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#1-the-model-and-its-words).
 :::
 
@@ -50,7 +50,7 @@ type Scope = {
   verticalVersionId: string | null; // the registered version it runs (null if pre-registry)
   provisionedVersionId: string | null; // the version this scope's provision hook last ran
                          // against; differing from verticalVersionId means the hook is due
-                         // (a few reconcile receipts ride beside it and are left out here)
+                         // (a few receipts, and the status a scope was archived from, are left out here)
   schemaVersion: string; // COUNT of applied (module, version) pairs, as a string.
                          // Compared against the host's registered migration total to
                          // answer "which are behind".
@@ -78,6 +78,10 @@ type may hold **child** scopes one level down (`parentScopeId`). Both are fixed 
 provisioned and run on both hosts; [the architecture page](/guide/architecture#the-scope-unit-of-isolation-and-consistency) says what a type
 holds and how a child is reached. An app that declares none has one type, `home`, and every scope
 of it reads as before.
+
+What concerns the whole tenant within an app belongs in the app's **home scope**: its earliest live
+install in the tenant. Nothing is stored for it; the directory finds it when asked. A named
+[environment](/guide/environments-and-previews) has a home scope of its own.
 
 Design decisions worth knowing:
 
@@ -155,16 +159,23 @@ must reload the scope before retrying its move. Both adapters enforce the expect
 the atomic pointer update, so two moves from the same version cannot both win.
 
 The platform's own data moves bind this way. A preview push or `scope bind` that copies a
-scope into another version's deployment binds with the version it copied from. Only once
-that bind lands does it wipe the copy it left behind. The wipe empties the scope's store in
-the old deployment rather than reaping it, so a later bind back to that version can copy
-the data in again. Where the old deployment supports it, the wipe is also conditional:
+scope into another version's deployment binds with the version it copied from. An install is moved
+by one move at a time: a second one is refused until the first has ended. While the route changes,
+the old store takes no write, and the new one serves nobody until the scope is routed to it, where
+the deployments support it. Only once that bind lands is the copy left behind wiped. The wipe
+empties the scope's store in the old deployment rather than reaping it, so a later bind back to that
+version can copy the data in again. Where the old deployment supports it, the wipe is also conditional:
 it runs only if nothing has been restored into that store since the copy was read, so a
 rollback that lands during the cleanup keeps its data. The copy into the new deployment is
 conditional the same way: it is refused if that store was loaded, or took a write, since the
 move read it, so a move that has fallen behind never overwrites a store that is already being
-served. The cleanup is best effort. A move that fails between its copy and its wipe can still
-leave a copy behind, and nothing reconciles those yet.
+served.
+
+The directory records a move before anything is copied, so what a failed one leaves behind is still
+on record. A scheduled sweep repeats a wipe that did not finish, and
+empties what a dead move had loaded into a store that was never served. A copy it cannot prove is
+spare is kept and stays on record. Deleting the scope, and erasing a person, go to such a copy too,
+and say so when its deployment cannot do it.
 
 ## Storage shapes
 
@@ -201,9 +212,9 @@ A **scope store** is the level below those. `scopeStores` declares one platform-
 per scope: a binding and a driver, with no default driver. The only driver named so far is
 `graph`. A hosted upload carries no store binding: the app's calls go through the
 platform, which addresses the object. A binding used by another store, and the name
-`ATTACHMENTS`, are refused. A driver with no registration is refused too, and none is
-registered yet, so a push that declares a scope store does not succeed until that
-registration exists. Hosted upload of the store script is a later step. See
+`ATTACHMENTS`, are refused. A driver with no registration is refused too. `graph` is registered,
+but a store script runs only a release a person has approved, and none is approved yet, so a
+hosted push that declares a scope store is still refused before anything is uploaded. See
 [Scope stores](./scope-stores.md).
 
 The per-tenant stores follow one ownership rule, and it is the load-bearing part: **the builder supplies
