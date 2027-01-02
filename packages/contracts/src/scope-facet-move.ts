@@ -341,8 +341,8 @@ export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): s
     return (
       `A version without the class cannot reach what is kept in facets (the class is SupervisedScopeDO): ${copies} old ${one ? 'copy' : 'copies'} of installs that were moved to another script ` +
       `${one ? 'is' : 'are'} still in a facet of this one, and could not be removed any more. Nothing was moved or changed. ` +
-      `Push a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class) and promote it; ` +
-      `the platform removes ${one ? 'the copy' : 'the copies'} by itself, or platform staff settle ${one ? 'it' : 'them'} where one was kept.`
+      `Keep serving a version whose package.json keeps substrat.entry.scopes (or substrat.handWrittenEntry.scopes): "new-supervised" (that declaration is the class), or push one and promote it. ` +
+      `While it is served, the platform removes ${one ? 'the copy' : 'the copies'} by itself, and platform staff settle ${one ? 'one that was' : 'those that were'} kept.`
     );
   }
   // Said beside the other reasons as well, so that nobody settles those and then meets this one.
