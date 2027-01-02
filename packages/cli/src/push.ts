@@ -1974,7 +1974,8 @@ export async function assertPlaneShipsRoutesFacet(
  * refusal, before anything is uploaded.
  */
 export async function assertPlaneShipsBrokerFacet(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+  /** `dir`: the project. On the platform's host it has to declare its broker, so it is not told to take that out. */
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; dir?: string },
 ): Promise<void> {
   const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
     `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
@@ -1986,7 +1987,9 @@ export async function assertPlaneShipsBrokerFacet(
     `substrat.entry.broker asks for a supervised broker, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
       `supervised broker's facet for '${opts.slug}' (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every message after commit would fail to reach its broker (scope-facets.md §8).\n\n' +
-      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or ask the platform\'s operator to open it for this app (BROKER_FACETS).',
+      (opts.dir !== undefined && declaresPlatformHost(opts.dir)
+        ? '  Ask the platform\'s operator to open it for this app (BROKER_FACETS), or remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.'
+        : '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or ask the platform\'s operator to open it for this app (BROKER_FACETS).'),
   );
 }
 

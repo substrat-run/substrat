@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -169,6 +169,13 @@ describe('a push asks the plane whether it ships the facet (#3466)', () => {
     await expect(assertPlaneShipsBrokerFacet(opts)).rejects.toThrow(
       new RegExp(`does not say it ships a supervised broker's facet for 'helpdesk' \\(no '${PLATFORM_FEATURE_BROKER_FACET}'[^]*Remove substrat\\.entry\\.broker[^]*operator to open it for this app \\(BROKER_FACETS\\)`),
     );
+    // An app on the platform's host has to declare its broker, so it is never told to take that out.
+    const dir = mkdtempSync(join(tmpdir(), 'broker-on-host-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ substrat: { entry: { broker: 'supervised', platformHost: true } } }));
+    const said = await assertPlaneShipsBrokerFacet({ ...opts, dir }).then(() => '', (e: Error) => e.message);
+    rmSync(dir, { recursive: true, force: true });
+    expect(said).toMatch(/Ask the platform's operator to open it for this app \(BROKER_FACETS\), or remove substrat\.entry\.platformHost/);
+    expect(said).not.toContain('emove substrat.entry.broker');
     plane(`${PLATFORM_FEATURE_SCOPE_FACET},${PLATFORM_FEATURE_BROKER_FACET}`);
     await expect(assertPlaneShipsBrokerFacet(opts)).resolves.toBeUndefined();
   });
