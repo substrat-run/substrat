@@ -311,8 +311,8 @@ export const copyRestoreFence = (
   erasureEpoch,
 });
 
-/** Whether a restore carrying `fence` may no longer land at `now` (epoch ms). */
-export const copyRestoreFenceLapsed = (fence: CopyRestoreFence, now: number): boolean => now > Date.parse(fence.notAfter);
+/** Whether what carries `fence`, a restore or a wipe, may no longer land at `now` (epoch ms). */
+export const copyRestoreFenceLapsed = (fence: Pick<CopyRestoreFence, 'notAfter'>, now: number): boolean => now > Date.parse(fence.notAfter);
 
 /** The refusal a lapsed fence answers with, the same words on every host. */
 export const COPY_RESTORE_FENCE_LAPSED = "the copy move's lease ran out before its restore; nothing was loaded (#1722)";

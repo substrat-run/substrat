@@ -105,6 +105,7 @@ export async function reconcileEnvironmentScope(deps: EnvironmentScopeReconcileD
   const own = (await admin.connectionReach(actor, scope.tenantId, scope.id)) === 'own';
   // The version the reached deployment runs, as the provision route names it: a scope on its
   // environment's own script is not on production's, so `runningVersionOf` answers its bound version.
+  // Kept: a failed read names the bound version, which picks no script: the deployment is already reached.
   const serving = reached.via === 'serving-script' ? await admin.verticalServing(actor, scope.vertical).catch(() => null) : null;
   const ranAs = versionReachedAt(reached.via, scope, serving);
   const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);

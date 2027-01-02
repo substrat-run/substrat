@@ -12,7 +12,7 @@
  * with what it was, never taken for a visit.
  */
 import type { PlatformActorId, Scope } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeStorageAttempt } from '@substrat-run/kernel';
+import type { HostAdmin, ScopeStorageAttempt, ScopeVisitFailure } from '@substrat-run/kernel';
 
 /** A scope is late once its last visit is older than this: a day, its one hour, and a few hours for a pass behind. */
 export const SCOPE_VISIT_LATE_HOURS = 30;
@@ -38,6 +38,8 @@ export interface ScopeVisitsReading {
     scopeId: string;
     vertical: string;
     why: ScopeVisitLateWhy;
+    /** Why its newest attempt got no reading, as a code; null where it got one, where there was none, or none was kept. */
+    code: ScopeVisitFailure | null;
     /** Its newest reading; null where it was never read. */
     lastVisitAt: string | null;
     /** Its newest attempt, whatever it got; null where there was none. */
@@ -71,7 +73,7 @@ export async function readScopeVisits(
       const attempt = tried.get(s.id);
       const reason: ScopeVisitLateWhy = isLate(attempt?.attemptedAt) ? 'not-tried' : attempt!.error === null ? 'no-answer' : 'failed';
       why[reason] += 1;
-      return { tenantId: s.tenantId, scopeId: s.id, vertical: s.vertical, why: reason, lastVisitAt: visited.get(s.id) ?? null, lastTriedAt: attempt?.attemptedAt ?? null };
+      return { tenantId: s.tenantId, scopeId: s.id, vertical: s.vertical, why: reason, code: attempt?.code ?? null, lastVisitAt: visited.get(s.id) ?? null, lastTriedAt: attempt?.attemptedAt ?? null };
     })
     .sort((a, b) => Date.parse(a.lastVisitAt ?? '1970-01-01') - Date.parse(b.lastVisitAt ?? '1970-01-01') || (a.scopeId < b.scopeId ? -1 : 1));
   return {

@@ -176,7 +176,6 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
     const unswitched = platformHost(e.PLATFORM_SCOPE);
     await expect(() => unswitched.relaySignedLocal(s, proof)).rejects.toThrow(/does not take relays at the supervisor/);
     const fresh = scopeId.parse(ulid());
-    await host.provisionScopeLocal({ tenantId: t, scopeId: fresh, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
     const unpinned = (await relayTo(t, fresh)).proof;
     await expect(() => host.relaySignedLocal(fresh, unpinned)).rejects.toThrow(/no tenant is pinned/);
     expect(await relayed(t)).toEqual([]);
@@ -370,6 +369,13 @@ describe('the supervisor checks a peer call’s signed identity (#3466)', () => 
     await expect(() => peerInvoke(host, unsigned.call)).rejects.toThrow(/refused for now: it carries no signature/);
     const fresh = scopeId.parse(ulid());
     await host.provisionScopeLocal({ tenantId: t, scopeId: fresh, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    // As a scope provisioned before a provision pinned its tenant: its receipt written, no pin held.
+    const freshStub = () => e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(fresh));
+    await runInDurableObject(freshStub(), (_instance, state) => {
+      state.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'tenant'`);
+    });
+    // The supervisor keeps the pin in memory: a reset makes it read storage again.
+    await runInDurableObject(freshStub(), (_instance, state) => state.abort('scope-facets test: unpinned')).catch(() => undefined);
     const early = await peerCallTo(t, fresh);
     await expect(() => peerInvoke(host, early.call, early.proof)).rejects.toThrow(/refused for now: no tenant is pinned/);
     expect(await binExists(host, t, s, unsigned.binId)).toBe(false);

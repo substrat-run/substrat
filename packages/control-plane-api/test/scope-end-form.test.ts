@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, SCOPE_END_FORM_MARK, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { ControlPlaneError, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
@@ -43,7 +43,7 @@ describe('endFormBindings', () => {
 });
 
 describe('a script turned to the end form, and back', () => {
-  const READY = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; class H { switchHoldsRead() {} placeHeldByFacet() {} } export const from = (s) => ({ supervisedScope: s, newScopes: 'supervised' }); export default {}`;
+  const READY = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${SCOPE_END_FORM_MARK}")]; export default {}`;
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff };
@@ -85,13 +85,16 @@ describe('a script turned to the end form, and back', () => {
   /** The script goes back to answering as the other form with the last reconciles. */
   let staleLate = false;
   const loaded: string[] = [];
+  const stamps = new Map<string, string>();
   let putAnswers: 'ok' | 'lost' | 'refused' = 'ok';
 
   const directory = () => (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
   const endForm = (ref: string) => live.get(ref)?.find((b) => b.name === 'SCOPE')?.class_name === 'SupervisedScopeDO';
   const deployment = (ref: string) => ({
     databaseSize: async () => 1024,
-    loadMarker: async () => 'unfenced' as const,
+    // As a release new enough to be turned answers: its store can stay shut until the route names it.
+    loadMarker: async (s: string) => ({ loadStamp: stamps.get(`${ref} ${s}`) ?? null, revision: '0', awaits: null }),
+    moveSeal: async () => ({ done: true as const }),
     listScopeTables: async () => [],
     ...NO_SERVICE_ACCOUNTS,
     facetMoveState: async (s: string) => {
@@ -135,8 +138,9 @@ describe('a script turned to the end form, and back', () => {
     signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
     redactSubject: async () => ({ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }),
     exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: '0' }),
-    restoreScope: async (_t: string, s: string) => {
+    restoreScope: async (_t: string, s: string, _tables: unknown, opts?: { loadStamp?: string }) => {
       loaded.push(`${ref} ${s}`);
+      if (opts?.loadStamp) stamps.set(`${ref} ${s}`, opts.loadStamp);
       return { tables: 0 };
     },
     provisionInstance: async (input: { scopeId: string }) => {
@@ -314,6 +318,10 @@ describe('a script turned to the end form, and back', () => {
         // As a directory from before scopes were placed holds it.
         directory().prepare('UPDATE scopes SET serving_ref = NULL, vertical_version_id = NULL WHERE scope_id = ?').run(s);
       }],
+      ['an install that names the app without the team\'s prefix is on no script', 'no version names one', async (w) => {
+        const s = await scopeOn(w.slug.split('/')[1]!, w.ref);
+        directory().prepare('UPDATE scopes SET serving_ref = NULL, vertical_version_id = NULL WHERE scope_id = ?').run(s);
+      }],
       ['a scope of the app is on a version that names no script', 'no version names one', async (w) => {
         const s = await scopeOn(w.slug, w.ref);
         const lost = await push('unnamed-script', '0.1.0');
@@ -373,21 +381,13 @@ describe('a script turned to the end form, and back', () => {
     });
 
     it('the version it runs could not start there, or could not be taken back', async () => {
-      const older = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}`;
-      const written = `${READY}; export const h = (env) => ({ supervisedScope: env.SCOPE_SUPERVISED })`;
-      // The adapter's own error names the option too.
-      const empty = `${READY.replace("newScopes: 'supervised'", '')}; throw new Error("newScopes: 'supervised' needs the class")`;
-      for (const [name, entry, text] of [
-        ['older', older, 'predates the end form'], ['written', written, 'substrat entry'], ['empty', empty, 'begins a new scope in a facet'],
-        ['unplaced', READY.replace('placeHeldByFacet() {}', ''), 'could not hand a scope'],
-      ] as const) {
-        const v = await push(`unready-${name}`, '0.1.0', { entry });
-        expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
-        const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
-        puts.length = 0;
-        await refusedWith(await change(v.verticalSlug, ref, 'supervised'), text);
-        expect(puts).toEqual([]);
-      }
+      // `end-form-bundle.test.ts` holds which really built bundles carry the mark.
+      const v = await push('unready', '0.1.0', { entry: `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}` });
+      expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
+      const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
+      puts.length = 0;
+      await refusedWith(await change(v.verticalSlug, ref, 'supervised'), 'predates the end form');
+      expect(puts).toEqual([]);
     });
 
     it('the app is not selected: a turn only, never the read or the way back', async () => {
@@ -430,6 +430,15 @@ describe('a script turned to the end form, and back', () => {
     // Asked again, nothing is uploaded.
     expect((await change(w.slug, w.ref, 'supervised')).status).toBe(200);
     expect(puts).toEqual([w.ref]);
+  });
+
+  it('is turned past an install of another team that names an app as this team\'s is named without its prefix', async () => {
+    const w = await world('another-teams-bare');
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: other, slug: `o-${other.toLowerCase()}`, name: 'other' });
+    await host.provisionScope(staff, { tenantId: other, scopeId: scopeId.parse(ulid()), vertical: w.slug.split('/')[1]! });
+    const res = await change(w.slug, w.ref, 'supervised');
+    expect(res.status, await res.clone().text()).toBe(200);
   });
 
   it('keeps the end form on the next promote, and asks no scope', async () => {

@@ -288,9 +288,9 @@ export async function bindDeclaredSurfaces(opts: {
  * the production path (dashboard.md §6). Mirrors the operator console's proven
  * create-instance sequence (apps/console/src/lib/create-instance.ts): a directory
  * row (`provisionScope`), the vertical instance (`provisionInstance` → the vertical
- * grants entitlements + assigns the owner its role), activation, then a bound
- * default hostname the router resolves. No `bindScopeVersion`: with WfP off the
- * router dispatches on a static `VERTICAL_<slug>` binding, which needs no version.
+ * grants entitlements + assigns the owner its role), its version, activation, then a bound
+ * default hostname the router resolves. An app with no promoted version has none to bind:
+ * the router dispatches on a static `VERTICAL_<slug>` binding, which needs no version.
  */
 export async function provisionOnPlane(
   cp: TenantPlane,
@@ -372,17 +372,27 @@ export async function provisionOnPlane(
   const provisionResult = instance?.result;
 
   await step('activate', async () => {
-    if (!input.resumeBinding) await cp.activateScope(input.appScopeId);
     // Pin the scope to the vertical's prod version so the router dispatches on it once
     // Workers-for-Platforms is enabled (D-35). No promoted version today ⇒ this is a
     // no-op and the router serves via the static `VERTICAL_<slug>` binding. It is the
     // ONLY thing that differs between the static bring-up and dynamic dispatch, so the
     // dashboard needs NO change when WfP flips on — only the deploy mechanism does.
-    const prod = (await cp.listChannels(input.verticalSlug, input.expectedProdVersionId ? 'throw' : 'empty')).find((ch) => ch.channel === 'prod');
+    // A read that failed is no answer: taken for "no version", the install would come up without one. An app the
+    // platform does not hold (404) has none.
+    const channels = await cp.listChannels(input.verticalSlug, 'throw').catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return [];
+      throw e;
+    });
+    const prod = channels.find((ch) => ch.channel === 'prod');
     if (input.expectedProdVersionId && prod?.versionId !== input.expectedProdVersionId) {
       throw substratError('conflict', 'The prod version changed during installation. Rerun install to check its settings.');
     }
-    if (prod) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
+    // Bound before it comes up: an install that is up is bound only once its script is on record. One that could not be
+    // bound stays `provisioning`, so sending the install again finishes it. One bound already finishes on that version,
+    // whose script holds its data: moving it to what prod names by now is an update of its own.
+    const bound = input.alreadyProvisioned ? await cp.boundVersionId(input.appScopeId, { strict: true }) : instance?.boundVersionId;
+    if (prod && !bound) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
+    if (!input.resumeBinding) await cp.activateScope(input.appScopeId);
   });
 
   const domain = input.baseDomain ?? 'substrat.run';

@@ -8,11 +8,16 @@
  *   nothing. One `lake-pass-net` line a pass counts what an `on` pass would have skipped, and every
  *   difference between the two prunes with its reason.
  * - `LAKE_PASS_NET=on:<apps>` (#3540 c): for such a scope whose running version carries the push mark
- *   (`platformLakePruneHandOff`), the pass calls only in the scope's own prune hour, 4 passes of 96, and
+ *   (`platformLakePruneHandOff` beside `platformLakePruneJudged`), the pass calls only in the scope's own prune hour, 4 passes of 96, and
  *   hands it the prune there (`takeOutboxPruneHandOff`); outside that hour it makes no call. The scope takes
  *   it or refuses it and prunes in the same call. Every other scope is pruned as under `compare`. `on` is
  *   honoured only beside `LAKE_PASS_NET_COMPARED_SINCE`, the day the compare figures were first read in that
- *   environment, a week or more ago: the owner's decision, written down. Without it `on` reads as `compare`.
+ *   environment, with a whole day of them since: the owner's decision, written down. Without it `on` reads as `compare`.
+ *   **The day is written only when the compare line reads, for EVERY app `on` will name (`compare:` naming that app
+ *   alone), `compare.judged` and `compare.withRows` above 0 and `compare.differ` 0.** The date is one for the environment, so no
+ *   code holds it to an app: what the code holds is one scope at a time. A scope refuses its prune until its own alarm has
+ *   judged once with the subscribers it has now, and the pass prunes it meanwhile. A version pushed before that check is not
+ *   handed anything (`on.unmarked` counts its scopes) until its app is pushed again.
  *
  * Ownership is decided without a read per scope: the switch by tenant and app, and the census verdict of
  * the scope's running version (`brokerRetirementVerdict`), read once per version for the pass.
@@ -23,8 +28,13 @@ import { appsNamed } from './app-selection.js';
 export const LAKE_PASS_NET_SETTING = 'LAKE_PASS_NET';
 /** The owner's record that the compare figures have been read since this day (`YYYY-MM-DD`), which `on` needs. */
 export const LAKE_PASS_NET_COMPARED_SINCE_SETTING = 'LAKE_PASS_NET_COMPARED_SINCE';
-/** The days of compare figures `on` needs behind it. */
-export const LAKE_PASS_NET_COMPARE_DAYS = 7;
+/**
+ * The whole UTC days of compare figures `on` needs behind it, after the day the owner names (which may have begun before the
+ * figures did, so it is not counted). One is enough: each scope's alarm judges its prune once a day in its own hour, so a day
+ * asks every scope once, and a longer wait asks each the same question again. What changes the answer is a promote that changes
+ * an app's subscribers, so **one promote of a selected app falls during that day**; no code can see that it did.
+ */
+export const LAKE_PASS_NET_COMPARE_DAYS = 1;
 
 /** The switch's own values, never read as an app's name. */
 const LAKE_PASS_NET_VALUES: ReadonlySet<string> = new Set(['compare', 'on', 'off']);
@@ -42,8 +52,8 @@ export type LakePassNet =
 
 /**
  * `compare:` or `on:` followed by `all` or exact registry app IDs. Unset or blank selects none; anything else
- * is refused and selects none. `on` without a `comparedSince` day at least {@link LAKE_PASS_NET_COMPARE_DAYS}
- * whole days before `nowMs` selects the same apps for `compare`, and says so.
+ * is refused and selects none. `on` without {@link LAKE_PASS_NET_COMPARE_DAYS} whole
+ * UTC day between the `comparedSince` day and `nowMs` selects the same apps for `compare`, and says so.
  */
 export function lakePassNetOf(setting: unknown, comparedSince?: unknown, nowMs: number = Date.now()): LakePassNet {
   if (setting === undefined || (typeof setting === 'string' && !setting.trim())) return { state: 'none' };
@@ -63,11 +73,11 @@ export function lakePassNetOf(setting: unknown, comparedSince?: unknown, nowMs: 
 
 /** Why `on` is not honoured beside this `LAKE_PASS_NET_COMPARED_SINCE`, or null when it is. */
 function lakePassNetOnRefusal(comparedSince: unknown, nowMs: number): string | null {
-  const why = `\`on\` needs ${LAKE_PASS_NET_COMPARED_SINCE_SETTING}, the day the compare figures were first read here, at least ${LAKE_PASS_NET_COMPARE_DAYS} days ago: reads as compare`;
+  const why = `\`on\` needs ${LAKE_PASS_NET_COMPARED_SINCE_SETTING}, the day the compare figures were first read here, with ${LAKE_PASS_NET_COMPARE_DAYS} whole UTC day of them since: reads as compare`;
   if (typeof comparedSince !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(comparedSince.trim())) return why;
   const since = Date.parse(`${comparedSince.trim()}T00:00:00.000Z`);
   if (!Number.isFinite(since) || new Date(since).toISOString().slice(0, 10) !== comparedSince.trim()) return why;
-  return nowMs - since >= LAKE_PASS_NET_COMPARE_DAYS * 86_400_000 ? null : why;
+  return nowMs - since >= (LAKE_PASS_NET_COMPARE_DAYS + 1) * 86_400_000 ? null : why;
 }
 
 /** Whether the setting selects a scope of this vertical. */
@@ -135,7 +145,12 @@ export class LakePassNetTally {
     owned: 0,
     wouldSkip: 0,
     alarm: { never: 0, armed: 0, ran: 0, overdue: 0, unavailable: 0, digestChanged: 0, subscribersDiffer: 0, noAnswer: 0, unreadable: 0 },
-    compare: { judged: 0, same: 0, differ: 0 },
+    /**
+     * `judged`: scopes whose two prunes were set side by side; `withRows`: of those, the ones where either prune had
+     * something to take, and `passRows` and `alarmRows` what each would take. A scope younger than the retention has
+     * nothing to prune and agrees on nothing, so `judged` alone proves nothing: read `withRows`.
+     */
+    compare: { judged: 0, withRows: 0, passRows: 0, alarmRows: 0, same: 0, differ: 0 },
     differences: [] as { scopeId: string; reason: LakePruneDifference; onlyPass: number; onlyAlarm: number }[],
     /**
      * (c): the scopes behind their prune, however it ran: an alarm run past its day's grace (`overdue`, whole
@@ -156,6 +171,7 @@ export class LakePassNetTally {
       skipped: 0,
       /** Marked scopes in their hour that an earlier pass of the hour already handed their prune: no call. */
       hourTaken: 0,
+      /** Owned scopes whose version lacks the push marks, one of them newer than the hand-over's: they stay with the pass until the app is pushed again. */
       unmarked: 0,
       taken: 0,
       refused: 0,
@@ -219,6 +235,9 @@ export class LakePassNetTally {
       this.#late(v.scopeId, a.state === 'overdue' ? (a.lateDays ?? 0) : undefined, a.lapDays);
       if (a.compare) {
         line.compare.judged += 1;
+        if (a.compare.pass.count > 0 || a.compare.alarm.count > 0) line.compare.withRows += 1;
+        line.compare.passRows += a.compare.pass.count;
+        line.compare.alarmRows += a.compare.alarm.count;
         const reason = lakePruneDifference(a.compare);
         if (reason === null) line.compare.same += 1;
         else {

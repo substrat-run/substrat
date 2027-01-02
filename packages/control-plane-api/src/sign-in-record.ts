@@ -208,7 +208,7 @@ export async function whileNotMoving<T>(
 }
 
 /** Whether a failure is somebody's answer, so nothing of the call is still under way. */
-function answered(e: unknown): boolean {
+export function answered(e: unknown): boolean {
   if (e instanceof ControlPlaneError) return (e.status >= 400 && e.status < 500) || e.status === 501;
   return errorCodeOf(e) !== undefined;
 }

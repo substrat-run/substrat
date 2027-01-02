@@ -2627,15 +2627,16 @@ async function runningDeclarations(
   schedules: NonNullable<DeployManifest['schedules']>;
   freshness: NonNullable<DeployManifest['freshness']>;
   freshTypes: string[];
+  swept: boolean;
 }> {
   const [deployment, runningVersionId] = await Promise.all([verticalDeploymentFromCp(cp, slug), cp.runningVersionId(scope)]);
   const prod = deployment.channels.find((ch) => ch.channel === 'prod');
   const runningId = runningVersionId ?? prod?.versionId ?? null;
   const runningVersion = runningId ? deployment.versions.find((v) => v.id === runningId) : undefined;
-  const declared = runningId ? await cp.versionSchedules(slug, runningId) : { schedules: null, freshness: null };
+  const declared: Awaited<ReturnType<typeof cp.versionSchedules>> = runningId ? await cp.versionSchedules(slug, runningId) : { schedules: null, freshness: null };
   const schedules = declared.schedules ?? [];
   const freshness = declared.freshness ?? [];
-  return { runningId, runningVersion, schedules, freshness, freshTypes: [...new Set(freshness.map((f) => f.eventType))] };
+  return { runningId, runningVersion, schedules, freshness, freshTypes: [...new Set(freshness.map((f) => f.eventType))], swept: declared.sweeper !== false };
 }
 
 /**
@@ -2652,7 +2653,7 @@ async function appSchedulesIn(ctx: TeamContext, appScopeId: string) {
   const cp = teamPlane(ctx);
   const scope = scopeId.parse(appRow.app_scope_id);
   const slug = appRow.vertical_slug;
-  const { runningId, runningVersion, schedules, freshness, freshTypes } = await runningDeclarations(cp, scope, slug);
+  const { runningId, runningVersion, schedules, freshness, freshTypes, swept } = await runningDeclarations(cp, scope, slug);
   if (schedules.length === 0 && freshness.length === 0) {
     // A version pushed before the manifest fields, or one declaring neither —
     // the UI hides the panel rather than nagging every app.
@@ -2700,11 +2701,11 @@ async function appSchedulesIn(ctx: TeamContext, appScopeId: string) {
     running: { versionId: runningId, version: runningVersion?.version ?? null },
     schedules:
       schedules.length > 0
-        ? deriveScheduleHealth(schedules, runsByOperation, lastSweepAt, Date.now())
+        ? deriveScheduleHealth(schedules, runsByOperation, lastSweepAt, Date.now(), swept)
         : null,
     freshness:
       freshness.length > 0
-        ? deriveFreshnessHealth(freshness, runsByEventType, lastSweepAt, Date.now())
+        ? deriveFreshnessHealth(freshness, runsByEventType, lastSweepAt, Date.now(), swept)
         : null,
     lastSweepAt,
   };

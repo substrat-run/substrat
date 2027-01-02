@@ -144,6 +144,8 @@ export interface WakeKick {
    * to ask for, and a scope that has only just heard that it is live told no broker of the ones it holds.
    */
   broker?: true;
+  /** This store was loaded by a move and not opened yet (`MoveAwaits`): open the one the scope is routed to. Sent alone. */
+  awaits?: true;
   /**
    * K-74: the scope's ask for its outbox prune, over the app's door only: `cannot` says why it will not delete itself (the
    * pass then keeps it), else its version and what its alarm has deleted and not had acknowledged. Sent with
@@ -216,6 +218,15 @@ export function wakeAfterCommit(
   }
   if (wantsEvents) next.due.events = now + SCOPE_WAKE_EVENTS_DELAY_MS;
   return next;
+}
+
+/** Whether two records say the same, whatever order their keys were written in. */
+export function sameWakeState(a: ScopeWakeState, b: ScopeWakeState | null): boolean {
+  const ordered = (value: unknown): unknown =>
+    value !== null && typeof value === 'object'
+      ? Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, v]) => [k, ordered(v)])
+      : value;
+  return JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 }
 
 /** The instant the scope's alarm should fire for its wake, or null when nothing is due. */

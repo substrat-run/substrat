@@ -22,10 +22,11 @@ export type ScopeClassName = z.infer<typeof scopeClass>;
 
 /**
  * What a scope's standing names: the class that serves it, or `none` where the class asked holds nothing of it
- * (the supervisor class, asked as the scope class). A name and never a yes or no, so a later one can be added: a
+ * (the supervisor class, asked as the scope class), or `plugin` for the scope of a plugin inside its host app
+ * (#3535), which has one form and never moves. A name and never a yes or no, so a later one can be added: a
  * reader that does not know it refuses the answer rather than reading it as one it knows.
  */
-export const scopeStandingClass = z.enum([...scopeClass.options, 'none']);
+export const scopeStandingClass = z.enum([...scopeClass.options, 'none', 'plugin']);
 export type ScopeStandingClass = z.infer<typeof scopeStandingClass>;
 
 /** A move registered on a scope and not yet done: run by the scope's own wake (K-69). */
@@ -114,7 +115,8 @@ export type FacetRouteByWake = z.infer<typeof facetRouteByWake>;
 /**
  * A rollback registered on a moved scope and run by the scope's own wakes, for one that does not fit one
  * platform call: a move's registration, read the same way. Its `stopped` is always `tries`, and the facet
- * goes on serving the scope, whole, with no copy left in its own object.
+ * goes on serving the scope, whole, with no copy left in its own object. One whose scope was moved to another
+ * script, or is on its way back from one, or came back since it was asked for, stops at its first try, `tries` too, since an older reader knows no other reason: its `detail` says so.
  */
 export const facetRollbackRegistration = facetMoveRegistration;
 export type FacetRollbackRegistrationWire = z.infer<typeof facetRollbackRegistration>;

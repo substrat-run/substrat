@@ -141,9 +141,10 @@ const EGRESS_GATE_CEILING_BYTES = 8_000;
 const BROKER_CEILING_BYTES = 4_000;
 /**
  * Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. 29 242 bytes before the
- * sweeper slept to its earliest net mark (K-69, `sleepToNet`), 32 196 with it; kept about 800 above that.
+ * sweeper slept to its earliest net mark (K-69, `sleepToNet`), 32 196 with it, and 33 142 once it asked whether it
+ * is retired; kept about 800 above that.
  */
-const SWEEPER_CEILING_BYTES = 33_000;
+const SWEEPER_CEILING_BYTES = 33_900;
 /**
  * The entry's: the invocation-log stamp, the routed-node check and the wire-signing verifier
  * with its nonce store, 58 491 bytes once it verified both envelope versions (K-66, #3372) beside

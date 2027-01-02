@@ -224,7 +224,7 @@ export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
 } from './catalog-scripts.js';
 export {
-  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, reapSignInRecords, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
+  assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, openRoutedStore, reapSignInRecords, releaseReconciledCopy, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, STALE_ROUTE_MS, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
 export { MOVE_SEAL_TIMES, type MoveSealTimes } from './scope-move-seal.js';
@@ -409,6 +409,7 @@ export {
 export {
   isTerminalDispatchFailure,
   isTerminalProviderError,
+  scopeMoveRefusalOf,
   providerErrorStatus,
   RETRYABLE_CLIENT_STATUSES,
 } from './provider-error.js';
@@ -653,6 +654,8 @@ export type { ScopeStoreEnsurerOptions, StoreCanaryEnsured, StoreCanaryTarget, S
 export {
   withPlatformEntry,
   platformEntrySkipReason,
+  hasSweeper,
+  platformSelfVisitDecision,
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
@@ -662,6 +665,7 @@ export {
   kernelFreeMoveRefusal,
   versionsNotKnownKernelFree,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
@@ -1164,3 +1168,4 @@ export {
   type MintedConnectionBook,
   type MintedConnectionInput,
 } from './minted-connections.js';
+export { readUnboundInstalls, SCOPE_PROVISION_FAILED_OPERATION, SWEEP_PROVISION_FAILED_OPERATION, type UnboundInstallsDeps } from './unbound-installs.js';

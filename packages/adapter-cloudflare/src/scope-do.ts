@@ -102,7 +102,6 @@ import {
   type ScopeDumpObject,
   REDRAIN_BATCH,
   storeOperationKeyOf,
-  SCOPE_DUE_HOST_KEY,
   FRESHNESS_HEARTBEAT_MINUTES,
   scopeQueryParams,
   type ScopeQueryParams,
@@ -536,6 +535,8 @@ import {
   FACET_ROLLBACK_KEY,
   FACET_ROLLBACK_REQUEST_KEY,
   FACET_ROUTE_BY_WAKE_KEY,
+  facetNotServedHere,
+  FACET_RETURNED_REFUSAL,
   type FacetRollbackFence,
   type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
@@ -835,7 +836,7 @@ import {
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
 import { rewindCrossesErasure, rewindErasureRefusalText } from '@substrat-run/kernel';
-import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
+import { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from '@substrat-run/kernel';
 import {
   EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, recordStatement, schemaOf, tablesNamed,
   tablesWritten, textMarks, type CheckedAt, type ReadRecord, type SchemaRow, type ScopeSchema,
@@ -852,7 +853,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { isScopeMovedRefusal, isScopeMovingRefusal, scopeMovingRefusal } from '@substrat-run/contracts';
-import { judgeMoveSeal, moveSealInForce, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
+import { judgeMoveSeal, moveSealInForce, type MoveAwaits, type MoveSeal, type MoveSealAnswer, type MoveSealCall } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
   DrainedEvent,
@@ -920,6 +921,7 @@ import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { declareSelfVisits, registeredDueHost, runScopeSelfVisit, SELF_VISIT_KEY, SELF_VISIT_WAIT_MS, selfDueOf } from './scope-self-visit.js';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
   OUTBOX_PRUNE_ASK_LEASE_MS,
@@ -942,7 +944,7 @@ import {
   type OutboxPruneReport,
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
-import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
+import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, sameWakeState, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { keepIntentOutcomes, keptIntentOutcomes, entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { EXPIRING_TUPLES_INDEX_DDL, SETTLED_MAIL_INDEX_DDL, clearSettledMail, type SettledMailAnswer, type StoredMailMode, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
@@ -1113,6 +1115,11 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
 /** K-69: how long a step of the alarm that threw waits before it asks again: the wake's own back-off cap. */
 const ALARM_RECOVERY_MS = 15 * 60_000;
+/** How many alarm runs in a row may arm the next for now with no work done before the next one waits (`slowIdleAlarm`). */
+const ALARM_IDLE_RUNS = 20;
+/** That wait's first length, doubled by each further such run up to the longest. */
+const ALARM_IDLE_WAIT_MS = 1_000;
+const ALARM_IDLE_WAIT_MAX_MS = 60_000;
 /** K-69: the alarm prune that could not judge is asked again after this, well inside its day. */
 const OUTBOX_PRUNE_RECOVERY_MS = 60 * 60_000;
 
@@ -1261,8 +1268,9 @@ function inOwnTurn(side: FacetMoveSide): FacetMoveSide {
 
 /** What a rollback asks the facet beyond `FacetMoveSide`, through the supervisor that forwards it. */
 interface RollbackFacet {
-  fenceRollback(fence: number): Promise<FacetRollbackFence>;
-  sweepFenceFacts(): Promise<{ tenant: string | null }>;
+  /** `opensAtAsk`: the facet's count of opens when a rollback by wakes was asked for; absent for every other holder. */
+  fenceRollback(fence: number, opensAtAsk?: number): Promise<FacetRollbackFence>;
+  sweepFenceFacts(): Promise<{ tenant: string | null; opens: number }>;
   databaseSize(): Promise<number>;
 }
 
@@ -1400,6 +1408,8 @@ const tenantRefusals = new WeakSet<Error>();
 /** #1722: a load refused because its copy move's lease ran out (`CopyRestoreFence`), told apart
  *  from a store that moved, since the host must not read it as an applied retry. */
 const fenceRefusals = new WeakSet<Error>();
+/** The refusals of a class move's tombstone at a store that is not that move's to take (`loadOpen`): definite, so its run ends, and nothing is marked. */
+const notThisMoves = new WeakSet<Error>();
 /** #2531: a role set refused inside the unit writing it (`refuseRoleSetInUnit`), told apart by identity. */
 const roleRefusals = new WeakSet<Error>();
 /** A load the schema guard refused (`assertNoSchemaLoss`): thrown on with its sentence, never read as a store that moved. */
@@ -1973,7 +1983,13 @@ type ImportDumpOptions = {
     /** D-88 (Track B): and the lifecycle this store holds (`lifecycleKey`, null: none), which a delivery
      *  changes without moving the revision. A move's seal names what its check read, so one since refuses it. */
     lifecycle?: string | null;
+    /** The move this store awaits (`MoveAwaits`), or null for none: one opened since holds the app's own data. */
+    awaits?: string | null;
+    /** How often a move between scripts was opened here (`OPENS_KEY`): another count, and the scope went away and came back. */
+    opens?: number;
   };
+  /** The move this load is for: the store stays shut until it is opened by that name (`MoveAwaits`). Needs `loadStamp`. */
+  awaits?: string;
   /** #1722: the staff resolution of a kept copy, the one load a kept copy takes. It must be
    *  one (the marker set) at this write revision, the one the operator acted on. */
   resolveKept?: { revision: string | null; loadStamp?: string | null };
@@ -1986,8 +2002,10 @@ type ImportDumpOptions = {
   /** #1722: a copy move's lease (`CopyRestoreFence`). Read against this store's own clock
    *  inside the load's transaction: past `notAfter`, the load is refused and nothing is
    *  written, since a sweep, reap or erasure may already have settled the move. */
-  fence?: CopyRestoreFence;
-  /** The tombstone of a scope moved to another script (`wipeCarried`), which a source's seal lets in. */
+  fence?: Pick<CopyRestoreFence, 'notAfter'>;
+  /** The tombstone of a scope moved to another script (`wipeCarried`), which a source's seal lets in. False: a class
+   *  move's tombstone, refused also by a source left for good, which no longer is this script's to move, and by a store
+   *  that awaits its move (`MoveAwaits`), which is that move's alone until it is opened. */
   wipesMovedSource?: boolean;
   /** Track B (scope-facets.md §6): a scope class move's fencing token (`ScopeTransitionClaim.fence`).
    *  Inside the load's transaction, a token lower than the highest this object has admitted, or than
@@ -2074,6 +2092,8 @@ const LAST_ERASURE_KEY = 'last-erasure-at';
  * In key-value storage, so no dump brings another object's value along; absent where the scope was never moved here.
  */
 const HELD_SINCE_KEY = 'held-since';
+/** KV: how often `open` ended a move between scripts here, this store's own count, so a rollback asked for before one is not run on a scope that came back. */
+const OPENS_KEY = 'opens';
 /**
  * #37: the subjects this scope redacted lately, one key each (`<prefix><at>:<subject>`), written in the erasure's own
  * transaction by a direct erasure and an owed pass alike, and kept `ERASURE_LOG_WINDOW_MS`. Every load owes them all
@@ -2223,6 +2243,14 @@ const STAGED_LOAD_KEY = 'substrat:staged-load';
  * carries it. Named under `STAGED_LOAD_KEY`, so a start reads both in the one read it made for that (`readHolds`, D-79).
  */
 const MOVE_SEAL_KEY = `${STAGED_LOAD_KEY}:move-seal`;
+/** The move whose load this store holds and is not served from yet (`MoveAwaits`), kept and read as the seal is. */
+const MOVE_AWAITS_KEY = `${STAGED_LOAD_KEY}:move-awaits`;
+/** Since when the store answers every call as moved (`LoadMarker.shutSince`). Kept over a load and a wipe, so beside the two above and not in them. */
+const SHUT_SINCE_KEY = `${STAGED_LOAD_KEY}:shut-since`;
+/** When a store that awaits its move asks the control plane to open it: first this long after its load, then twice as long each time. */
+const AWAITS_ASK_MS = 5_000;
+/** The longest it waits between two asks: how long an app stays shut at most once the control plane can be reached again. */
+const AWAITS_ASK_MAX_MS = 15 * 60_000;
 /**
  * The scope class move's token a stage was opened under (`stagePage`), beside the stage it names: a
  * stage a superseded move or rollback opened is one a later claim may replace. Key-value storage, so
@@ -2922,6 +2950,15 @@ const CARRIED_AWAY_MARK_REFUSAL =
   'this copy of the scope was sealed (carried or moved away) and serves nothing; nothing was marked — ' +
   'mark it again, where the scope is served now';
 
+/** Whether a store was carried away into another form of itself, in the same script. Read as the store starts, so no mark stops it: one that does not say is of a store served elsewhere. */
+function carriedWithinScript(away: string): boolean {
+  try {
+    return String((JSON.parse(away) as Partial<CarriedAway> | null)?.to).startsWith(CLASS_MOVE_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
 function toRpcError(err: unknown): Error {
   if (err instanceof Error) {
     return err.constructor === Error ? err : new Error(err.message);
@@ -3041,6 +3078,24 @@ export { splitSqlStatements };
  * identity, and an operation's own error, whatever its text, stays a failure.
  */
 class SystemDoorMovedError extends Error {}
+
+/** Track B: the supervisor could not arm its alarm for a call it had sent unarmed (`armFirst`), so the call wrote nothing. */
+class FacetNotArmed extends Error {
+  constructor(cause: unknown) {
+    super("scope: the supervisor could not arm its alarm for this call; nothing was written", { cause });
+  }
+}
+
+/** Track B: thrown in a transaction that met a write in a call not armed yet, so it rolls back with nothing written. */
+class WriteUnarmed extends Error {}
+
+/** Track B: `sql`, whose first write throws `WriteUnarmed`. */
+const writesRefused = (sql: SwitchSql): SwitchSql => ({
+  ...sql,
+  run: () => {
+    throw new WriteUnarmed();
+  },
+});
 
 /** #1834: the brand only `assertSystemDoor` sets, so nothing else can make a `SystemDoorPass`. */
 const SYSTEM_DOOR_PASSED: unique symbol = Symbol('system door passed');
@@ -3282,7 +3337,7 @@ type ScopeRuntime = 'object' | 'facet';
 function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
-  // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
+  // A facet is given no `personProfiles`: its env is empty, so its supervisor makes the read (`profileReader`).
   options: {
     permissions?: DeclaredPermissions;
     personProfiles?: ScopePersonProfiles;
@@ -3321,6 +3376,8 @@ function scopeClass(
   // app's modules, so a broker whose script binds the relay's transport relays through the app's doors.
   // A facet's registration names none: a facet's env is empty, and its broker never relays.
   registerPlatformDeliveryBroker(runtime === 'object' ? { modules, ...(options.permissions ? { permissions: options.permissions } : {}) } : undefined);
+  // K-69: and this script's sweeper reads here that its scopes can do without it.
+  declareSelfVisits();
   // What the declared surface reserves holds in every instance too, whatever registers under its ids.
   const declaredReserved = new Set<string>();
   const declaredListed = new Set<string>();
@@ -3421,6 +3478,10 @@ function scopeClass(
     /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
     /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
     #alarmRuns = 0;
+    /** What the alarm's run did, for `slowIdleAlarm`: armed the next run for now, and did work. And how many runs in a row only armed. */
+    #alarmAgain = false;
+    #alarmWorked = false;
+    #alarmIdleRuns = 0;
     /** Commits noted for the scope's wake since this object started (`noteScopeWake`): whether one landed while its alarm ran. */
     #commitsNoted = 0;
     /** Loads into this store since this object started (`forgetIntentsAsked`): whether one landed while its alarm ran. */
@@ -3640,8 +3701,14 @@ function scopeClass(
      * restore, ends it. Read on every wake and after every load.
      */
     private carriedAwayCopy = false;
+    /** Whether it was carried to another script, and not into this object's facet. Kept, so that no wake reads the mark twice. */
+    private carriedToScript = false;
     /** What this store is held still for (`MOVE_SEAL_KEY`), as last written: read on every wake and after every load. */
     private moveSeal: MoveSeal | null = null;
+    /** The move this store awaits (`MOVE_AWAITS_KEY`), kept in step with storage as the seal is. */
+    private moveAwaits: MoveAwaits | null = null;
+    /** `SHUT_SINCE_KEY`, kept in step with storage as the seal is. */
+    private shutSince: number | null = null;
     /** Inside `pastMoveSeal`: the writes a sealed store takes all the same. */
     private pastSeal = 0;
     /** Erasures waiting for the migration pass, which then runs over a copy a move left too. */
@@ -3684,12 +3751,6 @@ function scopeClass(
     #facetWakeAt: number | null = null;
     /** Arms a call started and did not await (`armExecutorRetry`), awaited before its answer (`supervisedCall`). */
     #arming: Promise<void> = Promise.resolve();
-    /**
-     * Track B: whether this facet has run a call since it started. Until it has, a call the supervisor
-     * sent without its pre-arm (`unarmed`) is answered `cold` and runs nothing: a start writes before any
-     * method runs, so the first call after one is armed whatever it names (`SUPERVISED_READS`).
-     */
-    #facetServed = false;
     /** Track B: the tenant this facet's scope was provisioned for, once read (it never changes). */
     #facetTenant: string | null = null;
     /**
@@ -3749,6 +3810,27 @@ function scopeClass(
       }
     }
 
+    /**
+     * Track B: whether the call this code runs for was sent without the supervisor's pre-arm and has not armed
+     * yet. Everything such a call may write (`SUPERVISED_ARMING`, and an owed erasure before any entry) asks this
+     * first and awaits `armFirst`. That await lets other calls in, so what was read before it is read again.
+     */
+    private get unarmedCall(): boolean {
+      return runtime === 'facet' && this.#currentPlatformCall()?.arm !== undefined;
+    }
+
+    /** Track B: have the supervisor arm its alarm for this call, before its first write. Throws, and nothing is written, where it could not. */
+    private async armFirst(): Promise<void> {
+      const call = this.#currentPlatformCall();
+      if (!call?.arm) return;
+      try {
+        await call.arm();
+      } catch (cause) {
+        throw new FacetNotArmed(cause);
+      }
+      delete call.arm;
+    }
+
     /** What the call this code runs for carried, else (outside any call's context) the newest inside. */
     #currentPlatformCall(): ScopePlatformCall | null {
       const held = this.#platformScope?.getStore();
@@ -3806,7 +3888,7 @@ function scopeClass(
       // transaction, before any claim can run. Every start: it writes nothing once there is nothing new.
       this.revision.transactionSync(() => carryWireNoncesIn(this.switchSql(), Math.floor(Date.now() / 1000), this.wireNonceMemo));
       this.revisionSuspended = false;
-      this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      this.readCarriedAway();
       this.readHolds();
       // #2450: the triggers and tables an expiry emptied but could not drop go here, if no capture
       // is open, before any request runs.
@@ -4119,7 +4201,8 @@ function scopeClass(
      */
     async migrate(): Promise<number | null> {
       // A copy a move left is still read by the platform (a kept one, by staff), as it stands. A call into it is told at its own entry.
-      if (this.moveSeal?.left) return null;
+      // Nor is a store that awaits its move entered yet: each call is told at its own entry, and the platform's own read goes on.
+      if (this.moveSeal?.left || this.moveAwaits) return null;
       this.refuseMovedCopy();
       const applied = await this.ensureMigrations('skip');
       await this.armDueFacetMove();
@@ -4440,9 +4523,14 @@ function scopeClass(
      * #2541: this scope's database size, or null when the deployment does not hold it. The held
      * check and the read are ONE call: a reap or wipe cannot land between them, so a scope that
      * stopped being held is answered "not held", never with a number.
+     *
+     * The platform reads it once a day per scope, so the same call is where a scope no sweeper visits is
+     * made to visit itself (`askDailyVisit`).
      */
     async databaseSizeIfHeld(): Promise<number | null> {
-      return (await this.holdsScope()) ? this.databaseSize() : null;
+      if (!(await this.holdsScope())) return null;
+      await this.askDailyVisit();
+      return this.databaseSize();
     }
 
     /** #2541: this scope's attachment bytes, or null when the deployment does not hold it; one call, as the size is. */
@@ -4560,13 +4648,13 @@ function scopeClass(
       /** #2995: this scope's type and its parent (`null`: none), which a CP-less host's doors judge by. */
       type: string;
       parent: string | null;
-      /** #1722: this store is a kept copy, so no background work runs on it (`isKeptCopy`). */
+      /** #1722: this store is a kept copy, or awaits its move (`MoveAwaits`), so no background work runs on it. */
       keptCopy: boolean;
     } {
       return {
         verdict: this.tenantVerdict(tenantId).verdict,
         lifecycle: readLifecycle(this.switchSql()),
-        keptCopy: this.isKeptCopy(),
+        keptCopy: this.isKeptCopy() || this.moveAwaits !== null,
         type: this.scopeType(),
         parent: this.scopeParent(),
       };
@@ -5025,6 +5113,13 @@ function scopeClass(
     ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }> {
       const handedOffThrough = await this.pruneHandedOffThrough();
       const held = (await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined;
+      const unarmed = this.unarmedCall;
+      const armedAgain = async () => {
+        await this.armFirst();
+        return this.pruneDrainedEventsReporting(drainedBefore, limit, executors, due, storedMail);
+      };
+      // A prune that is due writes its position, and the mail's after it. One that is not writes only within a lap.
+      if (unarmed && (held || due)) return armedAgain();
       const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
           // (c): a pass that prunes here holds the prune itself: a hand-over, a lap's start and the report go in the same transaction.
@@ -5034,7 +5129,7 @@ function scopeClass(
             if (runtime !== 'facet') this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
             alarmPruned = this.peekOutboxPruneReport();
           }
-          const sql = this.switchSql();
+          const sql = unarmed ? writesRefused(this.switchSql()) : this.switchSql();
           const n = pruneDrainedOutbox(sql, {
             drainedBefore,
             limit,
@@ -5046,7 +5141,11 @@ function scopeClass(
           });
           return { n, alarmPruned };
         }),
-      );
+      ).catch((err: unknown) => {
+        if (err instanceof WriteUnarmed) return null;
+        throw err;
+      });
+      if (done === null) return armedAgain();
       // What its alarm deleted stays until the pass acknowledges it: the state is kept as a marker that a visit has it to answer.
       if (held) {
         if (done.alarmPruned === undefined) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
@@ -5241,7 +5340,7 @@ function scopeClass(
     /**
      * #3540 (c), {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}: the pass hands this scope its outbox prune
      * (`LAKE_PASS_NET=on`). The scope takes it only where it runs the version the pass saw (`versionId`),
-     * its own host names its executors, and its subscribers are the pass's; it then holds a hand-over until
+     * its own host names its executors, its subscribers are the pass's and its own alarm has judged once with them (`outboxPruneNotJudged`); it then holds a hand-over until
      * `leaseMs` from now and its alarm prunes. It deletes here only where the alarm has not yet deleted in
      * this hour, so the day the hand-over starts again is not a day without a prune. Anything else and the same call drops
      * any hand-over and prunes as the pass would, so one of the two prunes at a time, never neither (in the renewal hour a take before that hour's alarm run and the run itself may each delete one batch that day, in one object and by one rule).
@@ -5278,7 +5377,7 @@ function scopeClass(
         : outboxPruneHandOffRefusal(
             { versionId, digest: passDigest, leaseUntil, grantedAt: now, ...(retentionDays === undefined ? {} : { retentionDays }) },
             { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now },
-          );
+          ) ?? this.outboxPruneNotJudged(state, alarmIn.digest);
       const exportTypes = this.crossVertical.exportTypes();
       const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
       const alarmDeletedThisHour = state?.deleted !== undefined && state.ranAt !== undefined && state.ranAt >= hourStart;
@@ -5311,22 +5410,36 @@ function scopeClass(
       );
       const refused = refusal ?? done.inactive;
       const mail = await this.settledMail(due, storedMail);
+      // Taken or refused, the alarm prune is armed where nothing has, and a lost wake armed again: a scope no compare visit
+      // ever reached is refused until its alarm has judged, so the refusal has to bring that run.
+      const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
+      if (scope.success && !('unavailable' in alarmIn) && !this.carriedAwayCopy && done.inactive === null) {
+        if (!state) {
+          state = { armedFor: hourStart + 86_400_000 };
+          await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
+        }
+        await this.armOutboxPrune(state.armedFor);
+      }
       const lap = {
         ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
         ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
         ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }),
       };
       if (refused !== null) {
-        const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
         return { pruned: done.pruned, handedOver: false, reason: refused.slice(0, 300), ...lap, ...late, ...mail };
       }
-      // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
-      if (!state && scope.success) {
-        state = { armedFor: hourStart + 86_400_000 };
-        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
-      }
-      if (state) await this.armOutboxPrune(state.armedFor);
       return { pruned: done.pruned, handedOver: true, ...lap, ...mail };
+    }
+
+    /**
+     * #3540 (c), {@link PLATFORM_LAKE_PRUNE_JUDGED_MARK}: why the alarm may be given no prune yet, or null. It has judged once,
+     * deleting nothing, with the subscribers it has now: until then the pass prunes. Asked of both grants, since the day the
+     * owner names for `on` says nothing of one scope, or of an app selected after it.
+     */
+    private outboxPruneNotJudged(state: OutboxPruneAlarmState | undefined, digest: string): string | null {
+      if (state?.unavailable !== undefined) return `its alarm could judge nothing at its last run: ${state.unavailable}`;
+      if (!state?.last) return 'its own alarm has not judged its prune yet';
+      return state.last.digest === digest ? null : 'its own alarm last judged with other subscribers than it has now';
     }
 
     /**
@@ -5336,7 +5449,7 @@ function scopeClass(
      * and has not had acknowledged. A grant it gets is written as the one-run record the delete's own transaction checks and
      * removes. No door, no answer, an error, an old control plane or a refusal: nothing is written, nothing is deleted.
      */
-    private async askOutboxPrune(alarmIn: { digest: string } | { unavailable: string }, now: number): Promise<void> {
+    private async askOutboxPrune(state: OutboxPruneAlarmState, alarmIn: { digest: string } | { unavailable: string }, now: number): Promise<void> {
       try {
         const door = (this.env as ScopePromptEnv)[SCOPE_PROMPTS_BINDING];
         if (!door || runtime === 'facet') return;
@@ -5356,7 +5469,7 @@ function scopeClass(
           : !note ? "the app's host has noted no digest of its subscribers"
           : note.versionId !== version ? "the app's host noted its subscribers for another version"
           : note.digest !== alarmIn.digest ? "the app's host and the alarm name different subscribers"
-          : lifecycleRefusal(readLifecycle(this.switchSql()));
+          : this.outboxPruneNotJudged(state, alarmIn.digest) ?? lifecycleRefusal(readLifecycle(this.switchSql()));
         const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
         const prune: NonNullable<WakeKick['prune']> =
           cannot !== null
@@ -5410,7 +5523,7 @@ function scopeClass(
         const alarmIn = await this.alarmPruneSubscribers();
         // K-74: asks for the prune where the version carries the ask (the mark is this very method), then reads the boundary
         // just before the delete's transaction: the mark only moves forward, so an earlier read can only delete fewer rows.
-        await this.askOutboxPrune(alarmIn, now);
+        await this.askOutboxPrune(state, alarmIn, now);
         const handedOffThrough = await this.pruneHandedOffThrough();
         const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
         if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
@@ -5467,6 +5580,7 @@ function scopeClass(
           next.last = outboxPruneSummaryOf(judged.ids, alarmIn.digest);
           if (judged.deleted !== undefined) {
             next.deleted = judged.deleted;
+            if (judged.deleted > 0) this.#alarmWorked = true;
             // A lap its cap stopped continues at the next wake that comes, the next whole hour at the earliest.
             if (judged.lapOpen) next.armedFor = outboxPruneNextHour(now);
           }
@@ -7657,6 +7771,9 @@ function scopeClass(
         }
         if (!s) continue;
         if (s.expiresAt !== undefined && s.expiresAt <= now) {
+          // Work done: expiries close together are no alarm that spins (`slowIdleAlarm`). Only a close that
+          // is new: a closed socket stays listed until its client answers, and every run meets it again.
+          if (ws.readyState === WebSocket.OPEN) this.#alarmWorked = true;
           closeSessionEnded(ws);
           continue;
         }
@@ -7703,6 +7820,10 @@ function scopeClass(
      */
     private async takeOverdueSeen(): Promise<boolean> {
       if ((await this.ctx.storage.get(OVERDUE_SEEN_KEY)) === undefined) return false;
+      if (this.unarmedCall) {
+        await this.armFirst();
+        return this.takeOverdueSeen();
+      }
       await this.ctx.storage.delete(OVERDUE_SEEN_KEY);
       return true;
     }
@@ -7714,6 +7835,7 @@ function scopeClass(
     }
 
     private async armAlarmBy(at: number, byPass = false): Promise<void> {
+      if (this.#alarmRuns > 0 && at <= Date.now() + ALARM_IDLE_WAIT_MS) this.#alarmAgain = true;
       if (runtime === 'facet') {
         // K-69: a pass's arm is judged against the supervisor's alarm as it stood before this call's
         // pre-arm, which the call carries; a call that carries none is not judged.
@@ -7722,7 +7844,10 @@ function scopeClass(
           const missing = supervisorAlarm === null || supervisorAlarm < Date.now() - OVERDUE_SLACK_MS
             ? this.#alarmRuns === 0
             : supervisorAlarm > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
-          if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
+          if (missing) {
+            if (this.unarmedCall) await this.armFirst();
+            await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
+          }
         }
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
         // answer and arms its own, earliest wins, as below.
@@ -7798,12 +7923,14 @@ function scopeClass(
       // Before the held-calls deferral below, on purpose: the move is what holds the calls, and inside `unlessHeld`
       // it would count as a call inside, which its own `holdCalls` waits for until the bound (`call-door.ts`).
       // Nor does a source a move to another script holds start one here: the seal is this store's, and no facet has it.
-      const heldStill = moveSealInForce(this.moveSeal, Date.now())?.side === 'source';
+      const heldStill = this.moveAwaits !== null || moveSealInForce(this.moveSeal, Date.now())?.side === 'source';
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && !heldStill && (await this.facetMoveOnWake())) return;
       // And where the supervisor class is bound as `SCOPE`, with nothing beside it, this object's own tombstone says
       // the same: what a move left on record here is the facet's to do. Nothing is read of a store never handed on.
       if (runtime === 'object' && !this.env.SCOPE_SUPERVISED && this.carriedAwayCopy && this.sealedForFacetHere()) return;
       this.#alarmRuns++;
+      this.#alarmAgain = false;
+      this.#alarmWorked = false;
       try {
         // Track B, decision (a): while a move holds this scope's calls (`holdCalls`), its alarm runs nothing and
         // writes nothing (owed erasures above excepted), and comes back when the hold ends at the latest, which its bound caps
@@ -7818,6 +7945,11 @@ function scopeClass(
           } catch (err) {
             console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
             await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+          }
+          // Nor does a store nobody is served from yet do any: the scope runs where the move began. `open` arms the alarm again.
+          if (this.moveAwaits) {
+            await this.askToBeOpened(this.moveAwaits);
+            return;
           }
           // A copy carried away and wiped (#1722) has no work left: its tables are gone, and every step below would fail
           // on its migration and ask again. A store whose migration failed is not this one, and keeps asking.
@@ -7839,6 +7971,8 @@ function scopeClass(
           await this.retryHandoff();
           // A held scope with a migration pending does nothing of the two below (`heldBehind`): what they were armed
           // for stays recorded, and `setLifecycle` arms the alarm again when the scope is active.
+          // K-69: and first what a pass would have handed this alarm, where no sweeper visits the scope.
+          await this.runSelfVisit();
           await this.runPurgeAlarm();
           // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
           await this.runOutboxPruneAlarm();
@@ -7847,6 +7981,49 @@ function scopeClass(
       } finally {
         this.#alarmRuns--;
       }
+      await this.slowIdleAlarm();
+    }
+
+    /**
+     * The guard against an alarm that runs without end. Each step sets its own next time, and two that undo each
+     * other's wait would arm the scope for now for ever. So runs in a row that armed the next for now and did no
+     * work wait, longer each time, up to a minute. Work is a purge, a schedule, a job, a delivery or a prune that
+     * ran: a lap that goes on does work on each run and never waits. In memory: an object that spins stays up.
+     */
+    private async slowIdleAlarm(): Promise<void> {
+      if (!this.#alarmAgain || this.#alarmWorked) {
+        this.#alarmIdleRuns = 0;
+        return;
+      }
+      const over = ++this.#alarmIdleRuns - ALARM_IDLE_RUNS;
+      if (over < 0) return;
+      const at = Date.now() + Math.min(ALARM_IDLE_WAIT_MS * 2 ** over, ALARM_IDLE_WAIT_MAX_MS);
+      if (over === 0) console.error('substrat: the scope\'s alarm armed itself for now again and again with no work done; it waits between runs from here', { scopeId: this.ctx.id.name });
+      if (runtime === 'facet') this.#facetWakeAt = at;
+      else await setAlarmAfterRunning(this.ctx.storage, at);
+    }
+
+    /**
+     * Ask the control plane to open this store if the scope is routed to it: the move that loaded it says so itself, and
+     * this is for one that died first. Only a nudge, which the control plane answers from the directory: the store never
+     * opens itself. Counted and armed before the ask, so one that gets no answer is followed by the next.
+     */
+    private async askToBeOpened(awaits: MoveAwaits): Promise<void> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      const tenant = this.provisionedFor();
+      const kick = this.wakeKick();
+      if (!kick || !scope.success || !tenant) return;
+      const asked = (awaits.asked ?? 0) + 1;
+      this.moveAwaits = { ...awaits, asked };
+      this.ctx.storage.kv.put(MOVE_AWAITS_KEY, this.moveAwaits);
+      const wait = (asks: number) => Math.min(AWAITS_ASK_MS * 2 ** asks, AWAITS_ASK_MAX_MS);
+      await this.armAlarmBy(Date.now() + wait(asked));
+      // Said once: from here on it only repeats itself.
+      if (wait(asked) === AWAITS_ASK_MAX_MS && wait(asked - 1) < AWAITS_ASK_MAX_MS) {
+        console.error('substrat: a copy a move loaded was not opened however often it asked; it goes on asking, at its longest wait', { scopeId: scope.data, moveId: awaits.moveId, asked });
+      }
+      await kick({ tenantId: tenant, scopeId: scope.data, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true, awaits: true } as WakeKick, 15_000)
+        .catch((err: unknown) => console.warn('substrat: the store could not ask to be opened; it asks again', { scopeId: scope.data, err }));
     }
 
     /**
@@ -7921,9 +8098,9 @@ function scopeClass(
       // a seal toward the object form under a token that word already covered: the rollback that held this call
       // at the supervisor's door has sealed the facet meanwhile, and a call run here would meet its tombstone.
       if (upTo !== undefined && (this.admittedTransitionFence() > upTo || this.sealedForObjectFormHere())) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
-      // A read the supervisor did not arm for, reaching a facet that has just started: nothing runs, and
-      // the supervisor arms and asks again.
-      if (unarmed === true && !this.#facetServed) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), cold: true };
+      // A call the supervisor did not arm for arms before its first write (`armFirst`), which takes knowing which
+      // call a write belongs to. A facet that cannot tell runs nothing, and the supervisor arms and asks again.
+      if (unarmed === true && !this.#platformScope) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), cold: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -7933,24 +8110,19 @@ function scopeClass(
       if (typeof fn !== 'function') throw new Error(noForwardedMethod(String(method)));
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
-      let value: unknown;
-      try {
-        value = await this.#asPlatformCall(live, async () => {
-          const answer = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
-          // An arm the call left running is read inside the call, where its switches still are.
-          await this.#arming;
-          return answer;
-        });
-      } finally {
-        this.#facetServed = true;
-      }
+      const value: unknown = await this.#asPlatformCall(live, async () => {
+        const answer = await (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []);
+        // An arm the call left running is read inside the call, where its switches still are.
+        await this.#arming;
+        return answer;
+      });
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
       return {
         value,
         wakeAt,
         tenant: this.facetTenant(),
-        warm: true,
+        ...(this.#platformScope ? { arms: true as const } : {}),
         ...(live?.switches.readSignals === true ? { writes: this.facetWriteMark() } : {}),
       };
     }
@@ -8110,6 +8282,7 @@ function scopeClass(
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
+        ...(selfDueOf(env) ? { selfDue: true } : {}),
         wake: scopePromptOf(env) !== null,
       };
     }
@@ -8181,6 +8354,20 @@ function scopeClass(
     }
 
     /**
+     * K-63: where `ctx.personProfile` reads the profile copy, or undefined when this app has none. As an
+     * object, the reader it was defined with, over its own env. As a facet, its supervisor, which holds
+     * the same reader and takes only the person: the tenant and scope it reads for are its own.
+     */
+    private profileReader(): PersonProfileReader | undefined {
+      if (runtime === 'facet') {
+        const handle = this.platformSwitches().personProfiles === true ? this.platformHandle() : null;
+        return handle ? (at) => handle.personProfile(at.principal) : undefined;
+      }
+      const read = options.personProfiles;
+      return read === undefined ? undefined : (at) => read(this.env, at);
+    }
+
+    /**
      * #3540, #3466: ask the sweeper to run this scope's due work (`runScopeDue`) or purges. As an
      * object, through its own `SWEEPER`; as a facet, through its supervisor, which holds the binding
      * and names the pair it pinned.
@@ -8207,15 +8394,27 @@ function scopeClass(
       return this.dueByEventSwitched() && this.purgeSchedules.size > 0;
     }
 
-    /** #3540: the switch is `event` and a sweeper is bound for the alarm to ask. */
+    /** #3540: the switch is `event` and a sweeper is bound for the alarm to ask; or the scope visits itself. */
     private dueByEventSwitched(): boolean {
       const switches = this.platformSwitches();
-      return switches.purgeDue === PURGE_DUE_BY_EVENT && switches.sweeper;
+      return (switches.purgeDue === PURGE_DUE_BY_EVENT && switches.sweeper) || this.visitsItself();
+    }
+
+    /**
+     * K-69: whether no sweeper visits this scope and its own alarm has all of its recurring work
+     * (`scope-self-visit.ts`). Then there is no pass for a due switch to divide that work with, so each
+     * counts as on.
+     */
+    private visitsItself(): boolean {
+      return this.platformSwitches().selfDue === true;
     }
 
     /** K-69 (#3540): whether the alarm runs this scope's ordinary schedules too (`SUBSTRAT_CADENCE_DUE`). */
     private cadenceDueByAlarm(): boolean {
-      return this.cadenceSchedules.size > 0 && this.platformSwitches().cadenceDue === CADENCE_DUE_BY_ALARM && this.dueByEventSwitched();
+      return (
+        this.cadenceSchedules.size > 0 &&
+        ((this.platformSwitches().cadenceDue === CADENCE_DUE_BY_ALARM && this.dueByEventSwitched()) || this.visitsItself())
+      );
     }
 
     /**
@@ -8228,7 +8427,8 @@ function scopeClass(
 
     /** #3540: whether this scope's alarm has any due work to run: what a commit can make due, or a cadence. */
     private dueAlarmApplies(): boolean {
-      return this.commitMakesDue() || this.cadenceDueByAlarm();
+      // K-69: a scope that visits itself may have only executor retries, which its host registers and it cannot see.
+      return this.commitMakesDue() || this.cadenceDueByAlarm() || this.visitsItself();
     }
 
     /**
@@ -8307,9 +8507,9 @@ function scopeClass(
       return state?.retries === true && this.alarmTakesPassWork(state);
     }
 
-    /** K-69, K-74: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` on this script. */
+    /** K-69, K-74: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` on this script, or no sweeper to make them instead. */
     private executorFirstDueSwitched(): boolean {
-      return this.platformSwitches().executorFirstDue === EXECUTOR_FIRST_DUE_BY_ALARM;
+      return this.platformSwitches().executorFirstDue === EXECUTOR_FIRST_DUE_BY_ALARM || this.visitsItself();
     }
 
     /**
@@ -8420,10 +8620,8 @@ function scopeClass(
     private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
       return (
         state?.passDefers === true &&
-        this.cadenceDueByAlarm() &&
-        (runtime === 'facet'
-          ? this.platformSwitches().sweeper && this.executorFirstDueSwitched()
-          : typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function') &&
+        (this.cadenceDueByAlarm() || this.visitsItself()) &&
+        (runtime === 'facet' ? (this.platformSwitches().sweeper || this.visitsItself()) && this.executorFirstDueSwitched() : registeredDueHost() !== null) &&
         // K-69: the scope's own roster gate, so a pass keeps the retries, first attempts and checks it holds.
         !this.ownPathHeld()
       );
@@ -8477,7 +8675,7 @@ function scopeClass(
      * the commit: the heartbeat records the verdict within the hour anyway.
      */
     private async noteFreshnessDue(): Promise<void> {
-      if (!this.cadenceDueByAlarm()) return;
+      if (!this.cadenceDueByAlarm() && !this.visitsItself()) return;
       try {
         const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         const windows = this.freshnessOnAlarm(held);
@@ -8577,6 +8775,10 @@ function scopeClass(
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
       const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
+      if (handover && this.unarmedCall) {
+        await this.armFirst();
+        return this.armPurgeAlarm(tenantId, scopeId, takesSchedules, fromPass, cadenceAt, passAnswers);
+      }
       if (handover) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
@@ -8627,14 +8829,14 @@ function scopeClass(
      *   work with no sweeper asked;
      * - the sweeper says its pass leaves that work to the scope (`leavesDueWorkToScopes`). It may be
      *   older than this scope (the platform supplies one), and an older pass may run the work itself,
-     *   which together with the alarm would run it twice.
+     *   which together with the alarm would run it twice. With no sweeper bound, no pass runs it at all.
      *
      * Otherwise the pass's word stays the only one, as before. A pass that comes later finds the alarm
      * armed and leaves the work to it. Never fails the projection it follows: the pass arms it as before
      * (the safety net).
      */
     private async armDueAtProjection(tenantId: string): Promise<void> {
-      if (runtime === 'facet' || typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] !== 'function') return;
+      if (runtime === 'facet' || registeredDueHost() === null) return;
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       if (!scope.success) return;
       try {
@@ -8661,14 +8863,18 @@ function scopeClass(
     async noteServed(tenantId: string, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean; keptCopy?: true }> {
       if (await this.isReaped()) return { noted: false };
       const kept = this.hasTable('_substrat_meta') && this.metaValue(KEPT_DIVERGENT_KEY) !== null ? { keptCopy: true as const } : {};
-      if (runtime === 'facet') return { noted: false, ...kept };
+      if (runtime === 'facet') {
+        // K-69: the facet keeps no served note, and with no sweeper to visit it, it visits itself.
+        await this.askSelfVisit(Date.now());
+        return { noted: false, ...kept };
+      }
       if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
       const tenant = tenantIdOf.parse(tenantId);
       await this.ensureMigrations('skip');
       if (this.provisionedFor() !== tenant) return { noted: false };
       // This call may have begun before the scope was carried away, so it does not take back the platform's word
       // that the scope runs elsewhere: a release does, once the platform has read the route again.
-      if (this.isKeptCopy()) return { noted: false, keptCopy: true };
+      if (this.isKeptCopy() || this.moveAwaits) return { noted: false, keptCopy: true };
       this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
       // K-74: the app's own fetch-path host names its executors here: the digest of those and this scope's own
       // consumers, for the version that is running, is the second source the alarm's own digest is compared with.
@@ -8681,8 +8887,129 @@ function scopeClass(
         }
       }
       await this.armDueAtProjection(tenant);
+      // K-69: and the executors and freshness windows of the version noted, where no pass hands those over.
+      await this.askSelfVisit(Date.now());
       await this.wakeForWaitingWork(tenant);
       return { noted: true, ...kept };
+    }
+
+    /** K-69: owe this scope a visit to itself at `at` (`runSelfVisit`), the earliest ask winning. Nothing where a sweeper visits it. */
+    private async askSelfVisit(at: number): Promise<void> {
+      if (!this.visitsItself() || this.isCopyRead()) return;
+      const asked = this.ctx.storage.kv.get<number>(SELF_VISIT_KEY);
+      if (asked === undefined || asked > at) this.ctx.storage.kv.put(SELF_VISIT_KEY, at);
+      // A store that awaits its move is served to nobody yet: what was asked stays owed, and `open` arms the alarm for it.
+      if (this.moveAwaits) return;
+      await this.armAlarmBy(at);
+    }
+
+    /**
+     * K-69: what a sweeper's pass repaired and a scope's own alarm cannot: the alarm itself, lost with work still
+     * due, and a version that serves the scope although nothing noted it here. An idle scope commits nothing that
+     * would arm it again, so once a day the platform's size reading does. Nothing where a sweeper visits the
+     * scope. Never fails the reading.
+     */
+    private async askDailyVisit(): Promise<void> {
+      try {
+        await this.askSelfVisit(Date.now());
+      } catch (err) {
+        console.error('substrat: the scope could not ask for its daily visit to itself', { scopeId: this.ctx.id.name, err });
+      }
+    }
+
+    /**
+     * K-69: the scope's visit to itself, where no sweeper makes one (`scope-self-visit.ts`): it takes its due
+     * work onto its alarm as a pass's words would, and its host then hands it the retries, the first
+     * attempts and the freshness checks. Owed when something asked (`askSelfVisit`), and whenever the
+     * alarm's record is gone, which only a fault or a hold since lifted leaves behind. Before
+     * `runPurgeAlarm`, so what it takes over that is due runs on this same wake.
+     *
+     * Held, it takes nothing over and stays owed: a suspension or an archive arms nothing, since the delivery that
+     * lifts it asks for the visit (`setLifecycle`), and a pause, which ends with no delivery, arms its end. Failed, it is asked again after the recovery wait. Never throws.
+     */
+    private async runSelfVisit(): Promise<void> {
+      try {
+        if (!this.visitsItself()) return;
+        const { kv } = this.ctx.storage;
+        const asked = kv.get<number>(SELF_VISIT_KEY);
+        const now = Date.now();
+        // Judged before anything is taken over: taking over ends a wait and arms for now, which a hold would answer
+        // with the wait again, without end. What was asked stays owed.
+        const heldUntil = this.recurringHeldUntil(now);
+        if (heldUntil !== null) {
+          if (Number.isFinite(heldUntil)) await this.armAlarmBy(heldUntil);
+          return;
+        }
+        if (asked === undefined) {
+          if ((await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.passDefers === true) return;
+        } else if (asked > now) {
+          await this.armAlarmBy(asked);
+          return;
+        }
+        const scope = scopeIdOf.safeParse(this.ctx.id.name);
+        const tenant = this.hasTable('_substrat_meta') ? this.provisionedFor() : null;
+        if (!scope.success || tenant === null || this.isCopyRead() || this.ownPathHeld()) {
+          // The one of these that is a fault: the platform routes here and never said so, and nothing recurring runs.
+          if (scope.success && tenant !== null && !this.isCopyRead() && this.servedNoteMissing()) {
+            console.warn(JSON.stringify({ message: 'scope-not-noted', scopeId: scope.data, tenantId: tenant }));
+          }
+          if (asked !== undefined) kv.delete(SELF_VISIT_KEY);
+          return;
+        }
+        if (await this.heldBehind()) return;
+        await this.armPurgeAlarm(tenant as TenantId, scope.data, true, true, this.cadenceDueAtNow(now, true) ?? undefined);
+        const notBefore = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.notBefore ?? 0;
+        // A wait open on the alarm refuses every handover, so the visit waits for its end too.
+        if (notBefore > now) return await this.reaskSelfVisit(asked, notBefore);
+        const held = runtime === 'facet' ? 'held' in (await this.sweepVia(tenant as TenantId, scope.data, true, { visit: true })) : await this.visitWithHost(tenant as TenantId, scope.data);
+        // Held by a lifecycle delivered meanwhile, and perhaps lifted again since: looked at again shortly.
+        if (held) return await this.reaskSelfVisit(asked, Date.now() + PURGE_ALARM_MIN_GAP_MS);
+        // Asked again while it ran (a later version noted, a switch moved back on): that ask stands.
+        if (kv.get<number>(SELF_VISIT_KEY) === asked && asked !== undefined) kv.delete(SELF_VISIT_KEY);
+      } catch (err) {
+        console.error('substrat: the scope could not visit itself; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
+        await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+      }
+    }
+
+    /**
+     * K-69: a load replaced the rows this scope's alarm was armed from, so what is due may be earlier than the
+     * alarm stands, and no pass looks. Only a scope whose alarm already had its work asks: one just copied or
+     * moved here waits for the platform's word, as before, and one wiped for a carry has no work. Never fails
+     * the load, which has committed.
+     */
+    private async askVisitAfterLoad(): Promise<void> {
+      if (this.carriedAwayCopy) return;
+      try {
+        if ((await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.passDefers === true) await this.askSelfVisit(Date.now());
+      } catch (err) {
+        console.error('substrat: the scope could not ask to visit itself after a load', { scopeId: this.ctx.id.name, err });
+      }
+    }
+
+    /**
+     * K-69: until when the scope's lifecycle holds the recurring work of a scope that visits itself, as the host's door
+     * judges it (`lifecycleHeld`): `Infinity` for a suspension or an archive, its own or its tenant's, which a
+     * delivery ends; the end of a pause or of a serving hold (D-88), the later of the two; null where nothing holds it.
+     */
+    private recurringHeldUntil(now: number): number | null {
+      const lifecycle = readLifecycle(this.switchSql());
+      if (lifecycleRefusal(lifecycle) !== null) return Number.POSITIVE_INFINITY;
+      const ends = [lifecycle?.pausedUntil, lifecycle?.heldUntil].map((until) => pausedUntilAt({ pausedUntil: until }, new Date(now)));
+      return ends.reduce<number | null>((last, end) => (end === null ? last : Math.max(last ?? 0, Date.parse(end))), null);
+    }
+
+    private async reaskSelfVisit(asked: number | undefined, at: number): Promise<void> {
+      if (this.ctx.storage.kv.get<number>(SELF_VISIT_KEY) === asked) this.ctx.storage.kv.put(SELF_VISIT_KEY, at);
+      await this.armAlarmBy(at);
+    }
+
+    /** {@link runSelfVisit} as an object, with the app's own host; whether the scope's lifecycle held it. */
+    private async visitWithHost(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+      const host = this.dueRunHost();
+      if (!host) throw new Error('scope: the app\'s host could not be built');
+      const kick = () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {}));
+      return 'held' in (await runScopeSelfVisit(host, tenantId, scopeId, kick));
     }
 
     /**
@@ -8744,6 +9071,7 @@ function scopeClass(
 
     /** Whether this scope's sweeper leaves its due work to the scope's alarm. False for a sweeper that cannot say. */
     private async sweeperLeavesDueWork(): Promise<boolean> {
+      if (this.visitsItself()) return true;
       if (this.#sweeperLeavesDue !== undefined) return this.#sweeperLeavesDue;
       const sweeper = this.env.SWEEPER;
       if (!sweeper) return false;
@@ -8769,10 +9097,10 @@ function scopeClass(
       // #3466: a facet's env is empty, so a host built from it reaches nothing: its supervisor asks
       // the sweeper instead (`sweepVia`).
       if (runtime === 'facet') return null;
-      const hostFor = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)];
-      if (typeof hostFor !== 'function') return null;
+      const hostFor = registeredDueHost();
+      if (!hostFor) return null;
       try {
-        return (hostFor as (env: ScopeDoEnv) => ScopeSweepHost)(this.env);
+        return hostFor(this.env);
       } catch (err) {
         console.error('substrat: the due alarm could not build its host; asking the sweeper instead', err);
         return null;
@@ -8813,6 +9141,8 @@ function scopeClass(
           await this.ctx.storage.delete(PURGE_ALARM_KEY);
           return;
         }
+        // K-69: with no pass, a hold leaves the record as it is: no run is refused, so no wait is left behind it.
+        if (this.visitsItself() && this.recurringHeldUntil(Date.now()) !== null) return;
         if (await this.heldBehind()) return;
         const schedules = state.schedules === true;
         // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
@@ -8896,8 +9226,14 @@ function scopeClass(
               ...(retries ? { retries: true } : {}),
               ...(freshness !== null ? { freshness: true } : {}),
             });
-            if (!('ran' in answer && answer.retriesTaken === true)) retriesKept = false;
-            if (!('ran' in answer && answer.freshnessTaken === true)) freshnessKept = false;
+            // K-69: with no sweeper the supervisor took the ask itself, and no pass is there to take anything back.
+            if (!this.visitsItself()) {
+              if (!('ran' in answer && answer.retriesTaken === true)) retriesKept = false;
+              if (!('ran' in answer && answer.freshnessTaken === true)) freshnessKept = false;
+            }
+          } else if (runtime !== 'facet' && this.visitsItself()) {
+            // K-69: no sweeper to ask and no pass to take anything back, so nothing leaves the record.
+            throw new Error('scope: the app\'s host could not be built, and no sweeper is bound');
           } else {
             // The sweeper's call drains no retry and judges no freshness: the next pass does both,
             // once the record says so.
@@ -8965,14 +9301,19 @@ function scopeClass(
         // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
         // cadence, and a scope whose only due work is its runs does not wait forever.
         if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
-        const cadence = after + Math.min(...minutes) * 60_000;
+        // K-69: with no pass to end the wait, it is an hour at most, since executor retries wait behind it too.
+        const wait = Math.min(Math.min(...minutes) * 60_000, this.visitsItself() ? SELF_VISIT_WAIT_MS : Number.POSITIVE_INFINITY);
+        const cadence = after + wait;
         if ('held' in answer) {
           // Not re-armed, and no commit re-arms it within the cadence: a held scope does not ask on
           // every write. The pass arms it again once the scope's schedules run.
           await this.ctx.storage.put(PURGE_ALARM_KEY, keep(cadence, true));
+          // K-69: with no pass, the scope asks once the wait is over.
+          if (this.visitsItself()) await this.armAlarmBy(cadence);
           return;
         }
         let floor: number;
+        if ('ran' in answer && (answer.ran > 0 || answer.progressed === true)) this.#alarmWorked = true;
         if ('error' in answer) {
           console.error('substrat: the due alarm could not ask its sweeper; asking again after the cadence', answer.error);
           floor = cadence;
@@ -9152,7 +9493,8 @@ function scopeClass(
         const work = this.#commitsNoted !== commitsNoted ? this.commitWork() : found;
         const next = (work ? wakeAfterCommit(kept, state, work, Date.now()) : null) ?? kept;
         if (next) {
-          this.ctx.storage.kv.put(SCOPE_WAKE_KEY, next);
+          // A run with nothing due keeps the record as it stands, so it writes no row.
+          if (!sameWakeState(next, stored)) this.ctx.storage.kv.put(SCOPE_WAKE_KEY, next);
           const at = wakeDueAt(next);
           if (at !== null) await this.armAlarmBy(at);
         } else {
@@ -9288,6 +9630,7 @@ function scopeClass(
           if (sameMarks(next, marks)) throw new Error('the broker acknowledged none of the handoff');
           // Stored by what follows, with no wait between: the next round, the drained state or the round limit.
           marks = next;
+          this.#alarmWorked = true;
         }
         if (drained) {
           await this.keepHandoff({ ...kept, marks });
@@ -10154,8 +10497,9 @@ function scopeClass(
      * #2314: what the orphan sweep's fence needs from this storage, read without migrating: the
      * tenant its provision receipt names (or null), and whether it holds any attachment row.
      */
-    async sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean }> {
+    async sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean; held: boolean; opens: number }> {
       return {
+        opens: this.opens(),
         tenant: this.provisionedFor(),
         held: !this.loadInPieces && (await this.holdsScope()),
         holdsAttachments:
@@ -11226,6 +11570,10 @@ function scopeClass(
           switchSystemSchedules(this.switchSql(), { moduleId, scopeId, to, at, tenantHeld, fence }),
         ),
       );
+      // K-69: a module switched off armed nothing, and a pass noticed when it came back. Never fails the switch.
+      if (to === 'on') {
+        await this.askSelfVisit(Date.now()).catch((err: unknown) => console.error('substrat: the scope could not ask to visit itself after a switch', err));
+      }
       // #1819: the instance that applied it, which the rewind hold's release rule reads.
       return { ...outcome, instance: this.instanceId };
     }
@@ -11537,6 +11885,8 @@ function scopeClass(
       /** K-82: as `assignScopeRoleBoundedFor`'s. */
       writer?: ScopeRoleWriter,
     ): Promise<{ coverage: Coverage; revoked: string[] }> {
+      // Where the scope is served, and nowhere else: one taken away in a store nobody is served from would be lost with it.
+      if (this.moveAwaits) throw scopeMovedRefusal();
       // The platform's own tables alone, and a person's access is taken away whatever holds the scope.
       await this.ensureMigrations('skip');
       return this.queue.enqueue(() =>
@@ -11557,6 +11907,7 @@ function scopeClass(
      * are not its own answers `notOwn` and writes nothing, whatever the coordinator believed.
      */
     async applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+      if (this.moveAwaits) throw scopeMovedRefusal();
       // A removal needs the platform's own tables alone, and is made whatever holds the scope. An add waits.
       await this.ensureMigrations(change.op === 'remove' ? 'skip' : 'refuse');
       return this.queue.enqueue(async (): Promise<ScopeMembershipResult> => {
@@ -12230,6 +12581,7 @@ function scopeClass(
      * link, with `by` recorded as the revoker. False for any other capability.
      */
     async revokeBecomeCapabilityFor(tenantId: TenantId, scopeId: ScopeId, id: string, by: PrincipalId): Promise<BoundedBecomeRevoke> {
+      if (this.moveAwaits) throw scopeMovedRefusal();
       await this.ensureMigrations('skip');
       return await this.queue.enqueue(() =>
         revokeBecomeCapabilityAsPrincipal(
@@ -13149,18 +13501,48 @@ function scopeClass(
      * it, and only at those entries: a fresh store, a migration refused for another reason and a refusal after
      * anything ran keep the answer they had, and so does a store sealed by a move of its class into a facet
      * (`scope-class:` as its `to`): the scope stays in this script, so there is nowhere new to send it.
+     * A store that awaits its move says the same: the scope is served where the move began.
      */
     private refuseMovedCopy(): void {
-      if (this.moveSeal?.left) throw scopeMovedRefusal();
-      if (!this.carriedAwayCopy) return;
+      if (this.isMovedCopy()) throw scopeMovedRefusal();
+    }
+
+    private isMovedCopy(): boolean {
+      return this.moveSeal?.left === true || this.moveAwaits !== null || this.carriedToScript;
+    }
+
+    private readCarriedAway(): void {
       const away = this.metaValue(CARRIED_AWAY_KEY);
-      if (away !== null && !(JSON.parse(away) as CarriedAway).to.startsWith(CLASS_MOVE_PREFIX)) throw scopeMovedRefusal();
+      this.carriedAwayCopy = away !== null;
+      this.carriedToScript = away !== null && !carriedWithinScript(away);
+    }
+
+    /**
+     * After whatever may have shut this store or opened it: the time starts where it is shut and none runs, and is
+     * forgotten where it is open. Written only then. A store that was shut before it kept this starts when it wakes, which is later than it was.
+     * A load in pieces that is not finished says neither.
+     */
+    private keepShutSince(): void {
+      if (this.loadInPieces) return;
+      const shut = this.isMovedCopy();
+      if (shut === (this.shutSince !== null)) return;
+      if (shut) this.ctx.storage.kv.put(SHUT_SINCE_KEY, (this.shutSince = Date.now()));
+      else {
+        this.ctx.storage.kv.delete(SHUT_SINCE_KEY);
+        this.shutSince = null;
+      }
+    }
+
+    /** Refuses as moved where this store is not the one the scope is served from. For a caller that writes beside the scope and not in it. */
+    refuseUnlessServed(): void {
+      this.refuseMovedCopy();
     }
 
     private ensureMigrations(whenHeld: 'refuse' | 'skip' | 'migrate' = 'refuse'): Promise<boolean> {
       const migrated = whenHeld === 'migrate' ? this.migrateOnce() : this.migrateUnlessHeld(whenHeld);
       if (!this.owedErasures) return migrated;
-      return migrated.then((applied) => {
+      return migrated.then(async (applied) => {
+        if (this.unarmedCall) await this.armFirst();
         this.finishOwedErasures();
         return applied;
       });
@@ -13475,7 +13857,8 @@ function scopeClass(
         // rejection passes through untouched.
         const mine: Promise<boolean | 'held'> = pass.catch((err: unknown) => {
           // A move's seal refused it, and nothing of it ran: not remembered, so the next call, or an erasure's, runs the pass.
-          if ((isScopeMovingRefusal(err) || isScopeMovedRefusal(err)) && this.migrationPromise === mine) this.migrationPromise = undefined;
+          // Nor did anything of one whose supervisor could not arm for it.
+          if ((isScopeMovingRefusal(err) || isScopeMovedRefusal(err) || err instanceof FacetNotArmed) && this.migrationPromise === mine) this.migrationPromise = undefined;
           throw err;
         }).then(async (applied) => {
           if (applied === 'held') {
@@ -13485,7 +13868,7 @@ function scopeClass(
           }
           // B18: before the first intent this object writes, so a cap it lifts is lifted from the start.
           await this.loadDeliveryModeSeen();
-          if (this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
+          if (await this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
           return applied;
         });
         this.migrationPromise = mine;
@@ -13499,9 +13882,15 @@ function scopeClass(
      * ask is still reached by the batched pass, and failing the request over it protects nothing.
      * True when it wrote the intent.
      */
-    private askReconcileOnWake(upgrade: boolean): boolean {
+    private async askReconcileOnWake(upgrade: boolean): Promise<boolean> {
+      const ask = (mayWrite: boolean) =>
+        reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId, this.intentCapsLifted(), mayWrite);
       try {
-        const asked = reconcileOnWake(this.sql, this.env.SUBSTRAT_VERSION_ID, upgrade, new Date().toISOString(), this.mintIntentId, this.intentCapsLifted());
+        let asked = ask(!this.unarmedCall);
+        if (asked === 'would-write') {
+          await this.armFirst();
+          asked = ask(true);
+        }
         if (asked !== 'requested') return false;
         this.reconcileAskUnsignalled = true;
         return true;
@@ -13780,6 +14169,8 @@ function scopeClass(
       // this journal: nothing to read, plan or repair (`migration-proof.ts`).
       const proof = await this.migrationProofState();
       if (proof.holds) return false;
+      // Everything below may write: the repair and its stamp, a migration.
+      if (this.unarmedCall) await this.armFirst();
       // #2993 part 3: a scope applies only its type's migrations, so it carries no other type's tables.
       const { pending, diverged } = await planMigrations(this.modulesRun(), this.applied);
       if (diverged) {
@@ -13810,8 +14201,8 @@ function scopeClass(
       await this.queue.enqueue(async () => {
         // Before anything of it runs, so a move's seal is no failed migration.
         const sealed = this.moveSealRefusal();
-        if (sealed && !(this.moveSeal?.left && this.erasureMigrates > 0)) throw sealed;
-        // An erasure's pass over a copy a move left: only its own statements go past the seal, never a call's beside it.
+        if (sealed && !this.moveAwaits && !(this.moveSeal?.left && this.erasureMigrates > 0)) throw sealed;
+        // An erasure's pass over a copy a move left, or the pass over a load not served yet: only its own statements go past, never a call's beside it.
         const past = <T>(body: () => T): T => (sealed ? this.pastMoveSeal(body) : body());
         // #286: bookmark the instant before an UPGRADE migrates live data — the
         // backout's rewind point. Skipped on first provision (`applied` empty: an
@@ -14094,15 +14485,17 @@ function scopeClass(
 
     /**
      * The lifecycle the platform last delivered to this scope (#1713), or null for none. `background`: what a
-     * host's background pass holds this scope's work by, so whether it is a kept copy (#1722) as well. An
+     * host's background pass holds this scope's work by, so whether it is a kept copy (#1722) or awaits its move as well. An
      * argument and not a method of its own, because a host can be newer than the scope's code: code from
-     * before it answers the lifecycle alone.
+     * before it answers the lifecycle alone. `deleted`: its storage was destroyed, asked first, since the
+     * tables the rest is read from went with it.
      */
     lifecycle(): StoredScopeLifecycle | null;
-    lifecycle(background: true): { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean };
-    lifecycle(background?: true): StoredScopeLifecycle | null | { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean } {
+    lifecycle(background: true): { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean; deleted?: true };
+    lifecycle(background?: true): StoredScopeLifecycle | null | { lifecycle: StoredScopeLifecycle | null; keptCopy: boolean; deleted?: true } {
+      if (background && this.ctx.storage.kv.get<boolean>(REAPED_MARKER) === true) return { lifecycle: null, keptCopy: false, deleted: true };
       const lifecycle = readLifecycle(this.switchSql());
-      return background ? { lifecycle, keptCopy: this.isKeptCopy() } : lifecycle;
+      return background ? { lifecycle, keptCopy: this.isKeptCopy() || this.moveAwaits !== null } : lifecycle;
     }
 
     /**
@@ -14121,6 +14514,7 @@ function scopeClass(
       tenantId?: TenantId,
     ): Promise<LifecycleDelivery | { refused: 'tenant'; message: string }> {
       const wasHeld = this.heldRefusal() !== null;
+      const workWasHeld = this.visitsItself() && this.recurringHeldUntil(Date.now()) !== null;
       const { verdict, held } = tenantId === undefined ? { verdict: null, held: null } : this.tenantVerdict(tenantId);
       if (verdict === 'foreign') {
         return { refused: 'tenant', message: `lifecycle delivery ${foreignTenant(held, tenantId!)}` };
@@ -14139,6 +14533,12 @@ function scopeClass(
       });
       // Its alarm may have stood still while it was held (`alarm`): what that left due is looked at now.
       if (readLifecycle(this.switchSql())?.scope === 'active' && !this.carriedAwayCopy && (wasHeld || (await this.alarmUnset()))) await this.armAlarmBy(Date.now());
+      // K-69: with no pass to look, the end of the hold does, its tenant's and a pause's too.
+      if (workWasHeld && !this.carriedAwayCopy) {
+        const until = this.recurringHeldUntil(Date.now());
+        if (until === null) await this.askSelfVisit(Date.now());
+        else if (Number.isFinite(until)) await this.armAlarmBy(until);
+      }
       return out;
     }
 
@@ -14316,6 +14716,7 @@ function scopeClass(
      * outcome afterwards, exactly the executor-drain shape (read here, effect there).
      */
     pendingPlatformRequests(): PlatformRequestRawRow[] {
+      this.assertMayRunRequests();
       return this.sql
         .exec(
           `SELECT ${PLATFORM_REQUEST_COLUMNS}
@@ -14330,6 +14731,7 @@ function scopeClass(
      * intents the scope holds. The kernel's reader, as the pure host runs it.
      */
     pendingPlatformRequestPage(after: string | null): PendingPlatformRequestRawPage {
+      this.assertMayRunRequests();
       return readPendingPlatformRequestPage(
         (query, ...params) => this.sql.exec(query, ...params).toArray(),
         after,
@@ -14338,6 +14740,7 @@ function scopeClass(
 
     /** One pending intent by id, or null: what a caller after one request reads, not the backlog. */
     pendingPlatformRequestById(id: string): PlatformRequestRawRow | null {
+      this.assertMayRunRequests();
       return readPendingPlatformRequest((query, ...params) => this.sql.exec(query, ...params).toArray(), id);
     }
 
@@ -15995,6 +16398,7 @@ function scopeClass(
         sourceScopeId,
         exact,
         loadStamp,
+        awaits,
         expect,
         resolveKept,
         markCopy,
@@ -16093,7 +16497,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, acceptSchemaLoss, onSchemaLoss, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
+            { sourceScopeId, exact, loadStamp, ...(awaits !== undefined ? { awaits } : {}), markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, acceptSchemaLoss, onSchemaLoss, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
             repair,
             directory,
             stageId,
@@ -16186,6 +16590,16 @@ function scopeClass(
       // A store a move holds still takes no load: the source's is what the move copied, and the target's is what the
       // route is about to change to. The tombstone a source gets once the route has changed is the one exception, and
       // staff's resolution of a kept copy the other.
+      // No class move takes a store that is a script move's alone, whatever became of its hold: one left, or one that awaits
+      // its move. Nor one opened again since the rollback by wakes was asked for, which neither stamp nor revision need show.
+      if (wipesMovedSource === false) {
+        const refused = this.moveSeal?.left || this.moveAwaits ? scopeMovedRefusal()
+          : expect?.opens !== undefined && expect.opens !== this.opens() ? substratError('conflict', FACET_RETURNED_REFUSAL) : null;
+        if (refused) {
+          notThisMoves.add(refused);
+          throw refused;
+        }
+      }
       const sealed = moveSealInForce(this.moveSeal, Date.now());
       if (sealed && !sealed.left && !resolveKept && !(wipesMovedSource && sealed.side === 'source')) throw scopeMovingRefusal();
       // #2450: the staged load is still the one this commit names: a later carry's first page
@@ -16247,6 +16661,7 @@ function scopeClass(
         if (
           before.loadStamp !== expect.loadStamp ||
           (expect.revision !== undefined && before.revision !== expect.revision) ||
+          (expect.awaits !== undefined && before.awaits !== expect.awaits) ||
           (expect.markedCopy !== undefined && this.markedCopy() !== expect.markedCopy) ||
           (expect.lifecycle !== undefined && lifecycleKey(readLifecycle(this.switchSql())) !== expect.lifecycle)
         ) {
@@ -16425,7 +16840,7 @@ function scopeClass(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
       { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore, schemaLoss }: LoadOpened,
-      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap, acceptSchemaLoss, onSchemaLoss }: ImportDumpOptions,
+      { sourceScopeId, exact, loadStamp, awaits, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap, acceptSchemaLoss, onSchemaLoss }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
       stageId: string | undefined,
@@ -16435,6 +16850,14 @@ function scopeClass(
       if (stageId !== undefined) this.dropStage();
       // What a move held still, or left, was the store before this load.
       if (this.moveSeal) this.ctx.storage.kv.delete(MOVE_SEAL_KEY);
+      // Shut from the moment this commits, so nothing is answered here before the route has changed.
+      if (awaits !== undefined && loadStamp) {
+        this.ctx.storage.kv.put(MOVE_AWAITS_KEY, { moveId: awaits, loadStamp } satisfies MoveAwaits);
+        // In the same step, so no store is shut without a look to come. What an earlier alarm was for is not done while it is shut.
+        const first = Date.now() + AWAITS_ASK_MS;
+        if (runtime === 'facet') this.#facetWakeAt = Math.min(this.#facetWakeAt ?? first, first);
+        else void this.ctx.storage.setAlarm(first);
+      } else if (this.moveAwaits) this.ctx.storage.kv.delete(MOVE_AWAITS_KEY);
       // A move's last step: from now this object holds the scope, and the rewind points of the storage it came from are not its own.
       if (movedPeerCap !== undefined) this.ctx.storage.kv.put(HELD_SINCE_KEY, new Date().toISOString());
       // #1738: a dump's `provisioned_for` names the scope (and tenant) it was captured from,
@@ -16566,7 +16989,7 @@ function scopeClass(
 
     /** After a load commits: what this object holds in memory about its store, read again. */
     private async afterLoad(): Promise<void> {
-      this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      this.readCarriedAway();
       // The loaded outbox has not been looked through for what the module consumers are owed.
       this.consumersSettledAt = null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
@@ -16615,15 +17038,20 @@ function scopeClass(
       const oldPositions = await this.ctx.storage.list<ContinuationPosition>({ prefix: 'continuation:position:' });
       for (const name of oldPositions.keys()) await this.ctx.storage.delete(name);
       this.readHolds();
+      await this.askVisitAfterLoad();
     }
 
-    /** What holds this store, in one read: a load in pieces not finished, and a move's seal. */
+    /** What holds this store, in one read: a load in pieces not finished, a move's seal, and the move it awaits. */
     private readHolds(): void {
       const held = new Map(this.ctx.storage.kv.list({ prefix: STAGED_LOAD_KEY }));
       this.loadInPieces = held.has(STAGED_LOAD_KEY);
       const seal = (held.get(MOVE_SEAL_KEY) as MoveSeal | undefined) ?? null;
       // One taken on what a load has replaced holds nothing. The stamp is read only where there is one.
       this.moveSeal = seal !== null && seal.loadStamp === this.loadStamp() ? seal : null;
+      const awaits = (held.get(MOVE_AWAITS_KEY) as MoveAwaits | undefined) ?? null;
+      this.moveAwaits = awaits !== null && awaits.loadStamp === this.loadStamp() ? awaits : null;
+      this.shutSince = (held.get(SHUT_SINCE_KEY) as number | undefined) ?? null;
+      this.keepShutSince();
     }
 
     /**
@@ -17207,7 +17635,7 @@ function scopeClass(
           }
         });
         this.loadInPieces = true;
-        this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+        this.readCarriedAway();
         this.captureIdleAt = undefined;
         return false;
       }
@@ -17572,7 +18000,10 @@ function scopeClass(
         if (markCopy) this.revision.bookkeeping(() => markCopyOrigin(this.switchSql(), new Date().toISOString()));
         return { released: true } as const;
       });
-      if ('released' in released) this.moveSeal = null;
+      if ('released' in released) {
+        this.moveSeal = null;
+        this.keepShutSince();
+      }
       return released;
     }
 
@@ -17606,7 +18037,7 @@ function scopeClass(
 
     /** What a carry's restore into this store expects to find unchanged (#1722): see `LoadMarker`. */
     loadMarker(): LoadMarker {
-      return { loadStamp: this.metaValue(LOAD_STAMP_KEY), revision: this.metaValue(WRITE_REVISION_KEY) };
+      return { loadStamp: this.metaValue(LOAD_STAMP_KEY), revision: this.metaValue(WRITE_REVISION_KEY), awaits: this.moveAwaits?.moveId ?? null, shutSince: this.shutSince };
     }
 
     /**
@@ -17621,23 +18052,46 @@ function scopeClass(
         if (judged.seal) this.ctx.storage.kv.put(MOVE_SEAL_KEY, judged.seal);
         else this.ctx.storage.kv.delete(MOVE_SEAL_KEY);
         this.moveSeal = judged.seal;
+        if (call.act === 'open') this.ctx.storage.kv.put(OPENS_KEY, this.opens() + 1);
+        if (judged.opened) {
+          this.ctx.storage.kv.delete(MOVE_AWAITS_KEY);
+          this.moveAwaits = null;
+        }
+        this.keepShutSince();
         return { done: true };
       }).then(async (answer) => {
-        // A store served again does its own work again: its alarm armed nothing while it was left.
-        if (call.act === 'open' && 'done' in answer) await this.armAlarmBy(Date.now());
+        // A store served again does its own work again: its alarm armed nothing while it was left, or awaited its move.
+        // Nor was it told that what waits in it is its own to ask for (`noteServed`), where it was still shut when the platform said it is served.
+        if (call.act === 'open' && 'done' in answer) {
+          await this.wakeForLoadedWork();
+          await this.armAlarmBy(Date.now());
+        }
         return answer;
       });
     }
 
-    /** Why a move's seal refuses a write here now, or null. A target takes writes: only its loads are held (`loadOpen`). */
+    /** How often a move between scripts was opened here (`OPENS_KEY`). */
+    private opens(): number {
+      return this.ctx.storage.kv.get<number>(OPENS_KEY) ?? 0;
+    }
+
+    /** Why a move refuses a write here now, or null. A target takes writes once it is opened: until then its loads alone are its move's (`loadOpen`). */
     private moveSealRefusal(): Error | null {
-      if (this.moveSeal === null || this.pastSeal > 0) return null;
+      if (this.pastSeal > 0) return null;
+      if (this.moveAwaits) return scopeMovedRefusal();
+      if (this.moveSeal === null) return null;
       const seal = moveSealInForce(this.moveSeal, Date.now());
       if (seal?.side !== 'source') return null;
       return seal.left ? scopeMovedRefusal() : scopeMovingRefusal();
     }
 
-    /** The writes a sealed store takes: an erasure, which waits for no move, and a kept copy's own mark. */
+    /** A request read here is run by the platform and settled here. So a store that would refuse the settle refuses the read, in the same words: none runs twice. */
+    private assertMayRunRequests(): void {
+      const refused = this.moveSealRefusal();
+      if (refused) throw refused;
+    }
+
+    /** The writes a shut store takes: an erasure, which waits for no move, a kept copy's own mark, and what a move brings after its load. */
     private pastMoveSeal<T>(body: () => T): T {
       this.pastSeal++;
       try {
@@ -17707,11 +18161,20 @@ function scopeClass(
         expectRevision,
         expectMarkedCopy,
         expectLifecycle,
+        expectAwaits,
+        expectOpens,
+        notAfter,
         protectIfChanged,
         markCopy,
         transitionFence,
         dropStage,
       }: {
+        /** The move whose load this is to remove: only while the store still awaits it, so never once it was served. */
+        expectAwaits?: string;
+        /** Of a rollback by wakes: the store's count of opens when it was asked for (`FacetRollbackRequest.opens`). */
+        expectOpens?: number;
+        /** When the caller's hold on the scope's route may end (ISO), by this store's clock: later than that nothing is wiped or marked. */
+        notAfter?: string;
         /** The write revision the carry's export read; absent from a platform that read none. */
         expectRevision?: string | null;
         /** D-83 (Track B): whether the store was marked a copy when the move's check read it. A mark
@@ -17747,11 +18210,15 @@ function scopeClass(
             ...(expectRevision !== undefined ? { revision: expectRevision } : {}),
             ...(expectMarkedCopy !== undefined ? { markedCopy: expectMarkedCopy } : {}),
             ...(expectLifecycle !== undefined ? { lifecycle: expectLifecycle } : {}),
+            ...(expectAwaits !== undefined ? { awaits: expectAwaits } : {}),
+            ...(expectOpens !== undefined ? { opens: expectOpens } : {}),
           },
           // #2005: a copy wiped is still a copy. The drop-and-replay takes the copy-origin row
           // with everything else, so it is written again, or the tombstone would read as primary.
           markCopy: copy,
-          ...(transitionFence !== undefined ? { transitionFence } : { wipesMovedSource: true }),
+          ...(notAfter !== undefined ? { fence: { notAfter } } : {}),
+          ...(transitionFence !== undefined ? { transitionFence } : {}),
+          wipesMovedSource: transitionFence === undefined,
         });
         const stage = dropStage ? this.stageHead() : null;
         if (stage) this.discardStagedDump(stage.stageId);
@@ -17765,8 +18232,11 @@ function scopeClass(
         for (const ws of this.liveSubscriptionSockets()) closeQuietly(ws, 1012, 'the scope moved; reconnect');
         return true;
       } catch (e) {
-        // A superseded move's tombstone: this store is not its to touch, so nothing is marked or kept.
-        if (e instanceof Error && fenceRefusals.has(e)) throw toRpcError(e);
+        // A superseded move's tombstone, or one that came too late: this store is not its to touch, so nothing is marked or kept.
+        if (e instanceof Error && fenceRefusals.has(e)) {
+          throw toRpcError(notAfter === undefined ? e : substratError('precondition_failed', 'the wipe came too late; nothing was wiped'));
+        }
+        if (e instanceof Error && notThisMoves.has(e)) throw toRpcError(e);
         const code = errorCodeOf(e);
         // Only on the directory's word: the store's own marker, read before the refused load, may
         // have been cleared by staff since (Codex #2008 r12), and marking it again would undo that.
@@ -17832,7 +18302,7 @@ function scopeClass(
      * toward the object form is written; otherwise the token is admitted, so a tombstone under a lower one
      * (a holder whose lease lapsed) is refused from now on (`admitTransitionFence`), and `fenced`.
      */
-    async fenceRollback(fence: number): Promise<FacetRollbackFence> {
+    async fenceRollback(fence: number, opensAtAsk?: number): Promise<FacetRollbackFence> {
       const away = this.metaValue(CARRIED_AWAY_KEY);
       if (away && (JSON.parse(away) as CarriedAway).to === classMoveTarget('object')) return { sealed: true };
       try {
@@ -17840,7 +18310,9 @@ function scopeClass(
       } catch {
         return { refused: 'superseded' };
       }
-      return { fenced: true };
+      if (this.moveSeal?.left) return { fenced: true, left: true };
+      if (this.moveAwaits) return { fenced: true, awaits: true };
+      return opensAtAsk !== undefined && opensAtAsk !== this.opens() ? { fenced: true, returned: true } : { fenced: true };
     }
 
     /**
@@ -18035,7 +18507,8 @@ function scopeClass(
         if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
           throw substratError('validation_failed', `a page of attachment text holds at most ${ATTACHMENT_TEXT_TAKE_MAX_ROWS} rows`);
         }
-        return this.revision.transactionSync(() => {
+        const take = <T>(body: () => T): T => this.revision.transactionSync(() => (this.moveAwaits ? this.pastMoveSeal(body) : body()));
+        return take(() => {
           const now = this.loadMarker();
           const { expect } = opts;
           if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
@@ -18101,7 +18574,7 @@ function scopeClass(
       scopeId: ScopeId,
       expectLoadStamp: string | null,
       carriedAway: CarriedAway,
-      opts: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean } = {},
+      opts: { expectRevision?: string | null; expectAwaits?: string; notAfter?: string; protectIfChanged?: boolean; markCopy?: boolean } = {},
     ): Promise<boolean> {
       return this.wipeCarried(scopeId, expectLoadStamp, carriedAway, opts);
     }
@@ -18596,8 +19069,8 @@ function scopeClass(
      * and a deletion take it at once), the facet fenced on its token before anything else touches it, the
      * copy paused at the budget and continued by the next wake from where it was recorded
      * (`FACET_ROLLBACK_KEY`), the route moved back after the facet's seal. A try that fails is counted, and
-     * the next waits out the move's backoff; after as many failed tries that copied as a move may, it stops
-     * by itself. A request whose move is no longer the one the record names is void and dropped.
+     * the next waits out the move's backoff; after as many failed tries that copied as a move may, or at once
+     * where the scope is not served here, or came back since it was asked (`facetNotServedHere`), it stops by itself. A request whose move is no longer the one the record names is void and dropped.
      */
     private async facetRollbackOnWake(): Promise<void> {
       const { storage } = this.ctx;
@@ -18624,14 +19097,18 @@ function scopeClass(
         return;
       }
       const fence = claimed.fence;
+      const opens = request.opens ?? 0;
       const copyUntil = Date.now() + facetMoveWake.budgetMs;
       let copied = false;
       let wipe = false;
+      let notHere: ReturnType<typeof facetNotServedHere> = null;
       try {
         // Decided in the facet: sealed toward this object already (the route is all that is left), or
         // fenced, so no holder whose lease lapsed can seal it after this one.
-        const fenced = await facet.fenceRollback(fence);
+        const fenced = await facet.fenceRollback(fence, opens);
         if ('refused' in fenced) throw new FacetMoveClaimLost();
+        notHere = facetNotServedHere(fenced);
+        if (notHere) throw new FacetMoveError(notHere.refusal);
         let routedBack = false;
         const routeBack = async (): Promise<void> => {
           // Only to the load the facet's seal names; moved by this scope's own wake, so the move state shows it.
@@ -18662,6 +19139,8 @@ function scopeClass(
             to: inOwnTurn(this as unknown as FacetMoveSide),
             toClass: 'object',
             fence,
+            // Asked again in the seal's own step: the scope may go and come back while this run copies.
+            sourceOpens: opens,
             keepCopying: () => Date.now() < copyUntil,
             // A wake never pauses while it holds the scope's calls (`copyAndSeal`'s boundary): they wait at
             // most the hold's bound, and the hold ends with the run.
@@ -18691,12 +19170,14 @@ function scopeClass(
         // A wake that lost the scope (withdrawn, or an erasure or a deletion took it) records nothing: what
         // took the scope decides what follows.
         if (err instanceof FacetMoveClaimLost || !this.rollbackWakeHolds(claim, request)) return;
+        // Gone, or gone and back, while this run copied: the facet says so, and no later try can end otherwise.
+        notHere ??= await facet.fenceRollback(fence, opens).then(facetNotServedHere, () => null);
         const attempts = request.attempts + 1;
         const copiedTries = (request.copiedTries ?? 0) + (copied ? 1 : 0);
         const lastError = err instanceof Error ? err.message : String(err);
-        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
+        const stop = notHere !== null || copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
         const stopped: FacetMoveStopped | undefined = stop
-          ? await this.facetRollbackStopped(facet, facetRollbackTriesDetail(copiedTries, lastError))
+          ? await this.facetRollbackStopped(facet, notHere ? notHere.stopped : facetRollbackTriesDetail(copiedTries, lastError))
           : undefined;
         const recorded = storage.transactionSync(() => {
           if (!this.rollbackWakeHolds(claim, request)) return false;
@@ -18837,6 +19318,7 @@ function scopeClass(
         handoff: (await storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null,
         wake: (await storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null,
         dueAlarm: (await storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null,
+        selfVisit: storage.kv.get<number>(SELF_VISIT_KEY) ?? null,
       };
     }
 
@@ -18861,6 +19343,8 @@ function scopeClass(
         [DELIVERY_HANDOFF_KEY, state.handoff],
         [SCOPE_WAKE_KEY, state.wake],
         [PURGE_ALARM_KEY, state.dueAlarm],
+        // Absent from a side built before it was carried.
+        [SELF_VISIT_KEY, state.selfVisit ?? null],
       ];
       storage.transactionSync(() => {
         for (const [key, value] of entries) {
@@ -18964,21 +19448,26 @@ function scopeClass(
      * Register a rollback that this scope's own wakes run (`FACET_ROLLBACK_REQUEST_KEY`), for a moved scope
      * whose rollback does not fit one platform call. Refused, nothing is written: `not-moved` (no facet
      * serves the scope), `no-class` (the script binds no supervisor class to read the facet through). One
-     * registered already is answered as it stands; one that stopped by itself is asked afresh.
+     * registered already is answered as it stands; one that stopped by itself, or that the scope has gone away and
+     * come back since, is asked afresh.
      */
     async requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer> {
       this.assertObjectForm('requestFacetRollback');
-      if (!this.env.SCOPE_SUPERVISED) return { refused: 'no-class' };
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!target) return { refused: 'no-class' };
       if ((await this.scopeClassHere()) !== 'supervised') return { refused: 'not-moved' };
       // A move sealed and not yet recorded is recorded first: the request is bound to the record.
       await this.recordSealedMove();
+      // And to the facet's own count of opens, read before the request is written: an open in between stops it.
+      const { opens } = await (target.get(target.idFromName(scopeId)) as unknown as RollbackFacet).sweepFenceFacts();
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class !== 'supervised') return { refused: 'not-moved' };
       const { kv } = this.ctx.storage;
       const held = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
-      const fresh = !held || held.stopped !== undefined || !this.rollbackRequestCurrent(held, record);
+      // Gone and back since `held` was asked for: its next wake would only stop it.
+      const fresh = !held || held.stopped !== undefined || (held.opens ?? 0) !== opens || !this.rollbackRequestCurrent(held, record);
       const request: FacetRollbackRequest = fresh
-        ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0, move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) } }
+        ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0, opens, move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) } }
         : held;
       if (fresh) kv.put(FACET_ROLLBACK_REQUEST_KEY, request);
       await this.armAlarmBy(Date.now());
@@ -20647,11 +21136,9 @@ function scopeClass(
         verifiedEmail: verifiedEmail ?? null,
         // K-63: the platform's profile copy, read for this scope only, through the one kernel function.
         personProfile: (person: PrincipalId) => {
-          if (options.personProfiles !== undefined) outside?.('a person profile');
-          return readPersonProfile(
-            options.personProfiles === undefined ? undefined : (at) => options.personProfiles!(this.env, at),
-            { tenantId, scopeId, principal: person },
-          );
+          const reader = this.profileReader();
+          if (reader !== undefined) outside?.('a person profile');
+          return readPersonProfile(reader, { tenantId, scopeId, principal: person });
         },
         pageContinuation: (list, query) => visibleContinuation(
           this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy(), answers),
@@ -21624,7 +22111,7 @@ const OWED_ERASURE_PASSES: ReadonlySet<string> = new Set([
   'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
   'stageOwedErasures', 'wipeCarried', 'wipeCarriedPlatform', 'keptCopy', 'keptCopyPlatform', 'releaseKeptCopy', 'releaseKeptCopyPlatform',
   'destroyStorage', 'scopeClassHere', 'claimScopeTransition', 'releaseScopeTransition', 'loadMarker', 'loadMarkerPlatform', 'moveSealPlatform', 'moveCheck',
-  'migrate', 'retryMigrations', 'migrationFailure', 'migrationAttemptsOnInstance', 'reservationHere',
+  'migrate', 'retryMigrations', 'migrationFailure', 'migrationAttemptsOnInstance', 'reservationHere', 'refuseUnlessServed',
 ]);
 
 /**

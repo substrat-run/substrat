@@ -1,4 +1,4 @@
-import type { PlatformActorId, TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, type PlatformActorId, type TenantId, type VerticalServingState } from '@substrat-run/contracts';
 import { runningVersionOf, type HostAdmin, type ServingPointer } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -55,6 +55,24 @@ export interface ScopeDeploymentLadder {
   ownerOf: (actor: PlatformActorId, slug: string) => Promise<TenantId | null | undefined>;
   /** The tenant's own slug, or null when it cannot be read. */
   tenantSlugOf: (actor: PlatformActorId, tenantId: TenantId) => Promise<string | null>;
+}
+
+/**
+ * The script `slug` is served from, or null where it is served from none: nothing is served in place yet, or no app is
+ * registered under it. A read that failed is thrown. It is no answer, and the script a caller would take
+ * instead is another one.
+ */
+export async function servingIfAny(
+  admin: Pick<HostAdmin, 'verticalServing'>,
+  actor: PlatformActorId,
+  slug: string,
+): Promise<VerticalServingState | null> {
+  try {
+    return await admin.verticalServing(actor, slug);
+  } catch (e) {
+    if (errorCodeOf(e) === 'not_found') return null;
+    throw e;
+  }
 }
 
 /**

@@ -44,7 +44,9 @@ import {
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
+  PLATFORM_SELF_VISIT_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
+  PLATFORM_LAKE_PRUNE_JUDGED_MARK,
   type DeployManifest,
 } from '@substrat-run/contracts';
 import {
@@ -74,6 +76,7 @@ import {
   platformEntryFlags,
   platformBrokerDecision,
   platformLakePruneAskDecision,
+  platformLakePruneJudgedDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,
@@ -81,11 +84,13 @@ import {
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
+  platformSelfVisitDecision,
   platformPassesDecision,
   platformHostDecision,
   platformRoutesFacetDecision,
   platformScopeFacetDecision,
   platformEntrySkipReason,
+  keptClassRefusal,
   platformSweeperDecision,
   withPlatformEntry,
 } from '../src/platform-entry.js';
@@ -173,6 +178,14 @@ describe('withPlatformEntry (#1893)', () => {
     const old = bundle([js('worker.js', 'console.log(JSON.stringify({ substrat: "invocation", status }))')]);
     expect(platformEntrySkipReason(old)).toMatch(/predates/);
     expect(withPlatformEntry(old)).toBe(old);
+  });
+
+  it.each(['SweeperDO', PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, 'SupervisedScopeDO'])('such a bundle is refused on a script that has run %s, unless it declares the class', (cls) => {
+    const old = bundle([js('worker.js', 'console.log(JSON.stringify({ substrat: "invocation", status }))')]);
+    expect(keptClassRefusal(old, ['ScopeDO', cls], ['ScopeDO'])).toContain(`keeps ${cls} on the script`);
+    expect(keptClassRefusal(old, ['ScopeDO', cls], ['ScopeDO', cls])).toBeNull();
+    expect(keptClassRefusal(old, ['ScopeDO'], ['ScopeDO'])).toBeNull();
+    expect(keptClassRefusal(bundle(), ['ScopeDO', cls], ['ScopeDO'])).toBeNull();
   });
 
   it('does not read the fault line as the invocation line', () => {
@@ -379,6 +392,18 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     expect(platformLakePruneAskDecision({ supply: true }, asking)).toEqual({ supply: true });
     expect(platformLakePruneAskDecision({ supply: false }, asking)).toEqual({ supply: false });
     expect(platformLakePruneAskDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+    // The judged check is its own mark: a bundle that only asks is the older one.
+    const judges = bundle([js('worker.js', `export default {}; class S { ${PLATFORM_LAKE_PRUNE_JUDGED_MARK}() {} }`)]);
+    expect([judges, asking].map((b) => platformLakePruneJudgedDecision({ supply: true }, b).supply)).toEqual([true, false]);
+    expect(platformLakePruneJudgedDecision({ supply: false }, judges)).toEqual({ supply: false });
+  });
+
+  it("records that a version's scopes need no sweeper only where its own code carries the mark and registers their host (K-69)", () => {
+    const host = `globalThis[Symbol.for("${PLATFORM_SWEEP_HOST_KEY}")] = h;`;
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `${host} const k = "${PLATFORM_SELF_VISIT_MARK}"; export default {}`)]))).toBe(true);
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `${host} export default {}`), js(PLATFORM_SCOPE_FACET_MODULE, PLATFORM_SELF_VISIT_MARK)]))).toBe(true);
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `${host} export default {}`), js(PLATFORM_SWEEPER_MODULE, PLATFORM_SELF_VISIT_MARK)]))).toBe(false);
+    expect(platformSelfVisitDecision(bundle([js('worker.js', `const k = "${PLATFORM_SELF_VISIT_MARK}"; export default {}`)]))).toBe(false);
   });
 
   it("records that a version's scopes hand a sweeper's report to the broker only where the bundle carries #4281 (G)", () => {

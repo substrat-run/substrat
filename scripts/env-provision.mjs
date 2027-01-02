@@ -59,7 +59,8 @@
  *      generated only when NO worker holds it yet. A key blank in the file but live on a worker
  *      is left alone and reported: rotating a box key silently would orphan every credential it
  *      sealed (`--rotate KEY` does it on purpose). Then the file is pushed with
- *      `secrets.mjs push`, which re-puts PLATFORM_SECRET/ROUTER_SECRET on the vertical fleet too.
+ *      `secrets.mjs push`, which leaves the app scripts alone. After `--rotate PLATFORM_SECRET` or
+ *      `--rotate ROUTER_SECRET` the run names the command that writes the new pair onto them.
  *      A REQUIRED secret neither in the file nor live (the OIDC clients, the GitHub App: values
  *      only a person can obtain) stops the run here with the list.
  *   6. Deploy (`--deploy` only), in the order CI's deploy-test job uses.
@@ -1265,21 +1266,20 @@ async function main() {
   }
   ok('every required secret is in the file or already live');
   // `--allow-incomplete`: the gap check above is stricter than push's own, because it counts what
-  // is live. The fleet re-put needs both verification secrets in hand; when the file lacks them,
-  // they are the live values this run did not touch, and the fleet already verifies against them.
-  // Judged on what push will READ: in a dry run the values generated above exist only in memory,
-  // and the file on disk is what push re-parses. Push's fleet re-put needs these four in it.
-  const pushReads = DRY ? readValues() : values;
+  // is live. Push leaves the app scripts alone: the pair written over the values an app holds of its
+  // own would take it out of reach (K-58 step 7).
   const pushArgs = ['scripts/secrets.mjs', 'push', '--env', ENV, '--allow-incomplete'];
-  if (['CF_API_TOKEN', 'CF_ACCOUNT_ID', 'PLATFORM_SECRET', 'ROUTER_SECRET'].some((k) => !pushReads[k])) {
-    pushArgs.push('--skip-verticals');
-  }
   if (DRY) pushArgs.push('--dry-run');
   if (DRY && !existsSync(FILE)) note(`push not previewed: ${FILE_REL} does not exist yet`);
   else {
     console.log(`  $ node ${pushArgs.join(' ')}`);
     const push = spawnSync('node', pushArgs, { cwd: ROOT, env: childEnv, stdio: 'inherit' });
     if (push.status !== 0) fail('secrets.mjs push failed');
+  }
+  const pair = ['PLATFORM_SECRET', 'ROUTER_SECRET'].filter((k) => ROTATE.has(k));
+  if (pair.length) {
+    warn(`${pair.join(', ')} rotated: an app script still holding the old value refuses every call until it has the new one`);
+    summary.manual.push(`node scripts/secrets.mjs verticals --env ${ENV} (writes over the values an app holds of its own)`);
   }
 
   // ── 6. deploy ──

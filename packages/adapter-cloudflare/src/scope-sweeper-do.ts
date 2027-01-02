@@ -71,6 +71,8 @@ export interface ScopeSweepReport {
    * first pass after the scope is live again picks all of it up. Absent on a host that cannot say.
    */
   held?: number;
+  /** Roster scopes found deleted, and dropped from the roster. Absent when none was. */
+  forgotten?: number;
   /** K-69: what the net did this pass (`SUBSTRAT_SWEEP_NET`). Absent while the switch is off. */
   net?: SweepNetReport;
   /** Per-unit failures; the pass records and steps over each, never aborts. */
@@ -111,7 +113,7 @@ export interface SweepNetReport {
   missedScopes?: ScopeId[];
 }
 
-/** K-69: the switch's two values. Anything else, or unset, is off: every pass visits every scope. */
+/** K-69: the switch's two net values. Any other, or unset, is off: every pass visits every scope (`retired` is `SWEEPER_RETIRED_KEY`'s). */
 export type SweepNetMode = 'on' | 'compare';
 /** K-69: the binding the switch is read from, on the script the sweeper runs in. Nothing binds it yet. */
 export const SWEEP_NET_BINDING = 'SUBSTRAT_SWEEP_NET';
@@ -188,6 +190,14 @@ export const sweepNetOf = (env: unknown): SweepNetMode | null => {
 };
 
 /**
+ * K-69: where a script's own scope class registers the rule that says its sweeper is retired (`sweeperRetired`,
+ * `scope-self-visit.ts`), a function of the script's env. Registered by that class and not known here: the
+ * platform supplies a sweeper newer than the app, which must not stand down before scopes that cannot visit
+ * themselves.
+ */
+export const SWEEPER_RETIRED_KEY = 'substrat.sweeper-retired';
+
+/**
  * #3540: what a scope's purge alarm is told by `runScopePurges`. `held` means nothing could run for a
  * reason that is not the scope's to retry on a clock — it is off this sweeper's roster (a copy, or a
  * scope this deployment does not serve), its lifecycle holds it, or its module's schedules are switched
@@ -244,9 +254,9 @@ export interface ScopeSweepHost {
    * #1713: whether the scope's lifecycle holds its work — the ONE gate a pass asks before any
    * phase, so a held scope is skipped whole rather than refused phase by phase. Optional so a
    * fake host (and a pre-widening deployment) keeps compiling; the host's own entry points hold
-   * a scope either way.
+   * a scope either way. `deleted`: its storage is gone for good, and the pass drops it from the roster.
    */
-  lifecycleHeld?(scopeId: ScopeId): Promise<boolean>;
+  lifecycleHeld?(scopeId: ScopeId): Promise<boolean | 'deleted'>;
   runDueJobs(tenantId: TenantId, scopeId: ScopeId): Promise<JobDriveReport>;
   /**
    * #3443: start (or coalesce onto the live) run of a registered job — what a `startJobs` hook
@@ -595,6 +605,9 @@ export function defineScopeSweeperDO<Env>(
 
     /** The loop: one pass, then re-arm. Never throws (see the class doc). */
     async alarm(): Promise<void> {
+      // K-69: retired, it runs nothing and sets no next alarm. The roster stays, so a reconcile under the switch
+      // turned back starts it again. One that drives an app's jobs keeps its passes: no scope does that for itself.
+      if (!config.runJobs && (globalThis as unknown as Record<symbol, ((env: unknown) => boolean) | undefined>)[Symbol.for(SWEEPER_RETIRED_KEY)]?.(this.env)) return;
       await this.#run();
     }
 
@@ -741,7 +754,14 @@ export function defineScopeSweeperDO<Env>(
           let netOverdue = false;
           if (host.lifecycleHeld) {
             try {
-              if (await host.lifecycleHeld(scopeId)) {
+              const held = await host.lifecycleHeld(scopeId);
+              if (held === 'deleted') {
+                // Deleted while nothing told this sweeper, as while a version without schedules served.
+                await this.forgetScope(scopeId);
+                report.forgotten = (report.forgotten ?? 0) + 1;
+                continue;
+              }
+              if (held) {
                 report.held = (report.held ?? 0) + 1;
                 allMarked = false;
                 if (net && !wouldSkip && marked) await this.#markNet(scopeId, null);
@@ -1150,6 +1170,8 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export interface ScopeAlarmWork {
   readonly retries?: boolean;
   readonly freshness?: boolean;
+  /** K-69: with no sweeper bound, the scope's visit to itself (`scope-self-visit.ts`), made by its supervisor. Alone. */
+  readonly visit?: boolean;
 }
 
 export async function runScopeDueWork(

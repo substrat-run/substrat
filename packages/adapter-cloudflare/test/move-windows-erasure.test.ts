@@ -87,7 +87,7 @@ describe.each(MOVERS)('a person erased around %s', (_name, make) => {
     const { n, gone, go, from } = await make();
     let erased: Said | undefined;
     w.steps.after = async (call) => {
-      if (call.path !== '/internal/move-seal' || call.act !== 'release' || call.script !== 'B' || (await w.refOf(n)) === from) return;
+      if (call.path !== '/internal/move-seal' || call.act !== 'open' || call.script !== 'B' || (await w.refOf(n)) === from) return;
       delete w.steps.after;
       erased = await w.shred(n, gone);
     };

@@ -585,8 +585,37 @@ one summary row with their number in the first one's record (`rowsHeld` on the l
 writes about one row per scope, at most 21 a pass, and none more while it lasts; a healthy fleet writes none. The pure host has no
 sweeper and no counterpart.
 
+**With no sweeper bound** (K-69). A scope whose script binds no `SWEEPER`, and whose bundle registers the app's
+host, does all of its recurring work from its own alarm, and no due switch is read: there is no pass to divide
+the work with. What only a pass did, the scope does for itself (`scope-self-visit.ts`): once the platform notes
+it (a provision, a seat, a reconcile, so after each promote), its alarm visits it once and takes over the
+executor retries, the first attempts and the freshness checks of the version noted. A module switched back on
+asks for the same visit, and a run that was refused is asked for again within the hour. A scope held by a
+suspension, an archive, a pause or a serving hold, its own or its tenant's, takes nothing over and does not wake
+for it: the delivery that lifts the hold asks for the visit, and a pause arms its own end. A visit is also asked for by the
+platform's daily size reading of the scope (`databaseSizeIfHeld`): an idle scope commits nothing, so a lost alarm
+has no other way back. A scope the platform routes to and never noted runs nothing, and each reading then logs
+`scope-not-noted` with its ids. A facet's
+supervisor makes the visit and the runs, with the app's host, where it asked the sweeper. The scope files no
+pulse, so the dashboard judges such a version's schedules by their own runs and never calls its sweeper silent.
+A sweeper's `startJobs` hook has no counterpart. An app built on a release before this, pushed without a
+sweeper, would run nothing: the sweeper leaves an app only once it is pushed on one that has it, which its
+bundle says (`PLATFORM_SELF_VISIT_MARK`).
+
+**With its sweeper retired** (K-69). A generated entry binds a sweeper of its own, so an app pushed once would
+still have to be pushed again to lose it. `VERTICAL_SWEEP_NET=retired:` with `all` or app IDs says it instead,
+at the app's next push or serve: `SUBSTRAT_SWEEP_NET=retired` on a script whose scope class can visit itself
+and whose host is registered is the case above, though `SWEEPER` is bound. The sweeper's alarm then visits
+nothing and sets no next one; its roster stays. Reconcile the app's scopes after it, so each makes its first
+visit at once; one left out makes it at its next daily size reading, and until then its alarm runs what it held. A build from before reads the value as unbound and its sweeper passes as before, so the
+setting may name an app too early: nothing stops. Nor is anything done twice while both run, since a pass
+asks the scope before it runs what the alarm holds. *Which apps can take it* is the `self-visit` row of the
+control plane's old-build list (`GET /api/old-build-paths`): it names the scopes whose served version was not
+pushed on a release that has this, read from the version's stored manifest (`platformSelfVisit`). *The way back*:
+unset the setting, or name another mode, serve the app, and reconcile its scopes, which starts the sweeper again.
+
 **Binding the net.** The uploader binds both switches per app from two control-plane settings:
-`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:` or `on:`, then `all` or
+`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:`, `on:` or `retired:`, then `all` or
 app IDs). A setting reaches an app's scripts at its next upload or in-place serve (a push, a promote, a
 rollback), never a script already deployed. Without the first-attempt switch the net proves no scope of a
 script that registers executors (connector events), since no drain then answers `alarmOwned`; a script that
@@ -751,6 +780,10 @@ it:
   backout carry out the record and never re-decide, so none of them can refuse a version that
   was accepted, and a version pushed before the record existed keeps what it had — no
   platform sweeper.
+- **A later version without schedules.** The script goes on exporting the class, since Cloudflare refuses an upload
+  that stops exporting one it still has objects of. Nothing binds it then, its alarm does nothing, and its roster
+  stays, so a version with schedules served after it starts the sweep again at its reconcile. A scope deleted
+  meanwhile is still on that roster: the first pass that visits it is answered `deleted` and drops it.
 - **Which plane.** A plane from before #1902 supplies nothing, so a CLI that leaves the
   sweeper to the platform asks first: every control-plane response lists
   `x-substrat-platform-features: scope-sweeper` (the capability half of the handshake the CLI

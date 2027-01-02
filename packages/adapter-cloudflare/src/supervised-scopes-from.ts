@@ -1,3 +1,4 @@
+import { SCOPE_END_FORM_MARK } from '@substrat-run/contracts';
 import { SCOPE_SUPERVISED_BINDING } from './scope-facet-move.js';
 
 /**
@@ -14,6 +15,8 @@ import { SCOPE_SUPERVISED_BINDING } from './scope-facet-move.js';
  * new one starts in a facet; without it, nothing is added and the host serves the one class `SCOPE` binds.
  */
 export function supervisedScopesFrom(env: object): { supervisedScope?: DurableObjectNamespace; newScopes?: 'supervised' } {
+  // For the control plane, which looks for this literal in the bundle: written where no build can drop it. Nothing reads it here.
+  (globalThis as Record<symbol, unknown>)[Symbol.for(SCOPE_END_FORM_MARK)] = true;
   const supervisedScope = (env as Record<string, unknown>)[SCOPE_SUPERVISED_BINDING] as DurableObjectNamespace | undefined;
   return supervisedScope === undefined ? {} : { supervisedScope, newScopes: 'supervised' };
 }
