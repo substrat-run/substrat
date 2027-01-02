@@ -14,7 +14,7 @@ import { assertGeneratedEntryCurrent, assertScopesDeployable, entryVerdict } fro
 import { handWrittenScopesProblems } from '../src/hand-written-entry.js';
 import { assertPlaneShipsScopeFacets, withSupervisedScopeClass } from '../src/push.js';
 import { installFakeWrangler } from './fake-wrangler.js';
-import { built, pushJsUrl, vertical } from './push-harness.js';
+import { built, pushCheck, pushJsUrl, pushTo, vertical } from './push-harness.js';
 
 /**
  * Track B (#3466): an app that keeps its own `src/worker.ts`, a data class of its own included, ships both
@@ -247,9 +247,36 @@ describe('the declaration, before anything is built or uploaded', () => {
     expect(await entryVerdict(desk(null, changed(SUPERVISOR, '')), () => undefined)).toBeUndefined();
   });
 
-  it('is refused by --check, which asks no platform, naming its own key', () => {
-    expect(() => assertScopesDeployable(desk())).toThrow(/substrat\.handWrittenEntry\.scopes is "new-supervised"[^]*Otherwise remove substrat\.handWrittenEntry, commit/);
-    expect(() => assertScopesDeployable(desk(null))).not.toThrow();
+  it('gets a note from --check, which asks no platform, naming its own key', () => {
+    expect(assertScopesDeployable(desk())).toMatch(/^note: substrat\.handWrittenEntry\.scopes is "new-supervised": [^]*asked at the push/);
+    expect(assertScopesDeployable(desk(null))).toBeUndefined();
+  });
+
+  // A schedule nothing would run: the last of the faults --check looks for, past the surface and its migrations.
+  const SCHEDULED = `const permissions = { roles: [], modules: [{ manifest: {
+  id: 'helpdesk', permissions: [{ key: 'helpdesk:remind', description: 'Remind' }],
+  schedules: [{ operation: 'helpdesk/remind', cadence: { everyMinutes: 60 }, permissions: ['helpdesk:remind'] }],
+} }] };
+export { permissions };
+export const MODULES = permissions.modules;\n`;
+
+  it.runIf(built)('passes the whole of --check, --strict included, and its other faults are still refused', () => {
+    const ok = pushCheck(desk(), '--strict');
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toContain('note: substrat.handWrittenEntry.scopes is "new-supervised"');
+    const unswept = desk(OPT_IN, { 'src/provision.ts': SCHEDULED });
+    // A vertical-host too old to register the host the platform's own sweeper runs.
+    pin(unswept, '@substrat-run/vertical-host', 'export {};\n');
+    const fault = pushCheck(unswept);
+    expect(fault.status).not.toBe(0);
+    expect(fault.stdout).toContain('note: substrat.handWrittenEntry.scopes');
+    expect(fault.stderr).toContain('helpdesk/remind');
+  });
+
+  it.runIf(built)('and a push of that same tree is refused by a platform without it, uploading nothing', () => {
+    const { refusal, asked } = pushTo(desk(), 'scope-sweeper');
+    expect(refusal).toMatch(/substrat\.handWrittenEntry\.scopes asks for supervised scopes, and the control plane at http:\/\/cp\.test does not say it ships/);
+    expect(asked).toEqual(['GET /verticals/helpdesk/versions']);
   });
 
   describe('and a push asks the platform for this form by its own name', () => {

@@ -27,8 +27,8 @@
  * `substrat serve` packages it once per local run (`localConfigFor`). `buildRelease` packages it into
  * every release of a supervised entry, which ships only to a control plane that says it uploads the
  * facet with its loader (`assertPlaneShipsScopeFacets`, behind the plane's switch, off by default);
- * `--check` and a platform build not told so refuse it (`supervisedScopesRefusal`,
- * `docs/architecture/scope-facets.md` §7). Todo's supervised workerd suite loads its facet from this
+ * a platform build not told so refuses it (`supervisedScopesRefusal`,
+ * `docs/architecture/scope-facets.md` §7), and `--check` notes that the push asks. Todo's supervised workerd suite loads its facet from this
  * function's output, as the uploader ships it, so the bundle that suite holds to fresh scopes and no
  * network is the one a push carries.
  */

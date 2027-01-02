@@ -28,8 +28,8 @@ import { deployedEntryOf, entryWarnings, type ENTRY_KEYS } from '@substrat-run/b
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { assertHandWrittenScopes, HAND_WRITTEN_SCOPES, handWrittenVerdict } from './hand-written-entry.js';
-import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, resolveFromApp, SUPERVISED_SCOPES } from './push.js';
+import { assertHandWrittenScopes, handWrittenVerdict } from './hand-written-entry.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, readDeclaredScopes, resolveFromApp, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -1176,8 +1176,8 @@ export async function assertGeneratedEntryCurrent(
  * push carries that code as a Text module (`substrat-scope-facet.txt`), and only a control plane that
  * binds the loader beside it serves the release; one that does not would deploy it, and every call on
  * a scope would fail. A plane says it does behind a switch it is deployed with, off by default
- * (scope-facets.md §7). `substrat push` asks it (`assertPlaneShipsScopeFacets`); `--check` and the
- * platform build, which cannot ask, refuse.
+ * (scope-facets.md §7). `substrat push` asks it (`assertPlaneShipsScopeFacets`); the platform build, which
+ * cannot ask, refuses unless it is told so; `--check` notes that the push asks ({@link assertScopesDeployable}).
  */
 export function supervisedScopesRefusal(decl: EntryDeclaration | undefined, key = 'substrat.entry.scopes'): string | null {
   if (decl?.scopes === undefined || !SUPERVISED_SCOPES.has(decl.scopes)) return null;
@@ -1191,12 +1191,15 @@ export function supervisedScopesRefusal(decl: EntryDeclaration | undefined, key 
 }
 
 /**
- * `substrat push --check`'s half (#3466): it asks no control plane, so a project whose `substrat.entry`
- * declares supervised scopes is refused, naming the remedy (see {@link supervisedScopesRefusal}). A
- * real push and `substrat preview create` ask the plane instead (`assertPlaneShipsScopeFacets`).
- * `substrat serve` runs neither: a local run binds the facet and the loader itself (`localConfigFor`).
+ * `substrat push --check`'s half (#3466). It asks no control plane, so for an entry whose scopes run
+ * supervised, generated or written by hand, it returns a note: whether this platform ships them is asked
+ * at the push (`assertPlaneShipsScopeFacets`), which refuses before anything is uploaded. The check goes on,
+ * so the tree's other faults are still found, and `--strict` leaves a note a note. Undefined: nothing to say.
+ *
+ * The routes facet and the supervised broker are still refused here. `substrat serve` runs none of this: a
+ * local run binds the facet and the loader itself (`localConfigFor`).
  */
-export function assertScopesDeployable(dirArg: string): void {
+export function assertScopesDeployable(dirArg: string): string | undefined {
   const decl = declaredEntry(resolve(dirArg));
   const routes = routesFacetRefusal(decl);
   if (routes) {
@@ -1214,14 +1217,12 @@ export function assertScopesDeployable(dirArg: string): void {
         'Otherwise remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
     );
   }
-  // The same opt-in of an entry written by hand, whose source `assertGeneratedEntryCurrent` has judged by now.
-  const byHand = decl === undefined && declaresSupervisedScopes(dirArg);
-  const why = byHand ? supervisedScopesRefusal({ scopes: 'new-supervised' }, HAND_WRITTEN_SCOPES) : supervisedScopesRefusal(decl);
-  if (!why) return;
-  throw new Error(
-    `substrat push --check refused: ${why}\n` +
-      '  `substrat push` asks the control plane and uploads the facet when it ships one. ' +
-      `Otherwise remove ${byHand ? 'substrat.handWrittenEntry' : 'substrat.entry.scopes, run `substrat entry`'}, commit the result, then push again.`,
+  // An entry written by hand says so under a key of its own; `assertGeneratedEntryCurrent` has judged its source by now.
+  const { scopes, key } = readDeclaredScopes(resolve(dirArg));
+  if (typeof scopes !== 'string' || !SUPERVISED_SCOPES.has(scopes)) return undefined;
+  return (
+    `note: ${key} is "${scopes}": whether this platform ships supervised scopes is asked at the push, ` +
+    'which is refused before anything is uploaded when it does not. --check asks no platform.'
   );
 }
 

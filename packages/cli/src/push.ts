@@ -1841,7 +1841,7 @@ const SUPERVISED_SCOPE_MIGRATION = 'substrat-supervised-scopes';
  * an entry written by hand (hand-written-entry.ts judges it), and which of the two was read. Read here rather
  * than through `entry.ts`, which imports this module.
  */
-function readDeclaredScopes(dir: string): { scopes: unknown; key: string; byHand: boolean } {
+export function readDeclaredScopes(dir: string): { scopes: unknown; key: string; byHand: boolean } {
   const pkgPath = join(resolve(dir), 'package.json');
   const s = existsSync(pkgPath)
     ? (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown }; handWrittenEntry?: { scopes?: unknown } | null } }).substrat

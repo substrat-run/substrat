@@ -256,8 +256,8 @@ before the two. Import your own files by relative paths: one behind a path alias
 `app` is your `substrat.slug`. Do not declare the second class as a store: the push binds it. Your own
 Durable Object classes stay as they are. `push` and `serve` read the entry and stop, naming the line
 and what to write, when a part is missing or would behave differently in a facet. A push is also refused
-by a platform that does not ship facets, and `push --check`, which asks no platform, always refuses
-this declaration once the entry itself is right. `scopes` is the only key it takes.
+by a platform that does not ship facets. `push --check` asks no platform, so it prints a `note:` saying
+the push will ask, and goes on with its other checks. `scopes` is the only key it takes.
 
 ### `client`
 
@@ -965,6 +965,10 @@ configured build command's output move to stderr), so
 egress worker refuses such a call at run time. `--strict` makes it an error. A declared host no
 literal names is only a `note:`. It is best effort: a host built at runtime or read from config is
 not found. See [declared outbound hosts](/guide/deploying#declared-outbound-hosts).
+
+An app that declares supervised scopes (`"scopes"` in `substrat.entry` or `substrat.handWrittenEntry`)
+gets a `note:` here: whether the platform ships them is asked at the push, which is refused before
+anything is uploaded when it does not. The note never fails the check, under `--strict` either.
 
 The CLI POSTs a source snapshot to `{cp}/verticals/{slug}/deploy`, and refuses before that if
 the snapshot has no `pnpm-lock.yaml` at its root. The platform persists its revision, runs
