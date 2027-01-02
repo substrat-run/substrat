@@ -8,10 +8,12 @@
  * config runs its entry supervised to hold `/internal/members` and its writes.
  *
  * As Todo's does: the entry under test is rendered here by model-emit's `renderEntry` from
- * Manyfold's own `substrat.entry` declaration with that one field added, after a guard that the
+ * Manyfold's own `substrat.entry` declaration with that one field changed, after a guard that the
  * declaration as it stands renders the checked-in `src/worker.generated.ts` byte for byte. The
  * facet is the CLI's `bundleScopeFacet` over Manyfold, the module a supervised upload would carry
- * as `SCOPE_FACET`. Nothing is checked in: Manyfold's own entry stays the scope class as one object.
+ * as `SCOPE_FACET`. Manyfold's own, checked-in entry runs both scope classes (`scopes: "new-supervised"`). It is
+ * reached as `https://both.test`, its classes under bindings of their own, and as `https://before.test` with
+ * the object form alone, as an install made before the second class has it.
  *
  * Beside it runs the same declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as
  * `https://routes.test`: every scope and the routes run in their facets, so that entry holds Manyfold's
@@ -46,6 +48,7 @@ interface Declaration {
   document?: string;
   routes?: string;
   door?: string;
+  scopes?: 'new-supervised';
 }
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entitlements?: string[]; entry: Declaration & Record<string, unknown> };
@@ -56,7 +59,7 @@ const clientOut = (pkg.substrat as { client?: { out?: string } }).client?.out;
 const client = clientOut !== undefined ? readFileSync(join(here, clientOut), 'utf8') : undefined;
 // A field this config does not map would be dropped silently, and the guard below would say why
 // only by a diff: name it instead.
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'world', 'document', 'routes', 'door']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'world', 'document', 'routes', 'door', 'scopes']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -83,7 +86,8 @@ const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
 // exports `envSpec` is the one fact the tool reads from the module rather than the declaration).
 const checkedIn = readFileSync(join(here, decl.out), 'utf8');
 const src = join(here, dirname(decl.out));
-const envSpec = [false, true].find((e) => renderEntry(configAt(src, e)) === checkedIn);
+if (decl.scopes !== 'new-supervised') throw new Error('vitest.supervised.config.ts: Manyfold no longer declares `scopes: "new-supervised"`, which `https://both.test` runs');
+const envSpec = [false, true].find((e) => renderEntry({ ...configAt(src, e), supervisor: { app: slug, newScopesOnly: true } }) === checkedIn);
 if (envSpec === undefined) {
   throw new Error(`vitest.supervised.config.ts: Manyfold's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
 }
@@ -112,17 +116,26 @@ writeFileSync(
   `// The generated entries, unchanged, picked by host. Never part of an upload.
 import supervised from './worker.generated.js';
 import routes from './routes.generated.js';
+import both from '../../src/worker.generated.js';
 export * from './worker.generated.js';
+export { ScopeDO as BothScopeDO, SupervisedScopeDO } from '../../src/worker.generated.js';
 // The routes facet's two handles, which a local run's loader reaches through the script's own exports.
 export { RoutesDoorHandle, RoutesLiveDoor } from './routes.generated.js';
 export default {
-  fetch: (request: Request, env: any, ctx: ExecutionContext) =>
-    (new URL(request.url).hostname === 'routes.test' ? routes : supervised).fetch(request, env, ctx),
+  fetch: (request: Request, env: any, ctx: ExecutionContext) => {
+    const host = new URL(request.url).hostname;
+    if (host === 'both.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx);
+    if (host === 'before.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE }, ctx);
+    return (host === 'routes.test' ? routes : supervised).fetch(request, env, ctx);
+  },
 };
 `,
 );
 
 const { build: _build, assets: _assets, ...derived } = resolveWranglerConfig(here).cfg;
+// Without the supervisor's own binding, which Manyfold's declaration adds: each host above is handed the two it
+// reads. Its migration stays, and creates the class.
+const bindings = (derived.durable_objects as { bindings: { name: string; class_name: string }[] }).bindings.filter((b) => b.name !== 'SCOPE_SUPERVISED');
 const config = join(here, 'node_modules/.cache/workerd-test/supervised.json');
 mkdirSync(dirname(config), { recursive: true });
 writeFileSync(
@@ -130,6 +143,10 @@ writeFileSync(
   JSON.stringify({
     ...derived,
     main: join(out, 'test-worker.ts'),
+    durable_objects: {
+      bindings: [...bindings, { name: 'BOTH_SCOPE', class_name: 'BothScopeDO' }, { name: 'BOTH_SUPERVISED', class_name: 'SupervisedScopeDO' }],
+    },
+    migrations: [...(derived.migrations as object[]), { tag: 'both-forms-test', new_sqlite_classes: ['BothScopeDO'] }],
     // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
     compatibility_date: '2026-07-01',
     compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],

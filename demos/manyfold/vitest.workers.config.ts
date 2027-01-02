@@ -7,7 +7,8 @@
  *
  * The config is the one `substrat push` builds from: `resolveWranglerConfig` derives it
  * from `substrat.runtimeNeeds` exactly as the push does, so a store dropped there is a
- * binding missing here too. Two things are left out, both on purpose: `build` (the SPA —
+ * binding missing here too. What the upload adds for the supervisor class is added here as well: its loader
+ * and the packaged facet, so a fresh install runs in a facet as it does deployed. Two things are left out, both on purpose: `build` (the SPA —
  * nothing here requests a static file) and `assets` (the push uploads those itself, and the
  * runtime serves them without invoking the worker).
  */
@@ -16,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
+import { bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { defineConfig } from 'vitest/config';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
@@ -37,6 +39,10 @@ writeFileSync(
   JSON.stringify({
     ...derived,
     main: resolve(here, String(derived.main)),
+    // Facets and the Worker Loader, at the date the supervised suite runs.
+    compatibility_date: '2026-07-01',
+    compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],
+    worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // The two shared secrets the platform and the router present, and the version the
     // deploy injects (#1242). Test values; a real deploy injects its own.
     vars: {
@@ -46,6 +52,7 @@ writeFileSync(
       // delivered `substrat:auth` runs on, and what a delivery overrides (#2201).
       OIDC_ISSUER: 'https://binding-issuer.test',
       SUBSTRAT_VERSION_ID: '01JTESTVRSN0000000000000F0',
+      SCOPE_FACET: await bundleScopeFacet(here),
       // Read by the suite only — the worker never looks at it.
       TEST_INSTALL_ENTITLEMENTS: JSON.stringify(installEntitlements),
     },

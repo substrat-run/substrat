@@ -266,13 +266,18 @@ describe("Todo's generated entry, its scopes served by the supervisor (#3466)", 
     const old = at();
     const before = hostOver({ scope: e.BOTH_SCOPE });
     await before.provisionScopeLocal({ tenantId: old.t, scopeId: old.s, owner: old.owner, roles: ROLES, ownerRoleKey: 'admin' });
-    await withList(old.t, old.s, old.owner, before);
+    const { list } = await withList(old.t, old.s, old.owner, before);
+    // The release that brings the second class restarts the object: what follows is its first start under it.
+    await runInDurableObject(e.BOTH_SCOPE.get(e.BOTH_SCOPE.idFromName(old.s)), (_i, state) => state.abort('supervised suite: release')).catch(() => undefined);
 
     const fresh = at();
     for (const scope of [old, fresh]) await provisionAt('both.test', scope);
     await withList(fresh.t, fresh.s, fresh.owner, both);
     expect([await both.scopeClassLocal(old.s), await both.scopeClassLocal(fresh.s)]).toEqual(['object', 'supervised']);
     expect(await tablesIn(e.BOTH_SCOPE, old.s)).toBeGreaterThan(0);
+    // It takes a write there, and its supervisor holds nothing.
+    await (await both.getScope(old.owner, old.t, old.s)).invoke('todo/add-item', { listId: list.id, text: 'Milk' });
+    expect(await tablesIn(e.BOTH_SUPERVISED, old.s)).toBe(0);
     // The new scope's rows are the facet's: neither object of it holds one of Todo's tables.
     expect([await tablesIn(e.BOTH_SCOPE, fresh.s), await tablesIn(e.BOTH_SUPERVISED, fresh.s)]).toEqual([0, 0]);
 

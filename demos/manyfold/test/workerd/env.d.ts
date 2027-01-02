@@ -3,6 +3,8 @@
 declare namespace Cloudflare {
   interface Env {
     SCOPE: DurableObjectNamespace;
+    /** The supervised scope class, bound because the entry exports both. */
+    SCOPE_SUPERVISED: DurableObjectNamespace;
     AUTH: DurableObjectNamespace<import('@substrat-run/vertical-auth').IdentityDO>;
     PLATFORM_SECRET: string;
     ROUTER_SECRET: string;

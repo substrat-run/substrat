@@ -2,10 +2,9 @@
  * Track B (#3466): Todo served with both supervised opt-ins, `substrat.entry.scopes` and
  * `substrat.entry.broker`, in local workerd — `test/workerd-supervised-broker/`, and nothing else.
  *
- * Neither opt-in is in Todo's package.json, and its checked-in entry stays the scope class as one
- * object. So, as `vitest.supervised.config.ts` does, the entry under test is rendered here by
+ * Todo's package.json starts only new scopes in a facet, and does not opt its broker in. So, as `vitest.supervised.config.ts` does, the entry under test is rendered here by
  * model-emit's `renderEntry` from Todo's own declaration, with `supervisor: { app, broker: true }`
- * added. That config's guard is repeated first: the declaration as it stands must render the checked-in
+ * in place of its own. That config's guard is repeated first: the declaration as it stands must render the checked-in
  * `src/worker.generated.ts` byte for byte, so what runs is Todo's entry and not a hand-written copy.
  *
  * The script's bindings are `substrat serve`'s own (`localConfigFor` with both facets): the scope
@@ -53,6 +52,7 @@ interface Declaration {
   door?: string;
   refreshTokens?: boolean;
   signUp?: { role: string; admits?: string; record?: string; setting?: string };
+  scopes?: 'new-supervised';
 }
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
@@ -61,7 +61,7 @@ const { slug, name, permissions, entry: decl } = pkg.substrat;
 // #4395: the entry serves the client the app declares, as the tool reads it: the committed file.
 const clientOut = (pkg.substrat as { client?: { out?: string } }).client?.out;
 const client = clientOut !== undefined ? readFileSync(join(here, clientOut), 'utf8') : undefined;
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'door', 'refreshTokens', 'signUp']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'door', 'refreshTokens', 'signUp', 'scopes']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised-broker.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -104,7 +104,7 @@ const configAt = (dir: string, { envSpec, delegations, offers }: ModuleFacts): E
 
 // The guard: this mapping renders Todo's checked-in entry exactly.
 const checkedIn = readFileSync(join(here, decl.out), 'utf8');
-const facts = FACT_PAIRS.find((f) => renderEntry(configAt(join(here, dirname(decl.out)), f)) === checkedIn);
+const facts = FACT_PAIRS.find((f) => renderEntry({ ...configAt(join(here, dirname(decl.out)), f), supervisor: { app: slug, newScopesOnly: true } }) === checkedIn);
 if (facts === undefined) {
   throw new Error(`vitest.supervised-broker.config.ts: Todo's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
 }
@@ -139,6 +139,11 @@ export class ScopeDO extends RenderedScope {
 // `substrat serve`'s config for both opt-ins, with the packaged broker it passes, then the additions the header names.
 const served = localConfigFor(here, 'test-platform-secret', {}, await bundleScopeFacet(here), await bundleBrokerFacet(here));
 const { assets: _assets, build: _build, vars, ...rest } = served as Record<string, unknown> & { vars: Record<string, string> };
+// The entry above exports one scope class, so the second one Todo's own declaration adds is left out.
+const SECOND = 'SupervisedScopeDO';
+const { bindings } = rest.durable_objects as { bindings: { class_name: string }[] };
+rest.durable_objects = { bindings: bindings.filter((b) => b.class_name !== SECOND) };
+rest.migrations = (rest.migrations as { new_sqlite_classes?: string[] }[]).filter((m) => !m.new_sqlite_classes?.includes(SECOND));
 const config = join(here, 'node_modules/.cache/workerd-test/supervised-broker.json');
 mkdirSync(dirname(config), { recursive: true });
 writeFileSync(

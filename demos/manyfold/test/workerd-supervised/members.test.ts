@@ -26,6 +26,9 @@ import { MODULES, permissions } from '../../src/provision.js';
 
 interface SupervisedEnv {
   SCOPE: DurableObjectNamespace;
+  /** The two scope classes of the checked-in entry, at `https://both.test`. */
+  BOTH_SCOPE: DurableObjectNamespace;
+  BOTH_SUPERVISED: DurableObjectNamespace;
   PLATFORM_SECRET: string;
   /** JSON: the entitlements a dashboard install projects into a scope. */
   TEST_INSTALL_ENTITLEMENTS: string;
@@ -134,5 +137,31 @@ describe('Manyfold’s member verbs against a supervised scope (#3466)', () => {
 
     // The supervisor holds its marker alone: the roles, the capability and its revocation are the facet's.
     expect(await supervisorTables(s)).toEqual([SUPERVISOR_MARKER_TABLE]);
+  });
+});
+
+describe('Manyfold’s checked-in entry, which runs both scope classes (#3466)', () => {
+  it('starts an install from before the second class as the object it is, and a new one in a facet', async () => {
+    const both = new CloudflareScopeHost({ scope: e.BOTH_SCOPE, supervisedScope: e.BOTH_SUPERVISED, permissions });
+    for (const m of MODULES) both.registerModule(m);
+    const old = await install('https://before.test');
+    const invited = await post('https://before.test', '/internal/members/invite', {
+      tenantId: old.t, scopeId: old.s, caller: old.owner, origin: 'https://before.test', roleKey: 'viewer', email: 'reader@example.com',
+    });
+    expect(invited.status).toBe(201);
+    // The release that brings the second class restarts the object: what follows is its first start under it.
+    await runInDurableObject(e.BOTH_SCOPE.get(e.BOTH_SCOPE.idFromName(old.s)), (_i, state) => state.abort('both forms: release')).catch(() => undefined);
+
+    const again = await post('https://both.test', '/internal/provision', { tenantId: old.t, scopeId: old.s, owner: old.owner });
+    expect(again.status).toBe(201);
+    const fresh = await install('https://both.test');
+    expect([await both.scopeClassLocal(old.s), await both.scopeClassLocal(fresh.s)]).toEqual(['object', 'supervised']);
+    // What was written before is read, and a write lands.
+    const member = principalId.parse(ulid());
+    expect(await both.assignScopeRoleBounded(old.t, old.s, old.owner, member, 'author')).toMatchObject({ covered: true });
+    const listed = await members('https://both.test', old.t, old.s);
+    expect(listed.invites).toEqual([expect.objectContaining({ roleKey: 'viewer', email: 'reader@example.com' })]);
+    expect(listed.members.map((m) => m.principal).sort()).toEqual([old.owner, member].sort());
+    expect((await members('https://both.test', fresh.t, fresh.s)).members.map((m) => m.principal)).toEqual([fresh.owner]);
   });
 });

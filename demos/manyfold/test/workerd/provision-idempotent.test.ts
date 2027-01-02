@@ -18,6 +18,12 @@ import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { STORE_LOCAL_META_KEYS, ulid } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { MODULES, permissions } from '../../src/provision.js';
+
+/** The two scope classes the entry exports: a fresh install runs in the supervised one. */
+const host = new CloudflareScopeHost({ scope: env.SCOPE, supervisedScope: env.SCOPE_SUPERVISED, permissions });
+for (const m of MODULES) host.registerModule(m);
 
 const t = tenantId.parse(ulid());
 const site = scopeId.parse(ulid());
@@ -62,10 +68,26 @@ function tablesOf(stub: DurableObjectStub): Promise<Record<string, string[]>> {
   });
 }
 
+/**
+ * The same of the site's scope, read through the host's export: a fresh install's rows are in its
+ * facet, which the object's own storage does not show.
+ */
+async function scopeTables(): Promise<Record<string, string[]>> {
+  return Object.fromEntries(
+    (await host.exportScopeLocal(site)).map(({ name, columns, rows }) => [
+      name,
+      rows
+        .filter((r) => name !== '_substrat_meta' || !STORE_LOCAL_META_KEYS.includes(String(r[columns.indexOf('key')])))
+        .map((r) => JSON.stringify(r))
+        .sort(),
+    ]),
+  );
+}
+
 /** The whole of what a provision can have written, for this site. */
 async function everything() {
   return {
-    scope: await tablesOf(env.SCOPE.get(env.SCOPE.idFromName(site))),
+    scope: await scopeTables(),
     identity: await tablesOf(env.AUTH.get(env.AUTH.idFromName(t))),
   };
 }
