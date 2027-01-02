@@ -862,6 +862,28 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await facetNotes(s)).toBe(0);
   });
 
+  it.each(['a copy marked there', 'the scope served there'] as const)('finishes no erasure and no deletion with %s and no supervisor class bound', async (what) => {
+    const { t, s } = await existingScope();
+    const marked = async () => (await routed.facetMoveStateLocal(s, { wakeRoute: true })).keptCopy;
+    expect(await marked()).toBeNull();
+    if (what === 'a copy marked there') await pausedAtLoad(t, s);
+    else await routed.moveScopeIntoFacetLocal(s);
+    expect(await marked()).toBe(what === 'a copy marked there' ? 'facet' : null);
+    // As the object runs under a version that does not declare the class.
+    const bind = (value: unknown) => runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (i) => {
+      (i as unknown as { env: { SCOPE_SUPERVISED?: unknown } }).env.SCOPE_SUPERVISED = value;
+    });
+    await bind(undefined);
+    await expect(objectOnly.redactSubjectLocal(s, 'person-a')).rejects.toThrow(/could not reach this scope's rows in its facet/);
+    await expect(objectOnly.deleteScopeLocal(s, t)).rejects.toThrow(/could not reach this scope's rows in its facet/);
+    expect(await facetNotes(s)).toBe(2);
+    // The class is back: the mark still finds the copy.
+    await bind(e.SCOPE);
+    await routed.deleteScopeLocal(s, t);
+    if (what === 'a copy marked there') expect(await facetNotes(s)).toBe(0);
+    else await expect((async () => facetNotes(s))()).rejects.toThrow(/no such table/);
+  });
+
   it('never wipes a facet that serves the scope, recorded or only sealed', async () => {
     const { t, s } = await existingScope();
     // Sealed and not yet recorded: the seal alone routes to the facet.

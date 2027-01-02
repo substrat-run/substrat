@@ -19430,13 +19430,19 @@ function scopeClass(
      * scope, or when the facet moved under the wipe: the caller is retried, so neither finishes with a copy
      * it never reached. A scope the facet serves takes no move from here, and is reached as before. A run that
      * dies holding the claim frees it when its lease lapses (`SCOPE_TRANSITION_LEASE_MS`, 15 minutes): a move's
-     * wake and another erasure are refused meanwhile, and retried.
+     * wake and another erasure are refused meanwhile, and retried. Refused too where the facet holds rows of the scope
+     * and no facet class is bound: finished, it would leave them behind, and a deletion would take the mark that finds
+     * them with it.
      */
     private async reachFacetCopies(door: string): Promise<() => Promise<void>> {
       const none = async (): Promise<void> => {};
       if (runtime !== 'object') return none;
       if (!this.env.SCOPE_SUPERVISED) {
-        // No facet class bound: no move's wake can run here, and no facet holds a copy; a paused copy's capture ends.
+        // No facet class bound: nothing here reaches a facet, and no move's wake can run.
+        if (this.ctx.storage.kv.get<string>(FACET_COPY_KEY) || (await this.scopeClassHere()) === 'supervised') {
+          throw substratError('conflict', `${door} could not reach this scope's rows in its facet: the running version does not bind the supervisor class; nothing was changed. Serve a version with SupervisedScopeDO, then retry`);
+        }
+        // No facet holds a copy; a paused copy's capture ends.
         const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
         if (held?.copy) {
           await this.endPausedCopy(held.scopeId, held.copy);
@@ -19483,9 +19489,9 @@ function scopeClass(
      */
     async facetMoveState(
       /** `wakeRoute`, the staff read: also the route's last move by the scope's own wake (`lastWakeRoute`), and the
-       *  rollback by wakes (`rollback`, null where none is registered). */
+       *  rollback by wakes (`rollback`, null where none is registered) and the side an unserved copy is marked on (`keptCopy`). */
       opts: { wakeRoute?: boolean } = {},
-    ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null }> {
+    ): Promise<{ class: ScopeStandingClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake; rollback?: FacetRollbackStateWire | null; keptCopy?: 'facet' | 'object' | null }> {
       // Asked of a facet, its supervisor's class is the scope class (`SCOPE` binds it) and no record of a move
       // exists beside it: it says only whether the scope is here. Nothing held, a store handed on (to the object
       // form or to another script) and a load not finished are all `none`, so an object that merely answers to a
@@ -19499,8 +19505,11 @@ function scopeClass(
       const sealed = cls === 'supervised' ? await this.facetSealedHere() : null;
       const refused = sealed ? this.routeBackRefusal(sealed.carriedAwayLoaded) : null;
       const routeBack: FacetRouteBackHeld | null = refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
+      // The mark an erasure and a deletion find an unserved copy by, on the side that does not serve.
+      const other = cls === 'supervised' ? 'object' : 'facet';
+      const keptCopy = this.ctx.storage.kv.get<string>(other === 'facet' ? FACET_COPY_KEY : OBJECT_COPY_KEY) ? other : null;
       const lastWakeRoute = opts.wakeRoute ? this.ctx.storage.kv.get<FacetRouteByWake>(FACET_ROUTE_BY_WAKE_KEY) : undefined;
-      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}), ...(lastWakeRoute ? { lastWakeRoute } : {}), ...(opts.wakeRoute ? { rollback: cls === 'supervised' ? await this.facetRollbackState(sealed !== null) : null } : {}) };
+      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}), ...(lastWakeRoute ? { lastWakeRoute } : {}), ...(opts.wakeRoute ? { rollback: cls === 'supervised' ? await this.facetRollbackState(sealed !== null) : null, keptCopy } : {}) };
     }
 
     /** Where the rollback by this scope's wakes stands, or null: none registered, or one whose move is not the one routed now. */

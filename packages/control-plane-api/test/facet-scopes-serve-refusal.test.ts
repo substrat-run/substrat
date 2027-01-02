@@ -45,6 +45,9 @@ describe('a version without the supervisor class is refused while scopes live in
   const unreachable = new Set<string>();
   /** Scopes whose deployment answers that it holds nothing of them. */
   const nowhere = new Set<string>();
+  /** Scopes with a copy marked in their facet, and those whose deployment predates saying so. */
+  const keptInFacet = new Set<string>();
+  const silent = new Set<string>();
   const asked: string[] = [];
   const moveCalls: string[] = [];
   /** Run when a move is registered, before the door reads what serves the scope again. */
@@ -70,6 +73,7 @@ describe('a version without the supervisor class is refused while scopes live in
       return {
         class: nowhere.has(s) ? 'none' : supervised.has(s) ? 'supervised' : 'object',
         registration: registered.has(s) ? { scopeId: s, requestedAt: '2026-12-26T00:00:00.000Z', attempts: 0 } : null,
+        ...(silent.has(s) ? {} : { keptCopy: keptInFacet.has(s) ? 'facet' : null }),
       };
     },
   } as unknown as VerticalClient;
@@ -105,6 +109,8 @@ describe('a version without the supervisor class is refused while scopes live in
     registered.clear();
     unreachable.clear();
     nowhere.clear();
+    keptInFacet.clear();
+    silent.clear();
     asked.length = 0;
     moveCalls.length = 0;
     onRegister = null;
@@ -202,6 +208,20 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(puts.length).toBe(putsBefore);
     expect(await prodOf(w.slug)).toBe(w.withClass.id);
     expect((await host.admin.verticalServing(staff, w.slug))?.versionId).toBe(w.withClass.id);
+  });
+
+  it.each([
+    ['a move left a copy in an install\'s facet', keptInFacet, '1 install of this app lives in a facet'],
+    ['an install\'s deployment does not say whether one did', silent, 'could not be read'],
+  ] as const)('refuses a version without the class while %s', async (_name, which, text) => {
+    const w = await world(`kept-${which === silent ? 'silent' : 'copy'}`);
+    which.add(w.scopes[0]!);
+    const putsBefore = puts.length;
+    const res = await promote(w.slug, w.without.id);
+    const body = (await res.json()) as { error: string; reason?: string };
+    expect([res.status, body.reason]).toEqual([409, FACET_SCOPES_NEED_CLASS_REASON]);
+    expect(body.error).toContain(text);
+    expect(puts.length).toBe(putsBefore);
   });
 
   it('refuses while a move is registered (moving), and counts every install that is in or moving', async () => {
