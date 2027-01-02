@@ -2,9 +2,9 @@
  * Track B (#3466): Todo's generated entry with `substrat.entry.scopes: "supervised"`, run in local
  * workerd — `test/workerd/`, and nothing else.
  *
- * No vertical in the repo declares `scopes` yet, and Todo's checked-in entry stays the scope class
- * as one object. So the entry under test is rendered here, by model-emit's `renderEntry`, from
- * Todo's own `substrat.entry` declaration with that one field added. Before it flips the field, the
+ * Todo declares `scopes: "new-supervised"`, so its checked-in entry runs both scope classes. The entry with
+ * every scope supervised is rendered here, by model-emit's `renderEntry`, from Todo's own
+ * `substrat.entry` declaration with that one field changed. Before it changes the field, the
  * config renders the declaration as it stands and refuses to run unless that equals the checked-in
  * `src/worker.generated.ts` byte for byte: what runs below is Todo's entry, not a hand-written copy.
  *
@@ -18,8 +18,7 @@
  *
  * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
  * whose storage the fence test fills before it constructs the generated scope class over it. Beside it
- * runs the same declaration with `scopes: "new-supervised"`, the entry of an app that runs both scope
- * classes: its own two classes under bindings of their own, reached as `https://both.test`, and as
+ * runs the checked-in entry itself: its own two classes under bindings of their own, reached as `https://both.test`, and as
  * `https://end.test` with its supervisor class as `SCOPE` and no second binding. And the
  * declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as `https://routes.test`:
  * an entry that imports no routes, whose routes run in the facet `bundleRoutesFacet` packages (bound
@@ -62,6 +61,7 @@ interface Declaration {
   door?: string;
   refreshTokens?: boolean;
   signUp?: { role: string; admits?: string; record?: string; setting?: string };
+  scopes?: 'new-supervised';
 }
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
@@ -72,7 +72,7 @@ const clientOut = (pkg.substrat as { client?: { out?: string } }).client?.out;
 const client = clientOut !== undefined ? readFileSync(join(here, clientOut), 'utf8') : undefined;
 // A field this config does not map would be dropped silently, and the guard below would say why
 // only by a diff: name it instead.
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'door', 'refreshTokens', 'signUp']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'door', 'refreshTokens', 'signUp', 'scopes']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -118,15 +118,14 @@ const configAt = (dir: string, { envSpec, delegations, offers }: ModuleFacts): E
 // reads from the provision module rather than the declaration).
 const checkedIn = readFileSync(join(here, decl.out), 'utf8');
 const src = join(here, dirname(decl.out));
-const facts = FACT_PAIRS.find((f) => renderEntry(configAt(src, f)) === checkedIn);
+if (decl.scopes !== 'new-supervised') throw new Error('vitest.supervised.config.ts: Todo no longer declares `scopes: "new-supervised"`, which `https://both.test` runs');
+const facts = FACT_PAIRS.find((f) => renderEntry({ ...configAt(src, f), supervisor: { app: slug, newScopesOnly: true } }) === checkedIn);
 if (facts === undefined) {
   throw new Error(`vitest.supervised.config.ts: Todo's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
 }
 
 const entry = join(out, 'worker.generated.ts');
 writeFileSync(entry, renderEntry({ ...configAt(out, facts), supervisor: { app: slug } }));
-// The entry of an app that runs both classes, under the names a push binds (`SCOPE`, `SCOPE_SUPERVISED`).
-writeFileSync(join(out, 'both.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, newScopesOnly: true } }));
 // The entry whose routes run in their facet (25d A): it shares the scope class above. Every scope runs as a
 // facet too, so it holds Todo's modules as the declarations `substrat entry` makes with Todo's kernel, and
 // imports no provision module: its host registers them and runs none of their code (scope-facets.md §9).
@@ -181,12 +180,12 @@ writeFileSync(
   `// The generated entries, unchanged, and a plain object for the fence test. Never part of an upload.
 import { DurableObject } from 'cloudflare:workers';
 import supervised from './worker.generated.js';
-import both from './both.generated.js';
+import both from '../../src/worker.generated.js';
 import routes from './routes.generated.js';
 import { definePlatformHost } from '@substrat-run/platform-host';
 import HOST_DATA from './platform-host.json';
 export * from './worker.generated.js';
-export { ScopeDO as BothScopeDO, SupervisedScopeDO } from './both.generated.js';
+export { ScopeDO as BothScopeDO, SupervisedScopeDO } from '../../src/worker.generated.js';
 // The routes facet's two handles, which a local run's loader reaches through the script's own exports.
 export { RoutesDoorHandle, RoutesLiveDoor } from './routes.generated.js';
 // The platform's own host over the same data, its handles under names of their own beside the routes entry's.
@@ -197,6 +196,7 @@ export class ScratchDO extends DurableObject {}
 export default {
   fetch: (request: Request, env: any, ctx: ExecutionContext) => {
     const host = new URL(request.url).hostname;
+    // The names a push binds (\`SCOPE\`, \`SCOPE_SUPERVISED\`).
     if (host === 'both.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx);
     // The same script after \`SCOPE\` is the supervisor class and nothing binds the second name (scope-facets.md §7).
     if (host === 'end.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SUPERVISED }, ctx);
@@ -209,7 +209,9 @@ export default {
 );
 
 const { build: _build, assets: _assets, ...derived } = resolveWranglerConfig(here).cfg;
-const bindings = (derived.durable_objects as { bindings: { name: string; class_name: string }[] }).bindings;
+// Without the supervisor's own binding, which Todo's declaration adds: each host above is handed the two it reads. Its
+// migration stays, and creates the class.
+const bindings = (derived.durable_objects as { bindings: { name: string; class_name: string }[] }).bindings.filter((b) => b.name !== 'SCOPE_SUPERVISED');
 const migrations = derived.migrations as { tag: string }[];
 const config = join(here, 'node_modules/.cache/workerd-test/supervised.json');
 mkdirSync(dirname(config), { recursive: true });
@@ -226,7 +228,7 @@ writeFileSync(
         { name: 'BOTH_SUPERVISED', class_name: 'SupervisedScopeDO' },
       ],
     },
-    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO', 'BothScopeDO', 'SupervisedScopeDO'] }],
+    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO', 'BothScopeDO'] }],
     // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
     compatibility_date: '2026-07-01',
     compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],

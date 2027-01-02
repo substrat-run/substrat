@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-manyfold",
-  "version": "0.7.194",
+  "version": "0.7.195",
   "private": true,
   "license": "Apache-2.0",
   "description": "CMS demo vertical (Manyfold) — multi-scope headless CMS, see spec/concept.md",
@@ -25,7 +25,8 @@
       "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "src/entry-routes.ts",
-      "door": "src/door.ts"
+      "door": "src/door.ts",
+      "scopes": "new-supervised"
     },
     "runtimeNeeds": {
       "entry": "src/worker.generated.ts",
