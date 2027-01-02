@@ -6,6 +6,7 @@ type Master = { version: number; key: string };
 export type Envelope = { key_version: number; wrapped_key: string; ciphertext: string };
 
 export const masterBinding = 'fleet_region_credentials'.toUpperCase() + '_KEY';
+
 const encoder = new TextEncoder();
 const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
 
@@ -110,4 +111,69 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
   } catch (error) {
     throw error instanceof CredentialStoreUnavailable ? error : new Error('Regional credentials unavailable');
   }
+}
+
+/**
+ * The deploy key id a region's sealed record holds, and its bucket: never a secret. A provisioning run's
+ * register step (#4646) reads it back to know its write landed, and to know a row it meets is its own.
+ */
+export async function regionDeployKeyId(db: D1Database, bindings: object, id: string): Promise<{ readonly keyId: string; readonly bucket: string } | undefined> {
+  try {
+    const row = await db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
+      key_version, wrapped_key, ciphertext FROM fleet_region_credentials
+      JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Destination & Envelope>();
+    if (!row) return undefined;
+    const { credentials } = await decrypt(bindings, row);
+    return { keyId: credentials.keyId, bucket: row.bucket };
+  } catch {
+    throw new Error('Regional credentials unavailable');
+  }
+}
+
+/**
+ * Whether another region's sealed record holds this deploy public key, read through `publicDeployment`, so
+ * only the public part of each record leaves the read. A record that cannot be read is not "no": the
+ * answer then names it, and a registration is refused. The rowid tells which region was registered first.
+ */
+export async function deployKeyElsewhere(db: D1Database, bindings: object, exceptId: string, publicKey: string): Promise<
+  | { readonly holder: string; readonly rowid: number }
+  | { readonly unreadable: string }
+  | undefined
+> {
+  const rows = await db.prepare(`SELECT id, fleet_regions.rowid AS rowid, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
+    bucket_key_ref AS bucketKeyRef, key_version, wrapped_key, ciphertext
+    FROM fleet_region_credentials JOIN fleet_regions ON id = region_id WHERE region_id != ? ORDER BY fleet_regions.rowid`)
+    .bind(exceptId).all<Destination & Envelope & { rowid: number; bucketKeyRef: string }>();
+  for (const row of rows.results ?? []) {
+    const shown = await publicDeployment(bindings, row, { key_version: row.key_version, wrapped_key: row.wrapped_key, ciphertext: row.ciphertext });
+    if (!shown) return { unreadable: row.id };
+    if (shown.publicKey === publicKey) return { holder: row.id, rowid: row.rowid };
+  }
+  return undefined;
+}
+
+/** The refusal of a deploy key another region holds, in the words both the staff route and a run use. */
+export const deployKeyRefusal = (found: { holder: string } | { unreadable: string }): string =>
+  'holder' in found
+    ? `region ${found.holder} already holds this deploy public key: each region needs its own`
+    : `region ${found.unreadable}'s record cannot be read, so whether it holds this deploy public key is not known: the registration is refused`;
+
+// #4646: a provisioning run's cloud token and access-key secrets, sealed under the same master ring
+// while the run needs them. Bound to the run and the purpose, so a sealed value copied to another run
+// or another purpose does not open. Never rewrapped: a run lives an hour at most.
+const runContext = (runId: string, purpose: string, version: number) =>
+  encoder.encode(JSON.stringify(['region-run-v1', runId, purpose, version]));
+
+export async function sealRunSecret(bindings: object, runId: string, purpose: string, plaintext: string): Promise<string> {
+  const master = masters(bindings);
+  return `${master.version}.${await seal(base64url.decode(master.key), encoder.encode(plaintext), runContext(runId, purpose, master.version))}`;
+}
+
+export async function openRunSecret(bindings: object, runId: string, purpose: string, sealed: string): Promise<string> {
+  const at = sealed.indexOf('.');
+  const version = Number(sealed.slice(0, at));
+  const current = masters(bindings);
+  const master = version === current.version ? current : current.previous;
+  if (!master || master.version !== version) throw new Error('Run secret sealed under a retired key');
+  return new TextDecoder().decode(await open(base64url.decode(master.key), sealed.slice(at + 1), runContext(runId, purpose, version)));
 }

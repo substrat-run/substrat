@@ -67,6 +67,35 @@ export interface FleetRegistry {
 }
 
 /**
+ * The two smallest policies a region's bucket users carry, as S3 policy documents: the one source a provisioning
+ * run and the local proof both read. `node` reads, writes, lists and deletes everything under `<prefix>/v1/`
+ * except `deploy/` (and the bare key `<prefix>/v1/deploy`), which it only reads and lists (what a deploy publishes is code every node runs, so a node
+ * that can write it can plant code for the rest). `deploy` touches `<prefix>/v1/deploy/` and nothing else, so
+ * it cannot read an app's data. `inspect` lists the bucket's key names, its unfinished uploads and its versioning
+ * state and touches no object: only the short-lived user a region's removal makes, to see the bucket is empty
+ * before it removes it, carries it.
+ */
+export function fleetBucketPolicies(bucket: string, prefix: string) {
+  const v1 = `${prefix}/v1`;
+  const doc = (statements: readonly object[]) => ({ Version: '2012-10-17', Statement: statements });
+  const list = (under: string) => ({ Effect: 'Allow', Action: ['s3:ListBucket'], Resource: [`arn:aws:s3:::${bucket}`], Condition: { StringLike: { 's3:prefix': [under] } } });
+  return {
+    node: doc([
+      { Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/*`] },
+      list(`${v1}/*`),
+      { Effect: 'Deny', Action: ['s3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/deploy`, `arn:aws:s3:::${bucket}/${v1}/deploy/*`] },
+    ]),
+    deploy: doc([
+      { Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/deploy/*`] },
+      list(`${v1}/deploy/*`),
+    ]),
+    inspect: doc([
+      { Effect: 'Allow', Action: ['s3:ListBucket', 's3:ListBucketMultipartUploads', 's3:GetBucketVersioning'], Resource: [`arn:aws:s3:::${bucket}`] },
+    ]),
+  };
+}
+
+/**
  * What a region does not support yet, read from a stored manifest. An app that declares any of it would run half in a region
  * (its work due later, its events and its connections, have no path there yet), so a release that declares it is neither placed
  * nor published. Empty is the only pass: a manifest that is missing, is not JSON or has a field that does not parse is a

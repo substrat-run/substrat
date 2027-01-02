@@ -114,6 +114,13 @@ it('shows only public deployment fields to staff and keeps credentials out of re
     expect((await app.request('/', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(root),
     })).status).toBe(201);
+    // Another region with the deploy key 'sealed' holds: refused, in the words a provisioning run uses.
+    const shared = await app.request('/', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...region('shared'), credentials }),
+    });
+    expect(shared.status).toBe(409);
+    expect(await shared.json()).toMatchObject({ detail: 'region sealed already holds this deploy public key: each region needs its own' });
+    expect(await db.prepare('SELECT id FROM fleet_regions WHERE id = ?').bind('shared').first()).toBeNull();
     const listed = await app.request('/');
     expect(listed.headers.get('cache-control')).toBe('no-store');
     const row = (await read())!;
