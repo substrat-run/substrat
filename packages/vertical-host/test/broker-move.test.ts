@@ -41,10 +41,10 @@ describe('/internal/broker/move', () => {
     const { send, asked } = mounted({ moveCall: async (call) => (calls.push(call), call.do === 'state' ? { form: 'facet' } : undefined) });
     const read = await send({ do: 'state' }, { environment: 'staging' });
     expect([read.status, await read.json()]).toEqual([200, { form: 'facet' }]);
-    const back = await send({ do: 'put-back' });
+    const back = await send({ do: 'put-back', since: 7 });
     expect([back.status, await back.json()]).toEqual([200, null]);
     expect(asked).toEqual([[T, 'staging'], [T, undefined]]);
-    expect(calls).toEqual([{ do: 'state' }, { do: 'put-back' }]);
+    expect(calls).toEqual([{ do: 'state' }, { do: 'put-back', since: 7 }]);
 
     expect((await send({ do: 'open' })).status).toBe(400);
     expect((await send({ do: 'state' }, {}, 'other')).status).toBe(403);

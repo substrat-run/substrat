@@ -59,6 +59,8 @@ export const BROKER_SHUT_OPERATION = 'broker.shut';
 
 /** After a call that restarts the object: how often its state is asked for, and how many times. */
 const ASK_AGAIN_MS = 1_000;
+/** How long Cloudflare can put an object back to a point. */
+const RECOVERY_POINT_KEPT_MS = 30 * 86_400_000;
 const ASK_AGAIN_TIMES = 10;
 
 const COPIES_PER_READ = 100;
@@ -151,6 +153,7 @@ function together(a: BrokerShutRow | null, b: BrokerShutRow): BrokerShutRow {
   const counts = countsOf(a.counts ?? [], b.counts ?? []);
   const left = Math.max(a.countsLeft ?? 0, b.countsLeft ?? 0, counts.length - BROKER_COUNTS_KEPT);
   return {
+    since: b.since,
     bookmark: b.bookmark,
     undo: b.undo,
     counters: [...seqs].map(([name, seq]) => ({ name, seq })),
@@ -228,8 +231,8 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     });
   };
   /** How a call that threw ended. That it threw is what is answered, whether or not this can be written. */
-  const failed = async (step: Kept['step'], call: string, e: unknown): Promise<void> => {
-    await write(step, call, refusedForGood(e) ? 'refused' : 'unanswered', { reason: textOf(e).slice(0, 500) }).catch((err) =>
+  const failed = async (step: Kept['step'], call: string, e: unknown, outcome: 'refused' | 'unanswered' = refusedForGood(e) ? 'refused' : 'unanswered'): Promise<void> => {
+    await write(step, call, outcome, { reason: textOf(e).slice(0, 500) }).catch((err) =>
       console.error('substrat: how a call on a delivery broker ended could not be written', err),
     );
   };
@@ -428,8 +431,10 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       });
     });
     if (!begun) throw taken();
+    let sent = false;
     try {
       await tell(Date.now(), true);
+      sent = true;
       const answer = read(brokerShutAnswer, await ask({ do: 'shut' }));
       const lower = compared && least ? lowerThan(least, answer) : [];
       if (lower.length > 0) throw refusal(`the facet's own rows went back too: ${lower.join('; ')}. It stays shut; put it back, then open it`);
@@ -437,6 +442,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       const erasures = await erasuresOf([...answer.erased, ...scopes.map((s) => ({ tenantId: s.tenantId, scopeId: s.id }))]);
       const known = new Set(erasures.map(person));
       const report = brokerShutRow.parse({
+        since: answer.since,
         bookmark: answer.bookmark,
         undo: answer.undo,
         counters: answer.counters,
@@ -450,7 +456,9 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       await write('shut', call, 'done', { report: together(least, report) });
       return erasures;
     } catch (e) {
-      await failed('shut', call, e);
+      // It may have shut and refused after that: only its own word that it is open makes the call one nothing came of.
+      const open = sent && refusedForGood(e) && (await ask({ do: 'state' }).then((a) => read(brokerMoveState, a).shut === null, () => false));
+      await failed('shut', call, e, sent && !open ? 'unanswered' : undefined);
       throw e;
     }
   };
@@ -484,7 +492,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     if (shut && !lasting && asked) notes.push('Another call has the script, so no upload to it is refused yet. Read this again.');
     if (shut && !lasting && !asked && form === 'object') notes.push("Nobody asked for this: probably a stop in the middle of a move. 'open' opens it.");
     if (shut && report) {
-      notes.push(`${report.taken} of the messages taken since the move are still kept, and are only listed in the admin log: nobody puts them back. What was waiting at the move and delivered since is offered again, and dropped by its receiver. 'put-back' is refused unless it says { losesTaken: ${report.taken} }; 'cancel' and a move to 'object' lose nothing.`);
+      notes.push(`${report.taken} of the messages taken since the move are still kept, and nobody puts them back: the admin log has the ids of ${report.taken > report.takenIds.length ? `${report.takenIds.length} of them, not of all` : 'all of them'}. What was waiting at the move and delivered since is offered again, and dropped by its receiver. 'put-back' is refused unless it says { losesTaken: ${report.taken} }; 'cancel' and a move to 'object' lose nothing.`);
       if (!report.counts || report.countsLeft) notes.push(`${report.countsLeft ? `${report.countsLeft} of the daily counts since the move are` : 'The daily counts since the move are'} not carried over by 'open'. What was counted since and not yet sent to the lake is lost, and on a day more was sent, new counts are not seen there until they pass that number.`);
       notes.push("What a recovery of the object does to the facet's own rows is not shown on TEST, so do not rely on 'undo'.");
     }
@@ -499,7 +507,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     return {
       app: d.app, environment: d.environment ?? null, script, form, moving,
       last: state.last ? (last as BrokerMoveView['last']) : null,
-      recoveryPoint: point !== undefined,
+      recoveryPoint: point !== undefined && Date.now() < point.switchedAt + RECOVERY_POINT_KEPT_MS,
       shut,
       held: moving || moveHeld ? 'move' : lasting ? 'shut' : 'no',
       read: report && shut ? { erased: report.erased, missingInDirectory: report.missing.length, taken: report.taken } : null,
@@ -519,14 +527,19 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     async move(asked: BrokerMoveAsk): Promise<BrokerMoveView> {
       const { to, limit } = brokerMoveAsk.parse(asked);
       await mayBegin();
+      // Nothing is written of a move a shut broker's hold keeps off: its row would end what `shut` read (`standing`).
+      if ((await look()).state.shut) throw refusal("this delivery broker is shut: 'open' it, or 'cancel', before it is moved. Nothing was asked");
       const call = ulid();
       // Counted from before the hold is taken, so it is over well inside it.
       const lastMoment = Date.now() + BROKER_MOVE_LAST_MOMENT_MS;
-      await write('move', call, 'asked', { to, limit, lastMoment });
       const holder = brokerMoveHolder(call);
+      if (!(await hold(holder, BROKER_MOVE_HOLD_MS))) throw taken();
+      await write('move', call, 'asked', { to, limit, lastMoment }).catch(async (e) => {
+        await drop(holder);
+        throw e;
+      });
       let state: BrokerMoveStanding;
       try {
-        if (!(await hold(holder, BROKER_MOVE_HOLD_MS))) throw taken();
         state = read(brokerMoveState, await ask({ do: 'ask', to, peerCalls: d.peerCalls, limit, lastMoment }));
       } catch (e) {
         await failed('move', call, e);
@@ -566,7 +579,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
         );
       }
       await keepHold();
-      return viewAfter(await made('put-back', { do: 'put-back' }, { accepted }));
+      return viewAfter(await made('put-back', { do: 'put-back', since: report.since }, { accepted }));
     },
 
     /** The object as `shut` left it. */

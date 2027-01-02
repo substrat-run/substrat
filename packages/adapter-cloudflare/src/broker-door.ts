@@ -25,6 +25,8 @@ export interface BrokerFacetLeaves {
 
 /** What call 1 answers with, for the platform's own record. */
 export interface BrokerShutReport extends BrokerFacetLeaves {
+  /** When it was shut, which `put back` names. */
+  readonly since: number;
   /** Where "put back" goes. */
   readonly bookmark: string;
   /** Where "undo" goes: the object as it stands, shut, before anything is put back. */

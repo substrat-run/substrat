@@ -23,7 +23,7 @@ export interface BrokerStub {
   moveState(): Promise<BrokerMoveState>;
   scopesHeld(): Promise<BrokerScopeRef[]>;
   shut(): Promise<BrokerShutReport>;
-  putBack(): Promise<void>;
+  putBack(since: number): Promise<void>;
   undoPutBack(undo: string): Promise<void>;
   cancelShut(erasures?: BrokerErasureTarget[]): Promise<void>;
   moveCall(call: BrokerMoveCall): Promise<unknown>;

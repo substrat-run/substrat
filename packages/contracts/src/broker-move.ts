@@ -40,7 +40,8 @@ export const brokerMoveCall = z.discriminatedUnion('do', [
   z.object({ do: z.literal('ask'), to: brokerForm, peerCalls: z.boolean(), limit: z.object({ rows: count, bytes: count }).strict(), lastMoment: count }).strict(),
   z.object({ do: z.literal('scopes') }).strict(),
   z.object({ do: z.literal('shut') }).strict(),
-  z.object({ do: z.literal('put-back') }).strict(),
+  // `since`: of the `shut` whose loss was accepted. Shut again meanwhile, the broker refuses.
+  z.object({ do: z.literal('put-back'), since: count }).strict(),
   z.object({ do: z.literal('undo'), bookmark: z.string().min(1) }).strict(),
   z.object({ do: z.literal('cancel'), erasures: z.array(brokerErasure) }).strict(),
   // `counts` only to a broker whose `shut` answered with them: an older one refuses a word it does not know.
@@ -67,7 +68,7 @@ export const brokerMoveState = z.object({
 });
 export type BrokerMoveStanding = z.infer<typeof brokerMoveState>;
 export const brokerScopesAnswer = z.array(z.object({ tenantId, scopeId }));
-export const brokerShutAnswer = z.object({ bookmark: z.string().min(1), undo: z.string().min(1), counters, erased: z.array(brokerErasure), taken: z.array(z.string().min(1)), counts: z.array(countDay).optional() });
+export const brokerShutAnswer = z.object({ since: count, bookmark: z.string().min(1), undo: z.string().min(1), counters, erased: z.array(brokerErasure), taken: z.array(z.string().min(1)), counts: z.array(countDay).optional() });
 export type BrokerShutAnswer = z.infer<typeof brokerShutAnswer>;
 
 /** A move, as staff ask for it. A limit is whole or absent: one number of the two would leave the other without any. */
@@ -99,6 +100,8 @@ export const BROKER_COUNTS_KEPT = 1_000;
 /** What `shut` read, as the admin log keeps it. No list of people: how many, and those the directory does not know, of which none is expected. */
 export const brokerShutRow = z
   .object({
+    /** When the broker was shut: the same over a second `shut`, another after a `cancel`. */
+    since: count,
     bookmark: z.string().min(1),
     undo: z.string().min(1),
     counters,
@@ -151,7 +154,7 @@ export const brokerMoveView = z.object({
   form: brokerForm,
   moving: brokerMoveState.shape.moving,
   last: brokerMoveState.shape.last.unwrap().omit({ point: true }).nullable(),
-  /** Whether the object kept where it can be put back to. */
+  /** Whether the object kept where it can be put back to, and the point is not too old (30 days). */
   recoveryPoint: z.boolean(),
   shut: brokerMoveState.shape.shut,
   /** Who keeps uploads off the script: a move, a broker being put back, or nobody. */

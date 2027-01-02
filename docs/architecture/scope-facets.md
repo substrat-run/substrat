@@ -1447,8 +1447,9 @@ copies nothing, and is refused where the served version was not pushed with both
 copy, nor a broker that is shut. So a move holds its script, exclusively, for five minutes at most, and every
 upload onto a script and every deletion of one takes a shared hold: a promote, a serve, a release into an
 earlier major, the platform's own rebuilds, and the passes that delete scripts. Whoever comes second is
-refused with a conflict before anything moved. The hold is dropped when the broker itself says that nothing
-moves; a call that got no answer leaves it to lapse. **Owed before the first turn of a script** (a change of what it
+refused with a conflict before anything moved. An upload's or a deletion's
+hold is fifteen minutes, taken anew every five for as long as the write is waited for. A move's is dropped when the
+broker itself says that nothing moves; a call that got no answer leaves it to lapse. **Owed before the first turn of a script** (a change of what it
 binds as `SCOPE`): a turn and a broker's move have to refuse each other. This hold alone does not do that.
 
 **Putting a broker back** (`broker-door.ts`). The rows from before a move into the facet are deleted in the
@@ -1461,14 +1462,15 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 | Step | What it does |
 |---|---|
 | `shut` | shuts the facet, then reads its numbering, its daily counts, its erased people and the messages it took since the switch and still holds |
-| `put-back` | recovers the object to the bookmark of the switch; it comes back shut. Refused unless the call says `{ losesTaken: <the number shut read> }` |
+| `put-back` | recovers the object to the bookmark of the switch; it comes back shut. Refused unless the call says `{ losesTaken: <the number shut read> }`, and where the broker was opened and shut again since that was read |
 | `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
 | `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
 | `undo` | recovers the object to where `shut` left it |
 
 **The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a
 served version with both forms, so an app on the platform's host goes back in this order: serve such a version,
-move each broker, then the script.
+move each broker, then the script. The script itself goes back only to a version that still ships the broker's
+facet, wherever its brokers live by then: the upload of any other is refused (below).
 
 A put-back is for a facet whose own rows can be read but not trusted. It restores none of the messages the facet
 took since the switch. **A facet that cannot be read has no way back for staff today**: `shut` reads it, and where
@@ -1489,7 +1491,9 @@ again, however long ago the switch was:
 
 The control plane writes each call to the admin log before it is made and again with how it ended
 (`moveDeliveryBroker`). What `shut` read stands in that row: numbers, and the ids of erased people the
-directory does not know, of which none is expected. Without that row nothing is put back, and what was put
+directory does not know, of which none is expected. It also has the ids of the messages taken since the
+switch, at most 1,000 of them (`BROKER_TAKEN_KEPT`) beside their full number: past that the list does not name every
+message a put-back loses. Without that row nothing is put back, and what was put
 back is not opened. A facet that answers after a recovery was asked for is shut again and compared with the
 row: it answers only if it has everything the row says, and after every erasure ran in it. Where no recovery
 was asked for, the facet's rows are the newest there are, so `cancel` needs no row, and a `shut` that failed

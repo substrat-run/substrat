@@ -20,6 +20,8 @@ export const BROKER_SHUT_LOCK_MS = 60_000;
 
 /** An upload's or a deletion's: what a move waits at most for one that died. */
 export const BROKER_SCRIPT_HOLD_MS = 15 * 60_000;
+/** How often it is taken anew while the write is still running: a write has no end of its own. */
+export const BROKER_SCRIPT_RENEW_MS = 5 * 60_000;
 /** A move's. Longer than its last moment by more than two clocks may differ. */
 export const BROKER_MOVE_HOLD_MS = 5 * 60_000;
 /** From when the hold was taken to the last moment the broker may still be moving. */
@@ -56,6 +58,20 @@ export interface BrokerScriptHolds {
 export function brokerScriptHolds(admin: HoldAdmin, actor: PlatformActorId): BrokerScriptHolds {
   const holder = ulid();
   const held = new Set<string>();
+  let renewing: ReturnType<typeof setInterval> | undefined;
+  const renew = () => {
+    for (const driver of held) {
+      void admin
+        .holdStoreDriver(actor, { driver, holder, mode: 'shared', ttlMs: BROKER_SCRIPT_HOLD_MS, renew: true })
+        .then((ok) => ok || console.error(`substrat: the hold on '${driver}' lapsed under a write that is still running`))
+        .catch((e: unknown) => console.error(`substrat: the hold on '${driver}' could not be renewed`, e));
+    }
+  };
+  const done = () => {
+    clearInterval(renewing);
+    renewing = undefined;
+    held.clear();
+  };
   return {
     async take(refs, what) {
       for (const ref of refs) {
@@ -63,12 +79,14 @@ export function brokerScriptHolds(admin: HoldAdmin, actor: PlatformActorId): Bro
         if (held.has(driver)) continue;
         if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'shared', ttlMs: BROKER_SCRIPT_HOLD_MS }))) throw new BrokerScriptHeld(what, ref);
         held.add(driver);
+        renewing ??= setInterval(renew, BROKER_SCRIPT_RENEW_MS);
       }
     },
-    keep: () => held.clear(),
+    keep: done,
     async release() {
-      for (const driver of held) await admin.releaseStoreDriverHold(actor, { driver, holder }).catch(() => undefined);
-      held.clear();
+      const drivers = [...held];
+      done();
+      for (const driver of drivers) await admin.releaseStoreDriverHold(actor, { driver, holder }).catch(() => undefined);
     },
   };
 }

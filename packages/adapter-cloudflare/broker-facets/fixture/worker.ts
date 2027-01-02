@@ -216,7 +216,7 @@ export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
   async moveState() { return this.#mover!.moveState(); }
   async scopesHeld() { return this.#mover!.scopesHeld(); }
   async shut() { return this.#mover!.shut(); }
-  async putBack() { return this.#mover!.putBack(); }
+  async putBack(since: number) { return this.#mover!.putBack(since); }
   async undoPutBack(undo: string) { return this.#mover!.undoPutBack(undo); }
   async cancelShut(erasures?: BrokerErasureTarget[]) { return this.#mover!.cancelShut(erasures); }
   async openAgain(given: BrokerReopening) { return this.#mover!.openAgain(given); }

@@ -47,11 +47,13 @@ class FakeBroker {
   /** Per call, once: throws before the broker takes it, or after. */
   lose: Partial<Record<BrokerMoveCall['do'], 'before' | 'after'>> = {};
   onRecovery: (() => void) | undefined;
+  /** It shuts, and then refuses. */
+  shutRefuses = false;
   meanwhile: ((call: BrokerMoveCall) => Promise<void>) | undefined;
   readonly #refuse = (why: string) => new ControlPlaneError(409, `broker move refused: ${why}`);
 
   asFacet(): this {
-    this.state = { form: 'facet', moving: null, shut: null, last: { to: 'facet', result: 'moved', why: null, rows: 3, bytes: 90, attempts: 1, askedAt: 1, endedAt: 2, stoppedMs: 1, point: { bookmark: 'before-the-switch', deadline: 1, switchedAt: 2 } } };
+    this.state = { form: 'facet', moving: null, shut: null, last: { to: 'facet', result: 'moved', why: null, rows: 3, bytes: 90, attempts: 1, askedAt: 1, endedAt: 2, stoppedMs: 1, point: { bookmark: 'before-the-switch', deadline: 1, switchedAt: Date.now() } } };
     return this;
   }
   brokerMove = async (_t: string, call: BrokerMoveCall): Promise<{ answer: unknown }> => {
@@ -75,10 +77,12 @@ class FakeBroker {
         return (this.state = { ...state, moving: { to: call.to, deadline: call.lastMoment, attempts: 0 } });
       case 'shut':
         if (state.form !== 'facet') throw this.#refuse('this broker is not a facet');
-        this.state = { ...state, shut: { why: 'it is being put back', since: Date.now(), next: 'put back, or cancel' } };
-        return { bookmark: 'before-the-switch', undo: 'as-shut', counters: this.counters, erased: this.erased, taken: ['m1', 'm2'], ...(this.counts ? { counts: this.counts } : {}) };
+        this.state = { ...state, shut: state.shut ?? { why: 'it is being put back', since: Date.now(), next: 'put back, or cancel' } };
+        if (this.shutRefuses) throw this.#refuse('the facet did not answer; it stays shut');
+        return { since: this.state.shut!.since, bookmark: 'before-the-switch', undo: 'as-shut', counters: this.counters, erased: this.erased, taken: ['m1', 'm2'], ...(this.counts ? { counts: this.counts } : {}) };
       case 'put-back':
         if (!shutFacet) throw this.#refuse('this broker is not shut to be put back');
+        if (call.since !== state.shut!.since) throw this.#refuse('it answered and was shut again since');
         this.state = { form: 'object', moving: null, last: null, shut: { why: 'a move into the facet stopped at its switch', since: Date.now(), next: 'open again' } };
         this.onRecovery?.();
         return undefined;
@@ -225,6 +229,8 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       w.broker.asFacet();
       expect(await read(w)).toMatchObject({ form: 'facet', moving: null, held: 'no', recoveryPoint: true, last: { result: 'moved' } });
       expect(await free(w)).toBe(true);
+      vi.setSystemTime(START + 30 * 86_400_000);
+      expect((await read(w)).recoveryPoint).toBe(false);
     });
 
     it('keeps its hold where no answer came, until a read after its last moment says nothing moves', async () => {
@@ -250,11 +256,11 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect(await free(w)).toBe(true);
     });
 
-    it('is refused beside an upload, with nothing asked of the broker', async () => {
+    it('is refused beside an upload, with nothing asked of the broker and nothing written', async () => {
       const w = await world();
       await host.admin.holdStoreDriver(staff, { driver: brokerScriptHoldKey(w.ref), holder: ulid(), mode: 'shared', ttlMs: 60_000 });
       await refused(w, '', /is being uploaded or deleted/, { to: 'facet' });
-      expect([w.broker.calls, await steps(w)]).toEqual([[], ['move asked', 'move refused']]);
+      expect([w.broker.calls, await steps(w)]).toEqual([[], []]);
     });
 
     it.each([
@@ -346,6 +352,44 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect(await steps(w)).toEqual(['shut asked', 'shut done']);
       await ok(w, '/put-back', ACCEPTED);
       expect((await rows(w)).find((r) => r.step === 'put-back' && r.outcome === 'asked')).toMatchObject({ accepted: ACCEPTED });
+    });
+
+    it('is not put back where it was opened and shut again after its loss was accepted', async () => {
+      const w = await world();
+      w.broker.asFacet();
+      await ok(w, '/shut');
+      w.broker.meanwhile = async (call) => {
+        if (call.do !== 'put-back') return;
+        w.broker.meanwhile = undefined;
+        w.broker.state = { ...w.broker.state, shut: { ...w.broker.state.shut!, since: Date.now() + 1 } };
+      };
+      await refused(w, '/put-back', /shut again since/, ACCEPTED);
+      expect(w.broker.state.form).toBe('facet');
+    });
+
+    it('keeps what shut read where a move is asked of it, though nothing more can be written', async () => {
+      const w = await world();
+      await putBack(w);
+      const record = vi.spyOn(host.admin, 'recordBrokerMove' as never);
+      const before = await steps(w);
+      await refused(w, '', /is shut: 'open' it/, { to: 'facet' });
+      expect(record).not.toHaveBeenCalled();
+      record.mockRestore();
+      expect(await steps(w)).toEqual(before);
+      expect(await ok(w, '/open')).toMatchObject({ shut: null });
+      expect(w.broker.calls.at(-1)).toMatchObject({ do: 'open', counters: w.broker.counters });
+    });
+
+    it('is still held after thirty days where it was shut by a call that then refused', async () => {
+      const w = await world();
+      w.broker.asFacet().shutRefuses = true;
+      await refused(w, '/shut', /it stays shut/);
+      expect(await steps(w)).toEqual(['shut asked', 'shut unanswered']);
+      expect(await read(w)).toMatchObject({ held: 'shut', read: null });
+      later(BROKER_SHUT_HOLD_MS + 1);
+      expect(await free(w)).toBe(true);
+      expect(await read(w)).toMatchObject({ held: 'shut' });
+      expect(await free(w)).toBe(false);
     });
 
     it('goes on with the higher daily counts of all that shut read, and says what it cannot carry', async () => {
@@ -627,7 +671,16 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect(holder.startsWith(brokerMoveHolder(''))).toBe(false);
       w.broker.asFacet();
       await ok(w, '/shut');
-      await refused(w, '', /another broker on it is being moved or put back/, { to: 'object' });
+      // Another team's broker on the same script, open and answering.
+      const other = { ...w, t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), broker: new FakeBroker() };
+      await host.admin.createTenant(staff, { id: other.t, slug: `t-${other.t.toLowerCase()}`, name: 'Acme' });
+      await host.provisionScope(staff, { tenantId: other.t, scopeId: other.s, vertical: w.slug });
+      await host.admin.activateScope(staff, other.t, other.s);
+      await host.admin.setScopeServingRef(staff, other.t, other.s, w.ref);
+      brokers.set(w.ref, other.broker);
+      await refused(other, '', /another broker on it is being moved or put back/, { to: 'facet' });
+      expect(other.broker.calls).toEqual([]);
+      brokers.set(w.ref, w.broker);
       later(29 * DAY);
       await read(w);
       later(29 * DAY);

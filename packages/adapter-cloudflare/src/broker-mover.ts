@@ -597,7 +597,7 @@ export class MovableBroker {
       case 'ask': return this.askMove(call.to, { peerCalls: call.peerCalls, limit: call.limit }, call.lastMoment);
       case 'scopes': return this.scopesHeld();
       case 'shut': return this.shut();
-      case 'put-back': return this.putBack();
+      case 'put-back': return this.putBack(call.since);
       case 'undo': return this.undoPutBack(call.bookmark);
       case 'cancel': return this.cancelShut(call.erasures);
       case 'open': return this.openAgain({ erasures: call.erasures, counters: call.counters, ...(call.counts ? { counts: call.counts as BrokerCountDay[] } : {}) });
@@ -644,15 +644,16 @@ export class MovableBroker {
         new BrokerMoveRefused(['the facet did not answer; it stays shut']),
       );
       this.#endFacet();
-      return { bookmark: point.bookmark, undo, ...leaves };
+      return { since: shut.at, bookmark: point.bookmark, undo, ...leaves };
     });
   }
 
-  /** Recover the object to where its rows were whole. It comes back shut, by the move's own mark. */
-  async putBack(): Promise<void> {
+  /** Recover the object to where its rows were whole. It comes back shut, by the move's own mark. `since`: of the `shut` whose loss was accepted. */
+  async putBack(since: number): Promise<void> {
     await this.#alone(async () => {
       const point = this.#last()?.point;
       if (this.#shut?.next !== 'put back, or cancel' || !point) throw new BrokerMoveRefused(['this broker is not shut to be put back']);
+      if (this.#shut.since !== since) throw new BrokerMoveRefused(["it answered and was shut again since what was accepted was read: read its state again"]);
       await this.#recoverTo(point.bookmark);
     });
   }

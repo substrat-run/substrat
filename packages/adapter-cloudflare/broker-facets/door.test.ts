@@ -68,8 +68,12 @@ describe('a broker that opens shut (step B, slice 3)', () => {
       }
     };
     await refused();
+    // Shut again it is the same stop, and only the one that was accepted is put back.
+    expect((await brokerOf(t).shut()).since).toBe(report.since);
+    await expect(() => brokerOf(t).putBack(report.since - 1)).rejects.toThrow(/was shut again since/);
+    expect(await brokerOf(t).moveState()).toMatchObject({ form: 'facet', shut: { next: 'put back, or cancel' } });
 
-    await brokerOf(t).putBack();
+    await brokerOf(t).putBack(report.since);
     expect(await until(() => brokerOf(t).moveState(), (s) => s.form === 'object')).toMatchObject({
       form: 'object',
       shut: { why: 'a move into the facet stopped at its switch', next: 'open again' },
@@ -114,8 +118,8 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     expect((await until(() => live(t), (c) => (c.delivered ?? 0) >= 4)).delivered).toBe(4);
     const asked = await scopeOf(waiting.scopeId).reads();
     if (way === 'put back') {
-      const { erased, counters } = await brokerOf(t).shut();
-      await brokerOf(t).putBack();
+      const { erased, counters, since } = await brokerOf(t).shut();
+      await brokerOf(t).putBack(since);
       await until(() => brokerOf(t).moveState(), (s) => s.form === 'object');
       await brokerOf(t).openAgain({ erasures: erased, counters });
       await until(() => brokerOf(t).moveState(), (s) => s.shut === null);
@@ -150,7 +154,7 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     // A way back that was given up leaves the facet, and where it can be put back to.
     await brokerOf(t).askMove('object', { ...ASKED, limit: { rows: 1, bytes: 1 } });
     expect((await until(() => brokerOf(t).moveState(), (s) => s.last?.to === 'object')).last).toMatchObject({ result: 'given up', point });
-    for (const ask of [brokerOf(t).putBack, brokerOf(t).cancelShut, () => brokerOf(t).undoPutBack('x'), () => brokerOf(t).openAgain({ erasures: [], counters: [] })]) {
+    for (const ask of [() => brokerOf(t).putBack(1), brokerOf(t).cancelShut, () => brokerOf(t).undoPutBack('x'), () => brokerOf(t).openAgain({ erasures: [], counters: [] })]) {
       await expect(async () => ask()).rejects.toThrow(/broker move refused/);
     }
     expect((await brokerOf(t).shut()).bookmark).toBe(point!.bookmark);
@@ -210,9 +214,9 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     const call = (asked: BrokerMoveCall) => brokerOf(t).moveCall(asked);
     const state = async () => brokerMoveState.parse(await call({ do: 'state' }));
     expect(await call({ do: 'scopes' })).toEqual(await brokerOf(t).scopesHeld());
-    const { undo, bookmark } = brokerShutAnswer.parse(await call({ do: 'shut' }));
+    const { undo, bookmark, since } = brokerShutAnswer.parse(await call({ do: 'shut' }));
     expect(bookmark).toBe((await state()).last!.point!.bookmark);
-    await call({ do: 'put-back' });
+    await call({ do: 'put-back', since });
     await until(state, (s) => s.form === 'object');
     await expect(() => call({ do: 'cancel', erasures: [] })).rejects.toThrow(/not shut to be put back/);
     await call({ do: 'undo', bookmark: undo });
@@ -228,8 +232,8 @@ describe('a broker that opens shut (step B, slice 3)', () => {
 
   it('stopped while its facet was being deleted: no undo from there, and opening again finishes', async () => {
     const { t, erasure } = await facetBroker();
-    const { undo, erased } = await brokerOf(t).shut();
-    await brokerOf(t).putBack();
+    const { undo, erased, since } = await brokerOf(t).shut();
+    await brokerOf(t).putBack(since);
     await until(() => brokerOf(t).moveState(), (s) => s.form === 'object');
     // The object ends in the instant the facet has gone.
     await inside(t, (state) => {
@@ -240,7 +244,7 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     await expect(() => brokerOf(t).openAgain({ erasures: erased, counters: [] })).rejects.toThrow(/door test: stopped/);
     expect((await stateOf(t)).shut).toMatchObject({ why: 'it is being put back', next: 'open again' });
     await expect(() => brokerOf(t).undoPutBack(undo)).rejects.toThrow(/its facet is being deleted/);
-    await expect(() => brokerOf(t).putBack()).rejects.toThrow(/not shut to be put back/);
+    await expect(() => brokerOf(t).putBack(since)).rejects.toThrow(/not shut to be put back/);
     await brokerOf(t).openAgain({ erasures: [...erased, erasure], counters: [] });
     expect(await until(() => brokerOf(t).moveState(), (s) => s.shut === null)).toMatchObject({ form: 'object', last: { result: 'put back' } });
     expect(await bodies(t)).not.toContain(SECRET);
