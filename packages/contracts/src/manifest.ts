@@ -516,6 +516,13 @@ export const PLATFORM_LAKE_PRUNE_ASK_MARK = 'askOutboxPrune';
  */
 export const PLATFORM_BROKER_PEER_FINISH_MARK = 'heldWaitMs';
 /**
+ * D-90 (§5): the field a scope sends with its one ask as it goes live, saying that the queued peer calls it
+ * held before are handed to its broker too, so no drain is their way. A bundle that carries it has such
+ * scopes; the push route records it (`platformBrokerPeerHandOver`). The scope object and the control plane both
+ * spell the field by this constant.
+ */
+export const PLATFORM_BROKER_PEER_HANDOVER_MARK = 'peerCallsHandedOver';
+/**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container
  * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass

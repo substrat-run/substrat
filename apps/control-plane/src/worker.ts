@@ -73,6 +73,7 @@ import {
   PROVISION_CHILD_KIND,
   ARCHIVE_SCOPE_KIND,
   PEER_INVOKE_KIND,
+  PLATFORM_BROKER_PEER_HANDOVER_MARK,
   PROVISION_TENANT_KIND,
   SET_ENTITLEMENTS_KIND,
   SET_PAYMENT_STANDING_KIND,
@@ -7206,9 +7207,10 @@ export async function intentScopesOf(
   named: unknown,
   /** The request's read of the routed scope, taken for it in place of a read of its own. */
   routedRead?: RoutedScopeRead,
-): Promise<{ scopeId: ScopeId; rec: Scope | undefined }[]> {
+): Promise<{ scopeId: ScopeId; rec: Scope | undefined; unread?: true }[]> {
   const admin = hostFor(env).admin;
   const parsed = scopeId.safeParse(named);
+  const unread = new Set<ScopeId>();
   const other = parsed.success && parsed.data !== routed ? parsed.data : null;
   // A read that fails leaves its scope's intents to the sweep; said, so a kick that drained
   // nothing is not read as a scope with nothing pending.
@@ -7218,10 +7220,11 @@ export async function intentScopesOf(
         scopeId: s,
         err: err instanceof Error ? err.message : String(err),
       });
+      unread.add(s);
       return undefined;
     });
   const [routedRec, namedRec] = await Promise.all([read(routed), other ? read(other) : undefined]);
-  const scopes = [{ scopeId: routed, rec: routedRec }];
+  const scopes: { scopeId: ScopeId; rec: Scope | undefined; unread?: true }[] = [{ scopeId: routed, rec: routedRec, ...(unread.has(routed) ? { unread: true as const } : {}) }];
   if (other && sameDeploymentScope(routedRec, namedRec)) scopes.push({ scopeId: other, rec: namedRec });
   return scopes;
 }
@@ -7393,6 +7396,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     peerIntent?: unknown;
     peerCall?: unknown;
     source?: unknown;
+    [PLATFORM_BROKER_PEER_HANDOVER_MARK]?: unknown;
   };
   const ids = tenantId.safeParse(body.tenantId);
   const sids = scopeId.safeParse(body.scopeId);
@@ -7417,11 +7421,17 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     : known
       ? [{ scopeId: sids.data, rec: known }]
       : await intentScopesOf(env, ids.data, sids.data, body.namedScopeId, routedRead);
+  let unread = intentScopes?.[0]?.unread === true;
   const modeRec =
     known ??
     (intentScopes
       ? intentScopes[0]!.rec
-      : await (routedRead?.named(ids.data, sids.data) ? routedRead.read() : hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data)).catch(() => undefined));
+      : await (routedRead?.named(ids.data, sids.data) ? routedRead.read() : hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data)).catch(() => {
+          unread = true;
+          return undefined;
+        }));
+  // D-90 (§5): judged without its record the scope is off, and a broker told so lets go of the queued peer call it names.
+  if (unread && kick.broker && (kick.peerIntent || kick.peerCall)) return refuse('unavailable', "the scope's record could not be read now; the broker retries");
   routedRec = modeRec ?? null;
   // #3639: a named environment's scope is told its environment, only when it can name that
   // environment's broker; one from before is told `off`, as every preview was.
@@ -7430,7 +7440,8 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     : undefined;
   // K-73: the broker verdict read for `modeRec`, carried to the run with it, so the run reads it once.
   const verdicts: VerdictMemo = {};
-  const delivery = await effectiveDeliveryOfScope(env, modeRec, reach, verdicts);
+  // A held scope has no delivery of its own. Its queued peer call waits at its broker, so the ask for one is judged as the scope will be.
+  const delivery = await effectiveDeliveryOfScope(env, kick.peerIntent ? asReturned(modeRec) : modeRec, reach, verdicts);
   const routedVerdict = (rec: Scope | undefined) => (rec !== undefined && rec === modeRec ? verdicts.verdict : undefined);
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
@@ -7469,11 +7480,18 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   // control plane cannot do, the answer hands the call to the drain (`owned: false`), which is the path
   // that ran before. Nothing here settles: the broker settles the answer in the scope.
   if (kick.peerIntent) {
-    if (!delivery.peer || !modeRec || modeRec.status !== 'active') return Response.json({ ...report, wake, peer: { owned: false } });
-    const peer = await deliverBrokerPeerIntent(env, modeRec, kick.peerIntent, delivery, reach).catch((err: unknown): PeerIntentAnswer => {
+    if (!delivery.peer || !modeRec) return Response.json({ ...report, wake, peer: { owned: false } });
+    if (modeRec.status !== 'active') return Response.json({ ...report, wake, peer: delivery.peerRetired ? heldPeerCall(modeRec.status, Date.now()) : { owned: false } });
+    const peer = await deliverBrokerPeerIntent(env, modeRec, kick.peerIntent, delivery, reach).catch((err: unknown): PeerIntentAnswer | null => {
+      // Nothing but the broker runs the calls of a scope whose drain runs none: a failure is its to retry.
+      if (delivery.peerRetired) {
+        console.error('broker peer delivery: failed, and the broker retries it', { scopeId: sids.data, err: err instanceof Error ? err.message : String(err) });
+        return null;
+      }
       console.error('broker peer delivery: handed to the drain', { scopeId: sids.data, err: err instanceof Error ? err.message : String(err) });
       return { owned: false };
     });
+    if (peer === null) return refuse('unavailable', 'the queued call could not be delivered now; the broker retries');
     return Response.json({ ...report, wake, peer });
   }
   // A6: a broker's lake receiver asking for the scope's events. Shipping is answered only while the
@@ -7503,7 +7521,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   if (intentScopes) {
     const [routed, named] = intentScopes;
     // D-90 (§5): what a broker's kick says of the scope's queued peer calls, where they are the broker's.
-    const peerWay = brokerPeerWayOf(kick, body.source, delivery.peer === true);
+    const peerWay = brokerPeerWayOf(kick, body.source, delivery.peer === true, body[PLATFORM_BROKER_PEER_HANDOVER_MARK] === true);
     const drain = (s: { scopeId: ScopeId; rec: Scope | undefined }) =>
       drainOneScope(env, ids.data, s.scopeId, {
         ...(s.rec ? { rec: s.rec } : {}),
@@ -7568,15 +7586,29 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
  * named, the way back from the broker's peer receiver. It is kept whatever the switch says now: the broker is
  * done with the call, and the drain object follows it by that name once the switch gives the others back.
  * `seed`, only where the switch gives the calls to the broker (`peer`): the scope's own kick as it goes live,
- * whose pending calls no broker was handed.
+ * whose pending calls no broker was handed. A scope that handed them over itself says so (`handedOver`), and
+ * then they are the broker's like any other.
  */
 export function brokerPeerWayOf(
   kick: { broker: boolean; peerCall: PlatformRequestId | null },
   source: unknown,
   peer: boolean,
+  handedOver = false,
 ): { returned?: PlatformRequestId; seed?: true } {
   if (!kick.broker) return {};
-  return { ...(kick.peerCall ? { returned: kick.peerCall } : {}), ...(peer && source === 'scope' ? { seed: true as const } : {}) };
+  return { ...(kick.peerCall ? { returned: kick.peerCall } : {}), ...(peer && source === 'scope' && !handedOver ? { seed: true as const } : {}) };
+}
+
+/** How long a queued call of an archived scope waits at its broker between asks: it may be archived for good. */
+const ARCHIVED_PEER_WAIT_MS = 6 * 60 * 60_000;
+
+/**
+ * D-90 (§5): what a broker is answered for a queued peer call of a scope that is not active and whose drain
+ * runs none: it waits, for the broker's own held wait, or longer while the scope is archived.
+ */
+export function heldPeerCall(status: Scope['status'], now: number): PeerIntentAnswer {
+  const archived = status === 'archived' || status === 'archiving';
+  return { deferred: true, reason: `the scope is ${status}`, ...(archived ? { until: new Date(now + ARCHIVED_PEER_WAIT_MS).toISOString() } : {}) };
 }
 
 /**
@@ -7584,7 +7616,8 @@ export function brokerPeerWayOf(
  * row (read here, as the drain reads it, never from the ask), through the drain's own step
  * (`brokerPeerDelivery`: the gates, `peerInvokeHandler`'s authority re-check, the call keyed by the
  * intent id), with the deps and options the drain gives the same step. A row that is settled or absent
- * is the drain's (`owned: false`): the live receiver then finds it settled. A row that did not decode runs
+ * is the drain's (`owned: false`): the live receiver then finds it settled. Where the scope's drain runs no
+ * peer call any more (`peerRetired`), nothing is the drain's and it waits at the broker instead. A row that did not decode runs
  * the same step, which refuses it as the drain refuses every such row.
  */
 async function deliverBrokerPeerIntent(
@@ -7597,9 +7630,12 @@ async function deliverBrokerPeerIntent(
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const target = await drainTarget(rec, resolveVerticalForScope);
-  if ('report' in target) return { owned: false };
+  // Where the drain runs no peer call any more, each of these waits at the broker: an app out of reach as a
+  // held scope does, and a call settled meanwhile until the broker's next look, which finds it so.
+  const unreachable: PeerIntentAnswer = delivery.peerRetired ? { deferred: true, reason: 'no deployment serves the scope' } : { owned: false };
+  if ('report' in target) return unreachable;
   const request = await target.client.getPendingPlatformRequest(rec.tenantId, rec.id, id);
-  if (!request) return { owned: false };
+  if (!request) return delivery.peerRetired ? { deferred: true, reason: 'the call is no longer pending', until: new Date().toISOString() } : { owned: false };
   if (!isUndecodablePlatformRequest(request) && request.decodeError === undefined && request.kind !== PEER_INVOKE_KIND) return { owned: false };
   const tenant = await host.admin.getTenant(SWEEP_ACTOR, rec.tenantId);
   const backgroundPause = drainBackgroundPauseFor(env, host, rec.tenantId, target.vertical);
@@ -8318,6 +8354,8 @@ function drainFailureOptionsFor(host: ReturnType<typeof hostFor>): Pick<Platform
 
 /** A scope that runs nothing now and may come back with its intents. */
 const HELD_SCOPE_STATUSES: ReadonlySet<Scope['status']> = new Set(['suspended', 'archiving', 'archived']);
+/** A held scope as it will be once it is back: whose its queued peer calls are does not change while it is held. */
+const asReturned = <T extends Scope | null | undefined>(rec: T): T => (rec && HELD_SCOPE_STATUSES.has(rec.status) ? { ...rec, status: 'active' } : rec);
 
 async function drainOneScope(
   env: Env,
@@ -11327,9 +11365,10 @@ export default {
             actor,
             now: Date.now(),
             deliveryOf: async (scope) =>
-              effectiveDeliveryOfScope(env, scope, isPrimaryScope(scope) ? undefined : await hostFor(env).admin.connectionReach(actor, scope.tenantId, scope.id)),
+              effectiveDeliveryOfScope(env, asReturned(scope), isPrimaryScope(scope) ? undefined : await hostFor(env).admin.connectionReach(actor, scope.tenantId, scope.id)),
             environmentOf: (scope) => namedEnvironmentOf(hostFor(env).admin, actor, scope),
             finishesOf: (scope) => hostFor(env).brokerFinishesPeerCalls(scope),
+            handsOverOf: (scope) => hostFor(env).handsPeerCallsOver(scope),
             clientFor: resolveVerticalForScopeFor(env),
           },
           q.data,

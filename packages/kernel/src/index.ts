@@ -1065,6 +1065,7 @@ export {
   handoffQueries,
   messagesOf,
   NEWEST_EVENT_SQL,
+  seedIntentSql,
   pastUnowedEvents,
   retryAfter,
   runDeliveryPass,

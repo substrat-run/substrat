@@ -12,7 +12,7 @@
 import { createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { principalId, scopeId, tenantId, platformActorId, type ScopeId } from '@substrat-run/contracts';
-import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
+import { DEV_ACTOR_HEADER, VerticalClient } from '@substrat-run/control-plane-api';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { brokerName, INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import type { PeerRetirement } from '../../src/peer-retirement-read.js';
@@ -273,10 +273,25 @@ describe('with calls pending', () => {
     expect(taken()).toBe(0);
   }, 30_000);
 
-  it('one pending as the scope goes live, whose one ask is lost, is found and run, once', async () => {
+  it('one its broker let go of, told by mistake that the scope is not live, is taken by name', async () => {
+    target.health = 'away';
+    const id = await send('target/write', 'let-go');
+    await advance(MINUTE);
+    Object.assign(asks, { decline: true, declined: 0 });
+    await advance(6 * MINUTE);
+    asks.decline = false;
+    // The peer receiver's ask and the live receiver's: after both, the broker holds nothing of it.
+    expect(asks.declined).toBeGreaterThanOrEqual(2);
+    target.health = 'well';
+    await advance(75 * MINUTE);
+    expect(await fate(id, 'let-go')).toEqual({ status: 'done', by: 'broker-kick', wrote: 1 });
+    expect(taken()).toBe(1);
+  }, 30_000);
+
+  it('one pending as the scope goes live is handed to its broker by the scope itself, its one ask lost or not', async () => {
     target.health = 'away';
     await serveCaller(brokerless);
-    await send('target/write', 'not-live-yet');
+    const older = await send('target/write', 'not-live-yet');
     await advance(3 * MINUTE);
     const id = await send('target/write', 'live-ask-lost');
     await advance(MINUTE);
@@ -288,8 +303,34 @@ describe('with calls pending', () => {
     expect(await fate(id, 'live-ask-lost')).toMatchObject({ status: 'pending', wrote: 0 });
     target.health = 'well';
     await advance(75 * MINUTE);
-    expect(await fate(id, 'live-ask-lost')).toEqual({ status: 'done', by: 'broker-kick', wrote: 1 });
-    expect(taken()).toBeGreaterThan(0);
+    expect(await fate(id, 'live-ask-lost')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
+    // The older one was past the hold before the scope woke and handed both over, so a drain had taken it by name. It ran once.
+    expect(taken()).toBe(1);
+    expect(await fate(older, 'not-live-yet')).toMatchObject({ status: 'done', wrote: 1 });
+  }, 30_000);
+
+  it('a suspended scope\'s call waits at the broker, and goes once the scope is back', async () => {
+    target.health = 'away';
+    const id = await send('target/write', 'suspended');
+    await advance(MINUTE);
+    await host.admin.suspendScope(staff, tenant, caller);
+    target.health = 'well';
+    await advance(40 * MINUTE);
+    expect(await fate(id, 'suspended')).toMatchObject({ status: 'pending', wrote: 0 });
+    expect(await reading()).toMatchObject({ ready: true, scopes: expect.arrayContaining([expect.objectContaining({ scopeId: caller, pending: 1, atBroker: 1 })]) });
+    await host.admin.unsuspendScope(staff, tenant, caller);
+    await advance(40 * MINUTE);
+    expect(await fate(id, 'suspended')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
+    expect(taken()).toBe(0);
+  }, 30_000);
+
+  it('a failure of the control plane\'s own is the broker\'s to retry, and hands nothing back', async () => {
+    const read = vi.spyOn(VerticalClient.prototype, 'getPendingPlatformRequest').mockRejectedValueOnce(new Error('the read failed'));
+    const id = await send('target/write', 'own-failure');
+    await advance(5 * MINUTE);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    read.mockRestore();
+    expect(await fate(id, 'own-failure')).toEqual({ status: 'done', by: 'broker', wrote: 1 });
   }, 30_000);
 });
 
@@ -335,8 +376,10 @@ describe("a named environment's calls, to the same environment of the target", (
     await effects(given);
     target.health = 'well';
     // The scope hears whose its calls are on its next ask, which the first call makes.
-    await send('target/write', `env-${given}-first`, staging);
+    const first = await send('target/write', `env-${given}-first`, staging);
     await advance(MINUTE);
+    // Held before the scope was live, and handed over by the scope itself: no drain ran it.
+    expect(await fate(first, `env-${given}-first`, staging, stagingTarget)).toEqual({ status: 'done', by: 'broker', wrote: 1 });
     target.health = 'away';
     const long = `env-${given}-long`;
     const id = await send('target/write', long, staging);

@@ -66,9 +66,11 @@
  *   away for longer) ends at whichever asks first. Where the scope's drain is retired
  *   (`DELIVERY_DRAIN_RETIRED`) and its version was recorded at push as one whose broker sees a call to its
  *   end (`platformBrokerPeerFinish`), every kick, every return and the pass leave every such call to the broker,
- *   whatever its age, and the pass counts those it would have run (`overduePeerCalls`). Still run: a call the
- *   broker hands back (`BROKER_PEER_RETURNED_KICK`), the scope's own kick as it goes live
- *   (`BROKER_SEED_KICK`), a row that does not decode, and everything while the scope is near the pending cap.
+ *   whatever its age and however many are pending, and the pass counts those it would have run (`overduePeerCalls`). Still run: a call the
+ *   broker hands back (`BROKER_PEER_RETURNED_KICK`), a row that does not decode, and, for
+ *   a version whose scopes do not hand over the calls they hold as they go live (`platformBrokerPeerHandOver`),
+ *   the scope's own kick then (`BROKER_SEED_KICK`). What the control plane cannot deliver at the moment (a held
+ *   scope, an app out of reach, its own failure) waits at the broker instead of being handed back.
  *   A call past the hold that the broker does not hold (never handed over, or lost) is taken by name by the
  *   scope's drain object, which asks the broker first (`takePeerCalls`), with a `peer-calls-taken` line.
  *   `/api/delivery-broker/peer-retirement` names each. Since no other hold judges these calls, a lost wake

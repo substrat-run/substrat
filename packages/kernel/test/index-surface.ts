@@ -390,6 +390,7 @@ export const INDEX_VALUE_EXPORTS = [
   'MOVE_SEAL_MAX_MS',
   'MOVE_SEAL_MS',
   'NEWEST_EVENT_SQL',
+  'seedIntentSql',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
   // #2316: the text a connector sweep row carries when a connection has no binding.

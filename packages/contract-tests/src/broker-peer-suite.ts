@@ -281,6 +281,22 @@ export function brokerPeerContractSuite(adapterName: string, makeFixture: () => 
       expect((await outcomes(t, s)).map((o) => o[1]).sort()).toEqual([before, after].sort());
     });
 
+    it('going live, a scope hands over the calls it already held, and each is the broker’s, once', async () => {
+      const { t, s } = await fresh(null);
+      // One settled before, which stays as it is; two the drain never got to, with another kind between them.
+      const settled = await queue(t, s);
+      await drain(t, s);
+      const held = await queue(t, s);
+      const other = await (await host.getScope(alice, t, s)).invoke<string>('platform/request', { kind: 'provision-sibling', payload: { slug: 'cafe' } });
+      const next = await queue(t, s);
+      await fixture.applyMode(t, s, true);
+      await fixture.deliverDue(t);
+      expect(calls.filter((c) => [settled, held, next, other].includes(c.key))).toEqual([
+        { key: settled, path: 'drain' }, { key: held, path: 'broker' }, { key: next, path: 'broker' },
+      ]);
+      expect((await outcomes(t, s)).map((o) => o[1])).toEqual([settled, held, next]);
+    });
+
     it('the drain and the broker both running one call make one effect and one outcome', async () => {
       const { t, s } = await fresh(true);
       const id = await queue(t, s);

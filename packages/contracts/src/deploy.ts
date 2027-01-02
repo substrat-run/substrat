@@ -3949,6 +3949,12 @@ export const storedDeployManifest = deployManifest.extend({
    * it, whose older calls the drain keeps running.
    */
   platformBrokerPeerFinish: z.boolean().optional(),
+  /**
+   * D-90 (§5): recorded at push beside `platformBroker`, whether this version's scopes hand the queued peer calls
+   * they already hold to the broker as they go live ({@link PLATFORM_BROKER_PEER_HANDOVER_MARK}). Until every
+   * version in use does, the drain is the only way for those. ABSENT: a version pushed before it.
+   */
+  platformBrokerPeerHandOver: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

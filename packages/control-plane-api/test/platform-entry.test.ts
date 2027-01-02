@@ -45,6 +45,7 @@ import {
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
   PLATFORM_BROKER_PEER_FINISH_MARK,
+  PLATFORM_BROKER_PEER_HANDOVER_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   type DeployManifest,
 } from '@substrat-run/contracts';
@@ -75,6 +76,7 @@ import {
   platformEntryFlags,
   platformBrokerDecision,
   platformBrokerPeerFinishDecision,
+  platformBrokerPeerHandOverDecision,
   platformLakePruneAskDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
@@ -388,6 +390,9 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     expect(platformBrokerPeerFinishDecision({ supply: true }, finishing)).toEqual({ supply: true });
     expect(platformBrokerPeerFinishDecision({ supply: false }, finishing)).toEqual({ supply: false });
     expect(platformBrokerPeerFinishDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+    const handing = bundle([js('worker.js', `export default {}; const ask = { ${PLATFORM_BROKER_PEER_HANDOVER_MARK}: !0 };`)]);
+    expect([platformBrokerPeerHandOverDecision({ supply: true }, handing), platformBrokerPeerHandOverDecision({ supply: false }, handing),
+      platformBrokerPeerHandOverDecision({ supply: true }, finishing)]).toEqual([{ supply: true }, { supply: false }, { supply: false }]);
   });
 
   it("records that a version's scopes hand a sweeper's report to the broker only where the bundle carries #4281 (G)", () => {

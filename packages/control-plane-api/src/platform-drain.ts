@@ -557,7 +557,7 @@ export interface PlatformDrainOptions {
    * `retired`: this drain runs the scope's peer calls no more (a retired drain, `DELIVERY_DRAIN_RETIRED`), with `from`
    * before every call. They are then taken out before every other hold, so neither `brokerHoldFrom` nor
    * `holdFrom` runs or counts one, and each older than `overdueBefore` is counted `peerOverdue`. A call in
-   * `returned` is run whatever `brokerHoldFrom` says, since nothing else comes back for it.
+   * `returned` is run whatever `brokerHoldFrom` says, since nothing else comes back for it. The ceiling lifts nothing here.
    */
   brokerPeerHold?: { from: string; returned?: ReadonlySet<string>; seed?: true; retired?: { overdueBefore: string } };
   /**
@@ -1125,7 +1125,8 @@ export async function drainScopePlatformRequests(
       const roomy = page.pending < PLATFORM_REQUEST_HOLD_CEILING;
       // D-90 (§5): a scope whose peer calls this drain runs no more: they are no other hold's to judge.
       const retired = peerHold?.seed ? undefined : peerHold?.retired;
-      const taken = retired && roomy ? new Set(untried.filter((e) => brokerOwnsPeerCall(e, peerHold!))) : null;
+      // Near the cap as well: its broker delivers them whatever their number.
+      const taken = retired ? new Set(untried.filter((e) => brokerOwnsPeerCall(e, peerHold!))) : null;
       const others = taken?.size ? untried.filter((e) => !taken.has(e)) : untried;
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
         ? await holdOf(page.pending, others, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore, opts?.unwokenPast,

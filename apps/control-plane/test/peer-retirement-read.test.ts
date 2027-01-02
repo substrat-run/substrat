@@ -33,6 +33,7 @@ const read = (scopes: Scope[], journal: PlatformRequestEntry[], lists: Lists = {
     now: NOW,
     deliveryOf: async () => OWNED,
     finishesOf: async () => true,
+    handsOverOf: async () => false,
     environmentOf: async () => null,
     clientFor: async (s) => ({
       listPlatformRequestPage: async () => {

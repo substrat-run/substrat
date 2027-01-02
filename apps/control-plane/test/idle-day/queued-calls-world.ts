@@ -88,8 +88,8 @@ export const target = {
   asked: 0,
 };
 
-/** The caller's own asks: whether the one a scope makes as it first hears that it is live is lost on the way. */
-export const asks = { loseLive: false, lostLive: 0 };
+/** The caller's own asks: whether the one a scope makes as it first hears that it is live is lost on the way, and whether its broker's are declined. */
+export const asks = { loseLive: false, lostLive: 0, decline: false, declined: 0 };
 
 interface AppEnv {
   SCOPE: DurableObjectNamespace;
@@ -108,6 +108,10 @@ const envOf = (env: Record<string, unknown>, app: string): AppEnv => ({
       if (asks.loseLive && body.source === 'scope' && body.broker === true) {
         asks.lostLive++;
         throw new Error('the ask was lost');
+      }
+      if (asks.decline && body.source !== 'scope' && body.broker === true) {
+        asks.declined++;
+        return Response.json({ broker: 'declined' });
       }
       return new controlPlane.ScopePrompts({ props: { app } } as unknown as ExecutionContext, env as never).fetch(new Request(url, init));
     },

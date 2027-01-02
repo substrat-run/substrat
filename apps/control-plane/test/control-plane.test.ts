@@ -2,13 +2,13 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
-import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
+import { PLATFORM_BROKER_PEER_HANDOVER_MARK, PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { oidcBuilderReader, resolveWhoami } from '../src/builder-auth.js';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
-import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, heldPeerCall, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
 import { SCOPE_WAKE_KICK, SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { brokerHoldFrom, deliveryBrokerSwitchesOf, lakeHoldOf } from '../src/delivery-broker-switch.js';
 
@@ -868,6 +868,10 @@ describe('router kick — /internal/drain-scope', () => {
       // An ask that names no well-formed intent, or is not a broker's, asks for no delivery and gets no peer answer.
       expect((await ask(on, peerAsk(leaving, { peerIntent: 'not-an-id' }))).body.peer).toBeUndefined();
       expect((await ask(on, peerAsk(leaving, { broker: false }))).body.peer).toBeUndefined();
+      // A scope whose record cannot be read now is not one that is off: the broker keeps the call and asks again.
+      const unreadable = { ...on, CONTROL_PLANE: { idFromName: () => ({}), get: () => ({ getScopeRecord: async () => { throw new Error('the read failed'); } }) } };
+      for (const body of [peerAsk(leaving), { tenantId: t, scopeId: leaving, platformRequests: true, events: false, broker: true, peerCall: ulid() }])
+        expect(await ask(unreadable, body)).toMatchObject({ status: 503, body: { code: 'unavailable' } });
       // A peer ask drains nothing: the scope's drain object is never asked by it.
       expect(spy.asked).toEqual([]);
     });
@@ -895,9 +899,19 @@ describe('router kick — /internal/drain-scope', () => {
         ['intents', 'broker', 'broker-seed', 'scope-wake'],
       ]);
       asks.length = 0;
+      // A scope that handed the calls it held to its broker says so, and no drain takes them for it.
+      expect((await kickRoute(on, { ...goingLive, [PLATFORM_BROKER_PEER_HANDOVER_MARK]: true })).status).toBe(200);
+      expect(asks).toEqual([['intents', 'broker', 'scope-wake']]);
+      asks.length = 0;
       // Only a broker's ask names a call, and only a well-formed id.
       for (const body of [{ ...liveAsk, broker: false }, { ...liveAsk, peerCall: 'not-an-id' }]) expect((await kickRoute(on, body)).status).toBe(200);
       expect(asks).toEqual([['intents'], ['intents', 'broker']]);
+    });
+
+    it('D-90 (§5): a queued peer call of a held scope waits at its broker, and longer while the scope is archived', () => {
+      expect(heldPeerCall('suspended', 0)).toEqual({ deferred: true, reason: 'the scope is suspended' });
+      for (const status of ['archiving', 'archived'] as const)
+        expect(heldPeerCall(status, 0)).toEqual({ deferred: true, reason: `the scope is ${status}`, until: '1970-01-01T06:00:00.000Z' });
     });
 
     it("A6: gives a named environment's lake to its broker only beside the environments switch, while the environment has connections of its own", async () => {

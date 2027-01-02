@@ -18998,9 +18998,21 @@ export class CloudflareScopeHost implements ScopeHost {
    * {@link lakePruneHandOff} reads, for a named environment's scope too. `false` for anything else.
    */
   async brokerFinishesPeerCalls(scope: Scope): Promise<boolean> {
+    return this.#recordedAtPush(scope, 'platformBrokerPeerFinish');
+  }
+
+  /**
+   * D-90 (§5): whether it was recorded as one whose scopes hand the queued peer calls they already hold to the
+   * broker as they go live (`platformBrokerPeerHandOver`); read the same way.
+   */
+  async handsPeerCallsOver(scope: Scope): Promise<boolean> {
+    return this.#recordedAtPush(scope, 'platformBrokerPeerHandOver');
+  }
+
+  async #recordedAtPush(scope: Scope, fact: 'platformBrokerPeerFinish' | 'platformBrokerPeerHandOver'): Promise<boolean> {
     const running = await this.runningManifestOf(scope);
     if (typeof running === 'string') return false;
-    const recorded = storedDeployManifest.shape.platformBrokerPeerFinish.safeParse(Reflect.get(running.manifest, 'platformBrokerPeerFinish'));
+    const recorded = storedDeployManifest.shape[fact].safeParse(Reflect.get(running.manifest, fact));
     return recorded.success && recorded.data === true;
   }
 

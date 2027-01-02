@@ -62,6 +62,8 @@ export interface PeerRetirementScope {
   environment: string | null;
   /** The version it runs is recorded as one whose broker sees a call to its end: without that the drain keeps its backstop. */
   brokerFinishes: boolean;
+  /** And as one whose scopes hand the calls they hold to the broker as they go live: until every version in use is, the drain keeps a way for those. */
+  handsOver: boolean;
   /** The drain runs none of this scope's peer calls now. */
   retired: boolean;
   /** Pending peer calls read, and of them those the broker holds and those on their way to it. */
@@ -99,6 +101,8 @@ export interface PeerRetirementDeps {
   environmentOf(scope: Scope): Promise<string | null>;
   /** Whether the version the scope runs is recorded as seeing its peer calls to their end (`platformBrokerPeerFinish`). */
   finishesOf(scope: Scope): Promise<boolean>;
+  /** Whether it is recorded as handing over the calls it holds as it goes live (`platformBrokerPeerHandOver`). */
+  handsOverOf(scope: Scope): Promise<boolean>;
   clientFor(scope: Scope): Promise<PeerRetirementClient | undefined>;
 }
 
@@ -158,7 +162,7 @@ export async function readPeerRetirement(deps: PeerRetirementDeps, q: ReadinessQ
     const owner: PeerCallOwner = !isPrimaryScope(scope) && environment === null ? 'not-an-install' : delivery.mode !== 'live' ? 'version-not-proven' : delivery.peer ? 'broker' : 'not-named';
     const brokerFinishes = owner === 'broker' && (await deps.finishesOf(scope));
     if (!brokerFinishes && owner !== 'not-an-install') installsOwned = false;
-    const row: PeerRetirementScope = { scopeId: scope.id, owner, environment, brokerFinishes, retired: delivery.peerRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
+    const row: PeerRetirementScope = { scopeId: scope.id, owner, environment, brokerFinishes, handsOver: owner === 'broker' && (await deps.handsOverOf(scope)), retired: delivery.peerRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
     scopes.push(row);
     try {
       const client = await deps.clientFor(scope);

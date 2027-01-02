@@ -26,7 +26,7 @@
  * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
  * the mode its handoff named (A5, `broker-modes.ts`). Its tables are `broker-schema.ts`.
  */
-import { PRODUCTION_ENVIRONMENT, type SenderDelivery } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND, PRODUCTION_ENVIRONMENT, type SenderDelivery } from '@substrat-run/contracts';
 import { clearedIntentPayload } from './email-intent.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
@@ -221,6 +221,17 @@ export function handoffQueries(
     },
   ];
 }
+
+/**
+ * The intent mark a scope starts at as it goes live: its newest intent, so what the drain already owns is
+ * not handed off. D-90 (§5): where its queued peer calls are the broker's (`peer`), the newest before the
+ * oldest one still pending, so each of those is handed off too. Any other intent after it goes along,
+ * and is found settled, or is the live receiver's.
+ */
+export const seedIntentSql = (peer: boolean): string =>
+  `SELECT id FROM _substrat_platform_requests WHERE ${emittedHere()}${
+    peer ? ` AND id < COALESCE((SELECT MIN(id) FROM _substrat_platform_requests WHERE status = 'pending' AND kind = '${PEER_INVOKE_KIND}' AND ${emittedHere()}), '~')` : ''
+  } ORDER BY id DESC LIMIT 1`;
 
 /** The scope's newest event of its own: one read down the outbox's key. */
 export const NEWEST_EVENT_SQL = `SELECT id FROM _substrat_outbox WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`;

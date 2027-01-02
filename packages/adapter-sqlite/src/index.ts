@@ -1485,6 +1485,7 @@ import {
   handoffQueries,
   eventsOwed,
   NEWEST_EVENT_SQL,
+  seedIntentSql,
   pastUnowedEvents,
   messagesOf,
   senderDeliveryOf,
@@ -11415,7 +11416,7 @@ export class SqliteScopeHost implements ScopeHost {
   /**
    * A5 (#3471): the delivery mode for one scope, as a hosted scope's control plane answers it. Going
    * on from off seeds the handoff at what the scope holds now, so nothing committed while it was off
-   * is handed off. Off stops the handoff. Only under
+   * is handed off, but for its queued peer calls where those are the broker's (`seedIntentSql`). Off stops the handoff. Only under
    * `deliveryHandoff: 'by-mode'` does it decide what is handed off; it is recorded either way.
    */
   async applyDeliveryMode(
@@ -11449,7 +11450,8 @@ export class SqliteScopeHost implements ScopeHost {
       const newest = (sql: string) => (rt.db.prepare(sql).get() as { id: string } | undefined)?.id;
       const seed: HandoffMarks = {};
       const event = newest(`SELECT id FROM _substrat_outbox WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`);
-      const intent = newest(`SELECT id FROM _substrat_platform_requests WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`);
+      // D-90 (§5): a queued peer call the scope already holds is handed off too, where such calls are the broker's.
+      const intent = newest(seedIntentSql(peered));
       if (event) seed.event = event;
       if (intent) seed.intent = intent;
       const known = this.handoffMarks.get(key) ?? {};
