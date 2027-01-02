@@ -780,6 +780,9 @@ it:
   backout carry out the record and never re-decide, so none of them can refuse a version that
   was accepted, and a version pushed before the record existed keeps what it had — no
   platform sweeper.
+- **A later version without schedules.** The script goes on exporting the class, since Cloudflare refuses an upload
+  that stops exporting one it still has objects of. Nothing binds it then, its alarm does nothing, and its roster
+  stays, so a version with schedules served after it starts the sweep again at its reconcile.
 - **Which plane.** A plane from before #1902 supplies nothing, so a CLI that leaves the
   sweeper to the platform asks first: every control-plane response lists
   `x-substrat-platform-features: scope-sweeper` (the capability half of the handshake the CLI

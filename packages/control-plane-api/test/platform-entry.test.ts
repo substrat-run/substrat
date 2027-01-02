@@ -90,6 +90,7 @@ import {
   platformRoutesFacetDecision,
   platformScopeFacetDecision,
   platformEntrySkipReason,
+  keptClassRefusal,
   platformSweeperDecision,
   withPlatformEntry,
 } from '../src/platform-entry.js';
@@ -177,6 +178,14 @@ describe('withPlatformEntry (#1893)', () => {
     const old = bundle([js('worker.js', 'console.log(JSON.stringify({ substrat: "invocation", status }))')]);
     expect(platformEntrySkipReason(old)).toMatch(/predates/);
     expect(withPlatformEntry(old)).toBe(old);
+  });
+
+  it.each(['SweeperDO', PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, 'SupervisedScopeDO'])('such a bundle is refused on a script that has run %s, unless it declares the class', (cls) => {
+    const old = bundle([js('worker.js', 'console.log(JSON.stringify({ substrat: "invocation", status }))')]);
+    expect(keptClassRefusal(old, ['ScopeDO', cls], ['ScopeDO'])).toContain(`keeps ${cls} on the script`);
+    expect(keptClassRefusal(old, ['ScopeDO', cls], ['ScopeDO', cls])).toBeNull();
+    expect(keptClassRefusal(old, ['ScopeDO'], ['ScopeDO'])).toBeNull();
+    expect(keptClassRefusal(bundle(), ['ScopeDO', cls], ['ScopeDO'])).toBeNull();
   });
 
   it('does not read the fault line as the invocation line', () => {
