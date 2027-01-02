@@ -45,6 +45,12 @@ Notice what's *absent*: no facility table, no customer table, no price columns. 
 references facilities and customers as opaque refs the app owns, and it records
 quantities, not prices — **quantities are facts, prices are business decisions.**
 
+**A subject erasure** blanks an order's `description` when the person is its customer, and the
+`note` on time and material when the person reported it or is the order's customer. The order's
+`title`, its state, the hours and the quantities stay, and the erasure's receipt names `title`
+as kept. So write what the job is in the title, not who it is for. The customer is matched by
+`customer.entityId`, so erase the person under the id your orders carry.
+
 ## The invariants
 
 1. **The state machine cannot skip states** (above).

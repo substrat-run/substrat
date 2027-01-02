@@ -1,5 +1,5 @@
 {
-  "version": "0.0.1",
+  "version": "0.0.2",
   "entities": {
     "workorder": {
       "table": "workorder_orders",
@@ -93,6 +93,121 @@
           "completed_at"
         ],
         "additionalProperties": false
+      },
+      "erasable": [
+        "description"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "customer_id"
+        ]
+      }
+    },
+    "workorder-material-line": {
+      "table": "workorder_material_lines",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "article": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reported_by": {
+            "type": "string"
+          },
+          "reported_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order_id",
+          "article",
+          "qty",
+          "note",
+          "reported_by",
+          "reported_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "note"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "reported_by"
+        ]
+      }
+    },
+    "workorder-time-entry": {
+      "table": "workorder_time_entries",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "technician": {
+            "type": "string"
+          },
+          "hours": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reported_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order_id",
+          "technician",
+          "hours",
+          "note",
+          "reported_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "note"
+      ],
+      "erasure": {
+        "mode": "blank",
+        "subjects": [
+          "technician"
+        ]
       }
     }
   },
