@@ -52,7 +52,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'updateVerticalPublishRequest', 'updateVerticalInstallsBlocked', 'updateVerticalTenantProvisioner',
   'updateVerticalEmailSender', 'updateVerticalTraceSampling', 'countScopesForVertical', 'deleteVertical', 'installIntentTruth',
   'listVerticalOwners', 'listVerticals', 'readVersion', 'insertVersion', 'verticalScopeStores',
-  'readVersionMigrations', 'setVerticalServing', 'setEarlierMajorServing', 'readMigrationsExtracted',
+  'readVersionMigrations', 'readVersionsStorage', 'setVerticalServing', 'setEarlierMajorServing', 'readMigrationsExtracted',
   'recordMigrationsExtracted', 'recordWireAuth', 'listWireAuth', 'deploymentPlatformHost', 'recordWireWalk', 'wireDownChannel', 'outsideConnectorReleases', 'studioAdmission', 'studioAdmittedScopes', 'passReceiptPrior', 'storeDriverAttestation', 'storeDriverGoodRollout', 'wireWalkPasses', 'setScopeServingRef', 'setScopeExpiresAt', 'recordScopeSignIn', 'beginScopeSignIn', 'abandonScopeSignIn', 'markScopeSettings', 'markScopeMove', 'releaseScopeMark',
   'keepAlivePendingScopeCopy', 'deploymentPage', 'versionSummary', 'listVersions', 'setAdmission', 'admitVersion', 'rejectVersion', 'setVersionRetirement', 'markVersionBundlePruned', 'clearVersionBundlePruned',
   'bindScopeVersionJudged', 'bindScopeVersion', 'servesNow', 'putTenantStoreAndAudit', 'putBlobStoreAndAudit',

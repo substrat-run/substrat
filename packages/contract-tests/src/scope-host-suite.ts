@@ -9043,6 +9043,36 @@ export function scopeHostContractSuite(
       await expectRefusal(host.admin.versionMigrations(staff, 'callout', elsewhere), 'not_found');
     });
 
+    it('reads what storage many versions declare in one call, and says which are not known', async () => {
+      await host.admin.registerVertical(staff, { slug: 'storageread', name: 'Storage', source: 'cli', ownerTenant: t1 });
+      const publish = async (manifestJson?: string) => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: 'storageread', version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+          ...(manifestJson === undefined ? {} : { manifestJson }),
+        });
+        return id;
+      };
+      const word = { bindings: { RATES: 'Exchange rates.' } };
+      const says = await publish(JSON.stringify({ bindings: [{ type: 'd1', name: 'RATES', id: 'private-id' }], vars: { A: 'b' }, holdsNoPeople: word }));
+      const none = await publish(JSON.stringify({ bindings: [] }));
+      const unknown = [await publish(), await publish('{}'), await publish(JSON.stringify({ bindings: [{ type: 'd1' }] })), await publish(JSON.stringify({ bindings: [], holdsNoPeople: 'all' }))];
+      const ghost = ulid();
+      const asked = [ghost, says, ...unknown, none];
+      expect(await host.admin.versionsStorage(staff, asked)).toEqual([
+        { versionId: ghost, verticalSlug: null, storage: null },
+        { versionId: says, verticalSlug: 'storageread', storage: { bindings: [{ type: 'd1', name: 'RATES' }], holdsNoPeople: word } },
+        ...unknown.map((versionId) => ({ versionId, verticalSlug: 'storageread', storage: null })),
+        { versionId: none, verticalSlug: 'storageread', storage: { bindings: [] } },
+      ]);
+      const reads = await host.admin.accessLog(staff, { method: 'versionsStorage' });
+      expect(reads.filter((row) => row.params?.includes(ghost))).toHaveLength(1);
+
+      const many = Array.from({ length: 100 }, () => ulid());
+      expect(await host.admin.versionsStorage(staff, many)).toHaveLength(100);
+      await expectRefusal(host.admin.versionsStorage(staff, [...many, ulid()]), 'validation_failed');
+    });
+
     it('stores a version\'s SQL migrations apart from its manifest, and never reads absent as none (#1764)', async () => {
       await host.admin.registerVertical(staff, { slug: 'migrationsapart', name: 'Apart', source: 'builtin' });
       const base = {

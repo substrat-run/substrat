@@ -663,8 +663,6 @@ const unreachedSharedStore = z.object({
 export const earlierStorage = z.object({
   /** `holdsNoPeople`: what the newest version that spoke of the store said. */
   bindings: z.array(unreachedSharedStore.omit({ reason: true }).extend({ holdsNoPeople: z.string().min(1).optional() })),
-  /** Set where the read stopped at its limit: what came after `from` and before `to` is read when the erasure is asked again. */
-  readOn: z.object({ from: z.string().min(1), to: z.string().min(1) }).optional(),
   /** What could not be read, in words. */
   unread: z.string().min(1).optional(),
 });
@@ -1762,7 +1760,7 @@ export const ACCESS_LOG_METHODS = [
   'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
   'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'studioAdmittedScopes', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
-  'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
+  'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted', 'versionsStorage',
   'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
 ] as const;
 export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];

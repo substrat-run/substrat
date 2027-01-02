@@ -1154,8 +1154,6 @@ export interface ControlPlaneApiOptions {
    * The worker passes exactly what it gives the pass; absent, every data set keeps the default window.
    */
   directoryLakeWindows?: DirectoryLakeWindows;
-  /** How many versions one erasure reads for its receipt: `EARLIER_VERSIONS_PER_ERASURE` unless a test needs less. */
-  earlierVersionsPerErasure?: number;
   /**
    * #2450 step 2: where a preview's copy runs when it outlasts the request that started it (a
    * Durable Object per job in the hosted control plane). Without it, or without
@@ -15470,9 +15468,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (actors.size === 0) return;
       await eraseStores().catch((e) => console.error('subject erasure: the stores were not erased yet', { tenantId, scopeId, status: mapError(e).status }));
     };
-    /** The shared stores of the versions the scope has run, for the receipt, read on from where the person's last one here stopped. */
-    const earlierNow = async () =>
-      earlierStorageOf(c.var.admin, c.get('actor'), scope, (await newestReceiptAt(c, tenantId, scopeId, subjectId)).receipt?.earlierStorage, options.earlierVersionsPerErasure);
+    /** The shared stores of the versions the scope has run, for the receipt. */
+    const earlierNow = () => earlierStorageOf(c.var.admin, c.get('actor'), scope, copies);
     /** The host's own shred, with the platform's store erasure first: a store that errors keeps the key. */
     const shredHere = async () => {
       const storeErasures = await eraseStores();

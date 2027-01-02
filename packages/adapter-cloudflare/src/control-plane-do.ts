@@ -309,6 +309,8 @@ import {
   splitVersionMigrationsBatch,
   versionMigrationsOf,
   versionMigrationsExtractedOf,
+  versionsStorageOf,
+  type VersionStorage,
   recordVersionMigrationsExtracted,
   versionsAwaitSplit,
   versionsAwaitDigest,
@@ -8516,6 +8518,11 @@ export class ControlPlaneDO extends DurableObject {
   /** Every scope-store binding any version of the vertical declared (#2286); indexes versions not indexed yet. */
   verticalScopeStores(slug: string): VerticalScopeStore[] {
     return this.ctx.storage.transactionSync(() => verticalScopeStoresOf(this.kernelSql, slug));
+  }
+
+  /** What storage these versions declare (`versionsStorageOf`). */
+  readVersionsStorage(versionIds: readonly string[]): VersionStorage[] {
+    return versionsStorageOf(this.kernelSql, versionIds);
   }
 
   /** One version's SQL migrations (#1764), or `undefined` for no such version. */

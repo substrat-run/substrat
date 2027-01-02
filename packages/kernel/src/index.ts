@@ -1375,6 +1375,8 @@ export {
   versionsAwaitSplit,
   writeVersionMigrations,
 } from './version-migrations.js';
+export { assertVersionsStorageAsk, VERSIONS_STORAGE_MAX, versionsStorageOf } from './versions-storage.js';
+export type { VersionStorage } from './versions-storage.js';
 export {
   VERTICAL_SCOPE_STORES_DDL,
   forgetVerticalScopeStores,

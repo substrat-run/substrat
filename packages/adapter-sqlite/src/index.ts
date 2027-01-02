@@ -1001,6 +1001,7 @@ import {
   splitVersionMigrationsBatch,
   versionMigrationsOf,
   versionMigrationsExtractedOf,
+  versionsStorageOf,
   recordVersionMigrationsExtracted,
   deriveVersionMigrationDigest,
   deploymentPage,
@@ -15413,6 +15414,11 @@ export class SqliteScopeHost implements ScopeHost {
         }
         this.recordAccess(actor, 'versionManifest', {}, { verticalSlug, versionId }, v.manifest_json ? 1 : 0);
         return v.manifest_json;
+      },
+      versionsStorage: async (actor, versionIds) => {
+        const read = versionsStorageOf(switchSqlOf(this.directory), versionIds);
+        this.recordAccess(actor, 'versionsStorage', {}, { ids: versionIds }, read.length);
+        return read;
       },
       versionMigrations: async (actor, verticalSlug: string, versionId: string) => {
         const v = versionMigrationsOf(switchSqlOf(this.directory), versionId);

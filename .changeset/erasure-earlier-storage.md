@@ -7,4 +7,4 @@
 '@substrat-run/control-plane-api': minor
 ---
 
-An erasure's receipt keeps the D1, KV, R2, Analytics Engine and queue bindings of the versions the scope has run (`earlierStorage`), and the receipt and the status name them with the app's other stores. At most 200 versions are read for one erasure; asking it again reads on.
+An erasure's receipt keeps the D1, KV, R2, Analytics Engine and queue bindings of the versions the scope has run (`earlierStorage`), and the receipt and the status name them with the app's other stores. `HostAdmin.versionsStorage` reads what storage up to 100 versions declare in one call.

@@ -47,12 +47,12 @@ describe('the shared stores of the versions a scope has run', () => {
     return ids;
   };
   const record = async (s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))!;
-  const erasureOf = (s: ScopeId, earlierVersionsPerErasure?: number) => {
+  const erasureOf = (s: ScopeId) => {
     const deployment = {
       signInRecords: async () => ({ rows: {}, digest: '0'.repeat(64), empty: true, marks: { arrived: null, left: null }, ended: [], sites: [] }),
       redactSubject: async () => ({ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }),
     } as unknown as VerticalClient;
-    const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: async () => deployment, ...(earlierVersionsPerErasure ? { earlierVersionsPerErasure } : {}) });
+    const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: async () => deployment });
     const path = `/tenants/${t}/scopes/${s}/subjects/${dataSubjectId.parse(ulid())}/shred`;
     return {
       ask: async () => {
@@ -93,24 +93,22 @@ describe('the shared stores of the versions a scope has run', () => {
     expect(await erasure.status()).toMatchObject({ state: 'done', receipt: { saidToHoldNoPeople: [{ vertical: 'todo', name: 'OLD', reason: 'Exchange rates.' }] } });
   });
 
-  it('reads at most so many versions, and asked again reads on, with what was put to use since', async () => {
-    const versions = await app('ticket0', [d1('A')], [d1('B')], [d1('C')], []);
-    await release('ticket0', versions[0]!);
+  it('reads every version in calls of a hundred, and takes one it has no answer for as not known', async () => {
+    const [now] = await app('ticket0', [d1('A')]);
+    await release('ticket0', now!);
     const s = await install('ticket0');
-    for (const v of versions.slice(1)) await release('ticket0', v);
-    const erasure = erasureOf(s, 2);
-
-    const first = await erasure.ask();
-    expect(first.earlierStorage).toMatchObject({ bindings: [line('ticket0', 'C')], readOn: {} });
-    const open = await erasure.status();
-    expect(open.state === 'done-here' && open.stillOwed.unreachedStoresUnread).toContain('ask the same erasure again to read on');
-    // Newer than where the first read began, and never read by it.
-    await release('ticket0', await publish('ticket0', [d1('D')]));
-    await release('ticket0', versions[3]!);
-    // A try that finds something put to use since reads from there, so a part is read again. Each try gets further.
-    let last = first.earlierStorage;
-    for (let tries = 0; last?.readOn && tries < 5; tries += 1) last = (await erasure.ask()).earlierStorage;
-    expect(last).toEqual({ bindings: ['A', 'B', 'C', 'D'].map((b) => line('ticket0', b)) });
+    const moves = Array.from({ length: 150 }, () => ({ id: ulid(), channel: 'prod', versionId: ulid(), fromVersionId: null, at: new Date().toISOString() }));
+    const calls: number[] = [];
+    const many = new Proxy(host.admin, {
+      get: (target, name) => name === 'listStoredChannelHistory' ? async () => moves
+        : name === 'versionsStorage' ? async (actor: typeof staff, ids: string[]) => {
+          calls.push(ids.length);
+          return target.versionsStorage(actor, ids);
+        } : Reflect.get(target, name),
+    }) as HostAdmin;
+    // The one version on record is the last asked for, past the first hundred.
+    expect(await earlierStorageOf(many, staff, await record(s), [])).toEqual({ bindings: [line('ticket0', 'A')], unread: expect.stringContaining('is not on record') });
+    expect(calls).toEqual([100, 51]);
   });
 
   it('reads what the scope was bound to, and a release into an earlier major it has run on', async () => {
@@ -122,9 +120,10 @@ describe('the shared stores of the versions a scope has run', () => {
     const release1 = { id: ulid(), at: new Date().toISOString(), before: { versionId: back }, after: { versionId: later, earlierMajor: 1 } };
     const of = (ranOn: string | null) => earlierStorageOf(new Proxy(host.admin, {
       get: (target, name) => name === 'listVerticals' ? async () => (await target.listVerticals(staff)).map((v) => (v.slug === 'manyfold' ? { ...v, earlierMajors: [{ major: 1, ref: 'manyfold-1', versionId: later }] } : v))
+        : name === 'verticalServing' ? async (actor: typeof staff, slug: string) => ({ ...(await target.verticalServing(actor, slug))!, earlier: [{ ref: 'manyfold-1', versionId: later }] })
         : name === 'auditLog' ? async (actor: never, filter: { vertical?: string }) => (filter.vertical ? [release1] : target.auditLog(actor, filter as never))
           : Reflect.get(target, name),
-    }) as HostAdmin, staff, { ...scope, servingRef: ranOn });
+    }) as HostAdmin, staff, { ...scope, servingRef: ranOn }, []);
     const scope = await record(s);
     expect(await of(null)).toEqual({ bindings: [line('manyfold', 'BOUND')] });
     expect(await of('manyfold-1')).toEqual({ bindings: ['BACK', 'BOUND', 'LATER'].map((b) => line('manyfold', b)) });
@@ -138,7 +137,6 @@ describe('the shared stores of the versions a scope has run', () => {
     expect((await erasureOf(s).ask()).earlierStorage).toEqual({ bindings: [], unread: expect.stringContaining('is not on record') });
 
     const broken = new Proxy(host.admin, { get: (target, name) => (name === 'listStoredChannelHistory' ? async () => { throw new Error('down'); } : Reflect.get(target, name)) }) as HostAdmin;
-    const before = { bindings: [line('tock', 'KEPT') as never], readOn: { from: 'b', to: 'a' } };
-    expect(await earlierStorageOf(broken, staff, await record(s), before)).toEqual({ ...before, unread: expect.stringContaining('could not be read') });
+    expect(await earlierStorageOf(broken, staff, await record(s), [])).toEqual({ bindings: [], unread: expect.stringContaining('could not be read') });
   });
 });

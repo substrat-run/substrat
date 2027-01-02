@@ -1,4 +1,5 @@
 import type { RestoreScopeOptions } from './load-schema-guard.js';
+import type { VersionStorage } from './versions-storage.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -3428,6 +3429,13 @@ export interface HostAdmin {
    * version can be bound per-version but never served in place.
    */
   versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
+  /**
+   * The storage each of these versions declares: the type and name of its bindings, and its `holdsNoPeople`. One answer
+   * per id, in the order asked. A version that is not on record, or whose manifest does not read, answers `storage:
+   * null`, which a caller takes as not known. At most `VERSIONS_STORAGE_MAX` ids (`validation_failed`). One access-log
+   * entry per call.
+   */
+  versionsStorage(actor: PlatformActorId, versionIds: readonly string[]): Promise<VersionStorage[]>;
   /**
    * Every scope-store binding any version of the vertical has declared, with its driver (#2286,
    * RFC scope-stores L17): what export, wipe, erasure and the meter reach, so an object under a

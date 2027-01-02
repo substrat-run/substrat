@@ -421,6 +421,8 @@ import {
   type SystemAttachments,
   environmentPinRefusal,
   environmentReapRefusal,
+  assertVersionsStorageAsk,
+  type VersionStorage,
 } from '@substrat-run/kernel';
 import { assertSweepStreakBound, connectorSweepStreakOf, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import type { AcceptSchemaLoss, LoadSchemaRecord, RestoreScopeOptions } from '@substrat-run/kernel';
@@ -1460,6 +1462,7 @@ export interface ControlPlaneStub {
     createdAt: string;
   }, audit: AdminEntry): Promise<void>;
   verticalScopeStores(slug: string): Promise<VerticalScopeStore[]>;
+  readVersionsStorage(versionIds: readonly string[]): Promise<VersionStorage[]>;
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
@@ -12838,6 +12841,12 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         await this.recordAccess(actor, 'versionManifest', {}, { verticalSlug, versionId }, v.manifest_json ? 1 : 0);
         return v.manifest_json;
+      },
+      versionsStorage: async (actor, versionIds) => {
+        assertVersionsStorageAsk(versionIds);
+        const read = await this.cp.readVersionsStorage(versionIds);
+        await this.recordAccess(actor, 'versionsStorage', {}, { ids: versionIds }, read.length);
+        return read;
       },
       versionMigrations: async (actor, verticalSlug: string, versionId: string) => {
         const v = await this.cp.readVersionMigrations(versionId);
