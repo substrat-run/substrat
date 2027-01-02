@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { erasuresCountedSince } from '../src/erasure-counts.js';
 import { declaredStorageOf } from '../src/uncarried-state.js';
 import { heldVersion } from './held-manifest.js';
 
@@ -79,6 +80,16 @@ describe('staff reads of storage and of erasures', () => {
     expect((await app.request(`/verticals/docs/versions/${full}/storage`, { headers: { [BUILDER]: T } })).status).toBe(403);
   });
 
+  it('says from when it counts: the log, its window or the cap, whichever is the latest', () => {
+    const [jan, feb, mar] = ['2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'];
+    const rows = [{ at: mar! }, { at: feb! }];
+    expect(erasuresCountedSince({ rows, complete: true }, jan, undefined)).toBe(jan);
+    expect(erasuresCountedSince({ rows, complete: true }, jan, feb)).toBe(feb);
+    expect(erasuresCountedSince({ rows, complete: true }, mar, feb)).toBe(mar);
+    expect(erasuresCountedSince({ rows, complete: false }, jan, undefined)).toBe(feb);
+    expect(erasuresCountedSince({ rows: [], complete: true }, undefined, undefined)).toBeNull();
+  });
+
   it('counts the erasures per team and app, each person once a scope, and names nobody', async () => {
     const [docs, docs2, crm] = [await provision(T, 'docs'), await provision(U, 'docs'), await provision(T, 'crm')];
     const [one, two] = [dataSubjectId.parse(ulid()), dataSubjectId.parse(ulid())];
@@ -92,8 +103,9 @@ describe('staff reads of storage and of erasures', () => {
 
     const res = await apiOf().request('/subject-erasures/counts', { headers: asStaff });
     const text = await res.text();
-    const { counts, complete } = JSON.parse(text) as { counts: { tenantId: string; vertical: string }[]; complete: boolean };
+    const { counts, complete, since } = JSON.parse(text) as { counts: { tenantId: string; vertical: string }[]; complete: boolean; since: string };
     expect(complete).toBe(true);
+    expect(since).toBe((await host.admin.auditLog(staff, { order: 'asc', limit: 1 }))[0]!.at);
     expect(counts).toHaveLength(3);
     expect(counts).toEqual(expect.arrayContaining([
       { tenantId: T, vertical: 'docs', landed: 1, owed: 1 },

@@ -11,6 +11,16 @@ export interface ErasureCount {
   readonly owed: number;
 }
 
+/**
+ * From when the counts hold: the later of the admin log's oldest row and the start of the window its prune keeps, since
+ * a row older than the window may be gone while another beside it stays. A read that stopped at its cap reaches only to
+ * the oldest receipt it read. Null for an empty log.
+ */
+export function erasuresCountedSince(read: { rows: readonly Pick<AdminLogEntry, 'at'>[]; complete: boolean }, oldest: string | undefined, windowStart: string | undefined): string | null {
+  const reached = read.complete ? oldest : read.rows.at(-1)?.at;
+  return [reached, windowStart].filter((at): at is string => at !== undefined).sort().at(-1) ?? null;
+}
+
 const keyOf = (...parts: readonly string[]) => JSON.stringify(parts);
 
 /**
