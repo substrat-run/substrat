@@ -444,7 +444,7 @@ new facet under `new-supervised`. The record outlives every load, so a target th
 it runs a version without the supervisor class is refused (409) before anything is loaded: serve a version with the
 class there, then move. The two kinds of move never finish over each other: a store held for a move between scripts
 finishes no class move and takes no class move's tombstone, and one the scope has left is not rolled back: a
-rollback by wakes registered there stops at its first try, and the scope's move state says why. The same holds for
+rollback by wakes registered there stops at its first try while the facet holds that copy, and the scope's move state says why. The same holds for
 a store a move between scripts has loaded and not yet opened: no class move takes it until the scope is served there. Nor is a rollback by
 wakes asked for before the scope left run on the scope that came back: it stops, and is asked for again. While a script
 keeps a scope in a facet and serves a version without the supervisor class, staff can neither look at nor let go of
