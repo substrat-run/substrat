@@ -799,6 +799,7 @@ import {
   reservedModuleName,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
+import { copyPlugin, loadPlugin, PLUGIN_NO_COPY_REASON, type PluginCopies } from './plugin-copies.js';
 import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
 import { deletePlugin, installPlugin, pluginOnOffer, pluginsHolding, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
@@ -13684,14 +13685,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { plugin } = await readJsonBody(c, z.object({ plugin: z.string().min(1) }).strict());
     return c.json(await atPlugin(c, await pluginScopeOf(c), (at) => removePlugin(at, plugin)));
   });
-  // The platform keeps no copy of a plugin's data yet, so a person names the plugin and its scope twice: `withoutCopy` is both, as `withoutCopyOf` writes them.
+  const pluginCopiesFor = (c: ReqCtx, scope: Scope): PluginCopies => ({ store: options.scopeBackups, sealer: sealerFor(c, scope.tenantId, scope.id), admin: c.var.admin });
+  // The data is copied first, and a copy that cannot be taken stops it. `withoutCopy` is a person's word that it goes all the same:
+  // the plugin and its scope once more, as `withoutCopyOf` writes them. A copy is tried with it too.
   app.post('/tenants/:tenantId/scopes/:scopeId/plugins/delete-data', async (c) => {
-    const { plugin, scopeId, withoutCopy } = await readJsonBody(c, z.object({ plugin: z.string().min(1), scopeId: scopeIdSchema, withoutCopy: z.string() }).strict());
-    if (withoutCopy !== withoutCopyOf(plugin, scopeId)) {
-      throw substratError('validation_failed', `no copy of this data is kept: write '${withoutCopyOf(plugin, scopeId)}' as \`withoutCopy\` to delete it for good. Nothing was deleted`);
+    const { plugin, scopeId, withoutCopy } = await readJsonBody(c, z.object({ plugin: z.string().min(1), scopeId: scopeIdSchema, withoutCopy: z.string().optional() }).strict());
+    const words = withoutCopyOf(plugin, scopeId);
+    if (withoutCopy !== undefined && withoutCopy !== words) {
+      throw substratError('validation_failed', `\`withoutCopy\` names what is deleted though no copy can be taken: '${words}'. Nothing was deleted`);
     }
-    await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin, scopeId));
-    return c.json({ deleted: plugin });
+    const copy = await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin, scopeId, (address) => copyPlugin(at, address, pluginCopiesFor(c, at.scope)).catch((e: unknown) => {
+      if (withoutCopy !== undefined) return undefined;
+      throw substratError('conflict', `no copy of the data of '${plugin}' could be taken, so nothing was deleted: ${messageOfThrow(e)}. To delete it for good with no copy, write '${words}' as \`withoutCopy\``, { reason: PLUGIN_NO_COPY_REASON });
+    })));
+    return c.json({ deleted: plugin, copy: copy ?? null });
+  });
+  app.get('/tenants/:tenantId/scopes/:scopeId/plugins/copies', async (c) => {
+    const plugin = z.string().min(1).parse(c.req.query('plugin'));
+    const scope = await pluginScopeOf(c);
+    return c.json({ copies: (await options.scopeBackups?.list({ tenantId: scope.tenantId, scopeId: scope.id, inside: plugin })) ?? [] });
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/plugins/load', async (c) => {
+    const { plugin, capturedAt } = await readJsonBody(c, z.object({ plugin: z.string().min(1), capturedAt: z.string().min(1) }).strict());
+    return c.json(await atPlugin(c, await pluginScopeOf(c), async (at) => {
+      const offer = await pluginOfferFor(c, at.scope, await at.admin.scopePlugins(at.actor, at.scope.tenantId, at.scope.id));
+      if (offer?.plugin !== plugin) throw substratError('conflict', `the script of '${at.scope.vertical}' carries no '${plugin}', whose code a load needs`);
+      return loadPlugin(at, offer, capturedAt, pluginCopiesFor(c, at.scope));
+    }));
   });
 
   // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):

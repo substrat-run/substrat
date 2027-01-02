@@ -1,4 +1,8 @@
 import { deletePlugin, installPlugin, removePlugin } from '../src/plugin-install.js';
+import { copyPlugin, laterPluginVersion, PLUGIN_COPY_TTL_MS } from '../src/plugin-copies.js';
+import { createR2BackupStore } from '../src/r2-backups.js';
+import type { ScopeBackupStore } from '../src/backups.js';
+import { fakeBucket } from './fake-r2-bucket.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,7 +15,7 @@ import {
 } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { ulid } from '@substrat-run/kernel';
-import { DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, DEV_ACTOR_HEADER, pluginPairs, UNSAFE_devPlatformActorAuth, type PluginPairs, type VerticalBundle, type VerticalClient } from '../src/index.js';
 import { pluginForUpload, SCRIPT_WITH_PLUGIN_MAX_BYTES } from '../src/plugin-in-upload.js';
 import { StoreAttachRefused } from '../src/wfp.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
@@ -348,8 +352,8 @@ describe('an app\'s serving script and the plugin it holds', () => {
       deletePluginScope: async () => { asked.push(['delete', null]); there.deleted = true; },
     } as unknown as VerticalClient;
     const home = scopeId.parse(ulid());
-    const call = async (path: string, body?: object, setting = BOARD) => {
-      const res = await plane(setting, { resolveVertical: async () => app, resolveVerticalRef: async () => app }).request(`/tenants/${t}/scopes/${home}/${path}`, {
+    const call = async (path: string, body?: object, setting = BOARD, scopeBackups?: ScopeBackupStore) => {
+      const res = await plane(setting, { resolveVertical: async () => app, resolveVerticalRef: async () => app, ...(scopeBackups ? { scopeBackups } : {}) }).request(`/tenants/${t}/scopes/${home}/${path}`, {
         method: body ? 'POST' : 'GET', headers: json, ...(body ? { body: JSON.stringify(body) } : {}),
       });
       return { status: res.status, body: (await res.json()) as any, };
@@ -519,18 +523,104 @@ describe('an app\'s serving script and the plugin it holds', () => {
       calls.length = 0;
       await removePlugin(at, 'pad@1');
       expect(calls).toEqual(next);
-      await deletePlugin(at, 'pad@1', held!.scopeId);
+      await deletePlugin(at, 'pad@1', held!.scopeId, async () => undefined);
       expect(await host.admin.scopePlugins(staff, t, scope.id)).toEqual([]);
+    });
+
+    it('is copied before its data is deleted, and a copy loaded back opens it only once everybody erased since is erased again', async () => {
+      const [{ scopeId: held }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
+      const store = createR2BackupStore(fakeBucket().bucket);
+      const at = (path: string, body?: object) => call(path, body, BOARD, store);
+      const rows = (text: string) => [{ name: 'pads', ddl: 'CREATE TABLE pads (text TEXT)', columns: ['text'], rows: [[text]] }];
+      let data = rows('first');
+      let version = '1.0.0';
+      let erases = true;
+      const did = (from = 0) => asked.slice(from).map(([what]) => what);
+      Object.assign(app, {
+        pluginState: async (of: { scopeId: string }) => (of.scopeId === held || there.plugin === of.scopeId ? { ...there, plugin: 'pad@1' } : { plugin: null, carried: 'yes', deleted: false }),
+        provisionPlugin: async (of: { scopeId: string }, _installed: unknown, opts: unknown) => (asked.push(['install', opts]), Object.assign(there, { plugin: of.scopeId, deleted: false })),
+        exportPlugin: async () => (asked.push(['export', null]), { version, tables: data }),
+        restorePlugin: async (_at: unknown, tables: typeof data, source: string) => (asked.push(['restore', source]), (data = tables)),
+        redactSubject: async (_scope: string, who: string) => {
+          if (!erases) throw new ControlPlaneError(503, 'not now');
+          asked.push(['erase', who]);
+        },
+      });
+      await at('plugins/remove', { plugin: 'pad@1' });
+      const [PAD_DATA, none] = [{ plugin: 'pad@1', scopeId: held }, (await call('plugins/delete-data', { plugin: 'pad@1', scopeId: held }))];
+      expect([none.status, none.body.reason, there.deleted], 'nowhere to keep a copy').toEqual([409, 'plugin_no_copy', false]);
+
+      let from = asked.length;
+      const { copy } = (await at('plugins/delete-data', PAD_DATA)).body;
+      expect(copy).toMatchObject({ scopeId: held, inside: { home, plugin: 'pad@1', version: '1.0.0' }, expiresAt: expect.any(String) });
+      expect(Date.parse(copy.expiresAt) - Date.parse(copy.capturedAt)).toBe(PLUGIN_COPY_TTL_MS);
+      expect([did(from), await recorded()]).toEqual([['export', 'delete'], []]);
+      expect((await at('plugins/copies?plugin=pad@1')).body).toEqual({ copies: [copy] });
+      data = rows('gone');
+
+      // Erased while only the copy holds them, and the plugin does not answer at first.
+      const who = ulid();
+      await host.admin.shredSubject(staff, t, home, who as never);
+      const load = { plugin: 'pad@1', capturedAt: copy.capturedAt };
+      erases = false;
+      from = asked.length;
+      expect((await at('plugins/load', load)).status).toBeGreaterThanOrEqual(500);
+      expect(did(from), 'shut, whatever landed').toEqual(['install', 'remove', 'restore']);
+      expect(await recorded()).toEqual([['pad@1', 'loading']]);
+      for (const [path, body] of [['plugins', PAD_ONE], ['plugins/remove', { plugin: 'pad@1' }]] as const) expect((await at(path, body)).status, path).toBe(409);
+      const sentTo = vi.spyOn(app as unknown as { reconcileInstance(i: object): Promise<unknown> }, 'reconcileInstance');
+      expect((await at('provision', {})).status).toBe(200);
+      expect((sentTo.mock.calls.at(-1)![0] as { plugins: object[] }).plugins).toEqual([expect.objectContaining({ plugin: 'pad@1', state: 'removed' })]);
+
+      erases = true;
+      from = asked.length;
+      const loaded = await at('plugins/load', load);
+      expect([loaded.status, loaded.body.loaded.state, loaded.body.before]).toEqual([200, 'installed', undefined]);
+      const order = did(from);
+      expect(order.slice(0, 2)).toEqual(['remove', 'restore']);
+      expect(order.at(-1), 'everybody first').toBe('install');
+      expect(asked.slice(from)).toContainEqual(['erase', who]);
+      expect(asked.slice(from)).toContainEqual(['restore', held]);
+      expect(data).toEqual(rows('first'));
+      expect((await at('plugins/load', load)).status, 'it is installed').toBe(409);
+
+      // Data of a later version is copied at that version, and the script of this one does not take it.
+      await at('plugins/remove', { plugin: 'pad@1' });
+      version = '1.0.1';
+      expect((await at('plugins/load', load)).body.detail).toMatch(/the app's script carries it at 1\.0\.1, not 1\.0\.0/);
+      const newest = (await at('plugins/copies?plugin=pad@1')).body.copies[0];
+      expect((await at('plugins/load', { ...load, capturedAt: newest.capturedAt })).body.detail).toMatch(/taken at 1\.0\.1, and the app carries 1\.0\.0/);
+      expect(await recorded()).toEqual([['pad@1', 'removed']]);
+
+      // A load that stopped can be given up with its data, which is a copy's already.
+      [version, erases] = ['1.0.0', false];
+      expect((await at('plugins/load', load)).status).toBeGreaterThanOrEqual(500);
+      from = asked.length;
+      const given = (await host.admin.scopePlugins(staff, t, home))[0]!.scopeId;
+      expect((await at('plugins/delete-data', { plugin: 'pad@1', scopeId: given })).body).toEqual({ deleted: 'pad@1', copy: null });
+      expect([did(from), await recorded()]).toEqual([['remove', 'delete'], []]);
+      expect((await at('plugins', PAD_ONE)).status).toBe(201);
+    });
+
+    it('has no copy of an app pinned to a jurisdiction', async () => {
+      const scope = { ...(await host.admin.getScopeRecord(staff, t, home))!, jurisdiction: 'eu' } as never;
+      const exportPlugin = vi.fn();
+      await expect(copyPlugin({ admin: host.admin, actor: staff, scope, app: { exportPlugin } as never }, {} as never, { store: {} as never, sealer: {} as never, admin: host.admin })).rejects.toThrow(/pinned to 'eu'/);
+      expect(exportPlugin).not.toHaveBeenCalled();
+    });
+
+    it.each([['1.2.0', '1.2.0', false], ['1.2.0', '1.10.0', false], ['1.10.0', '1.2.0', true], ['1.2.0-a', '1.2.0', true], ['x', '1.2.0', true]])('holds %s as later than %s: %s', (a, b, later) => {
+      expect(laterPluginVersion(a, b)).toBe(later);
     });
 
     it('leaves the scope free once its data is deleted, and is not put into an app that reads another shape', async () => {
       await call('plugins/remove', { plugin: 'pad@1' });
       const [{ scopeId: held }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
       for (const short of [{ plugin: 'pad@1', scopeId: held, withoutCopy: 'pad@1' }, { plugin: 'pad@1', withoutCopy: `pad@1 ${held}` }]) {
-        expect((await call('plugins/delete-data', short)).status, 'no copy is kept, so both are named twice').toBe(400);
+        expect((await call('plugins/delete-data', short)).status, 'both are named twice').toBe(400);
       }
       expect((await call('plugins/delete-data', gone(ulid()))).status).toBe(404);
-      expect((await call('plugins/delete-data', gone(held))).body).toEqual({ deleted: 'pad@1' });
+      expect((await call('plugins/delete-data', gone(held))).body).toEqual({ deleted: 'pad@1', copy: null });
       expect([await recorded(), asked.slice(-2).map(([what]) => what)]).toEqual([[], ['remove', 'delete']]);
 
       const reads = await board('1.1.0', { ...ROW, properties: { id: { type: 'number' } } });

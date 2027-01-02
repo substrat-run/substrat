@@ -700,6 +700,8 @@ export const scopeBackup = z.object({
    * before the field, which therefore never counts as one.
    */
   erasureEpoch: z.number().int().nonnegative().optional(),
+  /** D-84: this copy is of a plugin inside the scope `home`, at that version of the plugin, and `scopeId` is the plugin's own. */
+  inside: z.object({ home: z.string().min(1), plugin: z.string().min(1), version: z.string().min(1) }).optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 

@@ -109,9 +109,10 @@ describe('Notes inside Todo', () => {
     expect((await platform('restore', { ...at, tables: todo })).status).toBe(200);
     expect(await texts()).toEqual(['first']);
 
-    const copy = (await platform(`plugins/export?scopeId=${notes}&plugin=${PLUGIN}`)).body;
+    const copy = (await platform('plugins/export', ref)).body;
+    expect(copy.version, 'the version of Notes whose data it is').toMatch(/^0\.\d+\.\d+$/);
     await write('second');
-    expect((await platform('plugins/restore', { tenantId: ref.tenantId, scopeId: notes, plugin: PLUGIN, tables: copy })).status).toBe(200);
+    expect((await platform('plugins/restore', { ...ref, tables: copy.tables })).status).toBe(200);
     expect(await texts(), 'shut until it is bound again').toBe(403);
     expect((await install({ existing: true })).status).toBe(201);
     expect(await texts()).toEqual(['first']);
@@ -143,10 +144,10 @@ describe('Notes inside Todo', () => {
     await write('kept');
     // Notes keys no event to a person, so its one event is made to name one, through the plugin's own copy.
     const who = ulid();
-    const copy = (await platform(`plugins/export?scopeId=${notes}&plugin=${PLUGIN}`)).body as { name: string; columns: string[]; rows: unknown[][] }[];
+    const copy = (await platform('plugins/export', ref)).body.tables as { name: string; columns: string[]; rows: unknown[][] }[];
     const outbox = copy.find((table) => table.name === '_substrat_outbox')!;
     for (const [column, value] of [['subject_id', who], ['pii_class', 'pseudonymous']] as const) outbox.rows[0]![outbox.columns.indexOf(column)] = value;
-    expect((await platform('plugins/restore', { tenantId: ref.tenantId, scopeId: notes, plugin: PLUGIN, tables: copy })).status).toBe(200);
+    expect((await platform('plugins/restore', { ...ref, tables: copy })).status).toBe(200);
     await install({ existing: true });
     const read = async () => (await platform('plugins/read-subject', { ...ref, subjectId: who })).body;
     const erase = (over: object = {}) => platform('plugins/redact-subject', { ...ref, subjectId: who, ...over });

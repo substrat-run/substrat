@@ -160,7 +160,7 @@ works is a named constant beside the test that proves it.
 
 The plugin's scope has the host's home scope as its parent, and its own object says so from its birth. The directory keeps one
 nullable column on the home scope's row: a list of the plugins inside, each with its major, its scope's id and its state
-(`installing`, `installed`, `removed`). An amendment to D-84 says so, and is the owner's to ratify.
+(`installing`, `installed`, `removed`, and `loading` while a copy of its data is loaded back). An amendment to D-84 says so, and is the owner's to ratify.
 
 The column "What exists" is what was there when this was written.
 
@@ -168,8 +168,8 @@ The column "What exists" is what was there when this was written.
 |---|---|---|
 | **Install** | Made as a child. The plugin's roles are defined in it, never the host's. Nobody is seated, and it has no owner. The contract binding from the host is written in the same call. | The child provision exists (read). That it takes the plugin's roles and no owner is new. |
 | **Update** | §2. | The serve-in-place door (read). |
-| **Remove** | The plugin is shut and its data stays. Staff delete the data later, by name. Until the platform can take a copy of it, they say in writing that there is none. The host's own data is not touched. | The archive, export and reap doors take a scope id (read). That they work for a child alone is assumed. |
-| **Restore the plugin** | Its own copy is loaded into its own scope. | The restore door, tried in PR 1's suite. **Known fault:** a load drops the host's binding, so the host is refused until the next pass over scopes writes it again. PR 8 writes it in the same call. A copy is loaded only into a scope of the same plugin, which PR 8 checks. |
+| **Remove** | The plugin is shut and its data stays. Staff delete the data later, by name. A copy is taken first. Where none can be taken, nothing is deleted unless they say so in writing. The host's own data is not touched. | The archive, export and reap doors take a scope id (read). That they work for a child alone is assumed. |
+| **Restore the plugin** | Its own copy is loaded into its own scope. Everybody erased since the copy is erased in it again before the plugin opens, and until then no install opens it. | The restore door, tried in PR 1's suite. **Known fault:** a load drops the host's binding, so the host is refused until the next pass over scopes writes it again. PR 8 writes it in the same call. A copy is loaded only into a scope of the same plugin, which PR 8 checks. |
 | **Restore the host** | The plugin is **not** rewound. Notes may then name an item the host no longer has. | D-84 says so. A copy of a host carries no child (read). |
 | **Erase a person** | The erasure in the host goes on to each of its plugin scopes, under the same person's id. One that cannot be reached is owed and tried again, as now. If a plugin never answers, staff delete its scope, which pays the debt. | The redact door exists. The step from host to plugin child is **new**: today the search for an app's plugins passes over scopes of the same app, and this child is one (read). |
 | **Export** | The plugin's scope has an export of its own. The host's export says that a plugin scope exists and is not in it. | The export door (read). |

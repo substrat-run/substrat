@@ -1628,7 +1628,7 @@ const pluginProvisionBody = pluginOfHomeBody
     existing: z.literal(true).optional(),
   })
   .strict();
-const pluginRestoreBody = pluginScopeRef.extend({ tenantId: tenantIdOf, tables: dumpTables }).strict();
+const pluginRestoreBody = pluginOfHomeBody.extend({ tables: dumpTables, /** The scope of the plugin's the copy was taken of. */ sourceScopeId: scopeIdOf.optional() }).strict();
 
 const configureBody = z.object({
   tenantId: tenantIdOf,
@@ -4538,9 +4538,12 @@ export function mountPlatformSurface<Env extends object>(
     return c.json(await pluginView(await signedHostFor(c), plugin).pluginStateLocal(scopeId));
   });
 
-  app.get('/internal/plugins/export', async (c) => {
-    const { scopeId, plugin } = pluginScopeRef.parse(c.req.query());
-    return c.json(jsonTables(await pluginView(await signedHostFor(c), plugin).exportScopeLocal(scopeId)));
+  app.post('/internal/plugins/export', async (c) => {
+    const at = pluginOfHomeBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), at.plugin);
+    await refuseAnothersPlugin(view, at);
+    const { version } = pluginHere(at.plugin);
+    return c.json({ version, tables: jsonTables(await view.exportScopeLocal(at.scopeId)) });
   });
 
   // The plugin's own copy, loaded back. The load drops the binding to the home scope, which is the directory's to
@@ -4548,7 +4551,10 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/plugins/restore', async (c) => {
     const body = pluginRestoreBody.parse(await c.req.json());
     const view = pluginView(await signedHostFor(c), body.plugin);
-    const { tables } = await view.restoreScopeLocal(body.scopeId, body.tables, { tenantId: body.tenantId, roles: pluginHere(body.plugin).roles });
+    await refuseAnothersPlugin(view, body);
+    const { tables } = await view.restoreScopeLocal(body.scopeId, body.tables, {
+      tenantId: body.tenantId, roles: pluginHere(body.plugin).roles, ...(body.sourceScopeId ? { sourceScopeId: body.sourceScopeId, exact: true } : {}),
+    });
     return c.json({ tables });
   });
 

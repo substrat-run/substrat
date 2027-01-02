@@ -2748,6 +2748,18 @@ export class VerticalClient {
   async removePlugin(at: PluginAt): Promise<void> {
     await this.postInternal<unknown>('/internal/plugins/remove', at, 'plugins/remove');
   }
+  /** Its data, whole, and the version of the plugin that read it. An app from before copies of a plugin refuses by name. */
+  async exportPlugin(at: PluginAt): Promise<{ version: string; tables: ScopeDumpTable[] }> {
+    const answer = await this.postInternal<{ version: string; tables: ScopeDumpTable[] }>('/internal/plugins/export', at, 'plugins/export').catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && (isRouteMiss(e) || e.status === 405)) throw new ControlPlaneError(409, 'the release of the app that runs is from before copies of a plugin: release it again with current @substrat-run packages');
+      throw e;
+    });
+    return { version: z.string().min(1).parse(answer.version), tables: carriedWhole(answer.tables) };
+  }
+  /** Replace its data with a copy's. It answers nobody until it is provisioned again. */
+  async restorePlugin(at: PluginAt, tables: ScopeDumpTable[], sourceScopeId: string): Promise<void> {
+    await this.postInternal<unknown>('/internal/plugins/restore', { ...at, sourceScopeId, tables: jsonTables(tables) }, 'plugins/restore');
+  }
   async deletePluginScope(at: PluginAt): Promise<void> {
     await this.postInternal<unknown>('/internal/plugins/delete-scope', at, 'plugins/delete-scope');
   }

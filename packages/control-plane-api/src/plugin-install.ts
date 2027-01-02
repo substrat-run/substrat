@@ -18,7 +18,10 @@ import {
   substratError,
   type PlatformActorId,
   type PluginFacts,
+  type PluginInstalled,
   type Scope,
+  type ScopeBackup,
+  type ScopeId,
   type ScopePlugin,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, PERSON_CONTRACT_OFFER, ulid, type HostAdmin } from '@substrat-run/kernel';
@@ -41,7 +44,7 @@ export interface PluginOnOffer {
 }
 
 type Plane = Pick<HostAdmin, 'scopePlugins' | 'recordScopePlugin'>;
-type App = Pick<VerticalClient, 'provisionPlugin' | 'pluginState' | 'removePlugin' | 'deletePluginScope'>;
+type App = Pick<VerticalClient, 'provisionPlugin' | 'pluginState' | 'removePlugin' | 'deletePluginScope' | 'exportPlugin' | 'restorePlugin' | 'redactSubject'>;
 
 /** What an install of `pair` into `scope` would be, from the releases the two run. */
 export function pluginOnOffer(
@@ -78,23 +81,29 @@ export function pluginOnOffer(
   return { plugin: name, app: pair.app, version: pair.version, roles: facts.roles, hostRoles: facts.hostRoles, contracts, resolve, problems };
 }
 
-interface At {
+export interface At {
   readonly admin: Plane;
   readonly actor: PlatformActorId;
   readonly scope: Scope;
   readonly app: App;
 }
-const entryOf = async ({ admin, actor, scope }: At, plugin: string) => (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.plugin === plugin) ?? null;
-const addressOf = (scope: Scope, held: ScopePlugin): PluginAt => ({ tenantId: scope.tenantId, home: scope.id, plugin: held.plugin, scopeId: held.scopeId });
-const write = ({ admin, actor, scope }: At, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null) => admin.recordScopePlugin(actor, scope.tenantId, scope.id, plugin, before, after);
+export const entryOf = async ({ admin, actor, scope }: At, plugin: string): Promise<ScopePlugin | null> => (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.plugin === plugin) ?? null;
+export const addressOf = (scope: Scope, held: Pick<ScopePlugin, 'plugin' | 'scopeId'>): PluginAt => ({ tenantId: scope.tenantId, home: scope.id, plugin: held.plugin, scopeId: held.scopeId });
+export const write = ({ admin, actor, scope }: At, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null) => admin.recordScopePlugin(actor, scope.tenantId, scope.id, plugin, before, after);
+/** What an install of `offer` with its data in `inside` records. */
+export const installedOf = (scope: Scope, offer: PluginOnOffer, inside: ScopeId): PluginInstalled =>
+  pluginInstalled.parse({ plugin: offer.plugin, scopeId: inside, app: scope.vertical, contracts: offer.contracts, resolve: offer.resolve });
+/** A load that stopped may have left a person in the data who was erased: only a load opens it (`plugin-copies.ts`). */
+const refuseWhileLoading = (held: ScopePlugin | null) => {
+  if (held?.state === 'loading') throw substratError('conflict', `the copy of '${held.plugin}' from ${held.copy} is being loaded here: load it again to finish, or delete the data`);
+};
 
 /** Put it in, or finish putting it in. One that was taken out comes back with the data it had. */
 export async function installPlugin(at: At, offer: PluginOnOffer): Promise<ScopePlugin> {
   if (offer.problems.length > 0) throw substratError('conflict', `'${offer.plugin}' is not installed: ${offer.problems.join('; ')}`);
   const before = await entryOf(at, offer.plugin);
-  const installed = pluginInstalled.parse({
-    plugin: offer.plugin, scopeId: before?.scopeId ?? scopeIdSchema.parse(ulid()), app: at.scope.vertical, contracts: offer.contracts, resolve: offer.resolve,
-  });
+  refuseWhileLoading(before);
+  const installed = installedOf(at.scope, offer, before?.scopeId ?? scopeIdSchema.parse(ulid()));
   const after: ScopePlugin = { ...installed, state: 'installed' };
   const first: ScopePlugin = { ...installed, state: 'installing' };
   const again = JSON.stringify(before) === JSON.stringify(after);
@@ -110,6 +119,7 @@ export async function installPlugin(at: At, offer: PluginOnOffer): Promise<Scope
 export async function removePlugin(at: At, plugin: string): Promise<ScopePlugin> {
   const held = await entryOf(at, plugin);
   if (!held) throw substratError('not_found', `this scope has no plugin '${plugin}'`);
+  refuseWhileLoading(held);
   const after: ScopePlugin = { ...held, state: 'removed' };
   if (held.state !== 'removed') await write(at, plugin, held, after);
   const address = addressOf(at.scope, held);
@@ -118,21 +128,28 @@ export async function removePlugin(at: At, plugin: string): Promise<ScopePlugin>
   return after;
 }
 
-/** What a caller writes out to delete a plugin's data with no copy of it: which plugin, and which scope of its. */
+/** What a caller writes out to delete a plugin's data though no copy of it can be taken: which plugin, and which scope of its. */
 export const withoutCopyOf = (plugin: string, scopeId: string) => `${plugin} ${scopeId}`;
 
-/** Its data, gone for good, and then the record of it. */
-export async function deletePlugin(at: At, plugin: string, scopeId: string): Promise<void> {
+/**
+ * Its data, gone for good, and then the record of it. `copy` takes one first, and what it refuses, this does. Data a
+ * load put there is a copy's already, and is not copied again.
+ */
+export async function deletePlugin(at: At, plugin: string, scopeId: string, copy: (address: PluginAt) => Promise<ScopeBackup | undefined>): Promise<ScopeBackup | undefined> {
   const held = await entryOf(at, plugin);
   if (!held || held.scopeId !== scopeId) throw substratError('not_found', `this scope has no plugin '${plugin}' with its data in ${scopeId}`);
-  if (held.state !== 'removed') throw substratError('conflict', `'${plugin}' is ${held.state} in this scope: remove it first`);
+  if (held.state !== 'removed' && held.state !== 'loading') throw substratError('conflict', `'${plugin}' is ${held.state} in this scope: remove it first`);
   const address = addressOf(at.scope, held);
   const there = await at.app.pluginState(address);
+  let taken: ScopeBackup | undefined;
   if (there.plugin !== null && !there.deleted) {
+    if (held.state === 'loading') await at.app.removePlugin(address);
+    else taken = await copy(address);
     await at.app.deletePluginScope(address);
     if (!(await at.app.pluginState(address)).deleted) throw substratError('unavailable', `the app did not say that the data of '${plugin}' is gone, so the record of it stays: retry`);
   }
   await write(at, plugin, held, null);
+  return taken;
 }
 
 /**
