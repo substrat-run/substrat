@@ -105,6 +105,9 @@ export interface ModuleErasureCounts {
   remaining?: ErasureRemainder;
 }
 
+/** Kept per migrations array: each scope's object registers the same modules again when it starts, and large SQL is slow to read. */
+const createdBy = new WeakMap<readonly { readonly sql: string }[], ReadonlySet<string>>();
+
 /**
  * The tables a module's own migration TEXT creates, lowercased — read at registration, where no
  * scope exists yet, as early feedback only: it can refuse a module whose erasure names a table it
@@ -113,7 +116,9 @@ export interface ModuleErasureCounts {
  * authority is the ownership each scope RECORDS as its migrations run (`table-ownership.ts`),
  * checked by the erasure itself before it writes.
  */
-export function tablesCreatedBy(migrations: readonly { readonly sql: string }[]): Set<string> {
+export function tablesCreatedBy(migrations: readonly { readonly sql: string }[]): ReadonlySet<string> {
+  const known = createdBy.get(migrations);
+  if (known !== undefined) return known;
   const owned = new Set<string>();
   for (const migration of migrations) {
     for (const st of tableStatements(migration.sql)) {
@@ -123,6 +128,7 @@ export function tablesCreatedBy(migrations: readonly { readonly sql: string }[])
       } else owned.delete(st.table);
     }
   }
+  createdBy.set(migrations, owned);
   return owned;
 }
 
