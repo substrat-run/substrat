@@ -114,7 +114,8 @@ const refuseWhileLoading = (held: ScopePlugin | null) => {
 /**
  * Put it in, or finish putting it in. One that was taken out comes back with the data it had. The record names the run
  * and until when, as a load's does: a plugin is made by its first provision, so one that landed after a removal and a
- * deletion would leave it open with no record of it.
+ * deletion would leave it open with no record of it. One that is installed already stays so in the record while it is
+ * repeated, since a reconcile leaves out what is only being installed.
  */
 export async function installPlugin(at: At, offer: PluginOnOffer): Promise<ScopePlugin> {
   if (offer.problems.length > 0) throw substratError('conflict', `'${offer.plugin}' is not installed: ${offer.problems.join('; ')}`);
@@ -124,19 +125,20 @@ export async function installPlugin(at: At, offer: PluginOnOffer): Promise<Scope
   const installed = installedOf(at.scope, offer, before?.scopeId ?? scopeIdSchema.parse(ulid()));
   const after: ScopePlugin = { ...installed, state: 'installed', version: offer.version };
   // Until the app opened the data at this version, it is at the one before.
-  const stopped: ScopePlugin = { ...installed, state: 'installing', ...(before?.version ? { version: before.version } : {}) };
-  const again = JSON.stringify(before) === JSON.stringify(after);
+  const { run: _, ...was } = before ?? {};
+  const again = JSON.stringify(was) === JSON.stringify(after);
+  const stopped: ScopePlugin = again ? after : { ...installed, state: 'installing', ...(before?.version ? { version: before.version } : {}) };
   const address = addressOf(at.scope, after);
   const born = (await at.app.pluginState(address)).plugin !== null;
   const first: ScopePlugin = { ...stopped, run: runUntil((at.now ?? Date.now)() + PLUGIN_LAST_CALL_MS) };
-  if (!again) await write(at, offer.plugin, before, first);
+  await write(at, offer.plugin, before, first);
   try {
     await at.app.provisionPlugin(address, installed, { version: offer.version, ...(born ? { existing: true as const } : {}) });
   } catch (e) {
-    if (!again && answered(e)) await write(at, offer.plugin, first, stopped).catch(() => undefined);
+    if (answered(e)) await write(at, offer.plugin, first, stopped).catch(() => undefined);
     throw e;
   }
-  if (!again) await write(at, offer.plugin, first, after);
+  await write(at, offer.plugin, first, after);
   return after;
 }
 

@@ -682,7 +682,19 @@ describe('an app\'s serving script and the plugin it holds', () => {
       }
       expect(await entry(), 'nothing written by any').toEqual(installing);
       provision.go();
-      expect([(await first).state, (await entry())!.run]).toEqual(['installed', undefined]);
+      const installed = await first;
+      expect(await entry()).toEqual(installed);
+
+      // The same again on one installed already: a removal beside it would end with the record saying removed, and the plugin open.
+      const repeat = gate('provision');
+      const second = installPlugin(call(repeat.before), offer);
+      await repeat.waits;
+      await expect(removePlugin(call(), 'pad@1')).rejects.toThrow(/is being installed here/);
+      expect(await entry(), 'a reconcile keeps it in').toEqual({ ...installed, run: expect.any(Object) });
+      repeat.go();
+      expect(await second).toEqual(installed);
+      await expect(installPlugin(call(async (what) => { if (what === 'provision') throw new ControlPlaneError(409, 'no'); }), offer)).rejects.toThrow('no');
+      expect(await entry(), 'installed still').toEqual(installed);
 
       // One the app refused gives its time back; one it did not answer keeps it until it is over.
       const other = await aside();
@@ -694,6 +706,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
       await expect(removePlugin(other.call(), 'pad@1')).rejects.toThrow(/is being installed here/);
       other.clock.now += PLUGIN_LAST_CALL_MS;
       await removePlugin(other.call(), 'pad@1');
+      expect((await held())!.run).toBeUndefined();
 
       // The deletion first: it found nothing made, and an install began before it cleared the record. The record is the install's.
       const state = gate('state');
@@ -709,6 +722,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
       // What ends the erasure after the opening, and whether the record still holds the run's time.
       ['the app does not answer it', 503, true],
       ['the time is over', null, false],
+      ['the app refuses it, and does not answer the removal', 409, true],
     ] as const)('is shut again when somebody erased meanwhile could not be erased after the opening: %s', async (_what, status, waits) => {
       const { scope, clock, copies, offer, store, call } = await aside();
       const admin = { ...copies.admin, scopeErasureEpoch: host.admin.scopeErasureEpoch, bumpScopeErasureEpoch: host.admin.bumpScopeErasureEpoch, listShreddedSubjects: async () => ({ subjects: store.open ? [ulid()] : [], nextCursor: null }) } as never;
@@ -719,6 +733,9 @@ describe('an app\'s serving script and the plugin it holds', () => {
         opened = true;
         if (status === null) clock.now += PLUGIN_LOAD_MS - PLUGIN_LAST_CALL_MS + 1;
       }, { redactSubject });
+      const { removePlugin: remove } = at.app as { removePlugin: () => Promise<unknown> };
+      // Done there, and its answer lost.
+      if (status === 409) Object.assign(at.app as object, { removePlugin: async () => { const said = await remove(); if (opened) throw new ControlPlaneError(504, 'no answer'); return said; } });
       await expect(loadPlugin(at, offer, 'first', { ...copies, admin })).rejects.toThrow(status === null ? /it took too long/ : 'not now');
       const [record] = await host.admin.scopePlugins(staff, t, scope.id);
       expect([opened, store.open, record!.state, record!.run !== undefined, redactSubject.mock.calls.length]).toEqual([true, false, 'loading', waits, status === null ? 0 : 1]);
