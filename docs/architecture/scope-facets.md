@@ -536,7 +536,8 @@ scope lives on: that release holds the major from before its judgement until its
 it is refused in turn, with nothing uploaded, while a scope of that major is being registered. A rollback needs only
 the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
 (a version without it is refused while they live there, or while a copy a move left there is not wiped; otherwise
-it is served with the class still exported, as a stub that answers no call), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
+it is served with the class still exported, as a stub that answers no call. A version on an adapter from before `keptCopy` cannot say whether a copy is left, which
+refuses too, so the app first serves one that can), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
 re-pushed without it. A registration left on a scope is inert once the switch is gone, and a withdrawal
 clears it. A rollback first reads the scope's class: one its object still serves is not asked and leaves no
