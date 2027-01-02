@@ -15280,8 +15280,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *   again, which also ends two apps naming each other.
      * - `none`: none, for the try at a dependent made from its master's erasure, which reached the whole chain itself.
      */
-    { walk = 'all', unmarked, part, found = [], keepFound }: {
+    { walk = 'all', unmarked, part, found = [], keepFound, listed }: {
       walk?: 'all' | 'new' | 'none';
+      /** The tenant's scopes as the search for forks read them, for the receipt. Read for it where none is given. */
+      listed?: ListedScopes;
       /**
        * Filled with each script that has not taken the person's mark in its sign-in records, for the caller to keep
        * the erasure owed. Everything else of it lands: such a script holds nothing else back.
@@ -15335,7 +15337,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(await strandedCopiesOf(c, tenantId, scopeId)),
       // #37: the tenant's databases and buckets of this app and its plugins, which no erasure reaches.
       ...(await (async () => {
-        const { stores, ...rest } = await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone]);
+        const { stores, ...rest } = await storesSeen(c, tenantId, [scope, ...chain], [...scriptsGone], listed?.scopes);
         return { ...(stores.length > 0 ? { unreachedStores: stores } : {}), ...rest };
       })()),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
@@ -15631,7 +15633,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      */
     beforeSettle?: () => Promise<void>,
     /** Passed to `shredOnce`. */
-    shredOptions: { walk?: 'all' | 'new' | 'none' } = {},
+    shredOptions: { walk?: 'all' | 'new' | 'none'; listed?: ListedScopes } = {},
     /**
      * K-63: an erasure that lands and still owes another round (a dependent's own data with no people door): the reason
      * the row is kept owed under, from the receipt, instead of settling it. The row moves one try on its ladder.
@@ -15913,6 +15915,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
+  /** The tenant's scopes as an erasure last listed them, handed on so that one erasure does not list them again for its receipt. */
+  interface ListedScopes { scopes?: readonly Scope[] }
+
   /** Every scope of the tenant, page by page. */
   const scopesOfTenant = async (c: ReqCtx, tenantId: TenantId): Promise<Scope[]> => {
     const scopes: Scope[] = [];
@@ -15951,9 +15956,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     subjectId: string,
     actors: readonly string[] | undefined,
     known: Set<string>,
+    listed: ListedScopes = {},
   ): Promise<{ scope: Scope; archived: boolean; owed: DueOwedErasure }[]> => {
     const held: { scope: Scope; archived: boolean; owed: DueOwedErasure }[] = [];
-    for (const f of await forksOfScope(c, target)) {
+    listed.scopes = await scopesOfTenant(c, target.tenantId);
+    for (const f of await forksOfScope(c, target, listed.scopes)) {
       if (known.has(f.scope.id)) continue;
       known.add(f.scope.id);
       held.push({ ...f, owed: await c.var.admin.holdOwedErasure!(c.get('actor'), f.scope.tenantId, f.scope.id, subjectId, actors ?? null) });
@@ -15994,7 +16001,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     /** The forks an earlier row of this erasure kept, carried into the new row as they were. */
     previous: readonly ForkErasure[] = [],
     /** Passed to each fork's `shredOnce`: a dependent's forks walk no chain, which its master's erasure holds. */
-    shredOptions: { walk?: 'all' | 'new' | 'none' } = {},
+    shredOptions: { walk?: 'all' | 'new' | 'none'; listed?: ListedScopes } = {},
   ): Promise<{ forks: ForkErasure[]; forkNotes: string[] }> => {
     const forks: ForkErasure[] = [...previous];
     for (const f of held) {
@@ -16047,11 +16054,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ? ((await keptForksOf(c, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId))?.after as { forks: ForkErasure[] } | undefined)
       : undefined;
     const known = new Set<string>([...(options.skip ?? []), ...(kept?.forks ?? []).map((f) => f.scopeId as string)]);
-    const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known) : [];
+    const listed: ListedScopes = {};
+    const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known, listed) : [];
     const tried = await tryOwedErasure(c, scope, row, actors,
-      searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known))) : undefined,
-      options.shredOptions ?? {}, options.stayOwed, options.claimed ?? false);
-    if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? [], options.forkWalk ?? {});
+      searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known, listed))) : undefined,
+      { ...options.shredOptions, listed }, options.stayOwed, options.claimed ?? false);
+    if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? [], { ...options.forkWalk, listed });
     return tried;
   };
 
@@ -16313,12 +16321,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // between is held too; and again by the pass if this erasure is still owed when it lands.
     const searching = admin.recordForkErasures !== undefined;
     const known = new Set<string>();
-    const heldForks = searching ? await holdNewForks(c, scope, subjectId, actors, known) : [];
+    const listed: ListedScopes = {};
+    const heldForks = searching ? await holdNewForks(c, scope, subjectId, actors, known, listed) : [];
     const held = await admin.holdOwedErasure(c.get('actor'), tenantId, scopeId, subjectId, actors ?? null);
     const tryActors = actors ?? held.actors ?? undefined;
     const tried = await tryOwedErasure(c, scope, held, tryActors,
-      searching ? async () => void heldForks.push(...(await holdNewForks(c, scope, subjectId, tryActors, known))) : undefined);
-    const forked = searching ? await reachForks(c, scope, subjectId, heldForks, tryActors) : undefined;
+      searching ? async () => void heldForks.push(...(await holdNewForks(c, scope, subjectId, tryActors, known, listed))) : undefined, { listed });
+    const forked = searching ? await reachForks(c, scope, subjectId, heldForks, tryActors, [], { listed }) : undefined;
     if ('receipt' in tried) return c.json(forked ? { ...tried.receipt, ...forked } : tried.receipt);
     if ('owed' in tried) {
       // The forks found and waiting, when there are any (the status read answers them once it lands).
@@ -16644,13 +16653,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * fork of it, since a fork may run on a script, and declare a class, the scope it was made from never had.
    */
   const storesSeen = async (
-    c: ReqCtx, tenantId: TenantId, scopes: readonly (Scope | { readonly scopeId: string; readonly vertical: string })[], gone: readonly string[] = [],
+    c: ReqCtx, tenantId: TenantId, scopes: readonly (Scope | { readonly scopeId: string; readonly vertical: string })[], gone: readonly string[] = [], listed?: readonly Scope[],
   ) => {
     const idOf = (at: (typeof scopes)[number]) => ('id' in at ? at.id : at.scopeId) as ScopeId;
     const forks = new Map<string, Scope>();
     const unlisted: string[] = [];
     try {
-      const all = await scopesOfTenant(c, tenantId);
+      const all = listed ?? await scopesOfTenant(c, tenantId);
       for (const at of scopes) for (const f of await forksOfScope(c, { tenantId, id: idOf(at) }, all)) forks.set(f.scope.id, f.scope);
     } catch (err) {
       unlisted.push(`the copies made of this app could not be listed (${mapError(err).status})`);
