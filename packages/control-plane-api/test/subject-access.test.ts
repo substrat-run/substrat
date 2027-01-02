@@ -290,6 +290,12 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(html).toContain('Some of what this copy holds of shift in @app/todo stays after an erasure: Pay is worked out from it.');
     expect(html).not.toMatch(/shift in @app\/todo, which is not in this copy/);
     expect(html).not.toContain('could not be named');
+    // Two versions: one read the entity and one could not, and each has its own reason.
+    for (const order of [[true, false], [false, true]]) {
+      const mixed = await of(order.map((read) => ({ kept: [{ ...inCopy, read, reason: `As version ${read} says.` }] })));
+      expect(mixed.receipt.kept?.map((e) => [e.read, e.reason]).sort()).toEqual([[true, 'As version false says.'], [true, 'As version true says.']]);
+      expect(renderSubjectAccessHtml(mixed.package)).not.toContain('which is not in this copy');
+    }
     const partly = await of([said, {}]);
     expect(partly.receipt).toMatchObject({ ...said, undeclaredTablesPartly: true });
     expect(renderSubjectAccessHtml(partly.package)).toContain('could not be named');

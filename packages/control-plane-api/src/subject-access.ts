@@ -27,6 +27,7 @@
  */
 import {
   mergeUndeclaredTables,
+  type AccessKept,
   type Actor,
   type SubjectAccessReceipt,
   type SubjectEvent,
@@ -180,8 +181,20 @@ export interface SubjectAccessInput {
  */
 const idIn = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 
+/**
+ * What any page says is kept: each version's table and reason stands. An entity one place read is in the copy, so it is
+ * `read` on every line, whatever another place could not look for.
+ */
+function keptOfPages(pages: readonly SubjectReadPage[]): AccessKept[] {
+  const all = pages.flatMap((page) => page.kept ?? []);
+  const entity = (e: AccessKept) => JSON.stringify([e.module, e.entityType]);
+  const read = new Set(all.filter((e) => e.read).map(entity));
+  return [...new Map(all.map((e) => [JSON.stringify([e.module, e.entityType, e.table, e.reason]), { ...e, read: read.has(entity(e)) }])).values()];
+}
+
 /** Fold the pages: events in order, each entity's rows concatenated under its first listing. */
 function fold(pages: readonly SubjectReadPage[]) {
+  const kept = keptOfPages(pages);
   const events: SubjectEvent[] = [];
   const fileEvents: SubjectFileEvent[] = [];
   const runs: SubjectRun[] = [];
@@ -211,9 +224,7 @@ function fold(pages: readonly SubjectReadPage[]) {
     undeclared: [...new Set(pages.flatMap((page) => page.undeclared ?? []))],
     tables: {
       ...mergeUndeclaredTables(pages),
-      ...(pages.some((page) => page.kept?.length)
-        ? { kept: [...new Map(pages.flatMap((page) => page.kept ?? []).map((e) => [JSON.stringify([e.module, e.entityType]), e])).values()] }
-        : {}),
+      ...(kept.length > 0 ? { kept } : {}),
     },
   };
 }
