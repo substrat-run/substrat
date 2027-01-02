@@ -324,7 +324,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
   which of its families `arrived` and which are `named, not called`, and a script whose text names
   none is still named when calls arrived for it. Calls that named a scope no script was found serving
   hold the withdrawal fleet-wide, as do counts that are unread, cut short or sampled. Platform calls
-  (a service binding's origin) and calls on a script's own Q10 values are not counted.
+  (a service binding's origin) are not counted. Calls on a script's own Q10 value are listed apart, in
+  `upCallsOnOwnValue` on each script: they hold nothing, because withdrawing the shared credential does
+  not stop them, but a route may only be removed when that list names none of its calls either.
 - **A retirement date for a version that will not be pushed again** (#3374 decision (c)). Staff set
   it with `POST /verticals/:slug/versions/:id/retirement` and `{ "retiresAt": "<instant>" }` (the
   staff client's `setVersionRetirement`). The route answers 501 unless the control plane's
