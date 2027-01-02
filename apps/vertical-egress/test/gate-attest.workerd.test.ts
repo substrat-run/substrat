@@ -295,6 +295,6 @@ describe("the platform-host fixture's outside calls", () => {
       { host: declared[0], status: 200, firstLine: 'out there' },
       { host: 'example.com', status: 403, code: 'undeclared' },
     ]);
-    expect(sent.map((r) => new URL(r.url).hostname)).toEqual(declared);
+    expect(sent.map((r) => new URL(r.url).hostname)).toEqual([declared[0]]);
   });
 });
