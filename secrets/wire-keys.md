@@ -190,10 +190,8 @@ like any other. If they differ, it fails as `props-unread`, nothing is written, 
 **So a walk brings no new key list and no new state to such a script: only an upload does.** A key rotation,
 dropping a leaked key and the flip to or from `signed-only` each take a push or promote of every app that
 holds a door, after the walk: an upload follows what the newest applied walk gave. A version's own script,
-which no push reaches again, takes a person's `POST /verticals/:slug/version-scripts/reupload` (a dry run
-without `"apply": true`). That works for one that holds values of its own too, which the re-wrap answers
-`already`: it is given the lists of now and new values. So neither moving its installs nor deleting it is
-needed to take a dropped key off it.
+which no push reaches again, takes a re-upload: the re-upload is done per app, by a person on staff. So
+neither moving its installs nor deleting it is needed to take a dropped key off it.
 
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
