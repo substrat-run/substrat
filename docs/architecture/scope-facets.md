@@ -1423,9 +1423,16 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 **The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a served version with both forms, so an app on the platform's host goes back in this order:
 serve such a version, move each broker, then the script. A put-back is for a facet whose own rows cannot be
 trusted or read. It restores none of the messages the facet took since the switch. A message that waited at the
-switch and was delivered since is offered again and not acted on again: for an intent, a peer call and the lake
-the receiver first asks the sending scope whether it is still open, and another app's broker and scope drop it by
-its id. `door.test.ts` holds both ways for an intent.
+switch and was delivered since is offered again and not acted on again, however long ago the switch was:
+
+- **An intent, a peer call, an event for the lake**: the receiver first asks the sending scope, and a row the scope
+  has settled or pruned since reads as done (`liveIntentReceiver`, `peerIntentReceiver`, `lakeEventReceiver`). Tested
+  over a put-back for an intent alone (`door.test.ts`), and for the other two in the receivers' own kernel tests.
+- **An event for another app**: that app's scope drops it by its id, which its import journal keeps without an end
+  (`_substrat_imports`; only a replay staff ask for clears it). Read from the code, not tested over a put-back.
+- **Owed before the relay is bound anywhere** (`SUPERVISOR_RELAY_SERVICE`, unset everywhere): the outcome of a
+  request to another app is handed to the waiting scope under an idempotency key kept for 24 hours
+  (`relayResumeKey`), so one handed over before the put-back and older than that would run again.
 
 The control plane writes each call to the admin log before it is made and again with how it ended
 (`moveDeliveryBroker`). What `shut` read stands in that row: numbers, and the ids of erased people the
