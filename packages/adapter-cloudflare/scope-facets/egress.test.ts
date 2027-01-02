@@ -45,12 +45,14 @@ interface EgressStub {
 }
 const stub = (s: ScopeId) => e.EGRESS_SCOPE.get(e.EGRESS_SCOPE.idFromName(s)) as DurableObjectStub & EgressStub;
 
-/** A provisioned scope whose tenant the platform's own call has pinned: its first invoke. */
+/**
+ * A scope as its provision leaves it, never invoked: the provision pinned its tenant, so a call made
+ * inside its very first invocation already names it.
+ */
 async function pinnedScope(): Promise<{ t: TenantId; s: ScopeId }> {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
-  await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'pin' });
   return { t, s };
 }
 

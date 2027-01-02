@@ -431,6 +431,11 @@ const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = {
   invoke: 3,
   invokeApprovedProcess: 3,
   invokeReadOnly: 3,
+  // A provision's projection, which writes the receipt, and a later one: a new scope is pinned before its
+  // first invocation, so a call to the internet made inside that one already names its tenant at the
+  // egress gate. One refused leaves no receipt, or another tenant's, and pins nothing.
+  applyJudgedProjectionReply: 1,
+  applyProjectionReply: 0,
   // The sweeper's pass, which names the tenant its roster holds for the scope (platform-fed, from the
   // provision), and which leaves due work to the scope's alarm without invoking anything: a scope moved
   // into a facet before a move pinned its tenant is pinned by its next pass, so its alarm can ask the

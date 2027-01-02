@@ -88,8 +88,11 @@ the switch unset the facet has no network and the gate hears nothing.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
-from a tenant the platform names in a call it forwards: the tenant argument of `invoke`, which the
-platform resolved before the call; the tenant a move read from the source's own receipt, on the load's
+from a tenant the platform names in a call it forwards: the tenant a provision's projection writes the
+receipt for (`applyJudgedProjectionReply`, or a later `applyProjectionReply`), so a new scope is pinned
+before its first invocation and a call to the internet made inside that one already names its tenant at
+the egress gate; the tenant argument of `invoke`, which the platform resolved before the call and which
+pins a scope provisioned before a provision did; the tenant a move read from the source's own receipt, on the load's
 final step (`loadStagedStep`, forwarded like `invoke` by code in the script's own isolate), which the
 load held the copy to, so a scope that is idle when it moves is pinned before the route points at the
 facet; and the tenant the sweeper's
