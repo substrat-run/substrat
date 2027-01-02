@@ -12,7 +12,7 @@ import { BROKER_LAST_MOVE_KEY, BROKER_MOVING_KEY, BROKER_SHUT_KEY } from '../src
 import type { BrokerLastMove } from '../src/broker-mover.js';
 import { recoveries } from './fixture/recovery.js';
 import { holdsAt, moveTimings } from './fixture/worker.js';
-import { ASKED, brokerOf, busy, drains, ended, facetRows, facetText, inside, intent, live, moved, nameOf, objectBroker, pause, restart, servesDrains, until } from './fixture/moving.js';
+import { ASKED, brokerOf, busy, drains, ended, facetRows, facetText, inside, intent, live, moved, nameOf, objectBroker, pause, restart, scopeOf, servesDrains, until } from './fixture/moving.js';
 
 const HOUR = 3_600_000;
 /** What an erasure takes out. The subject's id stays, in the note put in its place. */
@@ -99,6 +99,33 @@ describe('a broker that opens shut (step B, slice 3)', () => {
     // What was waiting at the switch goes out by itself, and what the facet took since is not here.
     expect(await until(async () => drains.includes(waiting.scopeId), Boolean)).toBe(true);
     expect((await brokerOf(t).marks(t, late.scopeId)).intent).toBeUndefined();
+  });
+
+  it.each(['put back', 'moved back'] as const)('%s, what waited at the switch and was delivered since is acted on once', async (way) => {
+    const { t, waiting } = await facetBroker();
+    const late = await intent(t, ulid());
+    await brokerOf(t).handOff([late], { mode: 'live' });
+    busy.clear();
+    // Settled in the facet: done, about the person, waiting and late.
+    expect((await until(() => live(t), (c) => (c.delivered ?? 0) >= 4)).delivered).toBe(4);
+    const asked = await scopeOf(waiting.scopeId).reads();
+    if (way === 'put back') {
+      const { erased, counters } = await brokerOf(t).shut();
+      await brokerOf(t).putBack();
+      await until(() => brokerOf(t).moveState(), (s) => s.form === 'object');
+      await brokerOf(t).openAgain({ erasures: erased, counters });
+      await until(() => brokerOf(t).moveState(), (s) => s.shut === null);
+      // The old row is due again: its receiver asks the scope, which has settled it, and asks for no drain.
+      expect(await until(() => scopeOf(waiting.scopeId).reads(), (n) => n > asked)).toBe(asked + 1);
+    } else {
+      await moved(t, 'object');
+      // Longer than the wake a broker that opens sets itself.
+      await pause(1_500);
+      expect(await scopeOf(waiting.scopeId).reads()).toBe(asked);
+    }
+    for (const m of [waiting, late]) expect(drains.filter((s) => s === m.scopeId)).toHaveLength(1);
+    // What the facet took since is known to the one that was moved back alone.
+    expect((await brokerOf(t).marks(t, late.scopeId)).intent).toBe(way === 'put back' ? undefined : late.id);
   });
 
   it('is shut only over a facet that can be put back, and not too soon', async () => {

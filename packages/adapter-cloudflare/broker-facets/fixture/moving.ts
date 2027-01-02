@@ -32,6 +32,8 @@ export interface BrokerStub {
 export interface FakeScope {
   drained(): Promise<void>;
   commit(id: string): Promise<void>;
+  /** How often a receiver has asked it. */
+  reads(): Promise<number>;
 }
 
 export const nameOf = (t: string) => brokerName(t, FIXTURE_APP);

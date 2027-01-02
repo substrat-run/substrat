@@ -1402,7 +1402,8 @@ copy, nor a broker that is shut. So a move holds its script, exclusively, for fi
 upload onto a script and every deletion of one takes a shared hold: a promote, a serve, a release into an
 earlier major, the platform's own rebuilds, and the passes that delete scripts. Whoever comes second is
 refused with a conflict before anything moved. The hold is dropped when the broker itself says that nothing
-moves; a call that got no answer leaves it to lapse.
+moves; a call that got no answer leaves it to lapse. **Owed before the first turn of a script** (a change of what it
+binds as `SCOPE`): a turn and a broker's move have to refuse each other. This hold alone does not do that.
 
 **Putting a broker back** (`broker-door.ts`). The rows from before a move into the facet are deleted in the
 switch, so the way back to them is a point-in-time recovery of the object. That brings back rows of people
@@ -1414,10 +1415,17 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 | Step | What it does |
 |---|---|
 | `shut` | shuts the facet, then reads its numbering, its erased people and the messages it took since the switch and still holds |
-| `put-back` | recovers the object to the bookmark of the switch; it comes back shut |
+| `put-back` | recovers the object to the bookmark of the switch; it comes back shut. Refused unless the call says `{ losesTaken: <the number shut read> }` |
 | `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
 | `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
 | `undo` | recovers the object to where `shut` left it |
+
+**The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a served version with both forms, so an app on the platform's host goes back in this order:
+serve such a version, move each broker, then the script. A put-back is for a facet whose own rows cannot be
+trusted or read. It restores none of the messages the facet took since the switch. A message that waited at the
+switch and was delivered since is offered again and not acted on again: for an intent, a peer call and the lake
+the receiver first asks the sending scope whether it is still open, and another app's broker and scope drop it by
+its id. `door.test.ts` holds both ways for an intent.
 
 The control plane writes each call to the admin log before it is made and again with how it ended
 (`moveDeliveryBroker`). What `shut` read stands in that row: numbers, and the ids of erased people the

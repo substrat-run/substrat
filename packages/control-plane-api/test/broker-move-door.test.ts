@@ -29,6 +29,8 @@ import { BROKER_MOVE_HOLD_MS, BROKER_MOVE_LAST_MOMENT_MS, BROKER_SCRIPT_HOLD_MS,
  * the platform's half: the hold on the script, the rows, the erasures, and what is believed of a lost answer.
  */
 const DAY = 86_400_000;
+/** The fake broker's facet always holds two messages it took since. */
+const ACCEPTED = { losesTaken: 2 };
 const START = Date.parse('2027-01-10T10:00:00.000Z');
 
 /** A broker in two forms, with a facet whose own rows a recovery may take back or not. */
@@ -174,7 +176,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
   const putBack = async (w: World) => {
     w.broker.asFacet();
     await ok(w, '/shut');
-    return ok(w, '/put-back');
+    return ok(w, '/put-back', ACCEPTED);
   };
 
   beforeAll(() => {
@@ -319,13 +321,27 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect(await free(w)).toBe(false);
       expect(await issueOf(w)).toMatchObject({ status: 'new', lastMessage: expect.stringContaining(new Date(START + BROKER_SHUT_HOLD_MS).toISOString()) });
 
-      expect(await ok(w, '/put-back')).toMatchObject({ form: 'object', held: 'shut', shut: { next: 'open again' } });
+      expect(await ok(w, '/put-back', ACCEPTED)).toMatchObject({ form: 'object', held: 'shut', shut: { next: 'open again' } });
       expect(await ok(w, '/open')).toMatchObject({ form: 'object', held: 'no', shut: null, read: null });
       const open = w.broker.calls.at(-1) as Extract<BrokerMoveCall, { do: 'open' }>;
       expect(open.erasures.map((e) => e.subjectId).sort()).toEqual([done, owed, dependent, alone].sort());
       expect(open.counters).toEqual(w.broker.counters);
       expect(await free(w)).toBe(true);
       expect(await issueOf(w)).toMatchObject({ status: 'resolved', count: 1 });
+    });
+
+    it('is put back only by a call that says how many messages it loses, and the row keeps that it did', async () => {
+      const w = await world();
+      w.broker.asFacet();
+      await ok(w, '/shut');
+      for (const body of [{}, { losesTaken: 1 }, { ...ACCEPTED, more: 1 }]) {
+        await refused(w, '/put-back', /restores none of the messages it took since the move, 2 by what 'shut' read/, body);
+      }
+      // Asked of nobody and written nowhere, so the way out that loses nothing is open.
+      expect(w.broker.done()).toEqual(['shut']);
+      expect(await steps(w)).toEqual(['shut asked', 'shut done']);
+      await ok(w, '/put-back', ACCEPTED);
+      expect((await rows(w)).find((r) => r.step === 'put-back' && r.outcome === 'asked')).toMatchObject({ accepted: ACCEPTED });
     });
 
     it('is a facet again after cancel, as if nothing was asked', async () => {
@@ -356,7 +372,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect(w.broker.done()).toEqual(['shut']);
       // It was begun, so the switch no longer decides.
       expect((await post(w, '/shut', {}, appOff)).status).toBe(200);
-      expect(await ok(w, '/put-back')).toMatchObject({ form: 'object' });
+      expect(await ok(w, '/put-back', ACCEPTED)).toMatchObject({ form: 'object' });
     });
 
     it('stays shut where an erasure cannot be read, or what shut read is gone, and opens after an ordinary stop without either', async () => {
@@ -420,7 +436,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       w.broker.asFacet().scopes = [w.s, moved].map((s) => ({ tenantId: w.t, scopeId: s }));
       w.broker.erased = [{ tenantId: w.t, scopeId: moved, subjectId: alone, at: '2027-01-01T00:00:00.000Z' }];
       expect(await ok(w, '/shut')).toMatchObject({ read: { erased: 1, missingInDirectory: 1 } });
-      await ok(w, '/put-back');
+      await ok(w, '/put-back', ACCEPTED);
       expect(await ok(w, '/open')).toMatchObject({ form: 'object', shut: null, held: 'no' });
       const open = w.broker.calls.at(-1) as Extract<BrokerMoveCall, { do: 'open' }>;
       expect(open.erasures.map((e) => e.subjectId).sort()).toEqual([known, alone].sort());
@@ -451,7 +467,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         await host.admin.shredSubject(staff, w.t, w.s, gone);
         await ok(w, '/shut');
         cameBack(w);
-        expect(await ok(w, '/put-back')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+        expect(await ok(w, '/put-back', ACCEPTED)).toMatchObject({ form: 'facet', shut: null, held: 'no' });
         expect(w.broker.done()).toEqual(['shut', 'put-back', 'shut', 'cancel']);
         expect(w.broker.calls.at(-1)).toMatchObject({ erasures: [{ subjectId: gone }] });
         expect((await steps(w)).slice(-4)).toEqual(['shut asked', 'shut done', 'cancel asked', 'cancel done']);
@@ -462,7 +478,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         w.broker.asFacet();
         await ok(w, '/shut');
         w.broker.onRecovery = () => (void w.broker.asFacet(), void (w.broker.lose.shut = 'before'));
-        await post(w, '/put-back');
+        await post(w, '/put-back', ACCEPTED);
         expect(await steps(w)).toContain('shut unanswered');
         expect(await read(w)).toMatchObject({ form: 'facet', shut: null, held: 'no' });
         expect(w.broker.done()).toEqual(['shut', 'put-back', 'shut', 'cancel']);
@@ -491,7 +507,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         w.broker.asFacet();
         await ok(w, '/shut');
         w.broker.onRecovery = () => (older(w.broker), void w.broker.asFacet());
-        await refused(w, '/put-back', /own rows went back too/);
+        await refused(w, '/put-back', /own rows went back too/, ACCEPTED);
         await refused(w, '/cancel', /own rows went back too/);
         // Asked again, `shut` reads the older rows, and what it read first still counts.
         await ok(w, '/shut');
@@ -501,7 +517,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         expect(await issueOf(w)).toMatchObject({ status: 'new' });
         // The way that is left.
         w.broker.onRecovery = undefined;
-        await ok(w, '/put-back');
+        await ok(w, '/put-back', ACCEPTED);
         expect(await ok(w, '/open')).toMatchObject({ form: 'object', shut: null, held: 'no' });
       });
     });
@@ -530,7 +546,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         await ok(w, '/shut');
         w.broker.onRecovery = () => void w.broker.asFacet();
         w.broker.lose.cancel = 'after';
-        expect(await ok(w, '/put-back')).toMatchObject({ form: 'facet', shut: null });
+        expect(await ok(w, '/put-back', ACCEPTED)).toMatchObject({ form: 'facet', shut: null });
         await settles(w);
       });
 
@@ -581,7 +597,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       later(DAY);
       expect(await free(w)).toBe(true);
       // Run out unread: the next call that needs it takes it again.
-      await ok(w, '/put-back');
+      await ok(w, '/put-back', ACCEPTED);
       expect(await free(w)).toBe(false);
       later(30 * DAY);
       const during: boolean[] = [];
@@ -672,7 +688,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       if (step === 'open') await putBack(w);
       else await ok({ ...w, broker: w.broker.asFacet() }, '/shut');
       w.broker.lose[step] = 'after';
-      const view = await ok(w, `/${step}`);
+      const view = await ok(w, `/${step}`, step === 'put-back' ? ACCEPTED : undefined);
       expect(view.shut === null).toBe(step !== 'put-back');
       expect((await steps(w)).at(-1)).toBe(`${step} unanswered`);
       expect(await free(w)).toBe(step !== 'put-back');

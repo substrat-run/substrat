@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump, brokerMoveAsk, type BrokerMoveView, BROKER_MOVE_MOST, brokerMoveStep, brokerMoveAudit, type BrokerMoveStep } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump, brokerMoveAsk, type BrokerMoveView, BROKER_MOVE_MOST, brokerPutBackAsk, brokerMoveStep, brokerMoveAudit, type BrokerMoveStep } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
@@ -12947,11 +12947,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
   const brokerMoveCalls = {
     shut: (door) => door.shut(),
-    'put-back': (door) => door.putBack(),
+    'put-back': (door, body) => door.putBack(brokerPutBackAsk.safeParse(body).data ?? null),
     open: (door) => door.open(),
     cancel: (door) => door.cancel(),
     undo: (door) => door.undo(),
-  } satisfies Record<BrokerMoveStep, (door: ReturnType<typeof brokerMoveDoor>) => Promise<BrokerMoveView>>;
+  } satisfies Record<BrokerMoveStep, (door: ReturnType<typeof brokerMoveDoor>, body: unknown) => Promise<BrokerMoveView>>;
   const brokerMoveAnswer = async (c: Context<{ Variables: Vars }>, run: (door: ReturnType<typeof brokerMoveDoor>) => Promise<BrokerMoveView>): Promise<Response> => {
     try {
       return c.json(await run(await brokerMoveAt(c)));
@@ -12969,7 +12969,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.post('/tenants/:tenantId/scopes/:scopeId/broker/move/:step', async (c) => {
     const step = brokerMoveStep.safeParse(c.req.param('step'));
     if (!step.success) return refuse(c, 'not_found', `no such call; there are ${brokerMoveStep.options.join(', ')}`);
-    return brokerMoveAnswer(c, brokerMoveCalls[step.data]);
+    const body: unknown = await c.req.json().catch(() => null);
+    return brokerMoveAnswer(c, (door) => brokerMoveCalls[step.data](door, body));
   });
 
   // #4737: a read an app declares it serves to staff (`staffReads` on its platform surface), for one

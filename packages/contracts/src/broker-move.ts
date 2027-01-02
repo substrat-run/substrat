@@ -73,6 +73,13 @@ export type BrokerMoveAsk = z.input<typeof brokerMoveAsk>;
 export const brokerMoveStep = z.enum(['shut', 'put-back', 'open', 'cancel', 'undo']);
 export type BrokerMoveStep = z.infer<typeof brokerMoveStep>;
 
+/**
+ * What `put-back` is asked with, and refused without. `losesTaken`: how many messages the facet took since the move
+ * and still holds, as `shut` read them; a recovery restores none.
+ */
+export const brokerPutBackAsk = z.object({ losesTaken: count }).strict();
+export type BrokerPutBackAsk = z.infer<typeof brokerPutBackAsk>;
+
 /** How many ids a row keeps of the messages taken since the switch; `taken` is the number the facet still held, as a settled one is dropped in time. */
 export const BROKER_TAKEN_KEPT = 1_000;
 
@@ -112,6 +119,8 @@ export const brokerMoveAudit = z
     limit: z.object({ rows: count, bytes: count }).strict().optional(),
     /** The last moment the move was given, in epoch milliseconds. */
     lastMoment: count.optional(),
+    /** Of a `put-back`: what staff said it loses. */
+    accepted: brokerPutBackAsk.optional(),
     report: brokerShutRow.optional(),
   })
   .strict();

@@ -28,6 +28,7 @@ import {
   type BrokerMoveStanding,
   type BrokerMoveStep,
   type BrokerMoveView,
+  type BrokerPutBackAsk,
   type BrokerShutAnswer,
   type BrokerShutRow,
   type PlatformActorId,
@@ -378,9 +379,9 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
   const stateAfter = () => untilAnswered(async () => read(brokerMoveState, await ask({ do: 'state' })));
 
   /** One call on a shut broker, written down around it. An answer that never came is not one: the state says. */
-  const made = async (step: BrokerMoveStep, call: BrokerMoveCall): Promise<unknown> => {
+  const made = async (step: BrokerMoveStep, call: BrokerMoveCall, more: Partial<BrokerMoveAudit> = {}): Promise<unknown> => {
     const id = ulid();
-    await write(step, id, 'asked');
+    await write(step, id, 'asked', more);
     try {
       await ask(call);
     } catch (e) {
@@ -460,7 +461,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     if (shut && !lasting && asked) notes.push('Another call has the script, so no upload to it is refused yet. Read this again.');
     if (shut && !lasting && !asked && form === 'object') notes.push("Nobody asked for this: probably a stop in the middle of a move. 'open' opens it.");
     if (shut && report) {
-      notes.push(`${report.taken} of the messages taken since the move are still kept, and are only listed in the admin log: nobody puts them back. What was delivered since goes out again where it was waiting at the move.`);
+      notes.push(`${report.taken} of the messages taken since the move are still kept, and are only listed in the admin log: nobody puts them back. What was waiting at the move and delivered since is offered again, and dropped by its receiver. 'put-back' is refused unless it says { losesTaken: ${report.taken} }; 'cancel' and a move to 'object' lose nothing.`);
       notes.push('The daily counts go on from those of the move. What was counted since and not yet sent to the lake is lost, and on a day more was sent, new counts are not seen there until they pass that number.');
       notes.push("What a recovery of the object does to the facet's own rows is not shown on TEST, so do not rely on 'undo'.");
     }
@@ -528,10 +529,21 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       return view(await look());
     },
 
-    async putBack(): Promise<BrokerMoveView> {
-      if (!standing(await history()).report) throw refusal("nothing 'shut' read of this delivery broker stands in the admin log: ask 'shut' first");
+    /**
+     * `accepted`: what whoever asks said it loses, judged on what `shut` recorded: shut, the facet
+     * takes nothing more. A move back to `object` loses nothing.
+     */
+    async putBack(accepted: BrokerPutBackAsk | null): Promise<BrokerMoveView> {
+      const { report } = standing(await history());
+      if (!report) throw refusal("nothing 'shut' read of this delivery broker stands in the admin log: ask 'shut' first");
+      if (accepted?.losesTaken !== report.taken) {
+        throw refusal(
+          `putting this delivery broker back restores none of the messages it took since the move, ${report.taken} by what 'shut' read. ` +
+            `Nothing was asked. 'cancel', and then a move to 'object', takes every row along; where that cannot be done, ask with { losesTaken: ${report.taken} }`,
+        );
+      }
       await keepHold();
-      return viewAfter(await made('put-back', { do: 'put-back' }));
+      return viewAfter(await made('put-back', { do: 'put-back' }, { accepted }));
     },
 
     /** The object as `shut` left it. */
