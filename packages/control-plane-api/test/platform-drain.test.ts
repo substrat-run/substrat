@@ -1295,7 +1295,11 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     const ids = [];
     for (const [i, asker] of [parent, fork].entries()) {
       const payload = { ...(request.payload as object), slug: `fork-${i}-${ulid().toLowerCase()}` };
-      ids.push(((await handler({ tenantId: t, scopeId: asker, vertical: 'demo-vert' }, { ...request, payload })).result as { scopeId: string }).scopeId);
+      const made = await handler({ tenantId: t, scopeId: asker, vertical: 'demo-vert' }, { ...request, payload });
+      expect(made).toMatchObject({ status: 'done' });
+      const { scopeId: id } = made.result as { scopeId: string };
+      expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(id))).toMatchObject({ status: 'active', slug: payload.slug });
+      ids.push(id);
     }
     expect(new Set(ids).size).toBe(2);
   });

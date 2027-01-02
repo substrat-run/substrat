@@ -1284,6 +1284,8 @@ async function adoptServingForProvisioning(
  * and a child elsewhere reads as unknown. A parent served per version (`servingRef` null, a preview
  * on its version's script) leaves its child served per version too, on the same version. Bounded to
  * `provisioning` for `adoptServingForProvisioning`'s reason: there is no data yet, so nothing moves.
+ * A child in use on another script than its parent is thrown as a refusal a later pass may find gone, so its
+ * request stays pending and says why: the parent was moved after the child was made.
  */
 async function placeBesideParent(
   host: ScopeHost,
@@ -1291,9 +1293,15 @@ async function placeBesideParent(
   scope: Scope | undefined,
   parent: Scope,
 ): Promise<Scope | undefined | string> {
-  if (!scope || scope.status !== 'provisioning') return scope;
+  if (!scope) return scope;
   const ref = parent.servingRef ?? null;
   const [from, to] = await Promise.all([scope, parent].map((s) => routeOfScope({ admin: host.admin, actor }, s)));
+  if (scope.status !== 'provisioning') {
+    if (to && from !== to) {
+      throw new ControlPlaneError(409, `scope ${scope.id} was made for this request and runs on another script than its parent ${parent.id}. The request is done once both run on one script`);
+    }
+    return scope;
+  }
   if (to && from !== to && (await hasBeenOn(host.admin, actor, scope, to))) return needsItsData(scope.id);
   if ((scope.servingRef ?? null) !== ref) await host.admin.setScopeServingRef(actor, scope.tenantId, scope.id, ref);
   const version = parent.verticalVersionId;

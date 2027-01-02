@@ -108,9 +108,14 @@ it('a request the platform took up just before the seal runs again after the mov
   };
   const moved = await w.adopt(n);
   expect(moved.status, moved.text).toBe(200);
-  expect([(await made()).status, await drain(), ran]).toMatchObject(['pending', { done: 1 }, [from, a.live]]);
-  const { status, named, children } = await made();
-  expect([status, children]).toEqual(['done', [named]]);
+  // The scope is on the script it was made on, so the request is not done until it runs where the app does.
+  const [child] = (await made()).children;
+  expect([await drain(), await made()]).toMatchObject([{ done: 0 }, { status: 'pending', named: child, children: [child] }]);
+  const app = await w.recordOf(n);
+  await w.dir.admin.setScopeServingRef(w.staff, n.t, scopeId.parse(child!), a.live);
+  await w.dir.admin.bindScopeVersion(w.staff, n.t, scopeId.parse(child!), app.verticalVersionId!);
+  expect([await drain(), ran]).toMatchObject([{ done: 1 }, [from, a.live, a.live]]);
+  expect(await made()).toEqual({ status: 'done', named: child, children: [child] });
 });
 
 it('a request runs in the copy an app was moved to only once that copy is opened', async () => {
