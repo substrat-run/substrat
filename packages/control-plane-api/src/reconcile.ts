@@ -13,6 +13,7 @@
  * intent, the sweep records a receipt.
  */
 import {
+  isSubstratError,
   mayHoldBound,
   retiredKeysOf,
   storedDeployManifest,
@@ -210,7 +211,11 @@ export async function switchCarryFor(
     admin.listSystemSwitches(actor, { position: 'off', tenantId: node.tenantId, scopeId: node.scopeId }),
     admin.peerSwitchCarry(actor, node),
     admin.contractBindingsTo(actor, node.tenantId, node.scopeId),
-    admin.scopePlugins(actor, node.tenantId, node.scopeId),
+    // A deleted scope has no row while its copy is loaded back, and was deleted only once no plugin had data in it.
+    admin.scopePlugins(actor, node.tenantId, node.scopeId).catch((e: unknown) => {
+      if (isSubstratError(e) && e.code === 'not_found') return [];
+      throw e;
+    }),
   ]);
   const switchedOff = rows.map((r) => r.moduleId);
   const tenantHeld = switchedOff.length ? await admin.tenantHeldSystemModules(actor, node.tenantId, switchedOff) : [];
