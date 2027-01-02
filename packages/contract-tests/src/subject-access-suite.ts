@@ -139,6 +139,11 @@ export function subjectAccessContractSuite(adapterName: string, makeFixture: () 
       }
       expect(receipt.verticalRows.reduce((n, r) => n + r.rows, 0)).toBeGreaterThan(0);
       expect(before.first.unreachedEntities).toEqual(receipt.unreachedEntities);
+      expect(before.first.undeclaredTables).toEqual(receipt.undeclared?.tables);
+      expect(before.first.undeclaredTables?.map((u) => u.tables)).toContainEqual(['er_bombs']);
+      // Kept by both, and read only where the entity names whose its rows are: a hook's rows are not in the copy.
+      expect(before.first.kept?.map((e) => [e.entityType, e.read])).toEqual([['ernote', true], ['errating', false]]);
+      expect(before.first.kept?.map(({ read: _, ...e }) => e)).toEqual(receipt.kept);
     });
 
     it('returns every event keyed to the subject, a none-class one and an erased one as their envelopes', () => {
