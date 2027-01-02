@@ -122,6 +122,22 @@ describe("an erasure names the tenant's stores it does not reach (#37)", () => {
     });
   });
 
+  it('is not done for a file bucket the app named itself, whose files nothing counts', async () => {
+    await host.provisionBlobStore(staff, { tenantId: t, vertical: 'tock', binding: 'PHOTOS' });
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      expect((await shred(tock, subject)).status).toBe(200);
+      expect(await status(tock, subject)).toMatchObject({
+        state: 'done-here',
+        stillOwed: { unreachedStores: [{ vertical: 'tock', binding: 'PHOTOS', kind: 'blob', reason: expect.stringContaining('may still be in it') }] },
+      });
+    } finally {
+      const db = new Database(join(dir, '_directory.sqlite'));
+      db.prepare(`DELETE FROM blob_stores WHERE binding = 'PHOTOS'`).run();
+      db.close();
+    }
+  });
+
   it('says so, and is not done, when the ledger cannot be read after the erasure landed', async () => {
     const subject = dataSubjectId.parse(ulid());
     const read = vi.spyOn(host.admin, 'listBlobStores').mockRejectedValue(new Error('no ledger'));

@@ -16730,13 +16730,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const forkRow = await keptForksOf(c, tenantId, scopeId, subjectId);
       const kept = forkRow && !(previous && forkRow.at <= previous.at) ? (forkRow.after as { forks: ForkErasure[] }) : undefined;
       const forks: ForkErasure[] | undefined = kept && [];
-      for (const { notDeclared: _, ...f } of kept?.forks ?? []) {
+      for (const { notDeclared, ...f } of kept?.forks ?? []) {
         if (owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId)) forks!.push({ ...f, outcome: 'owed' });
         else {
           const own = await newestReceiptAt(c, tenantId, f.scopeId, subjectId);
           if (!own.complete) unread.push(`the erasure rows of scope ${f.scopeId}`);
-          // A fork deleted since holds nothing more.
-          const line = own.receipt && !(await scopeLeftNothing(c, tenantId, f.scopeId)) ? undeclaredLine(own.receipt) : {};
+          // Its receipt past what was read: what the erasure recorded of it stands. A fork deleted since holds nothing more.
+          const said = own.receipt ? undeclaredLine(own.receipt) : !own.complete && notDeclared ? { notDeclared } : {};
+          const line = said.notDeclared && !(await scopeLeftNothing(c, tenantId, f.scopeId)) ? said : {};
           forks!.push({ ...f, outcome: 'erased', ...line });
         }
       }

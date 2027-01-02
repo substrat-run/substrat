@@ -319,7 +319,8 @@ export type ReceiptUndeclared = z.infer<typeof receiptUndeclared>;
 function undeclaredFields(answers: readonly { readonly declarations?: unknown }[]): { undeclared: ReceiptUndeclared; kept?: KeptEntity[] } {
   const said = answers.map((a): Partial<ModuleDeclarations> => moduleDeclarations.safeParse(a.declarations).data ?? {});
   const { undeclaredTables: tables, undeclaredTablesPartly } = mergeUndeclaredTables(said);
-  const kept = new Map(said.flatMap((p) => p.kept ?? []).map((e) => [JSON.stringify([e.module, e.entityType]), e]));
+  // Two versions of an app can keep the same record type in different tables, or for different reasons: each stands.
+  const kept = new Map(said.flatMap((p) => p.kept ?? []).map((e) => [JSON.stringify([e.module, e.entityType, e.table, e.reason]), e]));
   return {
     undeclared: {
       modules: [...new Set(said.flatMap((p) => p.undeclared ?? []))],
@@ -341,7 +342,10 @@ export const notDeclared = z.object({
 });
 export type NotDeclared = z.infer<typeof notDeclared>;
 
-/** A receipt's own word on what nothing declares, one line a module. What a module says it keeps is declared, and not in it. */
+/**
+ * A receipt's own word on what nothing declares, one line a module. What a module says it keeps is declared, and not in it.
+ * A module one version says nothing of is named whole, whatever another version names in it.
+ */
 export function notDeclaredOf(receipt: { readonly undeclared?: ReceiptUndeclared; readonly unreachedEntities?: readonly UnreachedEntity[] }): NotDeclared[] {
   const lines = new Map<string, NotDeclared>();
   const at = (module: string): NotDeclared => {
@@ -349,9 +353,10 @@ export function notDeclaredOf(receipt: { readonly undeclared?: ReceiptUndeclared
     lines.set(module, line);
     return line;
   };
-  for (const module of receipt.undeclared?.modules ?? []) at(module);
-  for (const { module, tables, more } of receipt.undeclared?.tables ?? []) Object.assign(at(module), { tables: [...tables], more });
-  for (const { module, entityType } of receipt.unreachedEntities ?? []) at(module).entityTypes.push(entityType);
+  const whole = new Set(receipt.undeclared?.modules);
+  for (const module of whole) at(module);
+  for (const { module, tables, more } of receipt.undeclared?.tables ?? []) if (!whole.has(module)) Object.assign(at(module), { tables: [...tables], more });
+  for (const { module, entityType } of receipt.unreachedEntities ?? []) if (!whole.has(module)) at(module).entityTypes.push(entityType);
   return [...lines.values()];
 }
 
@@ -402,9 +407,9 @@ function notAskedNotes(undeclared: ReceiptUndeclared, kept: readonly KeptEntity[
     notes.push(`The module '${module}' does not declare which of its records are a person's, so none were erased there: what the person wrote or is named in there is kept.`);
   }
   for (const { module, tables, more } of undeclared.tables) {
-    notes.push(`The module '${module}' does not say whether ${tables.join(', ')}${more > 0 ? ` and ${more} more` : ''} ${tables.length + more === 1 ? 'holds' : 'hold'} people, so nothing was erased there.`);
+    notes.push(`The module '${module}' does not say whether ${tables.join(', ')}${more > 0 ? ` and ${more} more` : ''} ${tables.length + more === 1 ? 'holds' : 'hold'} people, so records of the person may be left there.`);
   }
-  for (const line of kept) notes.push(`What ${line.entityType} holds of the person is kept: ${line.reason.replace(/\.$/, '')}.`);
+  notes.push(...new Set(kept.map((line) => `What ${line.entityType} holds of the person is kept: ${line.reason.replace(/\.$/, '')}.`)));
   if (undeclared.partly) notes.push(TABLES_NOT_SAID_NOTE);
   return notes;
 }
