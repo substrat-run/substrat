@@ -422,8 +422,9 @@ describe('an install with no script on record, of an app with more scripts than 
       calls.length = 0;
       await ok(await shred(sid, who));
       expect(askedOf()).toEqual(new Set(scripts));
-      // When the app was first served, and how the install came to its script.
-      expect([log.mock.calls.length, history.mock.calls.length]).toEqual([2, 0]);
+      // When the app was first served, how the install came to its script, and, once for the receipt, which versions the
+      // install has run: its own log and the app's releases. The search for scripts reads no release.
+      expect([log.mock.calls.length, history.mock.calls.length]).toEqual([3, 1]);
     });
 
     it('asks the own script of every version since where the log no longer shows when the app was first served in place', async () => {
@@ -1172,7 +1173,9 @@ describe('an install with no script on record, of an app with more scripts than 
         expect([...askedOf()].some((ref) => ref.endsWith(pushed[1]!.toLowerCase()))).toBe(false);
         const log = vi.spyOn(host.admin, 'auditLog');
         await ok(await shred(since, dataSubjectId.parse(ulid())));
-        expect(log.mock.calls.filter(([, filter]) => filter?.scopeId === since && [filter.action].flat().includes('bindScopeVersion'))).toEqual([]);
+        // The one read of its binds is the receipt's, of the versions it has run. The search for scripts makes none.
+        expect(log.mock.calls.flatMap(([, filter]) => (filter?.scopeId === since && [filter.action].flat().includes('bindScopeVersion') ? [filter.action] : [])))
+          .toEqual([['provisionScope', 'importScope', 'bindScopeVersion', 'setEnvironmentServing']]);
       });
     });
 
