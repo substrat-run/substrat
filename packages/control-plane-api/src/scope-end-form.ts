@@ -203,16 +203,19 @@ export async function requireEndForm(deps: EndFormDeps, slug: string, ref: strin
   return judged;
 }
 
-/** How a generated entry from before `supervisedScopesFrom` hands the class over: its host does not start without the binding. */
-const WRITTEN_OUT = /supervisedScope\s*:\s*[\w$]+\.SCOPE_SUPERVISED\b/;
+/**
+ * How a generated entry from before `supervisedScopesFrom` hands the class over: its host does not start without the
+ * binding. Not the same words behind a question whether it is there, which every bundle holds (the delivery broker's host).
+ */
+const WRITTEN_OUT = /(?<!SCOPE_SUPERVISED\s*(?:\?|&&)\s*\{\s*)supervisedScope\s*:\s*[\w$]+\.SCOPE_SUPERVISED\b/;
 /** A method of the adapter's from the first release whose host starts with `SCOPE` alone. */
 const READY_KEY = 'switchHoldsRead';
 
 /** A method of the adapter's from the first release whose seat puts a scope the facet holds on record in the object form. */
 const SEAT_PLACES_KEY = 'placeHeldByFacet';
 
-/** A host asked to begin new scopes in a facet, as `supervisedScopesFrom` and a hand-written entry write it. The adapter's own error message names the option too. */
-const BEGINS_IN_FACET = /newScopes\s*:\s*(["'`])supervised\1(?!\s*needs)/;
+/** A host asked to begin new scopes in a facet: the option in an object, never the adapter's own comment or error that names it. */
+const BEGINS_IN_FACET = /[{,]\s*(["']?)newScopes\1\s*:\s*(["'`])supervised\2\s*[,}]/;
 
 /** The bundle as a turned script takes it, or a refusal in words. The one place bindings become the end form's. */
 export function endFormBundle(bundle: VerticalBundle, ref: string): VerticalBundle {
