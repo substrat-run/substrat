@@ -31,6 +31,7 @@ export async function reconcileNow(
   if (!scope || !scope.vertical) return null;
   const reached = await deps.deploymentFor(scope);
   if (!reached) return null;
+  // Kept: a failed read names the bound version, which picks no script. The receipt then asks for one more reconcile.
   const serving = reached.via === 'serving-script' ? await admin.verticalServing(actor, scope.vertical).catch(() => null) : null;
   const ranAs = versionReachedAt(reached.via, scope, serving);
   const payload = await reconcilePayloadFor(admin, actor, { tenantId: scope.tenantId, id: scope.id, vertical: scope.vertical }, ranAs);

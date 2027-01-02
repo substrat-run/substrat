@@ -12,11 +12,10 @@
  *   node scripts/secrets.mjs check                 # show the map + what the file covers (no values)
  *   node scripts/secrets.mjs status --env prod     # cross-check the file vs what's LIVE in Cloudflare,
  *                                                  # and probe CF_API_TOKEN's permissions (read-only)
- *   node scripts/secrets.mjs push --env prod       # upload to the deployed workers, THEN re-put
- *                                                  # the pair on every vertical (both rotation steps)
+ *   node scripts/secrets.mjs push --env prod       # upload to the deployed workers; the app scripts are left alone
  *   node scripts/secrets.mjs push --env test       # same, for the CI test workers (<name>-test)
- *   node scripts/secrets.mjs verticals --env prod  # just step 2: PLATFORM_SECRET/ROUTER_SECRET on every
- *                                                  # dispatch-namespace vertical script
+ *   node scripts/secrets.mjs verticals --env prod  # PLATFORM_SECRET/ROUTER_SECRET on EVERY app script,
+ *                                                  # over the values an app holds of its own
  *   node scripts/secrets.mjs dev                    # write each worker's .dev.vars for `wrangler dev`
  *   node scripts/secrets.mjs github                 # publish the allow-listed account IDS to
  *                                                  # the repo's Actions VARIABLES (never secrets)
@@ -28,14 +27,14 @@
  * --allow-incomplete  let `push` proceed with a REQUIRED key blank (it refuses by default;
  *                 `check` exits non-zero on the same condition, so it gates a deploy).
  *                 Both apply to deployed envs only — `--env dev` reports and moves on.
- * --skip-verticals  push the platform workers only, leaving the fleet on the OLD
- *                 PLATFORM_SECRET/ROUTER_SECRET. Correct only when you know those two
- *                 values did not change; see cmdVerticals for what step 2 is for.
+ * --verticals     with `push`: after the workers, run `verticals` as well. Only for a rotation of
+ *                 PLATFORM_SECRET/ROUTER_SECRET while the app scripts still hold that pair: it
+ *                 writes the pair over the values an app was given of its own (K-58 step 7).
  *
- * `push` runs step 2 itself (#979). It used to stop after the three workers and leave a
- * printed reminder, which is how the 2026-08-01 rotation took the hosted fleet down: a
- * rotation is not finished when the platform workers have the new values, it is finished
- * when the verticals verifying against them do.
+ * `push` never reaches an app script unless told so by name, and says it left them. A rotation of
+ * the pair is finished only when the app scripts verifying against it hold the new one (the
+ * 2026-08-01 rotation stopped at the workers and took the hosted fleet down), so push it with
+ * `--verticals`.
  *
  * `generate` fills any blank generatable field, so rotating the three shared tokens is
  * `generate --keys SERVICE_TOKEN,PLATFORM_SECRET,ROUTER_SECRET --force` followed by
@@ -650,20 +649,17 @@ async function cmdStatus() {
 }
 
 /**
- * Whether this `push` also runs the vertical re-put (#979).
- *
- * Only a DEPLOYED env has a dispatch namespace, so `dev` never does. `--only` is a
- * deliberately partial push at one worker, which is not a rotation. `--skip-verticals`
- * is the escape for the case where PLATFORM_SECRET/ROUTER_SECRET did not change and the
- * fleet walk is just slow.
+ * Whether this `push` also writes the pair onto every app script (#979): only when asked by name.
+ * Apps hold values of their own (K-58 step 7), and the shared pair written over them takes each one
+ * out of reach, so an ordinary push of a changed key must not do it. `dev` has no such scripts.
  */
-const pushRunsVerticals =
-  (env === 'prod' || env === 'test') && !only && !has('skip-verticals');
+const pushRunsVerticals = (env === 'prod' || env === 'test') && has('verticals');
 
 /** What `cmdVerticals` cannot run without — checked BEFORE the push, not after. */
 const VERTICALS_KEYS = ['CF_API_TOKEN', 'CF_ACCOUNT_ID', 'PLATFORM_SECRET', 'ROUTER_SECRET'];
 
 async function cmdPush() {
+  if (only && has('verticals')) fail('--verticals writes to every app script, so it does not go with --only — nothing pushed');
   const values = parseEnvFile(filePath);
   const envFlag = env === 'prod' ? [] : ['--env', env];
   console.log(`Pushing secrets from ${filePath}  (env: ${env})${dryRun ? '  [dry-run]' : ''}\n`);
@@ -688,9 +684,8 @@ async function cmdPush() {
     const missing = VERTICALS_KEYS.filter((k) => !values[k]);
     if (missing.length) {
       console.error(`✗ ${missing.join(', ')} blank in ${filePath} — nothing pushed.`);
-      console.error('  push finishes the rotation by re-putting PLATFORM_SECRET/ROUTER_SECRET on');
-      console.error('  every deployed vertical, and cannot do that without them.');
-      fail('fill them, or pass --skip-verticals to push the platform workers only');
+      console.error('  --verticals writes PLATFORM_SECRET/ROUTER_SECRET onto every app script, and cannot without them.');
+      fail('fill them, or push without --verticals to set the platform workers only');
     }
   }
   for (const [name, cfg] of workers) {
@@ -709,8 +704,6 @@ async function cmdPush() {
     });
     if (res.status !== 0) fail(`wrangler secret bulk failed for ${name} (exit ${res.status})`);
   }
-  // Step 2, in the same command. A rotation that stops here has updated the three
-  // platform workers and left every deployed vertical verifying against the old pair.
   if (pushRunsVerticals && dryRun) {
     // A dry run stays local. Step 2's listing is a live Cloudflare GET, so doing it here
     // would make `--dry-run` exit non-zero on a bad token while writing nothing —
@@ -721,11 +714,7 @@ async function cmdPush() {
     console.log('\n── rotation step 2: the fleet ─────────────────────────────────────');
     await cmdVerticals();
   } else if (env === 'prod' || env === 'test') {
-    console.log(
-      `\n! vertical re-put SKIPPED (${only ? `--only ${only}` : '--skip-verticals'}). If PLATFORM_SECRET or`,
-    );
-    console.log('  ROUTER_SECRET changed, run `node scripts/secrets.mjs verticals --env ' + env + '`');
-    console.log('  now — until it runs, every hosted app rejects the router and the control plane.');
+    console.log(`\n· app scripts left alone. Only if PLATFORM_SECRET or ROUTER_SECRET changed: node scripts/secrets.mjs verticals --env ${env}`);
   }
   if (!dryRun) console.log('\n✓ done. Redeploy the affected workers so a NEW secret takes effect on the next deploy.');
 }
@@ -773,8 +762,9 @@ function cmdGenerate() {
 }
 
 /**
- * Re-put the two platform verification secrets on EVERY vertical script in the env's
- * dispatch namespace. Vertical scripts receive PLATFORM_SECRET/ROUTER_SECRET as baked-in
+ * Put the two platform verification secrets on EVERY vertical script in the env's dispatch
+ * namespace, over whatever each holds, a value of its own included (K-58 step 7). A vertical
+ * script not yet given values of its own receives PLATFORM_SECRET/ROUTER_SECRET as baked-in
  * bindings at deploy time (wfp.ts injectSecrets) — so a `push` that rotates them updates
  * the three platform workers but leaves every already-deployed vertical verifying against
  * the OLD values: the router's node assertion is rejected (users locked out) and the
@@ -941,9 +931,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await cmdGithub();
       break;
     default:
-      // Lines 3–31 of this file: the intro, the command list and the flags. Kept as a
+      // Lines 3–32 of this file: the intro, the command list and the flags. Kept as a
       // slice rather than a duplicated string so the help cannot drift from the header.
-      console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 31).join('\n').replace(/^ \*?/gm, ''));
+      console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 32).join('\n').replace(/^ \*?/gm, ''));
       if (cmd) fail(`unknown command '${cmd}'`);
   }
 }

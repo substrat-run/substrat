@@ -54,11 +54,13 @@ import {
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
   PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SELF_VISIT_MARK,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
   PLATFORM_ROUTES_DOOR_KEY,
   PLATFORM_ROUTES_FACET_MODULE,
   SCOPE_DUE_HOST_KEY,
+  SUPERVISED_SCOPE_CLASS,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
@@ -311,6 +313,33 @@ export function platformSweeperDecision(
     );
   }
   return { supply: true };
+}
+
+/**
+ * K-69: whether a version's scopes can run all of their recurring work with no sweeper, decided once at push and
+ * recorded with the version (`platformSelfVisit`): the mark their adapter-cloudflare writes, and the host they run
+ * it with. Looked for in the scope's facet too: behind a supervisor, the class that visits itself is there.
+ */
+export function platformSelfVisitDecision(bundle: Pick<VerticalBundle, 'modules'>): boolean {
+  if (!registersScopeHost(bundle)) return false;
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_SELF_VISIT_MARK)) return true;
+  const facet = bundle.modules.find((m) => m.name === PLATFORM_SCOPE_FACET_MODULE);
+  return facet !== undefined && new TextDecoder().decode(facet.content).includes(PLATFORM_SELF_VISIT_MARK);
+}
+
+/**
+ * K-69: whether a sweeper passes the scopes of a stored version: the platform's, or one the app brought. `retired`: the
+ * setting retires this app's (`VERTICAL_SWEEP_NET=retired:`), which stands one down only in a build whose scopes can visit
+ * themselves. An older build's passes on, and its silence is a fault.
+ */
+export function hasSweeper(stored: {
+  platformSelfVisit?: boolean | undefined;
+  platformSweeper?: boolean | undefined;
+  sweeperClasses?: readonly string[] | undefined;
+  bindings: readonly { readonly name: string }[];
+}, retired = false): boolean {
+  if (retired && stored.platformSelfVisit === true) return false;
+  return stored.platformSweeper === true || (stored.sweeperClasses?.length ?? 0) > 0 || stored.bindings.some((b) => b.name === PLATFORM_SWEEPER_BINDING);
 }
 
 /**
@@ -899,6 +928,28 @@ export function deployedDoClasses(
   ];
 }
 
+/**
+ * Track B: whether an upload keeps the scope supervisor's class on a script (`VerticalBundle.keepSupervisorClass`):
+ * the script has run it, by its serving record's union of classes, and the version does not declare it.
+ */
+export function keepsSupervisorClass(scriptClasses: readonly string[] | undefined, declared: readonly string[]): boolean {
+  return (scriptClasses?.includes(SUPERVISED_SCOPE_CLASS) ?? false) && !declared.includes(SUPERVISED_SCOPE_CLASS);
+}
+
+/**
+ * The class such an upload exports. Nothing binds it, and no scope lives in it: a serve of a version without the
+ * supervisor is refused while one does (`FACET_SCOPES_NEED_CLASS_REASON`). What still reaches an object of it, a
+ * late alarm say, is refused in words and never served as an empty scope. Its storage is not touched.
+ */
+const KEPT_SUPERVISOR_SOURCE = `import { DurableObject as __SubstratKeptObject } from "cloudflare:workers";
+export class ${SUPERVISED_SCOPE_CLASS} extends __SubstratKeptObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    throw new Error("this version of the app does not serve scopes from facets: the platform keeps the class ${SUPERVISED_SCOPE_CLASS} so that the script can be updated, and it answers no call");
+  }
+}
+`;
+
 /** The date from which `ctx.exports`, which the pass box reaches its door through, is on without a flag. */
 const CTX_EXPORTS_DEFAULT_FROM = '2025-11-17';
 
@@ -957,6 +1008,7 @@ export function withPlatformEntry<
         | 'supplySweeper'
         | 'supplyBroker'
         | 'supplyPasses'
+        | 'keepSupervisorClass'
         | 'supplyScopeFacet'
         | 'supplyBrokerFacet'
         | 'supplyRoutesFacet'
@@ -988,6 +1040,7 @@ export function withPlatformEntry<
   let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(identitySource === undefined ? app : `./${PLATFORM_IDENTITY_MODULE}`);
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
+  if (bundle.keepSupervisorClass === true) source += KEPT_SUPERVISOR_SOURCE;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
   // D-85: the jobs `substrat push` wrote, imported for the registry they fill, and the box beside them.
   // A serving script keeps the box's class after a backout to a version with no container jobs

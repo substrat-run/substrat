@@ -654,6 +654,8 @@ export type { ScopeStoreEnsurerOptions, StoreCanaryEnsured, StoreCanaryTarget, S
 export {
   withPlatformEntry,
   platformEntrySkipReason,
+  hasSweeper,
+  platformSelfVisitDecision,
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,

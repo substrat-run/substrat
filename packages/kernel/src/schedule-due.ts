@@ -165,14 +165,16 @@ export const EXECUTOR_FIRST_DUE_BY_ALARM = 'alarm';
 
 /**
  * K-69: the plain-text binding that makes a pushed vertical's sweeper the net under its scopes' alarms,
- * and its two values: `compare` visits every scope and counts what leaving the proven ones would have
- * missed, `on` leaves a proven scope between net visits. A scope is proven only where its alarm makes
+ * and its values: `compare` visits every scope and counts what leaving the proven ones would have
+ * missed, `on` leaves a proven scope between net visits, and `retired` is no sweeper at all: each scope
+ * visits itself and the sweeper's alarm stands down, where the script's own packages can. A build from
+ * before `retired` reads it as unbound. A scope is proven only where its alarm makes
  * its executor first attempts (`EXECUTOR_FIRST_DUE_BINDING`), or where its script registers no executor,
  * so it has none to make. Unbound,
  * the next pass visits every scope. The sweeper keeps its own copy, which a test holds to this one.
  */
 export const SWEEP_NET_BINDING = 'SUBSTRAT_SWEEP_NET';
-export const SWEEP_NET_MODES = ['compare', 'on'] as const;
+export const SWEEP_NET_MODES = ['compare', 'on', 'retired'] as const;
 export type SweepNetMode = (typeof SWEEP_NET_MODES)[number];
 
 /**

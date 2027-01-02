@@ -21,16 +21,17 @@ afterAll(() => w.close());
 /** The platform's drain of the install, where the directory says it is served. `ran`: the script each request ran for. */
 const drainOf = (n: Node) => {
   const ran: string[] = [];
-  // The directory, the request and its store are the real ones. The new scope's own deployment only says it came up.
-  const child = provisionChildHandler({
-    host: w.dir, actor: w.staff, resolveVerticalForScope: async () => ({ provisionInstance: async () => ({ provisioned: true }) }) as unknown as VerticalClient,
-  });
+  /** Set by a test: what a request waits for once it is taken up, before the platform acts on it. */
+  const taken: { up?: () => Promise<void> } = {};
+  // The directory, the request and its store are the real ones. The new scope's own deployment only says it came up, with an owner seat.
+  const came = { provisionInstance: async () => ({ provisioned: true }), ownerSeat: async () => ({ state: 'unclaimed' }) } as unknown as VerticalClient;
+  const child = provisionChildHandler({ host: w.dir, actor: w.staff, resolveVerticalForScope: async () => came });
   const drain = async () => {
     const [rec, ref, tenant] = [await w.recordOf(n), await w.refOf(n), await w.dir.admin.getTenant(w.staff, n.t)];
     return drainScopePlatformRequests(w.clientFor(ref), {
       tenantId: n.t, scopeId: n.s, vertical: rec.vertical!, versionId: rec.verticalVersionId ?? null,
       scope: { kind: rec.kind, forkedFrom: rec.forkedFrom }, lifecycle: { scope: rec.status, tenant: tenant!.status },
-    }, { 'provision-child': (ctx, request) => (ran.push(ref), child(ctx, request)) });
+    }, { 'provision-child': async (ctx, request) => { ran.push(ref); await taken.up?.(); return child(ctx, request); } });
   };
   /** The one scope made under the install, where the request says it was made and the directory has it. */
   const made = async () => {
@@ -38,7 +39,7 @@ const drainOf = (n: Node) => {
     const children = (await w.dir.admin.listScopes(w.staff, { tenantId: n.t })).filter((s) => s.parentScopeId === n.s);
     return { status: request!.status, named: (request!.result as { scopeId?: string } | null)?.scopeId, children: children.map((s) => s.id) };
   };
-  return { ran, drain, made };
+  return { ran, taken, drain, made };
 };
 /** An install whose app asked the platform for a scope under it, which nothing has made yet. */
 const asking = async () => {
@@ -82,6 +83,39 @@ describe('a request that waits in a held app runs once when the app returns whil
     const { status, named, children } = await made();
     expect([status, children]).toEqual(['done', [named]]);
   });
+});
+
+it('a request the platform took up just before the seal runs again after the move, and makes the one scope', async () => {
+  const { a, n, from, ran, taken, drain, made } = await asking();
+  let releaseIt = () => {};
+  const sealed = new Promise<void>((r) => { releaseIt = r; });
+  let first: Promise<unknown> | undefined;
+  w.steps.before = async ({ s, script, act }) => {
+    if (s !== n.s || script !== 'A' || act !== 'seal') return;
+    delete w.steps.before;
+    await new Promise<void>((listed) => {
+      taken.up = () => { delete taken.up; listed(); return sealed; };
+      first = drain().catch(scopeMoveRefusalOf);
+    });
+  };
+  w.steps.after = async ({ s, script, act }) => {
+    if (s !== n.s || script !== 'A' || act !== 'seal') return;
+    delete w.steps.after;
+    releaseIt();
+    // The scope is made, and the sealed store does not take the answer.
+    await first;
+    expect((await made()).children).toHaveLength(1);
+  };
+  const moved = await w.adopt(n);
+  expect(moved.status, moved.text).toBe(200);
+  // The scope is on the script it was made on, so the request is not done until it runs where the app does.
+  const [child] = (await made()).children;
+  expect([await drain(), await made()]).toMatchObject([{ done: 0 }, { status: 'pending', named: child, children: [child] }]);
+  const app = await w.recordOf(n);
+  await w.dir.admin.setScopeServingRef(w.staff, n.t, scopeId.parse(child!), a.live);
+  await w.dir.admin.bindScopeVersion(w.staff, n.t, scopeId.parse(child!), app.verticalVersionId!);
+  expect([await drain(), ran]).toMatchObject([{ done: 1 }, [from, a.live, a.live]]);
+  expect(await made()).toEqual({ status: 'done', named: child, children: [child] });
 });
 
 it('a request runs in the copy an app was moved to only once that copy is opened', async () => {
