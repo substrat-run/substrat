@@ -185,6 +185,22 @@ describe('a version that runs every scope in a facet is refused while scopes are
     await refusedWith(await promote(w.slug, next.id), '1 install of this app lives in a facet', FACET_SCOPES_NEED_CLASS_REASON);
   });
 
+  it('counts an install that names its app without the team\'s prefix, and none of another team by that name', async () => {
+    const w = await world('named-bare', 'object', 0);
+    const next = await push(w.name, '0.2.0', 'alone');
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: other, slug: `o-${other.toLowerCase()}`, name: 'other' });
+    await host.provisionScope(staff, { tenantId: other, scopeId: scopeId.parse(ulid()), vertical: w.name });
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: w.name });
+    await refusedWith(await promote(w.slug, next.id), 'where 1 install of this app keeps its data could not be read');
+    await host.admin.setScopeServingRef(staff, t, s, w.ref);
+    await refusedWith(await promote(w.slug, next.id), '1 install of this app is still in the object form');
+    await host.admin.setScopeServingRef(staff, t, s, 'elsewhere');
+    const went = await promote(w.slug, next.id);
+    expect(went.status, await went.clone().text()).toBe(200);
+  });
+
   it('serves it where no scope is in the object form: a script with none, and one whose version runs them all in facets', async () => {
     const w = await world('fresh', 'object', 0);
     const alone = await push(w.name, '0.2.0', 'alone');

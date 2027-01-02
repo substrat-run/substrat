@@ -97,10 +97,25 @@ const movedAt = (moveId: string): number => {
 };
 
 /**
+ * The scopes that name the app `<team>/<name>` as `<name>` alone (`registeredSlugOf`): that team's own, where no app is
+ * registered under the bare name. A read of a team that fails is thrown, since its scopes may be among them.
+ */
+async function namedBare(admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string): Promise<ScriptHoldScope[]> {
+  const cut = slug.indexOf('/');
+  const name = slug.slice(cut + 1);
+  if (cut < 0 || (await admin.listVerticals(actor)).some((v) => v.slug === name)) return [];
+  const named = (await admin.scriptHolds(actor, { refs: [ref], vertical: name, limit: END_FORM_ROWS_MAX })).scopes.filter((s) => s.vertical === name);
+  const teams = [...new Set(named.map((s) => s.tenantId))];
+  const own = new Set((await mapConcurrent(teams, ASKED_AT_ONCE, async (id) => ((await admin.getTenant(actor, id))?.slug === slug.slice(0, cut) ? [id] : []))).flat());
+  return named.filter((s) => own.has(s.tenantId));
+}
+
+/**
  * Every scope this script may hold, asked of the directory by the script's name and never by the app's own
  * list alone: scopes served from it in any status but reaped (archived ones, previews and children included),
  * and each scope whose copy is still kept there, wherever that scope is served now. A scope on no script runs
- * on its version's own, as its requests find it (`scopeDeployment`). `unplaced` are the app's scopes that
+ * on its version's own, as its requests find it (`scopeDeployment`). One of the team's may name the app without the
+ * team's prefix (#417), and is one of the app's all the same ({@link namedBare}). `unplaced` are the app's scopes that
  * neither says, which may be anywhere.
  */
 export async function standingsOn({ admin, actor }: Pick<EndFormDeps, 'admin' | 'actor'>, slug: string, ref: string): Promise<{ asked: Standing[]; unplaced: ScopeId[] }> {
@@ -112,11 +127,13 @@ export async function standingsOn({ admin, actor }: Pick<EndFormDeps, 'admin' | 
   const add = (at: { tenantId: TenantId; scopeId: ScopeId }, copy: boolean) => asked.set(at.scopeId, { tenantId: at.tenantId, scopeId: at.scopeId, copy, moves: movesOf(at.scopeId) });
   // `done` was wiped. Every other copy is counted, a stranded one too: its rows are still there.
   for (const c of entries) if (c.state !== 'done') add(c, true);
-  const alive = held.scopes.filter((s) => s.status !== 'reaped');
+  const bare = await namedBare(admin, actor, slug, ref);
+  const alive = [...new Map([...held.scopes, ...bare].map((s) => [s.id, s])).values()].filter((s) => s.status !== 'reaped');
+  const ofApp = new Set(bare.map((s) => s.id));
   const versions = new Map<string, ReturnType<HostAdmin['getVersion']>>();
   const versionOf = (id: string, vertical: string) => versions.get(id) ?? versions.set(id, admin.getVersion(actor, id, vertical)).get(id)!;
   const unplaced: ScopeId[] = [];
-  await mapConcurrent(alive.filter((s) => s.vertical === slug || s.servingRef === ref), ASKED_AT_ONCE, async (s: ScriptHoldScope) => {
+  await mapConcurrent(alive.filter((s) => s.vertical === slug || s.servingRef === ref || ofApp.has(s.id)), ASKED_AT_ONCE, async (s: ScriptHoldScope) => {
     const on = s.servingRef ?? (await routeOfScope({ admin, actor }, (await admin.getScopeRecord(actor, s.tenantId, s.id)) ?? {}, versionOf));
     if (on === ref) add({ tenantId: s.tenantId, scopeId: s.id }, false);
     else if (on === null) unplaced.push(s.id);
