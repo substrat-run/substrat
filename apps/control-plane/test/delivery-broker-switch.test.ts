@@ -146,10 +146,10 @@ describe('delivery broker switches (A5)', () => {
     const now = Date.parse('2026-12-24T12:00:00.000Z');
     const young = new Date(now - BROKER_LIVE_HOLD_MS).toISOString();
     const held = { from: DRAIN_RETIRED_HOLD_FROM, returned: new Set(), retired: { overdueBefore: young } };
-    const retired = { mode: 'live' as const, peer: true as const, drainRetired: true as const };
+    const retired = { mode: 'live' as const, peer: true as const, peerRetired: true as const };
     // One that already holds intents for the broker included, which would hold a call handed back too.
     expect([brokerPeerHoldOf(retired, undefined, now), brokerPeerHoldOf(retired, DRAIN_RETIRED_HOLD_FROM, now)]).toEqual([held, held]);
-    expect(brokerPeerHoldOf({ mode: 'live', drainRetired: true }, undefined, now)).toBeUndefined();
+    expect(brokerPeerHoldOf({ mode: 'live', peerRetired: true }, undefined, now)).toBeUndefined();
   });
 
   it('G: retires the drain only where the scope is live, holds a retired scope from the epoch, and tallies what it would have run', () => {

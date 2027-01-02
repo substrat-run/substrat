@@ -656,6 +656,7 @@ export {
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
   platformLakePruneAskDecision,
+  platformBrokerPeerFinishDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
   kernelFreeMoveRefusal,

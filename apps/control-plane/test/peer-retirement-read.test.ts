@@ -32,6 +32,7 @@ const read = (scopes: Scope[], journal: PlatformRequestEntry[], lists: Lists = {
     actor: platformActorId.parse(ulid()),
     now: NOW,
     deliveryOf: async () => OWNED,
+    finishesOf: async () => true,
     clientFor: async (s) => ({
       listPlatformRequestPage: async () => {
         if (over.down) throw new Error('unreachable');
@@ -70,6 +71,8 @@ describe('what would still need the drain for an app\'s queued peer calls', () =
     expect(await read([install(), install({ kind: 'fork', forkedFrom: ulid() } as never)], [])).toMatchObject({ ready: true });
     expect(await read([install()], [call()], {}, { deliveryOf: async () => ({ mode: 'live' }) })).toMatchObject({ ready: false, needs: { 'not-the-brokers': 1 }, scopes: [{ owner: 'not-named' }] });
     expect(await read([install()], [], {}, { deliveryOf: async () => ({ mode: 'off' }) })).toMatchObject({ ready: false, scopes: [{ owner: 'version-not-proven' }] });
+    // An older broker may hand a call back without naming it, so the drain stays its backstop.
+    expect(await read([install()], [], {}, { finishesOf: async () => false })).toMatchObject({ ready: false, scopes: [{ owner: 'broker', brokerFinishes: false }] });
     expect(await read([install()], [], {}, { down: true })).toMatchObject({ ready: false, gaps: [expect.stringContaining('unreachable')] });
     expect(await read([], [])).toMatchObject({ ready: false });
     await expect(read([install()], [], {}, {}, [ulid()])).rejects.toThrow(ReadinessNotFound);

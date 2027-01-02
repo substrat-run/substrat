@@ -7806,6 +7806,22 @@ export async function effectiveDeliveryOfScope(
    * in place of a read; and where the one read here is left, for the caller to carry. Never `unreadable`.
    */
   verdicts?: VerdictMemo,
+): Promise<ReturnType<typeof deliveryOfScope> & { retirementHeld?: true; peerRetired?: true }> {
+  const memo = verdicts ?? {};
+  const delivery = await withProvenRetirement(env, rec, reach, memo);
+  // D-90 (§5): the drain leaves every queued peer call to the broker, whatever its age, where the scope's
+  // calls are the broker's, its drain is named as retired, and its version's broker is recorded as one that
+  // sees a call to its end. Asked of that version alone, so a named environment's scope is judged as an install is.
+  if (!rec || !delivery.peer || !deliveryBrokerSwitchesOf(env).drainRetiredFor(rec.tenantId, rec.vertical)) return delivery;
+  return (await finishesPeerCallsOf(env, rec, memo)) ? { ...delivery, peerRetired: true } : delivery;
+}
+
+/** What `deliveryOfScope` selects, less what the scope's version is not proven to take over from the drain. */
+async function withProvenRetirement(
+  env: Env,
+  rec: Scope | null | undefined,
+  reach: ConnectionReach | undefined,
+  verdicts: VerdictMemo,
 ): Promise<ReturnType<typeof deliveryOfScope> & { retirementHeld?: true }> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
@@ -7830,8 +7846,8 @@ export async function effectiveDeliveryOfScope(
   return selected;
 }
 
-/** K-73: a broker verdict and the record key it was read for (`verdictKeyOf`). */
-export type CarriedVerdict = { key: string; verdict: BrokerRetirementVerdict };
+/** K-73: a broker verdict and the record key it was read for (`verdictKeyOf`), with what was read of the same version's peer calls. */
+export type CarriedVerdict = { key: string; verdict: BrokerRetirementVerdict; finishesPeerCalls?: boolean };
 /** K-73: where `effectiveDeliveryOfScope` takes a carried verdict from, and leaves the one it read. */
 export type VerdictMemo = { verdict?: CarriedVerdict };
 
@@ -7857,6 +7873,16 @@ async function retirementVerdictOf(env: Env, rec: Scope, verdicts: VerdictMemo |
     else verdicts.verdict = { key, verdict };
   }
   return verdict;
+}
+
+/** D-90 (§5): whether the scope's version is recorded as seeing its queued peer calls to their end. A failed read is no: the drain stays the backstop. */
+async function finishesPeerCallsOf(env: Env, rec: Scope, verdicts: VerdictMemo): Promise<boolean> {
+  const known = verdicts.verdict?.key === verdictKeyOf(rec) ? verdicts.verdict : undefined;
+  if (known?.finishesPeerCalls !== undefined) return known.finishesPeerCalls;
+  if (!env.DISPATCH || !env.PLATFORM_SECRET) return false;
+  const finishes = await hostFor(env).brokerFinishesPeerCalls(rec).catch(() => undefined);
+  if (known && finishes !== undefined) verdicts.verdict = { ...known, finishesPeerCalls: finishes };
+  return finishes === true;
 }
 
 function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<typeof deliveryOfScope> {
@@ -11241,6 +11267,7 @@ export default {
             actor,
             now: Date.now(),
             deliveryOf: (scope) => effectiveDeliveryOfScope(env, scope),
+            finishesOf: (scope) => hostFor(env).brokerFinishesPeerCalls(scope),
             clientFor: resolveVerticalForScopeFor(env),
           },
           q.data,

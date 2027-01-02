@@ -5,7 +5,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { PEER_INVOKE_KIND, type PlatformRequest, type PlatformRequestEntry } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND, PLATFORM_BROKER_PEER_FINISH_MARK, type PlatformRequest, type PlatformRequestEntry } from '@substrat-run/contracts';
 import { LIVE_RECEIVER, receiversFor, storedHandoffMode } from '../src/broker-modes.js';
 import { LAKE_RECEIVER } from '../src/broker-lake-receiver.js';
 import { RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
@@ -20,6 +20,11 @@ const AT = '2026-12-24T10:00:00.000Z';
 const ids = { tenantId: 'tenant-a', scopeId: 'scope-a' };
 const intentOf = (kind: string, id = ulid()): BrokerMessage =>
   messagesOf('intent', [{ id, kind, payload: '{"vertical":"other","operation":"x/y"}', requested_at: AT }], ids)[0]!;
+
+it('carries the name the push route reads to record that a broker sees a peer call to its end', () => {
+  // A rename here would record every later version as one whose drain must stay the backstop, with nothing else going red.
+  expect(peerIntentReceiver.toString()).toContain(PLATFORM_BROKER_PEER_FINISH_MARK);
+});
 
 const sqlOf = (): BrokerSql => {
   const db = new DatabaseSync(':memory:');

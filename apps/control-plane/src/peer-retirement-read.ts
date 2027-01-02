@@ -57,6 +57,8 @@ export type PeerCallOwner = 'broker' | 'not-named' | 'version-not-proven' | 'not
 export interface PeerRetirementScope {
   scopeId: string;
   owner: PeerCallOwner;
+  /** The version it runs is recorded as one whose broker sees a call to its end: without that the drain keeps its backstop. */
+  brokerFinishes: boolean;
   /** The drain runs none of this scope's peer calls now. */
   retired: boolean;
   /** Pending peer calls read, and of them those the broker holds and those on their way to it. */
@@ -69,7 +71,7 @@ export interface PeerRetirementScope {
 export interface PeerRetirement {
   tenantId: string;
   app: string;
-  /** Every install's calls are its broker's, every pending one was accounted for, and none needs the drain. */
+  /** Every install's calls are its broker's to the end, every pending one was accounted for, and none needs the drain. */
   ready: boolean;
   /** The pending calls that would still need the drain, by why, over the scopes read. */
   needs: Record<PeerCallNeed, number>;
@@ -89,7 +91,9 @@ export interface PeerRetirementDeps {
   actor: PlatformActorId;
   now: number;
   /** The scope's delivery as the drain decides it (`effectiveDeliveryOfScope`), never a second rule. */
-  deliveryOf(scope: Scope): Promise<{ mode: 'off' | 'live'; peer?: true; drainRetired?: true }>;
+  deliveryOf(scope: Scope): Promise<{ mode: 'off' | 'live'; peer?: true; peerRetired?: true }>;
+  /** Whether the version the scope runs is recorded as seeing its peer calls to their end (`platformBrokerPeerFinish`). */
+  finishesOf(scope: Scope): Promise<boolean>;
   clientFor(scope: Scope): Promise<PeerRetirementClient | undefined>;
 }
 
@@ -128,8 +132,9 @@ export async function readPeerRetirement(deps: PeerRetirementDeps, q: ReadinessQ
   for (const scope of read) {
     const delivery = await deps.deliveryOf(scope);
     const owner: PeerCallOwner = !isPrimaryScope(scope) ? 'not-an-install' : delivery.mode !== 'live' ? 'version-not-proven' : delivery.peer ? 'broker' : 'not-named';
-    if (owner !== 'broker' && owner !== 'not-an-install') installsOwned = false;
-    const row: PeerRetirementScope = { scopeId: scope.id, owner, retired: delivery.peer === true && delivery.drainRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
+    const brokerFinishes = owner === 'broker' && (await deps.finishesOf(scope));
+    if (!brokerFinishes && owner !== 'not-an-install') installsOwned = false;
+    const row: PeerRetirementScope = { scopeId: scope.id, owner, brokerFinishes, retired: delivery.peerRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
     scopes.push(row);
     try {
       const client = await deps.clientFor(scope);

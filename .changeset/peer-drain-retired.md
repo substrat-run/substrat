@@ -1,5 +1,9 @@
 ---
+'@substrat-run/contracts': minor
+'@substrat-run/adapter-cloudflare': minor
 '@substrat-run/control-plane-api': minor
 ---
 
-A drain can be told to leave every queued call to another app to the delivery broker, whatever its age (`brokerPeerHold.retired`). It still runs one the broker hands back, and reports how many old ones it left (`peerOverdue`).
+contracts: a stored version can record that its delivery broker sees a queued call to another app to its end by itself (`platformBrokerPeerFinish`, read from `PLATFORM_BROKER_PEER_FINISH_MARK`).
+control-plane-api: a push records it (`platformBrokerPeerFinishDecision`), and a drain can be told to leave every such call to the broker, whatever its age (`brokerPeerHold.retired`). It still runs one the broker hands back, and reports how many old ones it left (`peerOverdue`).
+adapter-cloudflare: `brokerFinishesPeerCalls` reads it for the version a scope runs.

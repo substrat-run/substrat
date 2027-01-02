@@ -44,6 +44,7 @@ import {
   PLATFORM_SWEEPER_CLASS,
   PLATFORM_SWEEPER_VAR,
   PLATFORM_SWEEP_HOST_KEY,
+  PLATFORM_BROKER_PEER_FINISH_MARK,
   PLATFORM_LAKE_PRUNE_ASK_MARK,
   type DeployManifest,
 } from '@substrat-run/contracts';
@@ -73,6 +74,7 @@ import {
   TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformBrokerPeerFinishDecision,
   platformLakePruneAskDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
@@ -379,6 +381,13 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     expect(platformLakePruneAskDecision({ supply: true }, asking)).toEqual({ supply: true });
     expect(platformLakePruneAskDecision({ supply: false }, asking)).toEqual({ supply: false });
     expect(platformLakePruneAskDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
+  });
+
+  it("records that a version's broker sees a peer call to its end only where the broker is supplied and the bundle names it (D-90 §5)", () => {
+    const finishing = bundle([js('worker.js', `export default {}; const w = (d) => d.${PLATFORM_BROKER_PEER_FINISH_MARK} ?? 1;`)]);
+    expect(platformBrokerPeerFinishDecision({ supply: true }, finishing)).toEqual({ supply: true });
+    expect(platformBrokerPeerFinishDecision({ supply: false }, finishing)).toEqual({ supply: false });
+    expect(platformBrokerPeerFinishDecision({ supply: true }, bundle([older]))).toEqual({ supply: false });
   });
 
   it("records that a version's scopes hand a sweeper's report to the broker only where the bundle carries #4281 (G)", () => {

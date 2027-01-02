@@ -3941,6 +3941,14 @@ export const storedDeployManifest = deployManifest.extend({
    * Only the scopes of such a version can have their prune taken over from the pass. ABSENT: a version pushed before it.
    */
   platformLakePruneAsk: z.boolean().optional(),
+  /**
+   * D-90 (§5): recorded at push beside `platformBroker`, whether this version's broker sees a queued peer
+   * call to its end by itself, read from the bundle ({@link PLATFORM_BROKER_PEER_FINISH_MARK}). Only such a
+   * version's peer calls may be left by the drain whatever their age: an older broker hands a call back
+   * without naming it, and a retired drain would then run it for nobody. ABSENT: a version pushed before
+   * it, whose older calls the drain keeps running.
+   */
+  platformBrokerPeerFinish: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

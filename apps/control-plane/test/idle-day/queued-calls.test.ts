@@ -6,7 +6,8 @@
  *
  * Each call is delivered once, whatever the target does meanwhile, and its receipt says by whom. While the
  * switch gives the calls to the broker, one that settles within the drain's hold is the broker's. One open for
- * longer is the broker's only where the scope's drain is retired (`DELIVERY_DRAIN_RETIRED`).
+ * longer is the broker's only where the scope's drain is retired (`DELIVERY_DRAIN_RETIRED`) and its version is
+ * recorded as one whose broker sees a call to its end.
  */
 import { createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -25,6 +26,11 @@ const owner = principalId.parse(ulid());
 const caller = scopeId.parse(ulid());
 const receiving = scopeId.parse(ulid());
 const PAIR = `${tenant}:${CALLER}`;
+/** The caller's two versions: one recorded at push as seeing a queued call to its end, and one that is not. */
+const [finishing, unrecorded] = [ulid(), ulid()];
+const serveCaller = (versionId: string) => host.admin.setVerticalServing(staff, CALLER, { versionId, ref: 'caller-serving', doClasses: [], migrationTag: 'v1' } as never);
+const staff = platformActorId.parse(ulid());
+let host: Awaited<ReturnType<typeof startPlatform>>;
 let now = INSTALLED;
 let logs: MockInstance<typeof console.log>;
 
@@ -43,22 +49,25 @@ const fate = async (id: string, call: string) => {
 };
 const attemptsOf = async (id: string) => (await rows<{ attempts: number }>('QUEUE_CALLER', caller, `SELECT attempts FROM _substrat_platform_requests WHERE id = '${id}'`))[0]!.attempts;
 
+/** One ask for the caller's drain, as the router makes it, or a broker. */
+const kick = async (over: object = {}) => {
+  const ctx = createExecutionContext();
+  await track(new RouterKicks(ctx, env as never).fetch(new Request('https://control-plane/internal/drain-scope', {
+    method: 'POST', body: JSON.stringify({ tenantId: tenant, scopeId: caller, platformRequests: true, ...over }),
+  })));
+  await waitOnExecutionContext(ctx);
+  await settle();
+};
 const send = async (operation: string, call: string): Promise<string> => {
   const stub = await appHost(bindings, CALLER).getScope(owner, tenant, caller);
   const { id } = (await stub.invoke('caller/send', { operation, call })) as { id: string };
   // The router's kick for the response that committed it.
-  const ctx = createExecutionContext();
-  await track(new RouterKicks(ctx, env as never).fetch(new Request('https://control-plane/internal/drain-scope', {
-    method: 'POST', body: JSON.stringify({ tenantId: tenant, scopeId: caller, platformRequests: true }),
-  })));
-  await waitOnExecutionContext(ctx);
-  await settle();
+  await kick();
   return id;
 };
 
 beforeAll(async () => {
-  const host = await startPlatform();
-  const staff = platformActorId.parse(ulid());
+  host = await startPlatform();
   const serve = { caller: deployment(bindings, CALLER), target: deployment(bindings, TARGET) };
   bindings.DISPATCH = {
     get: (ref: string) => ({
@@ -76,12 +85,14 @@ beforeAll(async () => {
   bindings.ALLOW_DEV_ACTOR = 'true';
   await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
   for (const [app, scope, name] of [[CALLER, caller, 'caller'], [TARGET, receiving, 'target']] as const) {
-    const version = ulid();
+    const version = app === CALLER ? finishing : ulid();
     await host.admin.registerVertical(staff, { slug: app, name, source: 'cli', ownerTenant: tenant });
-    await host.admin.publishVersion(staff, {
-      id: version, verticalSlug: app, version: `1.0.${version.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
-      deploymentRef: `${name}-v1`, manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true }), ...(app === CALLER ? { calls: [TARGET] } : {}),
+    const publish = (id: string, record: object) => host.admin.publishVersion(staff, {
+      id, verticalSlug: app, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `${name}-v1`, manifestJson: JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true, ...record }), ...(app === CALLER ? { calls: [TARGET] } : {}),
     } as never);
+    if (app === CALLER) await publish(unrecorded, {});
+    await publish(version, { platformBrokerPeerFinish: true });
     await host.admin.setVerticalServing(staff, app, { versionId: version, ref: `${name}-serving`, doClasses: [], migrationTag: 'v1' });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: app });
     await host.admin.activateScope(staff, tenant, scope);
@@ -151,6 +162,30 @@ describe.each([{ retired: false }, { retired: true }])('with the drain retired: 
     await advance(20 * MINUTE);
     expect(await fate(id, call)).toMatchObject({ status: 'done', wrote: 1, ...(retired ? { by: 'broker' } : {}) });
     expect(target.asked).toBe(1);
+  }, 30_000);
+});
+
+describe('a version not recorded as seeing a call to its end, its drain named as retired', () => {
+  beforeAll(async () => {
+    retire(true);
+    await serveCaller(unrecorded);
+  });
+  afterAll(() => serveCaller(finishing));
+
+  // An older broker asks for the drain without naming the call it hands back, and asks for nothing else.
+  it.each([{ version: 'unrecorded', by: 'broker-kick' }, { version: 'finishing', by: null }])('$version: its broker\'s unnamed ask runs a call past the hold: $by', async ({ version, by }) => {
+    if (version === 'finishing') await serveCaller(finishing);
+    target.health = 'away';
+    const call = `unnamed-${version}`;
+    const id = await send('target/write', call);
+    await advance(12 * MINUTE);
+    expect(await reading()).toMatchObject({ ready: by === null, scopes: [{ owner: 'broker', brokerFinishes: by === null, retired: by === null }] });
+    target.health = 'well';
+    await kick({ broker: true });
+    await advance(MINUTE);
+    expect(await fate(id, call)).toMatchObject({ by, wrote: by === null ? 0 : 1 });
+    await advance(20 * MINUTE);
+    expect(await fate(id, call)).toEqual({ status: 'done', by: by ?? 'broker', wrote: 1 });
   }, 30_000);
 });
 

@@ -509,6 +509,13 @@ export const PLATFORM_LAKE_PRUNE_HANDOFF_MARK = 'takeOutboxPruneHandOff';
  */
 export const PLATFORM_LAKE_PRUNE_ASK_MARK = 'askOutboxPrune';
 /**
+ * D-90 (§5): a name the kernel's peer receiver (`peerIntentReceiver`) has carried since a broker sees a
+ * queued peer call to its end by itself (kernel 0.307.0): it waits out a hold and a running process, and
+ * names a call it hands back. The push route records a bundle that carries it (`platformBrokerPeerFinish`).
+ * A property's name survives minification; the kernel's suite holds the receiver to this one.
+ */
+export const PLATFORM_BROKER_PEER_FINISH_MARK = 'heldWaitMs';
+/**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container
  * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass

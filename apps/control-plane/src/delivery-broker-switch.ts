@@ -64,7 +64,8 @@
  *   settled by compare-and-set, so it runs once whichever path takes it.
  *   The drain leaves only a young one to the broker, so a call still open after `BROKER_LIVE_HOLD_MS` (a target
  *   away for longer) ends at whichever asks first. Where the scope's drain is retired
- *   (`DELIVERY_DRAIN_RETIRED`) every kick, every return and the pass leave every such call to the broker,
+ *   (`DELIVERY_DRAIN_RETIRED`) and its version was recorded at push as one whose broker sees a call to its
+ *   end (`platformBrokerPeerFinish`), every kick, every return and the pass leave every such call to the broker,
  *   whatever its age, and the pass counts those it would have run (`overduePeerCalls`). Still run: a call the
  *   broker hands back (`BROKER_PEER_RETURNED_KICK`), the scope's own kick as it goes live
  *   (`BROKER_SEED_KICK`), a row that does not decode, and everything while the scope is near the pending cap.
@@ -261,16 +262,16 @@ export function peerCallsReturnedIn(wants: ReadonlySet<string> | null): string[]
  * broker's, retries included, unless the live receiver named it (`returned`) or this is the scope's own
  * kick as it goes live (`seed`): that pass holds none, and names the ones it ran so its return follows
  * them. An older one is the drain's, as for every intent: the backstop. A scope whose drain is retired
- * (`delivery.drainRetired`) has no backstop: every drain holds every call, whatever its age.
+ * for its peer calls (`delivery.peerRetired`) has no backstop: every drain holds every call, whatever its age.
  */
 export function brokerPeerHoldOf(
-  delivery: { mode: DeliveryBrokerMode; peer?: true; drainRetired?: true },
+  delivery: { mode: DeliveryBrokerMode; peer?: true; peerRetired?: true },
   brokerHold: string | undefined,
   now: number,
   opts: { holdMs?: number; returned?: readonly string[]; seed?: boolean } = {},
 ): { from: string; returned: ReadonlySet<string>; seed?: true; retired?: { overdueBefore: string } } | undefined {
   if (delivery.mode !== 'live' || delivery.peer !== true) return undefined;
-  const retired = delivery.drainRetired === true;
+  const retired = delivery.peerRetired === true;
   if (!retired && brokerHold !== undefined) return undefined;
   const young = new Date(now - (opts.holdMs ?? BROKER_LIVE_HOLD_MS)).toISOString();
   return {
@@ -355,6 +356,7 @@ export function drainRetiredTally(): {
   return {
     add(r) {
       if (r.retirementHeld) t.heldUnproven++;
+      t.overduePeerCalls += r.peerOverdue ?? 0;
       if (!r.drainRetired) return;
       t.scopes++;
       t.heldIntents += r.leftToBroker ?? 0;
@@ -362,7 +364,6 @@ export function drainRetiredTally(): {
         t.overdueScopes++;
         t.overdueIntents += r.brokerOverdue;
       }
-      t.overduePeerCalls += r.peerOverdue ?? 0;
       if (r.crowded) {
         t.crowdedScopes++;
         t.crowdedIntents += r.crowded;
