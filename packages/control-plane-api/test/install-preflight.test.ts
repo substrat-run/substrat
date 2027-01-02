@@ -533,8 +533,18 @@ describe('the install preflight (#3611)', () => {
     await host.admin.unarchiveScope(staff, installer, first);
     expect(await (await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: first })).json()).toMatchObject({ changed: true, previous: second });
     expect([await rows(), await called(), await admitted()]).toEqual([[['rack', first]], first, [first]]);
+    const uses = (await host.admin.peerBindings(staff, installer, reader))[0]!.contracts!;
     expect((await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: null })).status).toBe(200);
     expect([await rows(), await admitted()]).toEqual([[], []]);
+
+    // D-84: a contract a plugin inside the app answers is bound to no install until the plugin is taken out.
+    const inside = { plugin: 'rack@1', scopeId: scopeId.parse(ulid()), app: 'installer/rack', contracts: uses, resolve: 'reader/who', state: 'installed' as const };
+    await host.admin.recordScopePlugin(staff, installer, reader, 'rack@1', null, inside);
+    const taken = await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: first });
+    expect([taken.status, await taken.text(), await rows()]).toEqual([409, expect.stringContaining("the plugin 'rack@1' inside this app"), []]);
+    await host.admin.recordScopePlugin(staff, installer, reader, 'rack@1', inside, { ...inside, state: 'removed' });
+    expect((await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: first })).status).toBe(200);
+    expect((await send('peer-bindings', 'PUT', { vertical: 'installer/rack', targetScopeId: null })).status).toBe(200);
 
     // The people step writes by it too.
     expect(await (await send('people-master', 'POST', { targetScopeId: second })).json()).toMatchObject({ outcome: 'bound', master: 'rack' });

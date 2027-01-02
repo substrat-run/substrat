@@ -21133,7 +21133,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const plugin = await pluginForUpload(pluginReleases(admin, actor, options.fetchVerticalModules), slug, pair, bundle);
     // Another major is another plugin to the scopes the one before has: they would be shut by this upload.
     if (script.ran) {
-      for (const scope of await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] })) {
+      for (const scope of await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended', 'archived'] })) {
         const runs = isPrimaryScope(scope) ? (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state !== 'removed' && p.plugin !== plugin.name) : undefined;
         if (runs) throw pluginNotCarried(slug, pair, `scope ${scope.id} runs '${runs.plugin}', which that version would shut: remove it there first, and its data stays`);
       }
@@ -28417,6 +28417,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               (await appOf((await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.targetScopeId)) === hostApp;
           if (hostApp !== undefined && held) {
             throw new ControlPlaneError(409, `app '${app}' was built for scope ${builtFor}, and is bound to that scope only`);
+          }
+        }
+        // D-84: the app asks the plugin inside it for what that answers, so another install bound to it is never asked.
+        const asked = targetScopeId === null ? [] : contracts ?? (await c.var.admin.peerBindings(actor, tenantId, scopeId)).find((b) => b.vertical === vertical)?.contracts ?? [];
+        if (asked.length > 0) {
+          const inside = (await c.var.admin.scopePlugins(actor, tenantId, scopeId)).find((p) => p.state !== 'removed' && p.contracts.some((contract) => asked.includes(contract)));
+          if (inside) {
+            throw new ControlPlaneError(409, `${inside.contracts.filter((contract) => asked.includes(contract)).join(', ')} is answered by the plugin '${inside.plugin}' inside this app: it is taken out first`);
           }
         }
         try {

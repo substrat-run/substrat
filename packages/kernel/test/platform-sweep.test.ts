@@ -2202,6 +2202,7 @@ describe('runPlatformSweep — reap deleting tenants (§4.8)', () => {
           filter?.provisionedByTenant ? [] : tenants,
         listScopes: async (_a: unknown, filter?: { tenantId?: string }) =>
           filter?.tenantId ? (scopesByTenant[filter.tenantId] ?? []) : [],
+        scopePlugins: async () => [],
         listConnections: async () => [],
         listScopeScriptCopies: async () => [],
         archiveScope: async (_a: unknown, _t: unknown, s: string) => {

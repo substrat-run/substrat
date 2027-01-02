@@ -1478,10 +1478,6 @@ describe('K-69 tenant due work', () => {
     });
   });
 
-  /**
-   * BUDGET: the rows one daily run writes for an app held back by an owed erasure, per table, counted with the SQL
-   * cursor's `rowsWritten` (index entries included) in the directory.
-   */
   it('an app past its retention that holds a plugin is left whole, and is asked again a day later (D-84)', async () => {
     const { h, t, s } = await provision(false);
     await h.admin.recordScopePlugin(actor, t, s, 'notes@0', null, {
@@ -1516,6 +1512,26 @@ describe('K-69 tenant due work', () => {
     });
   });
 
+  it('a team past its deadline whose app holds a plugin is left whole, told of, and asked again a day later (D-84)', async () => {
+    const { h, t, s } = await provision(false);
+    await h.admin.recordScopePlugin(actor, t, s, 'notes@0', null, {
+      plugin: 'notes@0', scopeId: scopeId.parse(ulid()), app: 'todo', contracts: ['@notes/notepad@1'], resolve: 'todo/people/resolve', state: 'installed',
+    });
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+    await fire(t, [{ kind: 'tenant', unit: t, dueAt: Date.now() - 1 }], { TENANT_RETENTION_DAYS: '0' });
+    expect(await h.admin.listOpsFailures(actor, { operation: 'tenant.reap', tenantId: t })).toEqual([expect.objectContaining({ stage: 'plugin-inside', scopeId: null, message: expect.stringMatching(/'notes@0'/) })]);
+    expect([(await h.admin.getTenant(actor, t))?.status, (await h.admin.getScopeRecord(actor, t, s))?.status]).toEqual(['deleting', 'active']);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const row = await state.storage.get<{ nextAt: number; heldReason?: string }>(`row:tenant:${t}`);
+      expect([row!.nextAt > Date.now() + 23 * 3_600_000, row!.heldReason]).toEqual([true, 'plugin-inside']);
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  /**
+   * BUDGET: the rows one daily run writes for an app held back by an owed erasure, per table, counted with the SQL
+   * cursor's `rowsWritten` (index entries included) in the directory.
+   */
   it('an app past its retention with an erasure owed is asked again a day later, one record a run, whatever the pass hands over', async () => {
     const { h, t, s } = await provision(false);
     await h.admin.archiveScope(actor, t, s);

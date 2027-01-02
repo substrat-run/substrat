@@ -6549,6 +6549,10 @@ async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>,
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
+/** A reap refused because a scope holds a plugin's data (D-84), which only staff end. */
+const isPluginInside = (e: unknown): boolean =>
+  errorCodeOf(e) === 'conflict' && (e as { extensions?: { reason?: unknown } }).extensions?.reason === PLUGIN_INSIDE_REASON;
+
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
   owned: (env, kind, tenant) => kind === 'copies' ? scopeCopyOwnedByTenant(env, tenant) : tenantOwnsDueWork(env, kind),
   meterOnWake: (env) => tenantOwnsDueWork(env, 'meter'),
@@ -6732,6 +6736,13 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
           reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
       } catch (e) {
+        if (isPluginInside(e)) {
+          // D-84: refused before the first scope, and it waits for staff, who are told once a day.
+          await admin
+            .recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'tenant.reap', stage: 'plugin-inside', tenantId: t, scopeId: null, code: 'conflict', message: e instanceof Error ? e.message : String(e) })
+            .catch((err) => console.error('retention: the record for a tenant with a plugin inside could not be written', { tenantId: t, err }));
+          return { at: nowMs + 24 * 3_600_000, held: 'plugin-inside' };
+        }
         if (!(e instanceof SignInRecordsLeft)) throw e;
         // The scopes are reaped and stay so. One record for staff, then the team is asked at a growing gap:
         // only a script uploaded again or removed changes the answer. A record that fails is tried with the run.
@@ -6776,7 +6787,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
             .catch((err) => console.error('retention: the record for a scope with an erasure owed could not be written', { tenantId: t, scopeId: s, err }));
           return { at: nowMs + 24 * 3_600_000, held: 'erasure-owed' };
         }
-        if (errorCodeOf(e) === 'conflict' && (e as { extensions?: { reason?: unknown } }).extensions?.reason === PLUGIN_INSIDE_REASON) {
+        if (isPluginInside(e)) {
           // D-84: it waits for staff, who are told once a day, as of an erasure that is owed.
           await admin
             .recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: 'plugin-inside', tenantId: t, scopeId: s, code: 'conflict', message: e instanceof Error ? e.message : String(e) })
