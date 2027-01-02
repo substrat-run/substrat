@@ -346,6 +346,7 @@ describe('what the refusal reads', () => {
     const classes = ['ScopeDO', PLATFORM_BROKER_CLASS];
     const manifests: Record<string, object> = {
       now: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
+      next: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
       both: { entry: 'worker.js', doClasses: [...classes, SUPERVISED_SCOPE_CLASS], platformScopeFacet: true, platformBrokerFacet: true },
       supervised: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: true },
       silent: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true },
@@ -409,7 +410,7 @@ describe('what the refusal reads', () => {
     });
 
     it.each([
-      ['a version that ships no facet of its broker', 'supervised', 'now', classes],
+      ['a version that ships no facet of its broker', 'now', 'next', classes],
       ['a version that serves brokers in both forms', 'now', 'both', classes],
       ['a script that never ran the platform\'s broker', 'now', 'host', ['ScopeDO']],
       ['a script already on the host', 'host', 'host', classes],
