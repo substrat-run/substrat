@@ -13,7 +13,6 @@ import { warmControlPlane } from './do-warmup.js';
  * for every shape of copy, each beside its twin on the install:
  *
  * - the connection relay writes nothing, and the install's credential is the one stored;
- * - the connect-url relay mints no URL;
  * - the tenant connections route — where a consent round's callback stores its credential —
  *   refuses the copy at write time, which is what stops a round minted before this change.
  *
@@ -43,7 +42,6 @@ describe('previews and forks cannot change connections (#2005)', () => {
       {
         ...env,
         PLATFORM_SECRET: SECRET,
-        PLATFORM_CONNECT_URL: 'https://app.substrat.test',
       } as never,
       ctx,
     );
@@ -113,24 +111,6 @@ describe('previews and forks cannot change connections (#2005)', () => {
         expect(await res.json()).toMatchObject({ error: PREVIEW_CONNECTIONS_REFUSAL, detail: PREVIEW_CONNECTIONS_REFUSAL });
         expect(await connections()).toEqual(before);
         expect((await hostFor().admin.openConnection(t, vertical, PROVIDER))?.secret).toEqual({ apiToken: 'INSTALL' });
-      });
-    }
-  });
-
-  describe('the connect-url relay', () => {
-    const round = (s: ScopeId) => ({ tenantId: t, scopeId: s, provider: 'fortnox', createdBy: admin });
-
-    it('twin: the install gets a consent URL', async () => {
-      const res = await call('/internal/connections/connect-url', round(scopes.install));
-      expect(res.status).toBe(200);
-      expect((await res.json()) as { url: string }).toMatchObject({ url: expect.stringMatching(/^https:\/\/app\.substrat\.test\//) });
-    });
-
-    for (const shape of shapes) {
-      it(`${shape}: refused 403, and no URL is minted`, async () => {
-        const res = await call('/internal/connections/connect-url', round(scopes[shape]));
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ error: PREVIEW_CONNECTIONS_REFUSAL, detail: PREVIEW_CONNECTIONS_REFUSAL });
       });
     }
   });

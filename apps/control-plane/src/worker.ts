@@ -429,7 +429,7 @@ import {
   relayConnectionUnbind,
   relayConnectionRevoke,
   ConnectionRelayError,
-  relayConnectUrl,
+  type ConnectUrlRelayOptions,
   redeemConnectRequest,
   connectRequestDrainHandler,
   connectCredentialDrainHandler,
@@ -4194,7 +4194,7 @@ const CONNECTOR_OAUTH_ACTOR = platformActorId.parse('01JZ00000000000000000000CB'
  * plane knows its own public origin: the platform's start there, for a provider the app's serving version
  * declares `oauth` for.
  */
-function appOAuthMintOptionFor(env: Env): { appOAuth?: NonNullable<Parameters<typeof relayConnectUrl>[3]['appOAuth']> } {
+function appOAuthMintOptionFor(env: Env): { appOAuth?: NonNullable<ConnectUrlRelayOptions['appOAuth']> } {
   if (!appConnectorOAuthOn(env) || !env.PLATFORM_CP_URL) return {};
   return {
     appOAuth: {
@@ -10734,51 +10734,11 @@ export default {
       ),
     );
 
-    // The connect-url relay (connections.md §3.5.3) — the OAuth half of the relay above.
-    // The paste door assumes the tenant admin HOLDS a credential; a provider that mints one
-    // only at the end of a browser consent round has none to paste, and the client
-    // credentials plus the single registered `redirect_uri` for that round are the
-    // platform's, not the vertical's. So the vertical cannot run the round — yet it is the
-    // only place that knows WHICH of a bureau's client companies is being connected, and
-    // its users have no dashboard account to run it from either.
-    //
-    // What crosses the seam is therefore a URL and nothing else. The vertical's operation
-    // is the authorizing act (`ctx.check`, §3.5); this turns it into a link its user
-    // follows; every step that touches a credential stays on the platform origin that owns
-    // the callback. Same trust posture as the two relays above: PLATFORM_SECRET proves only
-    // that a platform script is calling, and the VERTICAL is re-derived from this
-    // directory's record — then derived a second time at the callback from the scope in the
-    // signed state, so neither hop takes the other's word for it.
-    relayRoute('/internal/connections/connect-url', async (c, route) => {
-      const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
-      if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
-      if (!caller.ok) return refuse('forbidden', caller.error);
-      try {
-        const result = await relayConnectUrl(
-          hostFor(c.env),
-          CONNECTION_RELAY_ACTOR,
-          body,
-          {
-            ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
-            connectState: connectStateKeysOf(c.env),
-            flows: connectFlowsFor(),
-            ...appOAuthMintOptionFor(c.env),
-            // #3410: a round asked for as the scope's own is held to the upsert relay's proof.
-            scopeOwned: {
-              proven: caller.proven,
-              scopeOwnable,
-              readLandings: (slug, versionId) => hostFor(c.env).versionConnectionLandings(slug, versionId),
-            },
-          },
-        );
-        return c.json(result);
-      } catch (e) {
-        if (e instanceof ConnectUrlRelayError) return refuseRelayed(e);
-        throw e;
-      }
-    });
+    // The connect-url relay (connections.md §3.5.3), retired with K-58 step 7: the page below replaced it.
+    retiredRelay(
+      '/internal/connections/connect-url',
+      "an app starts a consent round by writing it from its operation (`requestConnect`) and sending the browser to the platform's page",
+    );
 
     // The platform's page for a consent round a vertical asked for by WRITING (K-58 step 6, #3374;
     // connections.md §3.5.3). The vertical's operation wrote a `connect-provider` intent and its
@@ -10786,7 +10746,7 @@ export default {
     // request out of the scope that wrote it, holds it to the relay's own checks, spends it (once),
     // and sends the browser to the consent origin with a state it signs itself. It answers a
     // person in a browser: a redirect, or a short page. It never redirects to a URL it did not
-    // check against the scope's hostname map. The relay above stays accepted until step 7.
+    // check against the scope's hostname map.
     app.get(`${CONNECT_REQUEST_PATH_PREFIX}/:tenantId/:scopeId/:requestId`, async (c) => {
       const host = hostFor(c.env);
       const answer = await redeemConnectRequest(

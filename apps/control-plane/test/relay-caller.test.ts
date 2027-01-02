@@ -132,6 +132,7 @@ describe('the relay holds a proven caller to its own scope', () => {
   // K-58 step 7: each retired route, what its answer tells an app's author to use, and a body an older version sends.
   const RETIRED: readonly (readonly [route: RelayRoute, instead: string, body?: object])[] = [
     ['/internal/email/send', '`requestEmail`', { to: 'someone@example.com', subject: 'Hi', html: '<p>hi</p>', text: 'hi' }],
+    ['/internal/connections/connect-url', '`requestConnect`', { provider: 'fortnox' }],
   ];
 
   it('a retired route answers everyone with a 410 that says what to do instead, and the log names an app still calling it', async () => {
@@ -477,14 +478,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(res.status).toBe(403);
     });
 
-    it('a proven caller cannot start a consent round for another scope', async () => {
-      const res = await viaGateway(
-        '/internal/connections/connect-url',
-        { tenantId: tB, scopeId: sB, provider: 'fortnox', createdBy: admin },
-        callerHeader(tA, sA),
-      );
-      expect(res.status).toBe(403);
-    });
   });
 
   describe("a version's own platform value (#3374 (c), Q10)", () => {

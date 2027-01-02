@@ -196,7 +196,6 @@ describe('the /internal relay routes answer problem documents', () => {
       '/internal/drain-scope',
       '/internal/connections/upsert',
       '/internal/connections/bind',
-      '/internal/connections/connect-url',
       '/internal/connections/connect-links',
       '/internal/mail-in/address',
     ]) {
@@ -386,7 +385,6 @@ describe("the relay classes' codes reach the wire", () => {
   it.each([
     ['/internal/connections/upsert', 'invalid connection relay request: '],
     ['/internal/connections/bind', 'invalid '],
-    ['/internal/connections/connect-url', 'invalid '],
     ['/internal/connections/connect-links', 'invalid '],
   ])("%s: a class refusal answers coded", async (path, prefix) => {
     const res = await direct(path, {});
