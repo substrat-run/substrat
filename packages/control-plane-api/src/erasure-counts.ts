@@ -1,0 +1,43 @@
+import type { AdminLogEntry, Scope } from '@substrat-run/contracts';
+import type { DueOwedErasure } from '@substrat-run/kernel';
+
+/** One team's app: how many people's erasures landed in its scopes, and how many are still owed there. */
+export interface ErasureCount {
+  readonly tenantId: string;
+  /** The app the scope is bound to now, or null for a scope the directory no longer lists. */
+  readonly vertical: string | null;
+  /** Erasures with a receipt and nothing owed at that scope now. Not the status' `done`, which asks more. */
+  readonly landed: number;
+  readonly owed: number;
+}
+
+const keyOf = (...parts: readonly string[]) => JSON.stringify(parts);
+
+/**
+ * The erasures of people per team and app, counted from the receipts and the owed ledger and answered without
+ * naming anybody: no subject id and no scope id leaves this function. A person is counted once per scope, however
+ * often the erasure was asked, and as owed while the ledger holds them there.
+ */
+export function erasureCountsOf(
+  receipts: readonly AdminLogEntry[],
+  owed: readonly Pick<DueOwedErasure, 'tenantId' | 'scopeId' | 'subjectId'>[],
+  scopes: readonly Pick<Scope, 'tenantId' | 'id' | 'vertical'>[],
+): ErasureCount[] {
+  const appOf = new Map(scopes.map((s) => [keyOf(s.tenantId, s.id), s.vertical ?? null]));
+  const people = new Map<string, { tenantId: string; scopeId: string; owed: boolean }>();
+  for (const row of receipts) {
+    const subjectId = (row.after as { subjectId?: unknown } | null)?.subjectId;
+    if (typeof subjectId !== 'string' || !row.tenantId || !row.scopeId) continue;
+    people.set(keyOf(row.tenantId, row.scopeId, subjectId), { tenantId: row.tenantId, scopeId: row.scopeId, owed: false });
+  }
+  for (const o of owed) people.set(keyOf(o.tenantId, o.scopeId, o.subjectId), { tenantId: o.tenantId, scopeId: o.scopeId, owed: true });
+  const counts = new Map<string, { tenantId: string; vertical: string | null; landed: number; owed: number }>();
+  for (const p of people.values()) {
+    const vertical = appOf.get(keyOf(p.tenantId, p.scopeId)) ?? null;
+    const key = JSON.stringify([p.tenantId, vertical]);
+    const count = counts.get(key) ?? { tenantId: p.tenantId, vertical, landed: 0, owed: 0 };
+    count[p.owed ? 'owed' : 'landed'] += 1;
+    counts.set(key, count);
+  }
+  return [...counts.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, count]) => count);
+}
