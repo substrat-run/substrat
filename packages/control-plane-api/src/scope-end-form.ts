@@ -224,7 +224,13 @@ export function endFormBundle(bundle: VerticalBundle, ref: string): VerticalBund
         ? 'its @substrat-run/adapter-cloudflare predates the end form: update it and push again'
         : texts.some((t) => WRITTEN_OUT.test(t))
           ? 'its entry was generated before the end form and would not start without that binding: run `substrat entry` and push again'
-          : null;
+          // What the way back needs of it, asked while nothing is lost by a refusal: a scope that begins there has no
+          // record in the object form, which would begin it again, empty.
+          : !texts.some((t) => BEGINS_IN_FACET.test(t))
+            ? "nothing shows that it begins a new scope in a facet (newScopes: 'supervised')"
+            : !texts.some((t) => t.includes(SEAT_PLACES_KEY))
+              ? 'its @substrat-run/adapter-cloudflare could not hand a scope begun there back to both forms: update it and push again'
+              : null;
   if (why !== null) throw refusal(`every scope on '${ref}' is in a facet and SCOPE binds ${SUPERVISED_SCOPE_CLASS} there, and this version cannot run so: ${why}. Nothing was uploaded`);
   return { ...bundle, bindings: bindings!, supervisorAsScope: true };
 }
@@ -232,10 +238,6 @@ export function endFormBundle(bundle: VerticalBundle, ref: string): VerticalBund
 /** What a caller of the upload function that changes the form hands it. */
 export interface ScopeFormChange {
   readonly to: FormNow;
-  /** On the way back: how many scopes the object form has no record of. Its release has to begin scopes in a facet, or it would begin each of these empty. */
-  readonly born?: number;
-  /** Of them, those seated and not provisioned. The release has to put them on record. */
-  readonly seated?: readonly ScopeId[];
   /** Runs after everything else, right before the upload: the judgement again, and the hold renewed. */
   readonly rightBefore: () => Promise<void>;
 }
@@ -258,12 +260,6 @@ export async function bundleForScript(
     }
   };
   same(form);
-  if (change?.born && ![...ownScripts(bundle)].some((t) => BEGINS_IN_FACET.test(t))) {
-    throw refusal(`${change.born} scopes on '${ref}' began or arrived after it was turned, and nothing shows that this version begins a scope in a facet (newScopes: 'supervised'): it would begin each of them again, empty. Nothing was uploaded`);
-  }
-  if (change?.seated?.length && ![...ownScripts(bundle)].some((t) => t.includes(SEAT_PLACES_KEY))) {
-    throw refusal(`${change.seated.length} scopes on '${ref}' began after it was turned and are seated without an owner of record, and the @substrat-run/adapter-cloudflare this version runs cannot hand them back: ${named(change.seated)}. Nothing was uploaded. Ask for 'supervised' again to stay there, then update the adapter, push and promote, and go back after that`);
-  }
   const asSupervisor = change ? change.to === 'supervised' : form !== null;
   return {
     bundle: asSupervisor ? endFormBundle(bundle, ref) : bundle,
@@ -371,6 +367,7 @@ export async function turnScript(deps: ChangeFormDeps, slug: string, ref: string
  *    the object form, which refuses that word; the plain call writes the record, and finds the facet by step 1.
  * 4. Every scope answers `supervised` again, now through the object form's record.
  * 5. A reconcile with the word, which is refused where the facet does not hold the scope.
+ * 6. The script settled as the object form, and every scope answering, once more.
  *
  * Only then is the record cleared. A run cut short is taken up at the step what the script binds says.
  */
@@ -391,12 +388,10 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
       // form's own record right before that upload, and one that does not answer now is why it is taken back.
       const judge = form.state === 'turning' ? async () => undefined : () => requireEndForm(deps, slug, ref, 'supervised');
       const judged = await judge();
-      const { born, seated } = judged ? await bornHere(deps, ref, judged, form) : { born: 0, seated: [] };
+      if (judged) await bornHere(deps, ref, judged, form);
       if (form.state !== 'returning') await write(form.state, { state: 'returning', at: form.at });
       await deps.upload({
         to: 'object',
-        ...(born > 0 ? { born } : {}),
-        ...(seated.length > 0 ? { seated } : {}),
         rightBefore: async () => {
           await judge();
           await renew();
@@ -409,39 +404,64 @@ export async function returnScript(deps: ChangeFormDeps, slug: string, ref: stri
     const unfinished = (left: readonly string[]): ChangeFormAnswer => ({ outcome: 'unfinished', scopes: asked.length, left });
     if (!(await settlesAs(deps, ref, 'object'))) return unfinished([notSettled('object')]);
     // One that fails never stops the others.
-    const reconcileAll = async (existing: boolean): Promise<string[]> => {
+    const reconcileOne = ({ tenantId, scopeId }: Standing, existing: boolean): Promise<boolean> =>
+      deps.reconcile({ tenantId, scopeId }, existing).then(() => true, (e: unknown) => {
+        console.error(JSON.stringify({ message: 'end form: a scope was not reconciled on the way back', script: ref, scopeId, existing, error: e instanceof Error ? e.message : String(e) }));
+        return false;
+      });
+    const reconcileAll = async (existing: boolean, except: ScopeId | null = null): Promise<string[]> => {
       const failed: string[] = [];
-      await mapConcurrent(asked.filter((s) => !s.copy), ASKED_AT_ONCE, async ({ tenantId, scopeId }) => {
-        await deps.reconcile({ tenantId, scopeId }, existing).catch((e: unknown) => {
-          failed.push(`${scopeId} (its reconcile failed)`);
-          console.error(JSON.stringify({ message: 'end form: a scope was not reconciled on the way back', script: ref, scopeId, existing, error: e instanceof Error ? e.message : String(e) }));
-        });
+      await mapConcurrent(asked.filter((s) => !s.copy && s.scopeId !== except), ASKED_AT_ONCE, async (s) => {
+        if (!(await reconcileOne(s, existing))) failed.push(`${s.scopeId} (its reconcile failed)`);
       });
       return failed;
     };
-    await reconcileAll(false);
-    const after = await judgeEndForm(deps, slug, ref, 'object', false);
-    const left = leftOf(after);
-    if (left.length > 0 || after.scopes.length < asked.length) return unfinished(left.length > 0 ? left : after.refusals);
+    // One scope the object form has no record of goes first: a release that began it again, empty, is found out on
+    // that one, and the rest stay as they are. One that does not say is passed over for the next.
+    const first: string[] = [];
+    let shown: ScopeId | null = null;
+    for (const s of (await bornSince(deps, asked, form)).filter((b) => !b.copy)) {
+      const standing = (await reconcileOne(s, false)) ? await standingOf(deps, ref, s, false) : 'its reconcile failed';
+      if (standing === 'supervised') {
+        first.length = 0;
+        shown = s.scopeId;
+        break;
+      }
+      first.push(`${s.scopeId} (${standing})`);
+      if (standing === 'object') break;
+    }
+    if (first.length > 0) return unfinished(first);
+    await reconcileAll(false, shown);
+    const notBack = async (): Promise<readonly string[] | null> => {
+      const after = await judgeEndForm(deps, slug, ref, 'object', false);
+      const left = leftOf(after);
+      return left.length > 0 ? left : after.scopes.length < asked.length ? after.refusals : null;
+    };
+    const left = await notBack();
+    if (left) return unfinished(left);
     const unproven = await reconcileAll(true);
     if (unproven.length > 0) return unfinished(unproven);
+    // A late isolate of the one before may have answered any of that, and written no record: asked once more.
+    if (!(await settlesAs(deps, ref, 'object'))) return unfinished([notSettled('object')]);
+    const late = await notBack();
+    if (late) return unfinished(late);
     await write('returning', null);
     return { outcome: 'object', scopes: asked.length, left: [] };
   });
 }
 
 /**
- * The scopes of a judgement the object form may have no record of: begun after the turn began, or moved onto the
+ * The scopes of `scopes` the object form may have no record of: begun after the turn began, or moved onto the
  * script since. The one move that left a copy behind is not an arrival. Counted too widely rather than too narrowly.
  */
-export async function bornSince({ admin, actor }: Pick<EndFormDeps, 'admin' | 'actor'>, judged: EndFormJudgement, form: ScriptScopeForm): Promise<EndFormJudgement['scopes']> {
+export async function bornSince<S extends Standing>({ admin, actor }: Pick<EndFormDeps, 'admin' | 'actor'>, scopes: readonly S[], form: ScriptScopeForm): Promise<S[]> {
   const at = Date.parse(form.at);
-  const born = await mapConcurrent(judged.scopes, ASKED_AT_ONCE, async (s) => {
+  const born = await mapConcurrent(scopes, ASKED_AT_ONCE, async (s) => {
     if (s.moves.filter((m) => m >= at).length > (s.copy ? 1 : 0)) return true;
     const scope = await admin.getScopeRecord(actor, s.tenantId, s.scopeId);
     return !scope || Date.parse(scope.createdAt) >= at;
   });
-  return judged.scopes.filter((_, i) => born[i]);
+  return scopes.filter((_, i) => born[i]);
 }
 
 /**
@@ -449,20 +469,17 @@ export async function bornSince({ admin, actor }: Pick<EndFormDeps, 'admin' | 'a
  * form, which would be out of reach of its requests, a move back, an erasure and its own wipe: a kept copy, which
  * the script serves no scope for, a plain preview or fork, and one whose reconcile fails now. The rest are down
  * from the upload until their reconcile, so the asker says how many that is. They are reconciled here once, which
- * changes nothing for them, and those only seated are answered.
+ * changes nothing for them.
  */
-async function bornHere(deps: ChangeFormDeps, ref: string, judged: EndFormJudgement, form: ScriptScopeForm): Promise<{ born: number; seated: ScopeId[] }> {
-  const born = await bornSince(deps, judged, form);
+async function bornHere(deps: ChangeFormDeps, ref: string, judged: EndFormJudgement, form: ScriptScopeForm): Promise<void> {
+  const born = await bornSince(deps, judged.scopes, form);
   const lost = born.filter((s) => s.copy).map((s) => `${s.scopeId} (a copy kept there)`);
-  const seated: ScopeId[] = [];
   for (const s of born.filter((b) => !b.copy)) {
     const how = await deps.reconcile(s, true).catch(() => 'failed' as const);
-    if (how === 'seated') seated.push(s.scopeId);
-    else if (how !== 'provisioned') lost.push(how === 'failed' ? `${s.scopeId} (its reconcile failed)` : s.scopeId);
+    if (how === 'none' || how === 'failed') lost.push(how === 'failed' ? `${s.scopeId} (its reconcile failed)` : s.scopeId);
   }
   if (lost.length > 0) throw refusal(`'${ref}' holds ${lost.length} scopes or copies that began or arrived after it was turned, and no reconcile would hand them back to the object form: ${named(lost)}. Delete such previews and forks, and release the copies, first. Nothing was uploaded`);
   if (born.length > 0 && deps.born !== born.length) {
     throw refusal(`${born.length} scopes on '${ref}' began or arrived after it was turned, and each answers nothing from the upload until it is reconciled right after: ${named(born.map((s) => s.scopeId))}. Ask again with \`born: ${born.length}\` to go on. Nothing was uploaded`);
   }
-  return { born: born.length, seated };
 }

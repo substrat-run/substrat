@@ -252,7 +252,7 @@ export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOf
   admin: Pick<HostAdmin, 'reassertSystemSwitches' | 'listConnectionGrants' | ScopeMarks> & SwitchCarryAdmin & ScriptFormAdmin,
   actor: PlatformActorId,
   found: Parameters<typeof seatInstance>[1],
-  client: ConnectionRevocationClient,
+  client: ConnectionRevocationClient & { readonly scriptRef?: string | undefined },
   kind: 'provision' | 'reconcile',
   reconcile: (carry: SwitchCarry, opts: { deadlineMs?: number }) => Promise<T>,
   /** Whether the scope is known to exist, from the way back of a turned script alone: the script's record says it elsewhere. */
@@ -260,14 +260,14 @@ export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOf
 ): Promise<T> {
   const node = { tenantId: found.tenantId, scopeId: found.id };
   return seatInstance({ admin, actor }, found, kind, async (opts) => {
-    const known = kind === 'reconcile' && (existing ?? (await knownOnTurned(admin, actor, found)));
+    const known = kind === 'reconcile' && (existing ?? (await knownOnTurned(admin, actor, found.status, found.servingRef ?? client.scriptRef)));
     const result = await reconcile({ ...(await switchCarryFor(admin, actor, node)), ...(known ? { existing: true as const } : {}) }, opts);
     // What the deployment reported switching off in the unit, for the re-assert to audit.
     const appliedInUnit = result === 'unsupported' ? undefined : result.switchedOff;
     await admin.reassertSystemSwitches(actor, node, { appliedInUnit });
     await resendConnectionRevocations(admin, actor, node, client);
     return result;
-  });
+  }, client.scriptRef);
 }
 
 /**
@@ -275,9 +275,9 @@ export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOf
  * every such scope answered from its facet before the upload, or began there. Never while the script goes back,
  * where the object form has yet to be told of some (`returnScript`).
  */
-async function knownOnTurned(admin: ScriptFormAdmin, actor: PlatformActorId, found: { status: string; servingRef?: string | null }): Promise<boolean> {
-  if (!found.servingRef || found.status === 'provisioning' || !admin.scriptScopeForm) return false;
-  const form = await admin.scriptScopeForm(actor, found.servingRef);
+async function knownOnTurned(admin: ScriptFormAdmin, actor: PlatformActorId, status: string, on: string | undefined): Promise<boolean> {
+  if (!on || status === 'provisioning' || !admin.scriptScopeForm) return false;
+  const form = await admin.scriptScopeForm(actor, on);
   return form?.state === 'supervised' || form?.state === 'turning';
 }
 

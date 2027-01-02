@@ -77,6 +77,12 @@ describe('a script turned to the end form, and back', () => {
   let stale = 0;
   /** Scopes whose reconcile with the word that they exist fails. */
   const unproven = new Set<string>();
+  /** A release that begins a scope it has no record of in the object form, whatever its facet holds. */
+  let beginsEmpty = false;
+  /** How many reconciles with the word that the scope exists an isolate of the end form still takes, and every scope's other calls until then. */
+  let lateIsolate = 0;
+  /** The script goes back to answering as the other form with the last reconciles. */
+  let staleLate = false;
   const loaded: string[] = [];
   let putAnswers: 'ok' | 'lost' | 'refused' = 'ok';
 
@@ -94,7 +100,7 @@ describe('a script turned to the end form, and back', () => {
       const said = states.get(s);
       if (said === 'throw') throw new ControlPlaneError(502, 'the deployment did not answer');
       const held = facets.has(`${ref} ${s}`);
-      const cls = endForm(ref) ? (held ? 'supervised' : 'none') : held && objects.has(`${ref} ${s}`) ? 'supervised' : 'object';
+      const cls = endForm(ref) || lateIsolate > 0 ? (held ? 'supervised' : 'none') : held && objects.has(`${ref} ${s}`) ? 'supervised' : 'object';
       return { class: cls, registration: null, rollback: null, ...(endForm(ref) ? {} : { keptCopy: null }), ...said };
     },
     switchHolds: async () => {
@@ -106,9 +112,15 @@ describe('a script turned to the end form, and back', () => {
       const key = `${ref} ${input.scopeId}`;
       reconciled.push({ scopeId: input.scopeId, ...(input.existing ? { existing: true as const } : {}) });
       if (input.existing && unproven.has(input.scopeId)) throw new ControlPlaneError(502, 'the deployment did not answer');
+      if (!endForm(ref) && input.existing && staleLate) stale = 1_000;
+      if (!endForm(ref) && lateIsolate > 0) {
+        if (input.existing) lateIsolate--;
+        return {};
+      }
       if (endForm(ref) && input.existing && !facets.has(key)) throw new ControlPlaneError(409, 'nothing of this scope is held here');
       if (!endForm(ref)) {
         if (input.existing && !objects.has(key)) throw new ControlPlaneError(409, 'the object form does not hold this scope');
+        if (beginsEmpty && !objects.has(key)) facets.delete(key);
         objects.add(key);
       } else if (!facets.has(key)) {
         facets.add(key);
@@ -149,6 +161,7 @@ describe('a script turned to the end form, and back', () => {
       ],
       readScriptBindings: async (ref: string) => live.get(ref) ?? [],
       resolveVerticalRef: async (ref: string) => deployment(ref),
+      resolveVertical: async (slug: string) => deployment((await host.admin.verticalServing(staff, slug))!.ref),
       resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
       scopeFacetApps: 'all',
       scopeFormSettleMs: 0,
@@ -168,6 +181,9 @@ describe('a script turned to the end form, and back', () => {
     states.clear();
     holds = [];
     ownerless = false;
+    beginsEmpty = false;
+    lateIsolate = 0;
+    staleLate = false;
     stale = 0;
     unproven.clear();
     loaded.length = 0;
@@ -349,10 +365,15 @@ describe('a script turned to the end form, and back', () => {
       expect(puts).toEqual([]);
     });
 
-    it('the version it runs could not start there', async () => {
+    it('the version it runs could not start there, or could not be taken back', async () => {
       const older = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}`;
       const written = `${READY}; export const h = (env) => ({ supervisedScope: env.SCOPE_SUPERVISED })`;
-      for (const [name, entry, text] of [['older', older, 'predates the end form'], ['written', written, 'substrat entry']] as const) {
+      // The adapter's own error names the option too.
+      const empty = `${READY.replace("newScopes: 'supervised'", '')}; throw new Error("newScopes: 'supervised' needs the class")`;
+      for (const [name, entry, text] of [
+        ['older', older, 'predates the end form'], ['written', written, 'substrat entry'], ['empty', empty, 'begins a new scope in a facet'],
+        ['unplaced', READY.replace('placeHeldByFacet() {}', ''), 'could not hand a scope'],
+      ] as const) {
         const v = await push(`unready-${name}`, '0.1.0', { entry });
         expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
         const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
@@ -479,8 +500,21 @@ describe('a script turned to the end form, and back', () => {
     });
     const shown = await app.request(`/verticals/${encodeURIComponent(w.slug)}/versions/${plain.id}/migrations?base=${w.one.id}`, { headers: auth });
     const { review } = (await shown.json()) as { review: object };
-    await refusedWith(await promote(w.slug, plain.id, { acknowledge: { migrationChange: true, review, withoutCopy: true } }), /\(turning\), and that has not finished.*though the channel now names this one/);
+    await refusedWith(await promote(w.slug, plain.id, { acknowledge: { migrationChange: true, review, withoutCopy: true } }), 'being changed');
     expect(puts).toEqual([]);
+  });
+
+  it('is not begun while a version without the two classes is uploaded to a script that has run them', async () => {
+    const w = await world('plain-upload', 0);
+    const plain = await push('plain-upload', '0.3.0', { bindings: [SCOPE] });
+    puts.length = 0;
+    const shown = await app.request(`/verticals/${encodeURIComponent(w.slug)}/versions/${plain.id}/migrations?base=${w.one.id}`, { headers: auth });
+    const { review } = (await shown.json()) as { review: object };
+    let during: Response | undefined;
+    onPut = async () => { during = await change(w.slug, w.ref, 'supervised'); };
+    expect((await promote(w.slug, plain.id, { acknowledge: { migrationChange: true, review, withoutCopy: true } })).status).toBe(200);
+    await refusedWith(during!, 'is held');
+    expect(puts).toEqual([w.ref]);
   });
 
   it('continues a turn whose upload landed and whose answer was lost, and refuses a promote until then', async () => {
@@ -549,18 +583,6 @@ describe('a script turned to the end form, and back', () => {
       expect(puts).toEqual([]);
     });
 
-    it('not on a version nothing shows to begin a scope in a facet, when one was born', async () => {
-      const entry = READY.replace("newScopes: 'supervised'", '');
-      const v = await push('born-empty', '0.1.0', { entry: `${entry}; throw new Error("newScopes: 'supervised' needs the class")` });
-      expect((await promote(v.verticalSlug, v.id)).status).toBe(200);
-      const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
-      expect((await change(v.verticalSlug, ref, 'supervised')).status).toBe(200);
-      await scopeOn(v.verticalSlug, ref, { held: 'born' });
-      puts.length = 0;
-      await refusedWith(await change(v.verticalSlug, ref, 'object', app, 1), 'begin each of them again, empty');
-      expect(puts).toEqual([]);
-    });
-
     it('taken up where it stopped: an upload whose answer was lost, then a scope the facet was not proven to hold', async () => {
       const w = await turned('back-cut-short');
       putAnswers = 'lost';
@@ -593,28 +615,43 @@ describe('a script turned to the end form, and back', () => {
       expect(await recorded(w.ref)).toBeNull();
     });
 
-    it('not on a release whose seat cannot hand a seated scope back, and the turn can then be kept', async () => {
-      const before = READY.replace('placeHeldByFacet() {}', '');
-      const one = await push('seated', '0.1.0', { entry: before });
-      const slug = one.verticalSlug;
-      expect((await promote(slug, one.id)).status).toBe(200);
-      const { ref } = (await host.admin.verticalServing(staff, slug))!;
-      const old = await scopeOn(slug, ref);
-      expect((await change(slug, ref, 'supervised')).status).toBe(200);
+    it('with the scopes of an app that keeps no owner of record, which are only seated', async () => {
+      const w = await turned('seated', 1);
       ownerless = true;
-      await scopeOn(slug, ref, { held: 'born' });
-      puts.length = 0;
-      await refusedWith(await change(slug, ref, 'object', app, 1), /1 scopes .*seated without an owner of record/);
-      expect(puts).toEqual([]);
-      expect([boundTo(ref), await recorded(ref)]).toEqual([END, 'returning']);
-      // Given up, the app's next version is served; it hands the scope back.
-      expect((await change(slug, ref, 'supervised', unselected)).status).toBe(200);
-      expect(await recorded(ref)).toBe('supervised');
-      const two = await push('seated', '0.2.0');
-      expect((await promote(slug, two.id)).status).toBe(200);
-      const back = await change(slug, ref, 'object', app, 1);
-      expect([back.status, await back.json()]).toEqual([200, expect.objectContaining({ outcome: 'object', scopes: 2 })]);
-      expect(objects.has(`${ref} ${old}`)).toBe(true);
+      await scopeOn(w.slug, w.ref, { held: 'born' });
+      const res = await change(w.slug, w.ref, 'object', app, 1);
+      expect([res.status, await res.json()]).toEqual([200, expect.objectContaining({ outcome: 'object', scopes: 2 })]);
+      expect(objects.has(`${w.ref} ${w.scopes[0]}`)).toBe(true);
+    });
+
+    it('with one scope born there first, and no other reconciled when the release begins that one again in the object form', async () => {
+      const w = await turned('probe');
+      for (let i = 0; i < 2; i++) await scopeOn(w.slug, w.ref, { held: 'born' });
+      onPut = async () => { beginsEmpty = true; reconciled.length = 0; };
+      const res = await change(w.slug, w.ref, 'object', app, 2);
+      const { left } = (await res.json()) as { left: string[] };
+      expect([res.status, left]).toEqual([202, [`${reconciled[0]!.scopeId} (object)`]]);
+      expect(reconciled).toHaveLength(1);
+      expect(await recorded(w.ref)).toBe('returning');
+    });
+
+    it('only once no isolate of the end form answers any more: one that took every call before it left no record', async () => {
+      const w = await turned('late-isolate', 1);
+      const born = await scopeOn(w.slug, w.ref, { held: 'born' });
+      onPut = async () => { lateIsolate = 2; };
+      const res = await change(w.slug, w.ref, 'object', app, 1);
+      expect([res.status, await res.json()]).toEqual([202, expect.objectContaining({ left: [`${born} (object)`] })]);
+      expect([objects.has(`${w.ref} ${born}`), await recorded(w.ref)]).toEqual([false, 'returning']);
+      expect((await change(w.slug, w.ref, 'object')).status).toBe(200);
+      expect([objects.has(`${w.ref} ${born}`), begun]).toEqual([true, []]);
+    });
+
+    it('only while the script still answers as the object form after the last reconcile', async () => {
+      const w = await turned('late-form', 1);
+      staleLate = true;
+      const res = await change(w.slug, w.ref, 'object');
+      expect([res.status, await res.json()]).toEqual([202, expect.objectContaining({ left: [expect.stringContaining('does not answer as the object form')] })]);
+      expect(await recorded(w.ref)).toBe('returning');
     });
 
     it('only as judged again right before the upload', async () => {
@@ -716,6 +753,21 @@ describe('a script turned to the end form, and back', () => {
     expect(loaded).toEqual([`${w.ref} ${elsewhere}`]);
   });
 
+  it('begins no scope on the script it calls while that is being changed, when the scope names no script yet', async () => {
+    const w = await world('no-script-yet');
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: w.slug });
+    await host.admin.setScopeServingRef(staff, t, s, null);
+    const provision = () => app.request(`/verticals/${encodeURIComponent(w.slug)}/instances`, {
+      method: 'POST', headers: json, body: JSON.stringify({ tenantId: t, scopeId: s, owner: ulid(), slug: 'main', name: 'main' }),
+    });
+    let during: Response | undefined;
+    onAsked = async () => { during = await provision(); };
+    await change(w.slug, w.ref, 'supervised');
+    await refusedWith(during!, 'a provision was refused');
+    expect(begun).toEqual([]);
+  });
+
   it('sends a reconcile the word that the scope exists on a turned script, and on no other', async () => {
     const w = await world('known');
     const at = w.scopes[0]!;
@@ -735,6 +787,9 @@ describe('a script turned to the end form, and back', () => {
     await as(null);
     await as('turning');
     await as('supervised');
+    // By the script the call goes to, where the scope's row names none.
+    await host.admin.setScopeServingRef(staff, t, at, null);
+    expect(await sent()).toBe(true);
     // One that never came up is still begun.
     expect(await sent('provisioning')).toBeUndefined();
   });

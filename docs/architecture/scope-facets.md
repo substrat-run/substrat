@@ -957,8 +957,9 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   - it is per script: the app's own, each earlier major's and each named environment's. The state sits on the
     script's capability record (`scope_form`: `turning`, `supervised`, `returning`), written before the upload,
     and the one function every upload goes through (`deployVerticalScript`) follows it, so a later promote,
-    release, re-wrap or store attach keeps the form. A version that could not run there is refused before its
-    channel moves;
+    release, re-wrap or store attach keeps the form. A version that could not run there, or that the way back could
+    not use (one that does not begin new scopes in a facet, or whose seat cannot put a seated scope on record,
+    `placeHeldByFacet`), is refused before its channel moves, at the turn and at each later promote;
   - staff ask for it (`POST /verticals/:slug/scope-form`, and `GET` to read where a script stands). Every scope
     the directory places on the script, archived ones, previews and children included, and every copy still
     kept there must answer `supervised` with no move and no rollback under way and no copy left unserved in its old object,
@@ -966,7 +967,8 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     One that cannot be read refuses it, and so does one on no script whose version names none. There is no override,
     and all of it is judged again right before the upload. Meanwhile no other upload, move, rollback, restore or
     rewind runs on the script, no scope is begun or loaded there, and no write of its settings (a store attach,
-    the wire walk), which would send back the `SCOPE` it read before (`script-form-hold.ts`);
+    the wire walk), which would send back the `SCOPE` it read before (`script-form-hold.ts`).
+    An upload of a version without the two classes holds the script too, when the script has run the supervisor;
   - an isolate from before the upload may answer for a while, so the script is asked until it has said the new
     class three times on end. Until then the change is unfinished, and is asked for again;
   - on a turned script every reconcile of a scope in use says that it exists (`existing`, below);
@@ -974,12 +976,12 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   - the way back is open whatever the setting says. Every scope answers from its facet, both classes are bound
     again, and every scope is reconciled without the word that it exists: the object form has never heard of one
     that began or arrived meanwhile, and would refuse it. Once every scope answers from its facet through that
-    record, each is reconciled again with the word, and only then does the script count as back. A scope that
+    record, each is reconciled again with the word. Then the script is asked once more which class it runs, and every
+    scope where it stands, since a late isolate may have answered for one and written nothing; only then does the
+    script count as back. One scope begun there goes first, alone: if the release begins it again in the object
+    form, nothing else is reconciled and the change stays unfinished. A scope that
     began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
-    are and goes on when asked with that number (`born`). Its version has to begin scopes in a facet, or the
-    way back is refused. A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
-    a scope that is seated and not provisioned (a named environment's, or any of an app with no owner of record)
-    needs a release whose seat puts it on record (`placeHeldByFacet`);
+    are and goes on when asked with that number (`born`). A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
   - the state goes with a deleted script, whose name may be used again;
   - **before the first app is turned**, every control plane that can upload to it has to run this code, and none
     may be rolled back below it while a script has a state: an older one keeps the record and does not follow

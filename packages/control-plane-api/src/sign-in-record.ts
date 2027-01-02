@@ -294,6 +294,8 @@ export async function seatInstance<T>(
   found: Pick<Scope, 'id' | 'tenantId' | 'status' | 'verticalVersionId' | 'servingRef'>,
   kind: 'provision' | 'reconcile',
   seat: (opts: { deadlineMs?: number }, mark: ScopeMark | null) => Promise<T>,
+  /** The script the call goes to, for a scope whose row names none: a first provision of it goes to the app's. */
+  calls?: string,
 ): Promise<T> {
   const seated = () => whileNotMoving(deps, found.tenantId, found.id, async (mark) => {
     if (!boundAs(mark, found)) throw new ControlPlaneError(409, 'this app was moved meanwhile, and nothing was sent to it; try again');
@@ -301,7 +303,7 @@ export async function seatInstance<T>(
     return seat(deadlineMs === undefined ? {} : { deadlineMs }, mark);
   }, { repeated: kind === 'reconcile' });
   // Track B, the end form: a scope begun while its script is being turned could begin in the class about to go.
-  return kind === 'provision' ? withScriptForm(deps, found.servingRef, 'a provision', false, seated) : seated();
+  return kind === 'provision' ? withScriptForm(deps, found.servingRef ?? calls, 'a provision', false, seated) : seated();
 }
 
 /** How long one delivery may take before it is aborted: inside the directory's 60 s sign-in hold, and inside its mark. */

@@ -19449,7 +19449,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ...(tenantStores.length ? { tenantStores } : {}),
           ...switches,
         }, opts);
-      }));
+      }, vertical.scriptRef));
       // #1172: the hook has just run, so record what it ran against — WHEN the scope is
       // already bound to a version. Often it is not: this route does not bind, and the
       // usual install order binds afterwards (adopt-serving), in which case there is
@@ -20732,9 +20732,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scopeForm?: ScopeFormChange,
   ): Promise<WireUpload> => {
     // Track B, the end form: what this script binds as SCOPE is the script's own state, never the caller's to
-    // remember. Held against a change of it for the whole upload, except by the change itself.
+    // remember. Held against a change of it for the whole upload, except by the change itself. A script that never ran
+    // the supervisor class, and is sent none, has one form.
     const upload = () => deployInScriptForm(deploy, admin, actor, slug, ref, kind, bundle, inPlace, scopeForm);
-    return scopeForm || !endFormBindings(bundle.bindings) ? upload() : withScriptForm({ admin, actor }, ref, `an upload of '${slug}'`, false, upload);
+    const oneForm = !endFormBindings(bundle.bindings) && !inPlace?.priorDoClasses.includes(SUPERVISED_SCOPE_CLASS);
+    return scopeForm || oneForm ? upload() : withScriptForm({ admin, actor }, ref, `an upload of '${slug}'`, false, upload);
   };
 
   const endFormDeps = (admin: HostAdmin, actor: PlatformActorId): EndFormDeps => ({
@@ -30296,7 +30298,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       script: ref, binds, recorded, refusals: judged.refusals,
       scopes: judged.scopes.map(({ tenantId, scopeId, copy, standing }) => ({ tenantId, scopeId, copy, standing })),
       // What a way back asks its caller to name: these answer nothing from its upload until they are reconciled.
-      born: recorded && binds === 'supervised' ? (await bornSince(deps, judged, recorded)).filter((s) => !s.copy).length : 0,
+      born: recorded && binds === 'supervised' ? (await bornSince(deps, judged.scopes, recorded)).filter((s) => !s.copy).length : 0,
     });
   });
 
