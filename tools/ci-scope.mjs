@@ -534,6 +534,12 @@ export const READS = [
     paths: /^examples\/connector-callbacks\/(spec\/|src\/|package\.json$)/,
     suite: 'packages/control-plane-api/test/connector-callbacks-entry.test.ts',
   },
+  // The platform-host fixture's own routes and declared hosts, run through the egress gate and its fence (D-91).
+  {
+    reader: '@substrat-run/vertical-egress',
+    paths: /^examples\/platform-host\/(src\/routes\.ts|package\.json)$/,
+    suite: 'apps/vertical-egress/test/gate-attest.workerd.test.ts',
+  },
   // D-88's not-billable mark: every place that judges a payer asks contracts' one rule, listed by file.
   {
     reader: '@substrat-run/contracts',

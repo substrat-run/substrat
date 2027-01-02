@@ -2704,11 +2704,11 @@ export async function buildRelease(
   // RFC §6.4: a release on the platform's own host ships the host in place of the worker build.
   const platformHost = declaresPlatformHost(opts.dir);
   // In a process of its own while the surface and the migrations are read, so it adds no time of its
-  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on. The
-  // platform's host is not the build measured, so a release on it is not measured.
-  const startup = opts.measureStartup && !platformHost
-    ? measureStartupHeapMB(join(out, entry)).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`))
-    : undefined;
+  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on. A
+  // release on the platform's host is measured as it ships, the host beside its data, below.
+  const measured = (bundle: string) =>
+    measureStartupHeapMB(bundle).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`));
+  let startup = opts.measureStartup && !platformHost ? measured(join(out, entry)) : undefined;
 
   const modules: { name: string; content: Uint8Array; type?: string }[] = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
   // D-85 (#3752): the jobs the package places in a container, each pass bundled, in one module the
@@ -2765,6 +2765,13 @@ export async function buildRelease(
     modules.splice(0, files.length, ...host.modules);
     mainModule = PLATFORM_HOST_MODULE;
     console.log(formatPlatformHost(host));
+    // The host builds the app from its data at module scope, so this is the app's startup too: Cloudflare's
+    // validation 10021 judges the host's module scope with the data it reads.
+    if (opts.measureStartup) {
+      const shipped = mkdtempSync(join(tmpdir(), 'substrat-host-startup-'));
+      for (const m of host.modules) writeFileSync(join(shipped, m.name), m.content);
+      startup = measured(join(shipped, PLATFORM_HOST_MODULE)).finally(() => rmSync(shipped, { recursive: true, force: true }));
+    }
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 

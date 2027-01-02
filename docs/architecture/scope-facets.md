@@ -1853,8 +1853,10 @@ names the build by its digest and what this deployment's table says of it. Read 
 upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
 `PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
 switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
-release on the host. Nothing measures such a release's startup. `buildRelease` skips the measurement it makes of
-a pushed app, since the app's build is not what ships, and `lint:worker-startup` has no row for the host. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+release on the host. Its startup is measured as it ships: `buildRelease` imports the host beside the app's data
+(the measure loads a `.txt` import as workerd loads a Text module), which builds the app at module scope, so the
+number is what Cloudflare's validation 10021 judges; and `lint:worker-startup` holds Tock's release on the host to
+a budget (21.5 MB on the heap and a 5.0 MB script when the row was added, budgets 40 and 8). Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
 app's routes.
 
@@ -1925,14 +1927,16 @@ which answers its scope lookup for a sibling, another app's scope, an inactive o
 Cloudflare applying a dispatch's parameters to a fetch made inside a loopback entrypoint a facet called, which is
 held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
 
-The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
-needed:
+The trusted table holds every build published from 0.287.0 on. The fixture to push is `examples/platform-host`
+(one entity, three operations and four routes of its own: one answers the caller and the routed tenant and scope
+from the routes facet, one reads the scope's mail-in address through `door.platform`, and two call outside, to a host it
+declares and to one it does not, run through the gate and its fence in `apps/vertical-egress`), installed from npm like `examples/supervised-broker`; it runs as uploaded in local
+workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, these are still needed:
 
-- An app on the host, pushed. Tock declares it and runs as uploaded in local workerd only. Nothing pushes it, and
-  no fixture to push exists as `examples/supervised-broker` does for the broker.
-- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
-  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which must open the app. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+- An app on the host, pushed: the fixture above.
+- The switches, all off today: `ROUTES_FACETS` and `PLATFORM_HOST` on the control plane, beside its
+  `SCOPE_FACETS`, which must open the app, and the same on the builder, since `substrat push` sends the source and the
+  builder builds it. The control plane names the switches that are on with every request to the
   builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
   what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
   `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
@@ -1953,5 +1957,3 @@ needed:
   It is a var in both files, never a secret, and `pnpm lint:wrangler-config` refuses one without the other. A
   list a team saved before that day holds from the app's next call, so every team that keeps one is told first,
   with the date: the teams are those whose `tenants` row has an `egress_policies`.
-- A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
-  measures it, so Cloudflare's validation 10021 would be the first to say it is too much.

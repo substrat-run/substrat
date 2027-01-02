@@ -67,8 +67,8 @@ interface Manifest {
 }
 
 /** The release `substrat push` uploads, read back as the push route reads its form. */
-async function pushedRelease(): Promise<{ manifest: Manifest; modules: Module[] }> {
-  const { form } = await buildRelease({
+async function pushedRelease(): Promise<{ manifest: Manifest; modules: Module[]; startupHeapMB?: number }> {
+  const { form, startupHeapMB } = await buildRelease({
     ...readVerticalMeta(DIR),
     dir: DIR,
     slug: 'tock',
@@ -78,6 +78,8 @@ async function pushedRelease(): Promise<{ manifest: Manifest; modules: Module[] 
     tenant: undefined,
     // Tock's screens are not part of what this suite holds, and its package serves none.
     allowUnservedUi: true,
+    // As the platform's build asks: the host's module scope, which builds Tock from its data.
+    measureStartup: true,
   });
   const manifest = JSON.parse(String(form.get('manifest'))) as Manifest;
   const modules: Module[] = [];
@@ -85,7 +87,7 @@ async function pushedRelease(): Promise<{ manifest: Manifest; modules: Module[] 
     if (typeof part === 'string' || name.startsWith('asset:')) continue;
     modules.push({ name, content: new Uint8Array(await part.arrayBuffer()), contentType: part.type });
   }
-  return { manifest, modules };
+  return { manifest, modules, startupHeapMB };
 }
 
 /** The push route's decisions over that release, each of which must supply what Tock declares. */
@@ -184,7 +186,7 @@ const routed = (t: string, s: string) => ({
   'x-substrat-surface': 'app',
 });
 
-let release: { manifest: Manifest; modules: Module[] };
+let release: { manifest: Manifest; modules: Module[]; startupHeapMB?: number };
 let mf: Miniflare;
 beforeAll(async () => {
   release = await pushedRelease();
@@ -254,6 +256,9 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     expect(d.host.state).toBe(platformHostBuildState(d.host.digest));
     // The store each install's files are kept in, which the platform binds per tenant.
     expect(release.manifest.blobStores).toContainEqual(expect.objectContaining({ binding: 'ATTACHMENTS' }));
+    // Measured as it ships, the host beside its data: what Cloudflare's startup limit judges. The number is
+    // `lint:worker-startup`'s to hold to a budget; here, that the build measures it at all.
+    expect(release.startupHeapMB).toBeGreaterThan(1);
   });
 
   it("answers one of Tock's own routes from its routes facet, refusing nobody signed in", async () => {
