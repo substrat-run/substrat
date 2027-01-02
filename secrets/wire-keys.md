@@ -166,7 +166,7 @@ script and the reason, and the pass goes on to the next one. What each script's 
 | `updated` | Changed, read back, and recorded. |
 | `held` | An earlier pass held it, below. Not read. |
 | `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. Or `no-manifest`, a script with no record whose version was uploaded before manifests were stored, so the walk can't tell. It stays as it is until it is pushed again. |
-| `failed` | Not done, with `reason`. |
+| `failed` | Not done, with `reason`. `props-unread`: it takes an upload, below. |
 
 In an environment whose control plane holds no list, a pass makes no call to the runtime at all
 (unless it is a confirming pass). A dry run only reads: it files no operational failure and releases
@@ -198,8 +198,10 @@ of date. A script whose settings cannot be read as an upload gives them is not r
 
 **So a walk brings no new key list and no new state to such a script: only an upload does.** A key rotation,
 dropping a leaked key and the flip to or from `signed-only` each take a push or promote of every app that
-holds a door, and a version's own script takes the version script re-upload. Read which from a dry
-confirming pass.
+holds a door. A version's own script, which no push reaches again, takes a person's
+`POST /verticals/:slug/version-scripts/reupload` (a dry run without `"apply": true`), values of its own or
+not. Run the walk first: an upload follows what the newest applied walk gave. Read which scripts are left from
+a dry confirming pass.
 
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
@@ -556,7 +558,8 @@ up-channel still uses it, and only step 7 withdraws it.
   No committed config and no env file carries it, and `secrets.mjs` does not push it: set it as a secret
   on the control plane (`pnpm exec wrangler secret put WIRE_DOWN_CHANNEL`, from `apps/control-plane`,
   `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
-  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
+  in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip,
+  and an upload for a script the walk cannot write ([why](#the-fleet-walk)).
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
   settings usable, both lists set, a standby key in each, and cutover counts over
   the window (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below) that can be judged and
@@ -649,7 +652,8 @@ The wait is the one difference. A list reaches a deployment when the control pla
 or when [the fleet walk](#the-fleet-walk) reaches it: run the walk after pushing a changed list, then
 a confirming pass (`"confirm": true`) until every script it reads is `unchanged`, with no `held`,
 `skipped` or `failed` left. A script that fails as `props-unread` takes an upload
-([why](#the-fleet-walk)). Only then drop the old key. Nothing yet reports from the deployments themselves which
+([why](#the-fleet-walk)). Switch the signer to the new key only when every script is confirmed with a list
+that holds it, and only then drop the old key. Nothing yet reports from the deployments themselves which
 lists they verify with: that is the readiness report (follow-on 4). Until it exists, a script is known
 to carry a new list once an upload or an applied walk has recorded it since the list was pushed.
 
