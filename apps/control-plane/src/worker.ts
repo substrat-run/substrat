@@ -126,6 +126,7 @@ import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-censu
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
   deliveryEnvironmentOf,
+  environmentOfPreviewSlug,
   runPlatformSweep,
   type PlatformSweepOptions,
   OWNED_REAP_HORIZON_MS,
@@ -7289,6 +7290,7 @@ export function deliveryOfScope(
     | 'DELIVERY_BROKER_RELAY'
     | 'ENVIRONMENT_BROKER_RELAY'
     | 'DELIVERY_BROKER_PEER'
+    | 'ENVIRONMENT_QUEUED_PEER_CALLS'
     | 'SUPERVISOR_RELAY_SERVICE'
     | 'AUTH_SERVER_MAIL_BROKER_APP'
     | 'AUTH_SERVER_MAIL_BROKER_SERVICE'
@@ -7326,7 +7328,7 @@ export function deliveryOfScope(
   const relay =
     switches.relayFor(rec.tenantId, rec.vertical, environment) && supervisorRelayUploadOptions(env).supervisorRelay ? { relay: true as const } : {};
   // D-90 (§5): the broker delivers this scope's queued peer calls itself, through `peerIntent` below,
-  // where its tenant and app are switched on. A production install's only: an environment's stay the drain's.
+  // where its tenant and app are switched on. A named environment's only where its calls are placed at all.
   const peer = switches.peerFor(rec.tenantId, rec.vertical, environment) ? { peer: true as const } : {};
   return { mode, ...named, ...lake, ...relay, ...peer, ...retired };
 }
@@ -7572,10 +7574,16 @@ async function deliverBrokerPeerIntent(
   if (!isUndecodablePlatformRequest(request) && request.decodeError === undefined && request.kind !== PEER_INVOKE_KIND) return { owned: false };
   const tenant = await host.admin.getTenant(SWEEP_ACTOR, rec.tenantId);
   const backgroundPause = drainBackgroundPauseFor(env, host, rec.tenantId, target.vertical);
+  const environmentPeerCalls = environmentPeerCallsFor(env);
   return brokerPeerDelivery({
     ...peerInvokeDepsFor(env, host, resolveVerticalForScope),
     contextOf: async () => ({ ...drainContextOf(target.rec, target.vertical, tenant, reach), broker: delivery }),
-    options: () => ({ ...drainFailureOptionsFor(host), ...(backgroundPause ? { backgroundPause } : {}) }),
+    // #3530 step 5: a named environment's call reaches its handler as on the drain, and only as there.
+    options: () => ({
+      ...drainFailureOptionsFor(host),
+      ...(backgroundPause ? { backgroundPause } : {}),
+      ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
+    }),
   })({ tenantId: rec.tenantId, scopeId: rec.id }, request);
 }
 
@@ -7808,12 +7816,29 @@ export async function effectiveDeliveryOfScope(
   verdicts?: VerdictMemo,
 ): Promise<ReturnType<typeof deliveryOfScope> & { retirementHeld?: true; peerRetired?: true }> {
   const memo = verdicts ?? {};
-  const delivery = await withProvenRetirement(env, rec, reach, memo);
+  const selected = await withProvenRetirement(env, rec, reach, memo);
+  const delivery = selected.mode === 'off' && rec && reach === 'none' ? ((await peerCallsOnlyOf(env, rec)) ?? selected) : selected;
   // D-90 (§5): the drain leaves every queued peer call to the broker, whatever its age, where the scope's
   // calls are the broker's, its drain is named as retired, and its version's broker is recorded as one that
   // sees a call to its end. Asked of that version alone, so a named environment's scope is judged as an install is.
   if (!rec || !delivery.peer || !deliveryBrokerSwitchesOf(env).drainRetiredFor(rec.tenantId, rec.vertical)) return delivery;
   return (await finishesPeerCallsOf(env, rec, memo)) ? { ...delivery, peerRetired: true } : delivery;
+}
+
+/**
+ * D-90 (§5), D-83: the delivery of a named environment given no connections of its own. Nothing it sends may
+ * leave the platform, so it has no broker by `deliveryOfScope`'s rule; but a call to another app's environment
+ * stays inside, and the router places it. So its queued peer calls, and nothing else, are owed to its own
+ * environment's broker: where the switch names its app and its version is recorded as one whose broker sees a
+ * call to its end. Anything else it queues is settled inert, as before. Only for the scope that is that
+ * environment and may act as it: active, and not expiring. The directory is read only for an app the switch names.
+ */
+async function peerCallsOnlyOf(env: Env, rec: Scope): Promise<ReturnType<typeof deliveryOfScope> | undefined> {
+  const name = rec.vertical && rec.status === 'active' && !rec.expiresAt ? environmentOfPreviewSlug(rec.vertical, rec.slug) : null;
+  if (name === null || !deliveryBrokerSwitchesOf(env).peerFor(rec.tenantId, rec.vertical, name) || isIssuerMailBrokerApp(env, rec.vertical)) return undefined;
+  const environment = await namedEnvironmentOf(hostFor(env).admin, SWEEP_ACTOR, rec).catch(() => null);
+  if (environment !== name || !(await finishesPeerCallsOf(env, rec, {}))) return undefined;
+  return { mode: 'live', environment, peer: true };
 }
 
 /** What `deliveryOfScope` selects, less what the scope's version is not proven to take over from the drain. */
@@ -11266,7 +11291,9 @@ export default {
             admin: hostFor(env).admin,
             actor,
             now: Date.now(),
-            deliveryOf: (scope) => effectiveDeliveryOfScope(env, scope),
+            deliveryOf: async (scope) =>
+              effectiveDeliveryOfScope(env, scope, isPrimaryScope(scope) ? undefined : await hostFor(env).admin.connectionReach(actor, scope.tenantId, scope.id)),
+            environmentOf: (scope) => namedEnvironmentOf(hostFor(env).admin, actor, scope),
             finishesOf: (scope) => hostFor(env).brokerFinishesPeerCalls(scope),
             clientFor: resolveVerticalForScopeFor(env),
           },

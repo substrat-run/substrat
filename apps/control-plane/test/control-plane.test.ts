@@ -1075,6 +1075,13 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(envsOn, staging)).toEqual({ mode: 'off' });
     expect(deliveryOfScope(envsOn, staging, 'none')).toEqual({ mode: 'off' });
     expect(deliveryOfScope({ ...wired, DELIVERY_BROKER_LAKE_ENVIRONMENTS: t } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // D-90 (§5): the peer switch gives the broker the install's queued peer calls; and its
+    // environment's too, unless those are stopped: then they are the drain's, which settles them inert.
+    const peerOn = { DELIVERY_BROKER_PEER: t } as never;
+    expect(deliveryOfScope(peerOn, install)).toEqual({ mode: 'live', peer: true });
+    expect(deliveryOfScope(peerOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', peer: true });
+    expect(deliveryOfScope(peerOn, staging, 'none')).toEqual({ mode: 'off' });
+    expect(deliveryOfScope({ DELIVERY_BROKER_PEER: t, ENVIRONMENT_QUEUED_PEER_CALLS: 'off' } as never, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
     // G (#3473): a retired drain is told to the drain only where the scope is live, environments included.
     const retired = { DELIVERY_DRAIN_RETIRED: t };
     expect(deliveryOfScope(retired, install)).toEqual({ mode: 'live', drainRetired: true });

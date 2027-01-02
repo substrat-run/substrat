@@ -33,6 +33,7 @@ const read = (scopes: Scope[], journal: PlatformRequestEntry[], lists: Lists = {
     now: NOW,
     deliveryOf: async () => OWNED,
     finishesOf: async () => true,
+    environmentOf: async () => null,
     clientFor: async (s) => ({
       listPlatformRequestPage: async () => {
         if (over.down) throw new Error('unreachable');
@@ -67,7 +68,10 @@ describe('what would still need the drain for an app\'s queued peer calls', () =
 
   it('is ready only where every install\'s calls are its broker\'s and everything was read', async () => {
     expect(await read([install()], [])).toMatchObject({ ready: true, gaps: [] });
-    // A copy's calls are the drain's with or without the switch, so they hold nothing back.
+    // A named environment's count as an install's do; a copy no environment names has none to deliver.
+    const staging = install({ kind: 'preview', slug: 'shop--staging' } as never);
+    expect(await read([staging], [], {}, { environmentOf: async () => 'staging' })).toMatchObject({ ready: true, scopes: [{ owner: 'broker', environment: 'staging' }] });
+    expect(await read([staging], [], {}, { environmentOf: async () => 'staging', deliveryOf: async () => ({ mode: 'live' }) })).toMatchObject({ ready: false, scopes: [{ owner: 'not-named' }] });
     expect(await read([install(), install({ kind: 'fork', forkedFrom: ulid() } as never)], [])).toMatchObject({ ready: true });
     expect(await read([install()], [call()], {}, { deliveryOf: async () => ({ mode: 'live' }) })).toMatchObject({ ready: false, needs: { 'not-the-brokers': 1 }, scopes: [{ owner: 'not-named' }] });
     expect(await read([install()], [], {}, { deliveryOf: async () => ({ mode: 'off' }) })).toMatchObject({ ready: false, scopes: [{ owner: 'version-not-proven' }] });

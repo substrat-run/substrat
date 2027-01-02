@@ -8,7 +8,7 @@
  */
 import { Hono } from 'hono';
 import { CloudflareScopeHost, definePlatformDeliveryBrokerDO, defineScopeDO } from '@substrat-run/adapter-cloudflare';
-import { moduleManifest, PEER_INVOKE_KIND, peerInvokePayload, PLATFORM_BROKER_BINDING, SCOPE_PROMPTS_BINDING, type PermissionKey } from '@substrat-run/contracts';
+import { moduleManifest, PEER_INVOKE_KIND, peerInvokePayload, PLATFORM_BROKER_BINDING, SCOPE_PROMPTS_BINDING, SEND_EMAIL_KIND, type PermissionKey } from '@substrat-run/contracts';
 import { assertAllowed, undeclaredOperations, type ModuleRegistration, type OperationHandler } from '@substrat-run/kernel';
 import { mountPlatformSurface } from '@substrat-run/vertical-host';
 import * as controlPlane from '../../src/worker.js';
@@ -20,7 +20,7 @@ type Handler = OperationHandler<never, unknown>;
 const key = (k: string) => k as PermissionKey;
 const shape = { version: '1.0.0', kernelContract: '^0.0.1', migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' }, attachmentTargets: [] };
 
-/** Queues one call, and nothing else. */
+/** Queues one call, or one mail, and nothing else. */
 const callerModule: ModuleRegistration = {
   manifest: moduleManifest.parse({
     ...shape, id: '@test/caller', permissions: [{ key: 'caller:send', description: 'queue a call' }], events: { emits: [], consumes: [] }, entitlementKey: 'caller',
@@ -30,6 +30,10 @@ const callerModule: ModuleRegistration = {
     'caller/send': (async (ctx, { operation, call }: { operation: string; call: string }) => {
       assertAllowed(await ctx.check(key('caller:send')));
       return { id: ctx.requestPlatform({ kind: PEER_INVOKE_KIND, payload: { vertical: TARGET, operation, input: { call } } }) };
+    }) as Handler,
+    'caller/mail': (async (ctx) => {
+      assertAllowed(await ctx.check(key('caller:send')));
+      return { id: ctx.requestPlatform({ kind: SEND_EMAIL_KIND, payload: { to: ['a@example.com'], subject: 's', text: 't' } }) };
     }) as Handler,
   }),
 };

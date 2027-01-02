@@ -50,13 +50,15 @@ export type PeerCallNeed = 'handed-back' | 'dead-letter' | 'not-at-broker' | 'un
 /**
  * Whose a scope's queued peer calls are. `broker`: its broker's. The rest are the drain's: `not-named`, the
  * switch gives them to no broker; `version-not-proven`, the version it runs is not recorded as handing its
- * work over; `not-an-install`, a copy or a named environment's scope, which the switch never reaches.
+ * work over; `not-an-install`, a copy no environment names, whose calls are settled and never delivered.
  */
 export type PeerCallOwner = 'broker' | 'not-named' | 'version-not-proven' | 'not-an-install';
 
 export interface PeerRetirementScope {
   scopeId: string;
   owner: PeerCallOwner;
+  /** The named environment the scope is, whose own broker has its calls; null for an install and a copy. */
+  environment: string | null;
   /** The version it runs is recorded as one whose broker sees a call to its end: without that the drain keeps its backstop. */
   brokerFinishes: boolean;
   /** The drain runs none of this scope's peer calls now. */
@@ -71,7 +73,7 @@ export interface PeerRetirementScope {
 export interface PeerRetirement {
   tenantId: string;
   app: string;
-  /** Every install's calls are its broker's to the end, every pending one was accounted for, and none needs the drain. */
+  /** Every install's and named environment's calls are its broker's to the end, every pending one was accounted for, and none needs the drain. */
   ready: boolean;
   /** The pending calls that would still need the drain, by why, over the scopes read. */
   needs: Record<PeerCallNeed, number>;
@@ -82,8 +84,8 @@ export interface PeerRetirement {
 interface PeerRetirementClient {
   listPlatformRequestPage(t: TenantId, s: ScopeId, after: string | null): Promise<{ requests: PlatformRequestEntry[]; next: string | null }>;
   getPendingPlatformRequest(t: TenantId, s: ScopeId, id: PlatformRequestId): Promise<PlatformRequestEntry | null>;
-  brokerQueue(t: TenantId, q: { receiver: string; limit: number }, content: boolean): Promise<unknown>;
-  brokerDeadLetters(t: TenantId, q: { receiver: string; limit: number }, content: boolean): Promise<unknown>;
+  brokerQueue(t: TenantId, q: { receiver: string; limit: number }, content: boolean, environment?: string): Promise<unknown>;
+  brokerDeadLetters(t: TenantId, q: { receiver: string; limit: number }, content: boolean, environment?: string): Promise<unknown>;
 }
 
 export interface PeerRetirementDeps {
@@ -92,20 +94,24 @@ export interface PeerRetirementDeps {
   now: number;
   /** The scope's delivery as the drain decides it (`effectiveDeliveryOfScope`), never a second rule. */
   deliveryOf(scope: Scope): Promise<{ mode: 'off' | 'live'; peer?: true; peerRetired?: true }>;
+  /** The named environment the scope is (`namedEnvironmentOf`), or null. */
+  environmentOf(scope: Scope): Promise<string | null>;
   /** Whether the version the scope runs is recorded as seeing its peer calls to their end (`platformBrokerPeerFinish`). */
   finishesOf(scope: Scope): Promise<boolean>;
   clientFor(scope: Scope): Promise<PeerRetirementClient | undefined>;
 }
 
-/** The ids each of the broker's lists holds, for one tenant and app: the broker is one for all its installs. */
-async function brokerHoldings(client: PeerRetirementClient, t: TenantId, gaps: string[]) {
+/** The ids each of the broker's lists holds, for one tenant, app and environment: production's is one for all its installs. */
+async function brokerHoldings(client: PeerRetirementClient, t: TenantId, environment: string | null, gaps: string[]) {
+  const at = environment === null ? [] : [environment];
+  const view = environment ?? PRODUCTION_ENVIRONMENT;
   const lists = { peer: new Set<string>(), live: new Set<string>(), dead: new Set<string>() };
   for (const receiver of [PEER_RECEIVER, LIVE_RECEIVER]) {
-    const queued = await client.brokerQueue(t, { receiver, limit: LIST_MAX }, false);
-    const dead = await client.brokerDeadLetters(t, { receiver, limit: LIST_MAX }, false);
+    const queued = await client.brokerQueue(t, { receiver, limit: LIST_MAX }, false, ...at);
+    const dead = await client.brokerDeadLetters(t, { receiver, limit: LIST_MAX }, false, ...at);
     if (queued === null || dead === null) throw new Error('this deployment runs no delivery broker');
-    const { deliveries } = queueView(queued, false, PRODUCTION_ENVIRONMENT);
-    const { entries } = deadLetterView(dead, false, PRODUCTION_ENVIRONMENT);
+    const { deliveries } = queueView(queued, false, view);
+    const { entries } = deadLetterView(dead, false, view);
     if (deliveries.length >= LIST_MAX || entries.length >= LIST_MAX) gaps.push(`the broker's ${receiver} list is longer than one read: a call named not-at-broker may be there`);
     for (const d of deliveries) lists[receiver === PEER_RECEIVER ? 'peer' : 'live'].add(d.messageId);
     for (const d of entries) lists.dead.add(d.messageId);
@@ -131,10 +137,11 @@ export async function readPeerRetirement(deps: PeerRetirementDeps, q: ReadinessQ
   let installsOwned = true;
   for (const scope of read) {
     const delivery = await deps.deliveryOf(scope);
-    const owner: PeerCallOwner = !isPrimaryScope(scope) ? 'not-an-install' : delivery.mode !== 'live' ? 'version-not-proven' : delivery.peer ? 'broker' : 'not-named';
+    const environment = isPrimaryScope(scope) ? null : await deps.environmentOf(scope);
+    const owner: PeerCallOwner = !isPrimaryScope(scope) && environment === null ? 'not-an-install' : delivery.mode !== 'live' ? 'version-not-proven' : delivery.peer ? 'broker' : 'not-named';
     const brokerFinishes = owner === 'broker' && (await deps.finishesOf(scope));
     if (!brokerFinishes && owner !== 'not-an-install') installsOwned = false;
-    const row: PeerRetirementScope = { scopeId: scope.id, owner, brokerFinishes, retired: delivery.peerRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
+    const row: PeerRetirementScope = { scopeId: scope.id, owner, environment, brokerFinishes, retired: delivery.peerRetired === true, pending: 0, atBroker: 0, young: 0, needs: [] };
     scopes.push(row);
     try {
       const client = await deps.clientFor(scope);
@@ -153,7 +160,7 @@ export async function readPeerRetirement(deps: PeerRetirementDeps, q: ReadinessQ
       }
       row.pending = calls.length;
       // Asked only after the journal, and only where a call is pending: a call handed over in between is found.
-      const held = owner === 'broker' && calls.length > 0 ? await brokerHoldings(client, scope.tenantId, gaps) : null;
+      const held = owner === 'broker' && calls.length > 0 ? await brokerHoldings(client, scope.tenantId, environment, gaps) : null;
       let again = 0;
       for (const call of calls) {
         const undecodable = isUndecodablePlatformRequest(call) || call.decodeError !== undefined;

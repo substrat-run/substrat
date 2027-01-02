@@ -97,14 +97,19 @@ describe('delivery broker switches (A5)', () => {
     expect([bad.modeFor(a, app), bad.relayFor(a, app)]).toEqual(['live', false]);
   });
 
-  it('D-90 (§5): gives the broker its scopes\' queued peer calls only for a live production install it names, off by default', () => {
+  it('D-90 (§5): gives the broker its scopes\' queued peer calls only for a live scope it names, an environment\'s only where its calls are placed, off by default', () => {
     const app = 'acme/shop';
     expect(deliveryBrokerSwitchesOf({}).peerFor(a, app)).toBe(false);
     for (const named of [a, `${a}:${app}`, 'all']) {
       const s = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: named });
-      // Production's scopes only: a named environment's queued call stays the drain's (through the router).
-      expect([s.peerFor(a, app), s.peerFor(a, app, 'prod'), s.peerFor(a, app, 'staging')]).toEqual([true, true, false]);
+      expect([s.peerFor(a, app), s.peerFor(a, app, 'prod'), s.peerFor(a, app, 'staging')]).toEqual([true, true, true]);
+      // A named environment's calls are the drain's to settle where they are not placed at all.
+      const stopped = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: named, ENVIRONMENT_QUEUED_PEER_CALLS: 'off' });
+      expect([stopped.peerFor(a, app), stopped.peerFor(a, app, 'staging')]).toEqual([true, false]);
     }
+    // Environment calls on alone gives the broker nothing: the peer switch still names the pair.
+    expect(deliveryBrokerSwitchesOf({ ENVIRONMENT_QUEUED_PEER_CALLS: 'on' }).peerFor(a, app, 'staging')).toBe(false);
+    expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: 'all', ENVIRONMENT_QUEUED_PEER_CALLS: 'on' }, false).peerFor(a, app, 'staging')).toBe(false);
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: `${a}:${app}` }).peerFor(a, 'acme/crm')).toBe(false);
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_PEER: `${a}:${app}` }).peerFor(b, app)).toBe(false);
     // Peer without live is off, and so is a value it cannot read (live stays).

@@ -553,11 +553,13 @@ the same switch: the directory answers a named environment's broker which apps s
 exports, with the apps whose pair of that environment runs a version that imports it, never a production
 install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. An
 environment's scope hands an event to the relay only where the control plane's switch of the same name is on too,
-beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own has a broker. The
+beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own hands its deliveries
+to a broker; one with none has a broker for its queued peer calls alone, where they are given to it (below). The
 sending side is the supervisor transport, which the router admits only for its first-party app list (#3491); #1705's sweep, which the
 broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, unless the control plane's `ENVIRONMENT_QUEUED_PEER_CALLS` is `off` (on by default; a
-value it does not know stops it too, with a log line): the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
+value it does not know stops it too, with a log line). Whoever delivers it, the environment's own broker
+where `DELIVERY_BROKER_PEER` lists its app (off by default) or the drain, runs the same handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the
 target as no install), keyed by the intent's id; an environment with no pair but a recording of the target app is placed
 the same way, and the router answers it from the recording behind its own switch (above) or refuses it

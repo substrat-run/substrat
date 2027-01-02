@@ -14,7 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockIns
 import { principalId, scopeId, tenantId, platformActorId, type ScopeId } from '@substrat-run/contracts';
 import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
-import { brokerName, ulid } from '@substrat-run/kernel';
+import { brokerName, INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import type { PeerRetirement } from '../../src/peer-retirement-read.js';
 import controlPlane, { RouterKicks } from '../../src/worker.js';
 import { bindings, endDays, INSTALLED, MINUTE, run, settle, startPlatform, type Use } from './day.js';
@@ -28,6 +28,7 @@ const receiving = scopeId.parse(ulid());
 const PAIR = `${tenant}:${CALLER}`;
 /** The caller's two versions: one recorded at push as seeing a queued call to its end, and one that is not. */
 const [finishing, unrecorded] = [ulid(), ulid()];
+const targetVersion = ulid();
 const serveCaller = (versionId: string) => host.admin.setVerticalServing(staff, CALLER, { versionId, ref: 'caller-serving', doClasses: [], migrationTag: 'v1' } as never);
 const staff = platformActorId.parse(ulid());
 let host: Awaited<ReturnType<typeof startPlatform>>;
@@ -42,33 +43,45 @@ const rows = <T>(binding: string, scope: ScopeId, sql: string) =>
   runInDurableObject((bindings[binding] as DurableObjectNamespace).get((bindings[binding] as DurableObjectNamespace).idFromName(scope)), (_i, state) => state.storage.sql.exec(sql).toArray() as T[]);
 
 /** What became of a call: its state and who delivered it, from the caller's journal, and how often the target wrote it. */
-const fate = async (id: string, call: string) => {
-  const [row] = await rows<{ status: string; result: string | null }>('QUEUE_CALLER', caller, `SELECT status, result FROM _substrat_platform_requests WHERE id = '${id}'`);
-  const [wrote] = await rows<{ n: number }>('QUEUE_TARGET', receiving, `SELECT COUNT(*) AS n FROM target_lines WHERE line = '${call}'`);
+const fate = async (id: string, call: string, from = caller, to = receiving) => {
+  const [row] = await rows<{ status: string; result: string | null }>('QUEUE_CALLER', from, `SELECT status, result FROM _substrat_platform_requests WHERE id = '${id}'`);
+  const [wrote] = await rows<{ n: number }>('QUEUE_TARGET', to, `SELECT COUNT(*) AS n FROM target_lines WHERE line = '${call}'`);
   return { status: row!.status, by: ((JSON.parse(row!.result ?? 'null') ?? {}) as { deliveryPath?: string }).deliveryPath ?? null, wrote: wrote!.n };
 };
 const attemptsOf = async (id: string) => (await rows<{ attempts: number }>('QUEUE_CALLER', caller, `SELECT attempts FROM _substrat_platform_requests WHERE id = '${id}'`))[0]!.attempts;
 
 /** One ask for the caller's drain, as the router makes it, or a broker. */
-const kick = async (over: object = {}) => {
+const kick = async (over: object = {}, from = caller) => {
   const ctx = createExecutionContext();
   await track(new RouterKicks(ctx, env as never).fetch(new Request('https://control-plane/internal/drain-scope', {
-    method: 'POST', body: JSON.stringify({ tenantId: tenant, scopeId: caller, platformRequests: true, ...over }),
+    method: 'POST', body: JSON.stringify({ tenantId: tenant, scopeId: from, platformRequests: true, ...over }),
   })));
   await waitOnExecutionContext(ctx);
   await settle();
 };
-const send = async (operation: string, call: string): Promise<string> => {
-  const stub = await appHost(bindings, CALLER).getScope(owner, tenant, caller);
-  const { id } = (await stub.invoke('caller/send', { operation, call })) as { id: string };
+const send = async (operation: string, call: string, from = caller, by = 'caller/send'): Promise<string> => {
+  const stub = await appHost(bindings, CALLER).getScope(owner, tenant, from);
+  const { id } = (await stub.invoke(by, { operation, call })) as { id: string };
   // The router's kick for the response that committed it.
-  await kick();
+  await kick({}, from);
   return id;
+};
+
+let serve: Record<'caller' | 'target', ReturnType<typeof deployment>>;
+/** The app materializes the scope and seats its owner. */
+const provisionInApp = async (name: 'caller' | 'target', scope: ScopeId) => {
+  const ctx = createExecutionContext();
+  const provisioned = await serve[name](new Request('https://app/internal/provision', {
+    method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: bindings.PLATFORM_SECRET as string },
+    body: JSON.stringify({ tenantId: tenant, scopeId: scope, owner }),
+  }), ctx);
+  expect(provisioned.status, await provisioned.clone().text()).toBe(201);
+  await waitOnExecutionContext(ctx);
 };
 
 beforeAll(async () => {
   host = await startPlatform();
-  const serve = { caller: deployment(bindings, CALLER), target: deployment(bindings, TARGET) };
+  serve = { caller: deployment(bindings, CALLER), target: deployment(bindings, TARGET) };
   bindings.DISPATCH = {
     get: (ref: string) => ({
       fetch: (input: string | Request, init?: RequestInit) =>
@@ -85,7 +98,7 @@ beforeAll(async () => {
   bindings.ALLOW_DEV_ACTOR = 'true';
   await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
   for (const [app, scope, name] of [[CALLER, caller, 'caller'], [TARGET, receiving, 'target']] as const) {
-    const version = app === CALLER ? finishing : ulid();
+    const version = app === CALLER ? finishing : targetVersion;
     await host.admin.registerVertical(staff, { slug: app, name, source: 'cli', ownerTenant: tenant });
     const publish = (id: string, record: object) => host.admin.publishVersion(staff, {
       id, verticalSlug: app, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
@@ -96,13 +109,7 @@ beforeAll(async () => {
     await host.admin.setVerticalServing(staff, app, { versionId: version, ref: `${name}-serving`, doClasses: [], migrationTag: 'v1' });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: app });
     await host.admin.activateScope(staff, tenant, scope);
-    const ctx = createExecutionContext();
-    const provisioned = await serve[name](new Request('https://app/internal/provision', {
-      method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: bindings.PLATFORM_SECRET as string },
-      body: JSON.stringify({ tenantId: tenant, scopeId: scope, owner }),
-    }), ctx);
-    expect(provisioned.status, await provisioned.clone().text()).toBe(201);
-    await waitOnExecutionContext(ctx);
+    await provisionInApp(name, scope);
   }
   await settle();
   // The scope hears that its calls are its broker's on the answer to its first ask.
@@ -250,5 +257,72 @@ describe('with calls pending', () => {
     await advance(20 * MINUTE);
     expect(await fate(lost, 'read-lost')).toEqual({ status: 'done', by: 'drain', wrote: 1 });
     expect(await reading()).toMatchObject({ ready: true, scopes: [{ retired: false, pending: 0, needs: [] }] });
+  }, 30_000);
+});
+
+describe("a named environment's calls, to the same environment of the target", () => {
+  const [staging, stagingTarget] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+  /** What the router was asked to place. It dispatches to the target's environment, as the directory pairs them. */
+  const placed: string[] = [];
+  const effects = (to: 'none' | 'own-connections') => host.admin.setEnvironmentEffects(staff, { tenantId: tenant, vertical: CALLER, name: 'staging' }, to);
+
+  beforeAll(async () => {
+    retire(true);
+    logs = vi.spyOn(console, 'log').mockImplementation(() => {});
+    for (const [app, name, scope, version] of [[CALLER, 'caller', staging, finishing], [TARGET, 'target', stagingTarget, targetVersion]] as const) {
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: scope, vertical: app, kind: 'preview', slug: previewScopeSlug(app, 'staging') });
+      await host.admin.activateScope(staff, tenant, scope);
+      await host.admin.bindScopeVersion(staff, tenant, scope, version);
+      await host.admin.defineEnvironment(staff, { tenantId: tenant, vertical: app, name: 'staging' });
+      await provisionInApp(name, scope);
+    }
+    bindings.PEER_CALLS = {
+      invoke: async (from: { vertical: string; scopeId: string }, request: { operation: string; input?: unknown; idempotencyKey: string }) => {
+        placed.push(request.idempotencyKey);
+        const ctx = createExecutionContext();
+        try {
+          const answer = await serve.target(new Request('https://vertical/internal/vertical-invoke', {
+            method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: bindings.PLATFORM_SECRET as string },
+            body: JSON.stringify({
+              caller: { vertical: from.vertical, scope: from.scopeId }, tenantId: tenant, scopeId: stagingTarget,
+              operation: request.operation, input: request.input, idempotencyKey: request.idempotencyKey,
+            }),
+          }), ctx);
+          return answer.ok ? { ok: true, result: ((await answer.json()) as { result: unknown }).result } : { ok: false, status: answer.status, code: 'unavailable', message: '' };
+        } catch {
+          return { ok: false, status: 503, code: 'unavailable', message: '' };
+        } finally {
+          await waitOnExecutionContext(ctx);
+        }
+      },
+    };
+  }, 60_000);
+
+  it.each(['none', 'own-connections'] as const)('with its effects %s: the environment\'s own broker takes each to its end, past the drain\'s hold, and production is never asked', async (given) => {
+    await effects(given);
+    target.health = 'well';
+    // The scope hears whose its calls are on its next ask, which the first call makes.
+    await send('target/write', `env-${given}-first`, staging);
+    await advance(MINUTE);
+    target.health = 'away';
+    const long = `env-${given}-long`;
+    const id = await send('target/write', long, staging);
+    await advance(12 * MINUTE);
+    expect(await reading()).toMatchObject({
+      ready: true, gaps: [], scopes: expect.arrayContaining([expect.objectContaining({ scopeId: staging, environment: 'staging', owner: 'broker', brokerFinishes: true, retired: true, pending: 1, atBroker: 1 })]),
+    });
+    target.health = 'well';
+    await advance(20 * MINUTE);
+    expect(await fate(id, long, staging, stagingTarget)).toEqual({ status: 'done', by: 'broker', wrote: 1 });
+    expect(await rows('QUEUE_TARGET', receiving, `SELECT line FROM target_lines WHERE line = '${long}'`)).toEqual([]);
+    expect(placed).toContain(id);
+  }, 30_000);
+
+  it('given no connections, whatever else it queues is settled inert, as before', async () => {
+    await effects('none');
+    const mail = await send('', '', staging, 'caller/mail');
+    await advance(12 * MINUTE);
+    const [row] = await rows<{ status: string; last_error: string }>('QUEUE_CALLER', staging, `SELECT status, last_error FROM _substrat_platform_requests WHERE id = '${mail}'`);
+    expect(row).toEqual({ status: 'failed', last_error: INERT_SCOPE_REASON });
   }, 30_000);
 });

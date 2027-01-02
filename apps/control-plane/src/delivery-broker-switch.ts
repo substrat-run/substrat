@@ -57,8 +57,8 @@
  *   peer calls (`peer-invoke`) to the broker's own delivery (`wake.brokerPeer`), instead of the live
  *   receiver's ask to drain the scope. The broker then asks this control plane to deliver each call by
  *   itself (`peerIntent` on `/internal/drain-scope`), which runs the drain's own step for it. Like the
- *   lake, it means something only where the app is live, and only for a production install: a named
- *   environment's queued call stays the drain's. **Off by default.** Removing an entry stops owing new
+ *   lake, it means something only where the app is live. A named environment's queued calls are its own
+ *   broker's too, while they are placed at all (`ENVIRONMENT_QUEUED_PEER_CALLS`). **Off by default.** Removing an entry stops owing new
  *   calls to it, and a call already owed it is answered `owned: false` at its next attempt, which hands
  *   it to the live receiver and so to the drain; the call is keyed by the intent id on both paths and
  *   settled by compare-and-set, so it runs once whichever path takes it.
@@ -83,6 +83,7 @@
  * twice; the hold only decides who asks first.
  */
 import { PRODUCTION_ENVIRONMENT, tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contracts';
+import { environmentQueuedPeerCallsOn } from './environment-queued-peer-calls.js';
 
 /** What a scope is told. The scope side still knows `shadow`, which no control plane says any more. */
 export type DeliveryBrokerMode = 'off' | 'live';
@@ -148,6 +149,7 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_RELAY?: string;
     ENVIRONMENT_BROKER_RELAY?: string;
     DELIVERY_BROKER_PEER?: string;
+    ENVIRONMENT_QUEUED_PEER_CALLS?: string;
   },
   provisional = true,
 ): {
@@ -181,8 +183,10 @@ export function deliveryBrokerSwitchesOf(
   relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
   /**
    * D-90 (§5): whether this tenant and app's scopes in `environment` (production when omitted) owe their
-   * queued peer calls to the broker's own delivery. Only ever true where `modeFor` is `live`, and only for
-   * production's scopes.
+   * queued peer calls to the broker's own delivery. Only ever true where `modeFor` is `live`. A named
+   * environment's count only while its queued calls are placed at all (`ENVIRONMENT_QUEUED_PEER_CALLS`): its
+   * broker then has them placed through the router as the drain does. Stopped, they stay the drain's, which
+   * settles them inert.
    */
   peerFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
@@ -220,7 +224,8 @@ export function deliveryBrokerSwitchesOf(
       (environment === undefined || environment === PRODUCTION_ENVIRONMENT || env.ENVIRONMENT_BROKER_RELAY === 'on') &&
       modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
     peerFor: (tenantId, app, environment) =>
-      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(peer, tenantId, app),
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT || environmentQueuedPeerCallsOn(env.ENVIRONMENT_QUEUED_PEER_CALLS)) &&
+      modeFor(tenantId, app) === 'live' && listed(peer, tenantId, app),
   };
 }
 

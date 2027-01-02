@@ -30,6 +30,7 @@ import {
 } from '../src/platform-drain.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from '../src/vertical-client.js';
+import { brokerPeerDelivery } from '../src/broker-peer-delivery.js';
 
 /**
  * The ASYNCHRONOUS leg of a peer call (#1706) — the one module code can use, since an
@@ -718,6 +719,55 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
     expect((await handler()(from(deskProd), call())).status).toBe('done');
     expect(dispatched).toBe(1);
     expect(placed).toEqual([]);
+  });
+
+  /**
+   * D-90 (§5): the broker's own delivery of the same call, as the control plane wires it where an
+   * environment's queued calls are switched on: the drain's `environmentKind` and the handler's
+   * `placeEnvironmentCall`, from one copy of the deps.
+   */
+  const brokerDelivers = (s: ScopeId, environmentKind = true) =>
+    brokerPeerDelivery({
+      host,
+      actor: staff,
+      resolveVerticalForScope: async () =>
+        ({ verticalInvoke: async () => ((dispatched += 1), { via: 'production' }) }) as unknown as VerticalClient,
+      placeEnvironmentCall: async (caller: PeerCaller, request: PeerCallRequest) => (placed.push({ caller, request }), answer()),
+      contextOf: async (tenant, scope) => {
+        const record = await host.admin.getScopeRecord(staff, tenant, scope);
+        return {
+          tenantId: tenant,
+          scopeId: scope,
+          vertical: DESK,
+          scope: { kind: record!.kind, forkedFrom: record!.forkedFrom ?? null },
+          lifecycle: { scope: 'active' as const, tenant: 'active' as const },
+        };
+      },
+      ...(environmentKind ? { options: () => ({ environmentKind: (kind: string) => kind === PEER_INVOKE_KIND }) } : {}),
+    })({ tenantId: t, scopeId: s }, call());
+
+  it("on the broker's own delivery, is placed through the router as on the drain, and never dispatched to production", async () => {
+    const answered = await brokerDelivers(deskStaging);
+    expect(answered).toMatchObject({
+      settle: { status: 'done', result: { invoked: 'customer/list', result: { listed: 1 }, environment: true, deliveryPath: 'broker' } },
+    });
+    expect(placed).toHaveLength(1);
+    expect(placed[0]!.caller).toEqual({ vertical: DESK, tenantId: t, scopeId: deskStaging, calls: null, depth: 0 });
+    expect(dispatched).toBe(0);
+  });
+
+  it("on the broker's own delivery, an environment with no pair is refused there and reaches nothing, production's install least of all", async () => {
+    expect(await brokerDelivers(deskQa)).toMatchObject({
+      settle: { status: 'failed', lastError: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } },
+    });
+    expect(placed).toEqual([]);
+    expect(dispatched).toBe(0);
+  });
+
+  it("on the broker's own delivery without the environment's kind, the call is settled inert, as the drain settles it", async () => {
+    expect(await brokerDelivers(deskStaging, false)).toMatchObject({ settle: { status: 'failed', lastError: INERT_SCOPE_REASON } });
+    expect(placed).toEqual([]);
+    expect(dispatched).toBe(0);
   });
 
   it("the router's answer decides: unavailable or a 5xx stays pending, a refusal fails, and neither journals the target's text", async () => {
