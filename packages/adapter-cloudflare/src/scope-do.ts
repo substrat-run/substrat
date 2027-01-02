@@ -1006,6 +1006,8 @@ export interface ScopeDoEnv {
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   /** #3316: the vertical's slug, injected at upload beside the dataset, stamped on each point. */
   SUBSTRAT_VERTICAL?: string;
+  /** #3535: set by the platform's object in front of a plugin's facet, and by nothing else: this scope is inside a host app. */
+  SUBSTRAT_INSIDE_HOST?: string;
   /** #3316: `live` on the serving script, `preview` on a version's own script, as the upload says. */
   SUBSTRAT_SCRIPT_KIND?: string;
   /**
@@ -20695,6 +20697,11 @@ function scopeClass(
         requestPlatform: (request: PlatformRequestInput): PlatformRequestId => {
           assertWrites('ctx.requestPlatform');
           const input = platformRequestInput.parse(request);
+          // #3535: no drain reads a plugin's scope, so a stored request would wait for ever and the operation
+          // would say it was made. Nothing relies on this for safety: what is never read asks for nothing.
+          if (this.env.SUBSTRAT_INSIDE_HOST) {
+            throw substratError('precondition_failed', `ctx.requestPlatform: a plugin inside its host app asks the platform for nothing yet ('${input.kind}')`);
+          }
           // #1672: the COMPLETE parsed request — its `kind` is persisted as surely as its payload.
           assertNoSecret('ctx.requestPlatform', input, minted);
           // #1474: a platform-authored kind (`sweep-runs`) never comes from module code —
