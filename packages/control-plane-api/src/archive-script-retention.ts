@@ -1,6 +1,7 @@
 import { channelHistoryEntry, type AppEnvironment, type ChannelHistoryEntry, type PlatformActorId, type Scope, type Vertical, type VerticalVersion } from '@substrat-run/contracts';
 import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { BrokerScriptHeld } from './broker-script-hold.js';
 import { MOVED_FROM_NAMES_PER_READ, movedFromHolds, movedFromRefusal, unrecordedMovesRefusal } from './moved-from-scripts.js';
 import { settleRecordsGoneWithScript } from './scope-copy-cleanup.js';
 import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
@@ -184,17 +185,19 @@ export async function recentlyPromotedVersions(
   return new Set([...recent, ...unreadable]);
 }
 
-/** Every copy-ledger entry of the given scopes, read scope by scope. */
+/** Every copy-ledger entry of the given scopes, read scope by scope; null where that takes over `most` reads, never a part. */
 async function heldCopies(
-  admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[],
-): Promise<ScopeScriptCopy[]> {
+  admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[], most: number,
+): Promise<ScopeScriptCopy[] | null> {
   // Paged per scope: the ledger's cursor is only a position within one scope's entries, and both
   // hosts refuse it without one. A reaped scope's are never read: deleting the script is how a copy a reap
   // stranded ends (#5537).
   const out: ScopeScriptCopy[] = [];
+  let reads = 0;
   for (const scope of scopes) {
     let after: { scriptRef: string; moveId: string } | undefined;
     for (;;) {
+      if (++reads > most) return null;
       const page = await admin.listScopeScriptCopies(actor, { tenantId: scope.tenantId, scopeId: scope.id, limit: 100, ...(after ? { after } : {}) });
       out.push(...page);
       const last = page[page.length - 1];
@@ -211,16 +214,24 @@ export async function archiveScriptHoldsOf(
   /** The app's scopes when the caller already read them. */
   read?: readonly Scope[],
 ): Promise<ArchiveScriptHolds> {
+  return (await holdsWithin(admin, actor, vertical, read, Number.POSITIVE_INFINITY))!;
+}
+
+/** The same, or null where the ledger takes over `most` reads. */
+async function holdsWithin(
+  admin: HostAdmin, actor: PlatformActorId, vertical: Vertical, read: readonly Scope[] | undefined, most: number,
+): Promise<ArchiveScriptHolds | null> {
   const scopes = read ?? await admin.listScopes(actor, { vertical: vertical.slug });
   const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
   const promoted = await promotionHoldsOf(admin, actor, vertical.slug);
-  return {
+  const copies = await heldCopies(admin, actor, scopes.filter((s) => s.status !== 'reaped'), most);
+  return copies && {
     vertical,
     recentlyPromoted: promoted.recent,
     unreadablyPromoted: promoted.unreadable,
     scopes,
     environments,
-    copies: await heldCopies(admin, actor, scopes.filter((s) => s.status !== 'reaped')),
+    copies,
   };
 }
 
@@ -241,7 +252,7 @@ export interface ArchiveScriptPass {
    * Let go by the app's own directory rows, then kept, and why: a scope was moved from it, or it declares a class
    * of the app's own that the serving script does not carry or that could not be read. Also one marked and then kept,
    * its mark taken back: a hold read after the mark (a bind or preview that landed before it) still needs the
-   * script. A later pass judges the version from scratch.
+   * script, or its delivery broker is being moved or is shut. A later pass judges the version from scratch.
    */
   readonly held: { ref: string; reason: string }[];
   /** Apps whose holds would not fit what was left of the pass's subrequest budget, left for a later pass. */
@@ -281,7 +292,8 @@ export async function pruneArchiveScripts(
       return (...args: unknown[]) => { pass.subrequests++; return (value as (...a: unknown[]) => unknown).apply(target, args); };
     },
   });
-  const deleteScript: DeleteVerticalScriptFn = (ref) => { pass.subrequests++; return deps.deleteScript(ref); };
+  // The delete, and the hold its deleter takes and drops around it (`brokerSafeDeleter`).
+  const deleteScript: DeleteVerticalScriptFn = (ref) => { pass.subrequests += 3; return deps.deleteScript(ref); };
   const readBindings: ReadScriptBindingsFn = (ref) => { pass.subrequests++; return deps.readBindings(ref); };
   /** The app's own classes on the script it is served from, or null when they cannot be read. An app served from none carries none. */
   const servingClasses = async (ref: string | null | undefined) => {
@@ -323,21 +335,32 @@ export async function pruneArchiveScripts(
     if (!versions.length) continue;
     const scopes = await admin.listScopes(actor, { vertical: vertical.slug });
     const reading = Math.min(ARCHIVE_SCRIPTS_READ_PER_APP, versions.length);
-    const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, reading);
     // One read of the holds is the environments, the promotions and one ledger page per live scope. Then the scopes
     // moved from the scripts read, by name, the serving script's bindings, and two reads a script. A delete pass
-    // reads all but the last twice (the holds with the app and its scopes again) and spends up to three
-    // calls a version (mark, delete, and the undo or the ledger read after the delete), and one a script whose
-    // earlier mark is taken back.
+    // reads all but the last twice (the holds with the app and its scopes again) and spends up to five calls a
+    // version (mark, delete between the deleter's own hold and its release, and the undo or the ledger read after
+    // the delete), and one a script whose earlier mark is taken back. It deletes as many of the scripts it reads as
+    // what is left pays for, and an app that leaves none is a later pass's.
     const live = scopes.filter((s) => s.status !== 'reaped').length;
-    const read = live + 3;
+    let read = live + 3;
     const named = Math.ceil(reading / MOVED_FROM_NAMES_PER_READ) + 1;
-    const cost = read + named + 2 * reading + (opts.mode === 'delete' ? read + 2 + named + 3 * room + reading : 0);
-    if (pass.subrequests + cost > budget) {
+    const cost = (of: number) => read + named + 2 * reading + (opts.mode === 'delete' ? read + 2 + named + 5 * of + reading : 0);
+    const spent = pass.subrequests;
+    const roomLeft = () => {
+      let of = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, reading);
+      while (of > 0 && spent + cost(of) > budget) of--;
+      return of;
+    };
+    // A scope whose ledger is longer than a page costs more, known only by reading it: read whole within what is
+    // left beside one version, or not used.
+    const more = budget - spent - cost(1);
+    const before = roomLeft() < 1 ? null : await holdsWithin(admin, actor, vertical, scopes, live + Math.floor(opts.mode === 'delete' ? more / 2 : more));
+    if (!before) {
       pass.skipped.push(vertical.slug);
       continue;
     }
-    const before = await archiveScriptHoldsOf(admin, actor, vertical, scopes);
+    read = Math.max(read, pass.subrequests - spent);
+    const room = roomLeft();
     const chosen = versions.filter((v) => refusal(vertical.slug, v, before) === null);
     // Unmarked first: a version an earlier pass marked is only a retry of a delete that may have failed,
     // and taken oldest-first it would fill every batch for the retry window while new candidates wait.
@@ -418,6 +441,13 @@ export async function pruneArchiveScripts(
         // The script and its storage are gone, so no removed scope's sign-in records are left there.
         await settleRecordsGoneWithScript(admin, actor, vertical.slug, ref, { deleted });
       } catch (err) {
+        const at = marked.get(version.id) ?? version.bundlePrunedAt;
+        if (err instanceof BrokerScriptHeld && at) {
+          // Nothing was sent: the script stands, and is served and judged again once its broker is open.
+          await admin.clearVersionBundlePruned(actor, vertical.slug, version.id, at);
+          pass.held.push({ ref, reason: err.message });
+          continue;
+        }
         pass.failed.push({ ref, error: err instanceof Error ? err.message : String(err) });
       }
     }

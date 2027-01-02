@@ -7,7 +7,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { dataSubjectId, errorCodeOf, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
 import { VerticalClient } from '@substrat-run/control-plane-api';
 import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, webCryptoSecretBox, type BrokerMessage } from '@substrat-run/kernel';
@@ -179,6 +179,35 @@ describe('the broker on the Durable Object (K-74)', () => {
     const settled = await runInDurableObject(object, async (_i, state) => state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY));
     expect(settled?.due).toBeUndefined();
     expect(settled?.marks?.event).toBeDefined();
+  });
+
+  it('a handoff refused for hours runs out of no attempts: the last wait repeats, the row stays, and the next answer takes it', async () => {
+    const test = deliveryBrokerTest();
+    const { t, s, stub, object } = await scopeOn(env.BROKER_SCOPE);
+    test.refusals = 1;
+    await stub.invoke('test/emit-event', {});
+    // 500 refusals at the last wait are more than three days of a broker that takes nothing.
+    await runInDurableObject(object, async (_i, state) => {
+      const h = await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY);
+      await state.storage.put(DELIVERY_HANDOFF_KEY, { ...h, retries: 500 });
+    });
+    test.refusals = 1;
+    const before = Date.now();
+    await fireHandoffRetry(env.BROKER_SCOPE, s);
+    const refused = await runInDurableObject(object, async (_i, state) => ({
+      handoff: await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY),
+      alarm: await state.storage.getAlarm(),
+      rows: state.storage.sql.exec('SELECT id FROM _substrat_outbox').toArray().length,
+    }));
+    expect(refused.handoff?.retries).toBe(501);
+    expect(refused.handoff!.due! - before).toBeGreaterThanOrEqual(HANDOFF_RETRY_MS.at(-1)!);
+    expect(refused.alarm).toBeLessThanOrEqual(refused.handoff!.due!);
+    expect(refused.rows).toBe(1);
+
+    await fireHandoffRetry(env.BROKER_SCOPE, s);
+    await drive(t);
+    expect(test.received.filter((m: BrokerMessage) => m.scopeId === s)).toHaveLength(1);
+    expect((await runInDurableObject(object, async (_i, state) => state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)))?.due).toBeUndefined();
   });
 
   const stateOf = (object: DurableObjectStub) =>
@@ -362,5 +391,35 @@ describe('the broker on the Durable Object (K-74)', () => {
     await drive(t);
     expect(await dead()).toEqual([]);
     expect(delivered()).toEqual([first]);
+  });
+
+  // Between two objects a throw keeps its text only, so the code is read back from it (`brokerErrorOf`).
+  it('being moved, answers staff and an erasure `unavailable`, and the person is erased when asked again', async () => {
+    const { t, s, stub } = await scopeOn(env.BROKER_SCOPE);
+    const subject = dataSubjectId.parse(ulid());
+    await stub.invoke('test/emit-event', { subject, secret: 'erased-after-the-move' });
+    const bodies = () =>
+      runInDurableObject(brokerStub(env.TEST_DELIVERY_BROKER, t), (_i, state) => JSON.stringify(state.storage.sql.exec('SELECT body FROM broker_messages').toArray()));
+    expect(await bodies()).toContain('erased-after-the-move');
+    const app = new Hono<{ Bindings: Record<string, unknown> }>();
+    mountPlatformSurface(app, { platformSecret: () => 'secret', hostFor: () => ({}) as VerticalScopeHost, roles: [], ownerRoleKey: 'admin' });
+    const bindings = { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP };
+    const door = new VerticalClient({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init), bindings)) as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const host = new CloudflareScopeHost({ scope: env.BROKER_SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+    const state = deliveryBrokerTest();
+    state.moving = true;
+    try {
+      await expect(door.brokerDeadLetters(t, {}, false)).rejects.toMatchObject({ status: 503 });
+      const refused = await host.admin.shredSubject(staff, t, s, subject).then(() => null, (err: unknown) => err);
+      expect(errorCodeOf(refused)).toBe('unavailable');
+      expect(await bodies()).toContain('erased-after-the-move');
+    } finally {
+      state.moving = false;
+    }
+    await host.admin.shredSubject(staff, t, s, subject);
+    expect(await bodies()).not.toContain('erased-after-the-move');
   });
 });

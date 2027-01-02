@@ -1423,8 +1423,10 @@ route refuses a two-class bundle whose adapter-cloudflare does not keep the obje
 serves, an empty broker over a tenant's object scopes delivers each intent once, the emptied broker
 wakes as the supervisor, and the read budget.
 
-**Moving a broker between the two forms** (step B, `broker-mover.ts`). The move is written and tested, and
-nothing asks for one: no route reaches `askMove`, so no broker changes form by it. Every broker of an app
+**Moving a broker between the two forms** (step B, `broker-mover.ts`). Staff ask for one, through the control
+plane, for one broker on one script (`POST …/broker/move`, `broker-move-door.ts`), and only where
+`BROKER_MOVES` is on; it is off by default. The control plane asks the app's own deployment, on
+`/internal/broker/move`, and the supplied broker class forwards the call. Every broker of an app
 that keeps both forms is opened through `MovableBroker`, which answers through the form the storage chose.
 Asked, it stops at its own alarm: from there every call, an erasure included, is refused with
 `BrokerMoving`, which every caller takes as "ask again". The rows are copied into the other database and
@@ -1435,8 +1437,79 @@ itself, and the next call opens the new form. On the way back the facet's rows a
 object answers. A stop at any point leaves one whole side: the next wake begins another copy, and past the
 deadline the source serves again. Two key-value entries in the object hold it, `broker:moving` while a
 move runs and `broker:last-move` after one, which also keeps a broker without rows in the object form it
-was moved to. A version from before the move does not know a half copy, so whoever comes to ask for one
-must hold the script while it runs. Held by `packages/adapter-cloudflare/broker-facets/mover.test.ts`.
+was moved to. Held by `packages/adapter-cloudflare/broker-facets/mover.test.ts`.
+
+A move is asked with a limit on rows and bytes, both or neither, and never above a fixed most; the usual and
+the most are chosen, and not measured on a deployed object. It is also given a last moment, after which it
+copies nothing, and is refused where the served version was not pushed with both forms.
+
+**The hold on the script** (`broker-script-hold.ts`). A version from before the move does not know a half
+copy, nor a broker that is shut. So a move holds its script, exclusively, for five minutes at most, and every
+upload onto a script and every deletion of one takes a shared hold: a promote, a serve, a release into an
+earlier major, the platform's own rebuilds, and the passes that delete scripts. Whoever comes second is
+refused with a conflict before anything moved. An upload's or a deletion's
+hold is fifteen minutes, taken anew every five for as long as the write is waited for. A move's is dropped when the
+broker itself says that nothing moves; a call that got no answer leaves it to lapse. **Owed before the first turn of a script** (a change of what it
+binds as `SCOPE`): a turn and a broker's move have to refuse each other. This hold alone does not do that.
+
+**Putting a broker back** (`broker-door.ts`). The rows from before a move into the facet are deleted in the
+switch, so the way back to them is a point-in-time recovery of the object. That brings back rows of people
+erased since, so a recovered object must not answer before those erasures have run again. It therefore opens
+shut: the switch reads the object's bookmark after it wrote a note into the move's mark, and the note comes
+back with the recovery. Shut, a broker answers nobody, an erasure included, which stays owed; its alarm does
+nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/broker/move/<step>`:
+
+| Step | What it does |
+|---|---|
+| `shut` | shuts the facet, then reads its numbering, its daily counts, its erased people and the messages it took since the switch and still holds |
+| `put-back` | recovers the object to the bookmark of the switch; it comes back shut. Refused unless the call says `{ losesTaken: <the number shut read> }`, and where the broker was opened and shut again since that was read |
+| `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
+| `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
+| `undo` | recovers the object to where `shut` left it |
+
+**The ordinary way back is a move to `object`**: it copies every row the facet has, so nothing is lost. It needs a
+served version with both forms, so an app on the platform's host goes back in this order: serve such a version,
+move each broker, then the script. The script itself goes back only to a version that still ships the broker's
+facet, wherever its brokers live by then: the upload of any other is refused (below).
+
+A put-back is for a facet whose own rows can be read but not trusted. It restores none of the messages the facet
+took since the switch. **A facet that cannot be read has no way back for staff today**: `shut` reads it, and where
+it does not answer the broker stays shut and nothing is recorded, which `put-back` needs; a move to `object` reads
+the same rows. Owed before the first real move of a broker.
+
+After a put-back, a message that waited at the switch and was delivered since is offered again and not acted on
+again, however long ago the switch was:
+
+- **An intent, a peer call, an event for the lake**: the receiver first asks the sending scope, and a row the scope
+  has settled or pruned since reads as done (`liveIntentReceiver`, `peerIntentReceiver`, `lakeEventReceiver`). Tested
+  over a put-back for an intent alone (`door.test.ts`), and for the other two in the receivers' own kernel tests.
+- **An event for another app**: that app's scope drops it by its id, which its import journal keeps without an end
+  (`_substrat_imports`; only a replay staff ask for clears it). Read from the code, not tested over a put-back.
+- **Owed before the relay is bound anywhere** (`SUPERVISOR_RELAY_SERVICE`, unset everywhere): the outcome of a
+  request to another app is handed to the waiting scope under an idempotency key kept for 24 hours
+  (`relayResumeKey`), so one handed over before the put-back and older than that would run again.
+
+The control plane writes each call to the admin log before it is made and again with how it ended
+(`moveDeliveryBroker`). What `shut` read stands in that row: numbers, and the ids of erased people the
+directory does not know, of which none is expected. It also has the ids of the messages taken since the
+switch, at most 1,000 of them (`BROKER_TAKEN_KEPT`) beside their full number: past that the list does not name every
+message a put-back loses. Without that row nothing is put back, and what was put
+back is not opened. A facet that answers after a recovery was asked for is shut again and compared with the
+row: it answers only if it has everything the row says, and after every erasure ran in it. Where no recovery
+was asked for, the facet's rows are the newest there are, so `cancel` needs no row, and a `shut` that failed
+halfway is ended with it. An instance that has left the app since is still asked about, where the directory
+says it was on this script; any other the broker names is refused, by its id. The script is held
+for as long as the broker is shut, thirty days from the last read of its state (a read after that takes the
+hold again), and staff see an issue that says since when. A `shut` taking the hold and a read letting go of it
+wait for each other (`brokerShutLockKey`). An object also opens shut, with no call made, on the mark of a move that stopped at its
+switch; `open` opens that one too. **Not shown on a deployed object**: what a recovery of the object does to
+the facet's own rows, so nothing should rely on `undo`. Messages the facet took since the switch are listed
+and not put back. The facet's daily counts from the day of the switch on are read by `shut`, kept in its
+row (a thousand at most, the newest days first) and carried over by `open`, the higher number of each. A broker
+built before that says none: its counts go on from those of the switch, what the facet had not sent to the lake
+is lost, and on a day it had sent more, new counts are not seen there until they pass that number. Nothing
+bills or limits by these counts today. Held by `packages/adapter-cloudflare/broker-facets/door.test.ts` and
+`packages/control-plane-api/test/broker-move-door.test.ts`.
 
 **A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its
 brokers are facets, and the broker class as an object refuses every one of them. So pushing such a

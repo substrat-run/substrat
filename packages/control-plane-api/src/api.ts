@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRollbackRequested, type FacetRollbackWithdrawn, type FacetMoveAudit, type FacetMoveStateWire, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, unboundInstallsQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump, brokerMoveAsk, type BrokerMoveView, BROKER_MOVE_MOST, brokerPutBackAsk, brokerMoveStep, brokerMoveAudit, type BrokerMoveStep } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
@@ -466,7 +466,9 @@ import { ownerNamingRefusal } from './owner-naming.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
-import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
+import { brokerMoveDoor } from './broker-move-door.js';
+import { brokerScriptHolds, withBrokerScriptHolds, type BrokerScriptHolds } from './broker-script-hold.js';
+import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptRefs, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { storesNotMoved, storesNotMovedRefusal } from './tenant-stores-move.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
@@ -1412,6 +1414,16 @@ export interface ControlPlaneApiOptions {
    * of use beside it, since a broker's facet ships only beside a scope's.
    */
   brokerFacetApps?: ReadonlySet<string> | 'all';
+  /**
+   * Whether staff may have a delivery broker moved between its two forms (#3466, broker RFC §6.2). It stops one
+   * team's deliveries for the length of the copy, and deletes the rows it copied. Absent ⇒ off: no move and no
+   * stop for putting one back may begin, while a broker that is shut already can still be read, put back and opened.
+   */
+  brokerMoves?: boolean;
+  /** Whether an app's queued peer calls are its broker's to deliver (D-90 §5): a move is told, since the broker cannot see it. */
+  brokerPeerCalls?: (tenantId: TenantId, app: string) => boolean;
+  /** How long to wait before a broker that restarts is asked how it stands, each time: 1 s unless a test needs less. */
+  brokerMoveAskAgainMs?: number;
   /**
    * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
    * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
@@ -13037,6 +13049,77 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json(page);
   });
 
+  // #3466 (broker RFC §6.2): where the app's delivery broker lives, read, moved, and put back. Staff only: on
+  // neither allowlist. The instance names the broker as it does for the queue; the script is the one that
+  // instance runs, or, for a read and for what ends a stop, `script`: one an earlier call was made on, whose
+  // instances have left it since, or the app with it. `broker-move-door.ts` has the rules.
+  const brokerMoveAt = async (c: Context<{ Variables: Vars }>) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    let app = scope.vertical;
+    let environment = await brokerEnvironmentOf(admin, actor, scope);
+    const asked = c.req.query('script');
+    if (asked !== undefined) {
+      const calls = (await admin.auditLog(actor, { tenantId, action: 'moveDeliveryBroker' }))
+        .map((r) => brokerMoveAudit.pick({ scopeId: true, app: true, environment: true, script: true }).strip().safeParse({ ...(r.after as object), scopeId: r.scopeId }).data)
+        .filter((r) => r?.script === asked);
+      // An instance a call was made through may have left the app since: the broker is still the one the call named.
+      const own = calls.find((r) => r!.scopeId === scopeId);
+      const known = calls.some((r) => r!.app === app);
+      if (!known && own) ({ app, environment } = own);
+      if (!known && !own && asked !== scope.servingRef) throw new ControlPlaneError(404, `no call on a delivery broker of this app was ever made on the script '${asked}'`);
+    }
+    const script = asked ?? scope.servingRef;
+    if (!app || !script) throw new ControlPlaneError(409, 'this instance runs on no serving script, so its delivery broker is not moved');
+    const client = await options.resolveVerticalRef?.(script, scope);
+    if (!client) throw new ControlPlaneError(501, `this control plane cannot reach the script '${script}'`);
+    return brokerMoveDoor({
+      admin, actor, tenantId, scopeId, app, script, client,
+      ...(environment ? { environment } : {}),
+      ...(options.brokerMoveAskAgainMs === undefined ? {} : { askAgainMs: options.brokerMoveAskAgainMs }),
+      peerCalls: environment === undefined && options.brokerPeerCalls?.(tenantId, app) === true,
+      refusal: async () => {
+        if (!options.brokerMoves) return 'moving a delivery broker is not switched on here';
+        if (script !== scope.servingRef || scope.status !== 'active') return `no active instance named here runs on the script '${script}'`;
+        const versionId = await versionOnScriptOf(admin, actor, scope);
+        if (!versionId || !(await brokerFacetRecordOf(admin, actor, app, { versionId }, false))?.recorded) {
+          return `the version on '${script}' was not pushed with a delivery broker that has both forms`;
+        }
+        return null;
+      },
+    });
+  };
+  const brokerMoveCalls = {
+    shut: (door) => door.shut(),
+    'put-back': (door, body) => door.putBack(brokerPutBackAsk.safeParse(body).data ?? null),
+    open: (door) => door.open(),
+    cancel: (door) => door.cancel(),
+    undo: (door) => door.undo(),
+  } satisfies Record<BrokerMoveStep, (door: ReturnType<typeof brokerMoveDoor>, body: unknown) => Promise<BrokerMoveView>>;
+  const brokerMoveAnswer = async (c: Context<{ Variables: Vars }>, run: (door: ReturnType<typeof brokerMoveDoor>) => Promise<BrokerMoveView>): Promise<Response> => {
+    try {
+      return c.json(await run(await brokerMoveAt(c)));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  };
+  app.get('/tenants/:tenantId/scopes/:scopeId/broker/move', (c) => brokerMoveAnswer(c, (door) => door.state()));
+  app.post('/tenants/:tenantId/scopes/:scopeId/broker/move', async (c) => {
+    const asked = brokerMoveAsk.safeParse(await c.req.json().catch(() => null));
+    if (!asked.success) return refuse(c, 'validation_failed', `say where it goes and, both or neither, the most it may copy: { to: 'facet' | 'object', limit?: { rows, bytes } }, at most ${BROKER_MOVE_MOST.rows} rows and ${BROKER_MOVE_MOST.bytes} bytes`);
+    return brokerMoveAnswer(c, (door) => door.move(asked.data));
+  });
+  app.post('/tenants/:tenantId/scopes/:scopeId/broker/move/:step', async (c) => {
+    const step = brokerMoveStep.safeParse(c.req.param('step'));
+    if (!step.success) return refuse(c, 'not_found', `no such call; there are ${brokerMoveStep.options.join(', ')}`);
+    const body: unknown = await c.req.json().catch(() => null);
+    return brokerMoveAnswer(c, (door) => brokerMoveCalls[step.data](door, body));
+  });
+
   // #4737: a read an app declares it serves to staff (`staffReads` on its platform surface), for one
   // scope. Staff only: on neither allowlist, so a builder or a tenant credential is refused. GET only,
   // and the deployment is asked at the one route that takes a NAME, so no other `/internal/*` route,
@@ -20924,12 +21007,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
     const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
-    // Staff read which team a refusal waits for; the app's owner reads that one does.
-    await admin.deleteVertical(actor, slug, { nameTenant: confinedTenant(c.get('principal')) === null });
-    if (!before || !options.deleteVerticalScript) return c.json({ slug, deleted: true });
-    const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript: options.deleteVerticalScript }, before);
-    console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));
-    return c.json({ slug, deleted: true, scripts });
+    const deleteScript = options.deleteVerticalScript;
+    return withBrokerScriptHolds(admin, actor, async (holds) => {
+      // #3466: before the app goes, so one whose broker is being moved or is shut is refused whole.
+      if (before && deleteScript) await holds.take(deletedAppScriptRefs(before), `the deletion of '${slug}'`);
+      // Staff read which team a refusal waits for; the app's owner reads that one does.
+      await admin.deleteVertical(actor, slug, { nameTenant: confinedTenant(c.get('principal')) === null });
+      if (!before || !deleteScript) return c.json({ slug, deleted: true });
+      const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript }, before);
+      console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));
+      return c.json({ slug, deleted: true, scripts });
+    });
   });
 
   // Who owned a vertical slug when (#2501): every period, opened when the slug was registered and
@@ -21234,9 +21322,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
-    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
-    await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
-    return wire;
+    return withBrokerScriptHolds(admin, actor, async (holds) => {
+      // #3466: no code goes onto a script whose broker is being moved or is shut. Asked only for a bundle that
+      // carries the broker's facet: a script whose broker can move takes no other (`brokerFacetDropRefusal`).
+      if (bundle.supplyBrokerFacet) await holds.take([ref], `the upload onto '${ref}'`);
+      await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
+      try {
+        await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
+      } catch (err) {
+        holds.keep();
+        throw err;
+      }
+      return wire;
+    });
   };
 
   /**
@@ -21559,6 +21657,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /** The version on the script a scope is pinned to: the app's, an earlier major's or an environment's; null where none is recorded. */
+  const versionOnScriptOf = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<string | null> => {
+    const { vertical, servingRef: ref } = scope;
+    if (!vertical || !ref) return null;
+    const serving = await admin.verticalServing(actor, vertical);
+    if (serving?.ref === ref) return serving.versionId;
+    const major = (await verticalOf(admin, actor, vertical))?.earlierMajors?.find((m) => m.ref === ref);
+    if (major) return major.versionId;
+    for (const env of await admin.listEnvironments(actor, scope.tenantId, vertical)) {
+      const at = env.serving?.ref === ref ? env.serving : env.earlierMajors?.find((m) => m.ref === ref);
+      if (at) return at.versionId;
+    }
+    return null;
+  };
+
   /**
    * The classes the script a scope lives on now has run: its serving record's (the app's, an earlier
    * major's or an environment's) when it is pinned to one, else its bound version's. `unread` when a
@@ -21732,7 +21845,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * scope-facets.md §8, before a promote moves anything: the script it would serve in place runs a version
    * whose push recorded the supervised broker's facet, and the incoming version ships none: by its record,
    * or, where its push recorded nothing, by its own bundle. A script whose current version recorded no
-   * facet is the only read for every other app, so a promote there fetches no bundle.
+   * facet is the only read for every other app, so a promote there fetches no bundle. `script` is the one the
+   * promote serves in place where that record stands: its broker can move, so the promote holds it.
    */
   const promoteBrokerFacetRefusal = async (
     admin: HostAdmin,
@@ -21740,7 +21854,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     versionId: string,
     earlierMajor?: number,
-  ): Promise<string | null> => {
+  ): Promise<{ refusal: string | null; script: string | null }> => {
     let script: { ref: string; versionId: string; doClasses: readonly string[] } | null;
     if (earlierMajor !== undefined) {
       script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
@@ -21748,12 +21862,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const serving = await admin.verticalServing(actor, slug);
       script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
     }
-    if (!script || script.versionId === versionId) return null;
     const current = await brokerFacetRecordOf(admin, actor, slug, script, false);
-    if (!current?.recorded) return null;
+    if (!script || !current?.recorded) return { refusal: null, script: null };
+    if (script.versionId === versionId) return { refusal: null, script: script.ref };
     const incoming = brokerFacetRecorded(await admin.versionManifest(actor, slug, versionId));
     const supply = incoming ?? (await bundleShipsBrokerFacet(admin, actor, slug, versionId, script.doClasses));
-    return brokerFacetDropRefusal(current, { versionId, supply }, script.ref);
+    return { refusal: brokerFacetDropRefusal(current, { versionId, supply }, script.ref), script: script.ref };
   };
 
   /**
@@ -22245,8 +22359,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(409, `another serve of the environment '${name}' is in progress: retry once it finishes`);
     }
     try {
-      return await serveEnvironmentClaimed(c, { deployVertical, fetchVerticalModules, resolveVerticalRef },
-        tenantId, slug, name, scope.id, versionId, firstRef, claim, acknowledge);
+      return await withBrokerScriptHolds(admin, actor, (holds) =>
+        serveEnvironmentClaimed(c, { deployVertical, fetchVerticalModules, resolveVerticalRef, holds },
+          tenantId, slug, name, scope.id, versionId, firstRef, claim, acknowledge));
     } finally {
       await admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
     }
@@ -22259,6 +22374,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       deployVertical: NonNullable<typeof options.deployVertical>;
       fetchVerticalModules: NonNullable<typeof options.fetchVerticalModules>;
       resolveVerticalRef: NonNullable<typeof options.resolveVerticalRef>;
+      /** Dropped as the serve ends. */
+      holds: BrokerScriptHolds;
     },
     tenantId: TenantId,
     slug: string,
@@ -22401,6 +22518,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // reads, so a refused serve deletes nothing; before the upload, so nothing about an old script can
     // leave this serve's upload without its record (the review on #4036); and before the record forgets
     // it, so a delete whose record failed is found again, deleted again (a 404) and forgotten by the next serve.
+    // #3466: held from here to the end of the serve, so one refused for its broker deletes nothing either.
+    if (brokerFacetDecision.supply) await deps.holds.take([ref], `the serve of '${name}'`);
     const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
@@ -23035,7 +23154,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}), ...rename, ...roles });
   });
 
-  app.post('/verticals/:slug/channels/:channel/promote', async (c) => {
+  app.post('/verticals/:slug/channels/:channel/promote', (c) => withBrokerScriptHolds(c.var.admin, c.get('actor'), (holds) => promoteAsked(c, holds)));
+  const promoteAsked = async (c: Context<{ Variables: Vars }, '/verticals/:slug/channels/:channel/promote'>, holds: BrokerScriptHolds): Promise<Response> => {
     const p = c.get('principal');
     const slug = await resolveVerticalId(c, c.req.param('slug'));
     // `prod` is the only channel (#509 retired dev/staging). A non-prod promote is refused
@@ -23199,8 +23319,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // scope-facets.md §8: nor a version without the broker facet onto a script whose brokers a supervisor serves.
     if (channel === 'prod' && incoming) {
-      const brokerDrop = await promoteBrokerFacetRefusal(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
-      if (brokerDrop) return refuseStatus(c, 422, brokerDrop);
+      const broker = await promoteBrokerFacetRefusal(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
+      if (broker.refusal) return refuseStatus(c, 422, broker.refusal);
+      // #3466: held from before anything moves to the end, so the channel never names what the upload is then refused.
+      if (broker.script) await holds.take([broker.script], `the promote of '${slug}'`);
     }
     // A version whose archive script the retention deleted has no bundle to serve: a promote, or a backout
     // to it, is refused before anything moves, rather than moving the channel onto code no upload can carry.
@@ -23742,7 +23864,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // #3134 part 4: the machine clients settled on the version's issuer scopes, when they moved.
       ...machineClientsAnswer(machineClients, confinedTenant(c.get('principal'))),
     });
-  });
+  };
 
   // The deploy seam (self-serve-deploy.md): a `substrat push` uploads a built bundle
   // here. The order is upload → record, deliberately: a failed record leaves an
@@ -27990,6 +28112,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!(await c.var.admin.claimEnvironmentServe(actor, input, claim, ENVIRONMENT_SERVE_LEASE_MS))) {
       return refuse(c, 'conflict', `a serve of the environment '${name}' is in progress: retry once it finishes`);
     }
+    const holds = brokerScriptHolds(c.var.admin, actor);
     try {
       // Read under the lease: a serve that finished while this call waited may have started the script.
       const env = (await c.var.admin.listEnvironments(actor, gate.tenantId, gate.slug)).find((e) => !e.production && e.name === name);
@@ -28013,6 +28136,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           }
         }
       }
+      // #3466: before the preview is reaped, so one whose broker is being moved or is shut is refused whole.
+      if (options.deleteVerticalScript) await holds.take([...(ref ? [ref] : []), ...earlierRefs], `the deletion of the environment '${name}'`);
       let storageStranded = false;
       try {
         if (preview) {
@@ -28050,6 +28175,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(storageStranded ? { storageStranded: true } : {}),
       });
     } finally {
+      await holds.release();
       await c.var.admin.releaseEnvironmentServe(actor, input, claim).catch(() => undefined);
     }
   });

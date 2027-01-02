@@ -12,7 +12,7 @@ import {
   SCOPE_GATE_REASONS,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import { PermissionDenied } from '@substrat-run/kernel';
+import { BROKER_MOVING, BROKER_SHUT, PermissionDenied } from '@substrat-run/kernel';
 import { Hono } from 'hono';
 import { classifyError, problemFor, problemOf } from '../src/errors.js';
 
@@ -214,6 +214,16 @@ describe('classifyError announces a status it read from a sentence', () => {
     // the classifier needs no `PermissionDenied` check of its own.
     const cloned = Object.assign(new Error(fresh('nope')), { name: 'PermissionDenied' });
     expect(classifyError(cloned)?.status).toBe(403);
+    expect(announcements()).toEqual([]);
+  });
+
+  it('answers 503 for a delivery broker being moved, or shut, whose throw kept only its text', () => {
+    for (const text of [BROKER_MOVING, BROKER_SHUT]) {
+      expect(problemFor(new Error(`Error: BrokerMoving: ${text}`))).toMatchObject({ status: 503, body: { code: 'unavailable', detail: text } });
+      // What a throw declared is its answer, whatever its sentence says.
+      expect(classifyError(substratError('permission_denied', text))).toEqual({ status: 403, message: text });
+      expect(classifyError(new HTTPException(422, { message: text }))).toEqual({ status: 422, message: text });
+    }
     expect(announcements()).toEqual([]);
   });
 

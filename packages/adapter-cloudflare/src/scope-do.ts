@@ -902,7 +902,7 @@ import {
   type HandoffState,
 } from './delivery-handoff.js';
 import { registerPlatformDeliveryBroker } from './delivery-broker-platform.js';
-import { advanceMarks, brokerName, deliveryModeOf, eventsOwed, handoffQueries, messagesOf, NEWEST_EVENT_SQL, pastUnowedEvents, senderDeliveryOf } from '@substrat-run/kernel';
+import { advanceMarks, brokerErrorOf, brokerName, deliveryModeOf, eventsOwed, handoffQueries, messagesOf, NEWEST_EVENT_SQL, pastUnowedEvents, senderDeliveryOf } from '@substrat-run/kernel';
 import {
   DELIVERY_HANDOFF_ENV,
   intentStateOf,
@@ -20400,7 +20400,8 @@ function scopeClass(
         throw substratError('unavailable', 'subject erasure: this scope cannot name its delivery broker, so its copies were not erased');
       }
       // #3639: the broker of the scope's environment, which the handoff state keeps after the mode went off.
-      await this.deliveryBroker(tenant.data, await this.handoffEnvironment())!.eraseSubject({ tenantId: tenant.data, scopeId: scope.data, subjectId, at });
+      await this.deliveryBroker(tenant.data, await this.handoffEnvironment())!.eraseSubject({ tenantId: tenant.data, scopeId: scope.data, subjectId, at })
+        .catch((err: unknown) => Promise.reject(brokerErrorOf(err)));
     }
 
     /**

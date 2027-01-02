@@ -5,11 +5,13 @@ import {
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   BROKER_DEAD_LETTERS_PATH,
+  BROKER_MOVE_PATH,
   BROKER_QUEUE_PATH,
   BROKER_RECEIVER_RESUME_PATH,
   BROKER_SEND_NOW_PATH,
   brokerQueueMoveAnswer,
   type BrokerQueueMoveAnswer,
+  type BrokerMoveCall,
   type BrokerQueueQuery,
   type BrokerResumeTarget,
   type BrokerSendNowTarget,
@@ -328,6 +330,9 @@ const REFUSAL_TEXT_MAX = 2000;
 
 /** How a refusal of an attachment read ends: what the caller holds of the file when it is thrown (#2514). */
 const NOTHING_READ = 'Nothing was read.';
+
+/** The broker's calls that wait inside it for its work to end or its facet's rows to be read (`broker-mover.ts`). */
+const BROKER_MOVE_SLOW: ReadonlySet<BrokerMoveCall['do']> = new Set(['shut', 'cancel', 'open']);
 /**
  * A streamed read's refusal can land after most of the file has been handed on: every chunk but the
  * held-back last one. So it says what those bytes are, and what to do with them, never "nothing".
@@ -2666,6 +2671,20 @@ export class VerticalClient {
       return brokerQueueMoveAnswer.parse(
         await this.postInternal<unknown>(path, { tenantId, ...(environment ? { environment } : {}), ...move.target }, `broker-queue-${move.verb}`),
       );
+    } catch (err) {
+      if (err instanceof ControlPlaneError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Track B, step B: one call on where the app's delivery broker lives, raw: `broker-move-door.ts` reads the
+   * answer. Null when the deployment runs no broker (404). `environment` as `brokerDeadLetters`'. A stop
+   * waits for its last alarm and for the facet's rows, so the calls that shut or open get two minutes.
+   */
+  async brokerMove(tenantId: TenantId, call: BrokerMoveCall, environment?: string): Promise<{ answer: unknown } | null> {
+    try {
+      return { answer: await this.postInternal<unknown>(BROKER_MOVE_PATH, { tenantId, ...(environment ? { environment } : {}), call }, `broker-move-${call.do}`, BROKER_MOVE_SLOW.has(call.do) ? 120_000 : 30_000) };
     } catch (err) {
       if (err instanceof ControlPlaneError && err.status === 404) return null;
       throw err;
