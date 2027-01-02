@@ -26,6 +26,7 @@ import type { EntryRoutes, Env } from './worker.generated.js';
 import { assistentTur, DygnstakNatt } from './assistent.js';
 import { turnstileGodkand } from './turnstile.js';
 import { startManifest } from './manifest.js';
+import { INGEN_DIALOG } from './operations.js';
 import type { ServiceRole } from './provision.js';
 
 /**
@@ -42,7 +43,7 @@ const COOKIE_DAGAR = 30;
 /** The dialog the cookie names, or a 404 shaped like any other missing dialog. */
 function nyckelFran(c: C): { dialogId: string; nyckel: string } {
   const [dialogId, nyckel] = (getCookie(c, COOKIE) ?? '').split('.');
-  if (!dialogId || !nyckel) throw substratError('not_found', 'dialog not found');
+  if (!dialogId || !nyckel) throw substratError('not_found', INGEN_DIALOG);
   return { dialogId, nyckel };
 }
 

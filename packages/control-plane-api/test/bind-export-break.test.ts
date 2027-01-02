@@ -149,6 +149,7 @@ describe('the bind gate route (#1756)', () => {
       authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(PUSH_SECRET)),
       tenantTokenSecret: TENANT_SECRET,
       pushTokenSecret: PUSH_SECRET,
+      movesOneWay: false, // the scope goes back to the exporting version, each on a script of its own
       resolveVerticalVersion: async (s, versionId) => {
         const ref = s === PRODUCER ? refOf.get(versionId) : undefined;
         return ref ? deployment(ref) : undefined;

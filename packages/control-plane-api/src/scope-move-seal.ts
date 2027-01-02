@@ -1,6 +1,6 @@
 import type { PlatformActorId, Scope, ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
+import { isPrimaryScope, MOVE_FLIP_MS, MOVE_SEAL_MS, type HostAdmin, type LoadMarker, type MoveUnheld } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, retryScopeScriptCopy } from './scope-copy-cleanup.js';
 import { storeHoldsData } from './scope-held.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -147,6 +147,50 @@ export async function endMove(
 }
 
 /**
+ * For now an install is moved one way: never onto a script it has been served from. Remove this, its option
+ * (`movesOneWay`), `refuseMoveBack`, the two lines that call it and the sentence in `apps/docs/guide/deploying.md` when a
+ * way back by a move is released.
+ */
+export const MOVES_ONE_WAY = true;
+
+/** Refuse to move an install onto a script it was served from before. A preview or a fork is a copy, and is not held to it. */
+export async function refuseMoveBack({ admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string): Promise<void> {
+  if (!isPrimaryScope(scope)) return;
+  const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
+  // The script a move that landed left: it names the marker it read there, or its target is `done` and it is not. A move
+  // that did not land settles its source without a marker, and one that copied again settles both its ends `done`.
+  const servedThere = copies.some((c) => c.scriptRef === script && c.role === 'source' && (c.loadStamp !== null
+    || (c.state !== 'done' && copies.some((o) => o.moveId === c.moveId && o.role === 'destination' && o.state === 'done'))));
+  if (!servedThere) return;
+  throw new InstallLeft(
+    409,
+    'This app has already run where you asked to move it, and for now an app is moved one way at a time, never back. Nothing was changed: ' +
+      'it runs where it did, with all its data. You can keep using it there. If you need to go back, write to us',
+    'it has already run where this would move it, and for now an app is moved one way at a time, never back; it is served as it was. ' +
+      'If it needs to go back, write to us',
+  );
+}
+
+/**
+ * Refuse to move an install without its data onto a script an earlier move of it was given to load, however that move
+ * ended: what it loaded may be there, and may still be on its way or about to be emptied. A move with the data loads over
+ * it and is fenced on what it finds, so it is not held to this. The move without data writes an entry of its own that
+ * names no load, so one that failed can be made again. This stays whichever way an install may be moved.
+ */
+export async function refuseOntoEarlierLoad(
+  { admin, actor }: { admin: HostAdmin; actor: PlatformActorId }, scope: Scope, script: string,
+): Promise<void> {
+  if (!isPrimaryScope(scope)) return;
+  const copies = await listAllScopeScriptCopies(admin, actor, scope.tenantId, scope.id);
+  if (!copies.some((c) => c.scriptRef === script && c.role === 'destination' && c.loadStamp !== null)) return;
+  throw new ControlPlaneError(
+    409,
+    `An earlier move of this app took its data to '${script}', so it cannot be moved there without its data. Nothing was moved. ` +
+      'Move it there with its data instead: send this again without `abandonData`',
+  );
+}
+
+/**
  * A move onto a script the scope was moved off before loads over the copy left there, so that copy has to be what the
  * earlier move read. One that was written to since is kept for staff, as its clean-up keeps it, and the move refused.
  *
@@ -244,9 +288,10 @@ async function tellStaffOfHeldTarget({ admin, actor }: { admin: HostAdmin; actor
  * `undefined` where the script keeps no marker.
  */
 export async function judgeMoveTarget(
-  input: { admin: HostAdmin; actor: PlatformActorId; retry: Retry }, scope: Scope, script: string, holder: VerticalClient,
+  input: { admin: HostAdmin; actor: PlatformActorId; retry: Retry; oneWay: boolean }, scope: Scope, script: string, holder: VerticalClient,
 ): Promise<LoadMarker | undefined> {
   const { admin, actor, retry } = input;
+  if (input.oneWay) await refuseMoveBack(input, scope, script);
   const left = await refuseOverChangedCopy(input, scope, script, holder);
   if (left) return left;
   let at: LoadMarker | 'unfenced';
