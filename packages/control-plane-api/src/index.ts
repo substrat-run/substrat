@@ -662,6 +662,7 @@ export {
   kernelFreeMoveRefusal,
   versionsNotKnownKernelFree,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,

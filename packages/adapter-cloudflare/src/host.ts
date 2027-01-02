@@ -18995,15 +18995,12 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * K-69 (#3540): whether this scope's running version was recorded at push as one whose scopes can take
-   * the outbox prune over from the pass (`platformLakePruneHandOff`), and that version's id, which the
+   * the outbox prune over from the pass (`platformLakePruneHandOff`, beside `platformLakePruneJudged`), and that version's id, which the
    * pass hands the scope with the hand-over so a later push or rollback voids it. Read as
    * {@link brokerRetirementVerdict} reads, so the two place a scope alike; `false` for anything else.
    */
   async lakePruneHandOff(scope: Scope): Promise<{ versionId: string } | false> {
-    const running = await this.runningManifestOf(scope);
-    if (typeof running === 'string') return false;
-    const recorded = storedDeployManifest.shape.platformLakePruneHandOff.safeParse(Reflect.get(running.manifest, 'platformLakePruneHandOff'));
-    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+    return this.lakePruneMarked(scope, 'platformLakePruneHandOff');
   }
 
   /**
@@ -19011,10 +19008,15 @@ export class CloudflareScopeHost implements ScopeHost {
    * prune (`platformLakePruneAsk`), with that version's id; read as {@link lakePruneHandOff} reads. `false` for anything else.
    */
   async lakePruneAsk(scope: Scope): Promise<{ versionId: string } | false> {
+    return this.lakePruneMarked(scope, 'platformLakePruneAsk');
+  }
+
+  /** Either mark counts only beside `platformLakePruneJudged`: an older version takes a prune its alarm never judged. */
+  private async lakePruneMarked(scope: Scope, mark: 'platformLakePruneHandOff' | 'platformLakePruneAsk'): Promise<{ versionId: string } | false> {
     const running = await this.runningManifestOf(scope);
     if (typeof running === 'string') return false;
-    const recorded = storedDeployManifest.shape.platformLakePruneAsk.safeParse(Reflect.get(running.manifest, 'platformLakePruneAsk'));
-    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+    const recorded = [mark, 'platformLakePruneJudged'].every((key) => Reflect.get(running.manifest, key) === true);
+    return recorded ? { versionId: running.versionId } : false;
   }
 
   /**

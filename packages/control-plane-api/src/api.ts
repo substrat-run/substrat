@@ -764,6 +764,7 @@ import {
   SCOPE_STATUSES_WITH_ROWS,
   INSTALLS_READ,
   platformLakePruneHandOffDecision,
+  platformLakePruneJudgedDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -23773,6 +23774,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // K-74: and whether they ask for it themselves, so the pass may leave them for good.
     const lakePruneAsk = platformLakePruneAskDecision(brokerSupply, { modules });
+    // K-69 (#3540): and whether, either way, only once their own alarm has judged it; without it the pass keeps them.
+    const lakePruneJudged = platformLakePruneJudgedDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
     // Read off every uploaded module, re-decided at each push and never inherited from the version before it.
     const kernelScope = platformKernelScopeDecision({ modules });
@@ -24052,7 +24055,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply,
+            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply, platformLakePruneJudged: lakePruneJudged.supply,
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
             ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
             platformScopeFacet: facetSupply.supply, platformBrokerFacet: brokerFacetSupply.supply }),
