@@ -29,6 +29,9 @@
  *   one that runs without the platform's entry is skipped (`no-entry`), never recorded as verifying.
  *   So is one whose version holds no stored manifest to read it by (`no-manifest`): it was uploaded
  *   before manifests were kept, and only pushing it again can change that.
+ * - **A script whose doors' props cannot be read is not written, and says what differs.** Its key lists,
+ *   state or audience are not what an upload is given now, and only an upload brings them (`props-unread`).
+ *   An applied pass records what it carries, so its record is confirmed, and out of date.
  * - **One script's failure is that script's.** It is reported, recorded as an operational failure by
  *   reason, and the pass goes on.
  * - **Never written from a read it cannot recognise.** A settings read that is empty, or carries neither
@@ -66,7 +69,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { wholeInstallsOf } from './installs-mark.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
-import { applyWireSettings, CONCURRENT_RETRIES, type WireBindingTypes, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
+import { applyWireSettings, CONCURRENT_RETRIES, type WireBindingTypes, type WireSettingsApi, type WireSettingsCarried, type WireSettingsOutcome } from './wire-settings.js';
 import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wirePlatformHostOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
@@ -129,10 +132,15 @@ export interface WireWalkScript {
   readonly versionId: string | null;
   readonly kind: 'serving' | 'version';
   readonly action: WireWalkAction;
-  /** The settings that differ (`would-change`, `updated`), by name. */
+  /** The settings that differ (`would-change`, `updated`, `props-unread`), by name. */
   readonly changes?: readonly string[];
   /**
-   * Why it failed (`concurrent-change`, `serve-in-flight`, `verify`, `entry-unknown`, `settings`,
+   * For `props-unread`: what the script carries and what it would be given, key ids and never a key, and
+   * whether the pass recorded what it carries. `carries` is null where the settings could not be read as such.
+   */
+  readonly differs?: { readonly carries: WireSettingsCarried | null; readonly gives: WireSettingsCarried; readonly recorded: boolean };
+  /**
+   * Why it failed (`concurrent-change`, `serve-in-flight`, `verify`, `props-unread`, `entry-unknown`, `settings`,
    * `settings-refused`, `per-deployment` or `record`), or was skipped (`no-entry`, `no-manifest`).
    */
   readonly reason?: string;
@@ -497,6 +505,15 @@ export async function runWireWalk(
         .join('; ');
       return types.length > TYPES_NOTED ? `${noted}; and ${types.length - TYPES_NOTED} more` : noted;
     };
+    /** What a script's settings say against what it would be given, where they differ: states, a script name and key ids. */
+    const differsNote = (carries: WireSettingsCarried | null, gives: WireSettingsCarried) => {
+      if (!carries) return 'its wire settings are missing or cannot be read as an upload gives them';
+      const said = (x: string | null | readonly string[]) => (x === null || x.length === 0 ? 'none' : typeof x === 'string' ? x : x.join(' '));
+      const parts = ([['state', 'state'], ['audience', 'audience'], ['router keys', 'routerKids'], ['platform keys', 'platformKids']] as const)
+        .filter(([, k]) => said(carries[k]) !== said(gives[k]))
+        .map(([label, k]) => `${label} ${said(carries[k])}, would be given ${said(gives[k])}`);
+      return parts.length > 0 ? `it carries ${parts.join('; ')}` : 'it carries the same state, audience and keys, written differently';
+    };
     const holdNote = (held: boolean) => (held ? 'held until a person looks' : 'and the hold itself could not be written: look at it now');
 
     try {
@@ -590,12 +607,28 @@ export async function runWireWalk(
             'secret-held',
             `it holds ${named(outcome.bindings)} as a secret binding, which the walk never writes over: nothing was written; a person removes the secret, then walks again`,
           );
-        case 'props-unread':
-          // Nothing was written: the write sends back what was read, and these would lose their props.
+        case 'props-unread': {
+          // Nothing was written: the write sends back what was read, and these would lose their props. What the
+          // script carries is known all the same, so an applied pass records that, and the readiness report reads
+          // a confirmed record that is out of date rather than one nobody can vouch for. A held script stays held.
+          const { carried, changes } = outcome;
+          const { state, audience, routerKids, platformKids } = given.record;
+          let recorded = false;
+          if (input.apply && carried && !wasHeld) {
+            try {
+              await record(script, { ...entry, ...carried, withheld: null });
+              recorded = true;
+            } catch {
+              // Said in the answer: the record stays as it was, and unconfirmed.
+            }
+          }
+          const gives = { state, audience, routerKids, platformKids };
           return failed(
             'props-unread',
-            `its settings read ${named(outcome.bindings)} without the props its upload gave them, so a write would send them back without them and every call over them would be refused: nothing was written; push it again to change its settings`,
+            `${differsNote(carried, gives)}${stored && carriesAlready(stored.record, given.record) ? ', though its record said it was current' : ''}; its settings read ${named(outcome.bindings)} without the props its upload gave them, so a write would send them back without them and every call over them would be refused: nothing was written; push it again to change its settings`,
+            { changes, differs: { carries: carried, gives, recorded } },
           );
+        }
         case 'concurrent-change':
           return failed('concurrent-change', `its bindings changed between reads ${CONCURRENT_RETRIES} times; nothing was written`);
         case 'serve-in-flight': {

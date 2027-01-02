@@ -109,7 +109,8 @@ entry refuses every request ([Withdrawing the shared credentials from an app](#w
   its push, and no upload reaches it again.
 
 So neither deleting the lists nor dropping a key from them withdraws that key from a script already
-given it: **the fleet walk** does (below). Run it after every change to a list.
+given it: **the fleet walk** does (below), except from a script that holds a door with props, which an
+upload brings. Run it after every change to a list.
 
 ## The fleet walk
 
@@ -185,6 +186,20 @@ held: a release never records it current. Read its bindings in the Cloudflare da
 anything else. If they are gone, push it again (or delete it). If they are there, the read was a
 momentary one: release it. A script uploaded before either setting existed carries neither, and is
 pushed again before a walk can write it.
+
+**A script whose doors cannot be written back.** Cloudflare's settings read never shows the props of a
+service binding, and an upload gives a script several that carry them (the drain door
+`SUBSTRAT_SCOPE_PROMPTS`, the egress gate). A write would leave such a door naming no app, so a script
+that holds one is never written. If its settings match what is given now, it is `unchanged` and confirmed
+like any other. If they differ, it fails as `props-unread`, and the answer's `differs` and the operational
+failure say what it carries and what it would be given: its state, its name and its key ids, never a key.
+An applied pass also records what it carries, so the readiness report shows the script as confirmed and out
+of date. A script whose settings cannot be read as an upload gives them is not recorded and stays unconfirmed.
+
+**So a walk brings no new key list and no new state to such a script: only an upload does.** A key rotation,
+dropping a leaked key and the flip to or from `signed-only` each take a push or promote of every app that
+holds a door, and a version's own script takes the version script re-upload. Read which from a dry
+confirming pass.
 
 **Other writers.** A script's bindings are also written by its uploads and by a store attached to one
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
@@ -633,7 +648,8 @@ unless `--without-standby` is passed.
 The wait is the one difference. A list reaches a deployment when the control plane uploads it again,
 or when [the fleet walk](#the-fleet-walk) reaches it: run the walk after pushing a changed list, then
 a confirming pass (`"confirm": true`) until every script it reads is `unchanged`, with no `held`,
-`skipped` or `failed` left. Only then drop the old key. Nothing yet reports from the deployments themselves which
+`skipped` or `failed` left. A script that fails as `props-unread` takes an upload
+([why](#the-fleet-walk)). Only then drop the old key. Nothing yet reports from the deployments themselves which
 lists they verify with: that is the readiness report (follow-on 4). Until it exists, a script is known
 to carry a new list once an upload or an applied walk has recorded it since the list was pushed.
 
@@ -652,8 +668,9 @@ The break-glass path (RFC §6), taken only by platform staff on call:
 4. Run [the fleet walk](#the-fleet-walk) at once, applied, until `next` is `null`, then a confirming
    pass (`"confirm": true, "apply": true`) over the whole fleet, until every script it reads is
    `unchanged`, with no `held`, `skipped` or `failed` left.
-   It reaches the version scripts no upload does. Release or re-push anything it holds. A script it
-   has not yet reached still accepts the compromised key.
+   It reaches the version scripts no push does. Release or re-push anything it holds, and upload again each
+   script it fails as `props-unread` ([why](#the-fleet-walk)). Until then that script, like one the walk has not
+   yet reached, still accepts the compromised key.
 
 ## What the tool does not do
 
