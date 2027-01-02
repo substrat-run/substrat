@@ -2804,9 +2804,11 @@ export class VerticalClient {
     return answer.result;
   }
 
-  /** Scope-side erasure in this exact script; no key is destroyed by this verb. */
-  async redactSubject(scopeId: ScopeId, subjectId: string): Promise<SubjectRedactionCounts> {
-    const answer = await this.postInternal<SubjectRedactionCounts>('/internal/redact-subject', { scopeId, subjectId }, 'redact-subject');
+  /** Scope-side erasure in this exact script; no key is destroyed by this verb. `inside`: in a plugin's scope, not the app's. */
+  async redactSubject(scopeId: ScopeId, subjectId: string, inside?: PluginAt): Promise<SubjectRedactionCounts> {
+    const answer = inside
+      ? await this.postInternal<SubjectRedactionCounts>('/internal/plugins/redact-subject', { ...inside, subjectId }, 'plugins/redact-subject')
+      : await this.postInternal<SubjectRedactionCounts>('/internal/redact-subject', { scopeId, subjectId }, 'redact-subject');
     if (!answer || typeof answer.events !== 'number' || typeof answer.intents !== 'number' ||
         typeof answer.jobRuns !== 'number' || !Array.isArray(answer.intentIds) ||
         typeof answer.idempotencyResults !== 'number' || !answer.vertical) {
@@ -2818,12 +2820,12 @@ export class VerticalClient {
   /**
    * One page of what a scope in this script holds about one data subject (D-74). Scope bytes cross
    * the boundary, as `exportScope`'s do; the control-plane route in front of it is the gate and the
-   * audit. Parsed, not trusted: a deployment's answer is held to the page's shape.
+   * audit. Parsed, not trusted: a deployment's answer is held to the page's shape. `inside`: of a plugin's scope.
    */
-  async readSubject(scopeId: ScopeId, subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage> {
+  async readSubject(scopeId: ScopeId, subjectId: string, page?: SubjectReadRequest, inside?: PluginAt): Promise<SubjectReadPage> {
     const answer = await this.postInternal<unknown>(
-      '/internal/read-subject',
-      { scopeId, subjectId, ...(page?.cursor ? { cursor: page.cursor } : {}), ...(page?.limit ? { limit: page.limit } : {}) },
+      inside ? '/internal/plugins/read-subject' : '/internal/read-subject',
+      { ...(inside ?? { scopeId }), subjectId, ...(page?.cursor ? { cursor: page.cursor } : {}), ...(page?.limit ? { limit: page.limit } : {}) },
       'read-subject',
     ).catch((err: unknown) => {
       // A deployment pushed before the read existed has no route for it, which is not "nobody

@@ -17,7 +17,7 @@ import { MODULES, OWNER_ROLE_KEY, permissions, ROLES, typedPermissions } from '.
 import { PLATFORM_MODULES, PLATFORM_ROLES, platformPermissions } from './fixture/platform-module.js';
 import type { SignedRelayEnv } from './fixture/worker.js';
 import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
-import { deleteCall, FOR_NOW, signed } from './signed-support.js';
+import { deleteCall, FINALLY, FOR_NOW, post, signed } from './signed-support.js';
 
 const e = env as unknown as SignedRelayEnv;
 const owner = principalId.parse(ulid());
@@ -251,10 +251,20 @@ describe('a plugin inside its host app (#3535)', () => {
       export: () => none.exportScopeLocal(s),
       restore: () => none.restoreScopeLocal(s, [], { tenantId: t, roles: [] } as never),
       'delete-scope': () => none.deleteScopeLocal(s, t),
+      'redact-subject': () => none.redactSubjectLocal(s, 'person-1'),
+      'read-subject': () => none.readSubjectLocal(s, 'person-1', {}),
     };
     expect(Object.keys(unsigned).map((r) => `/internal/plugins/${r}`).sort()).toEqual(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).filter((r) => r.startsWith('/internal/plugins/')).sort());
     for (const [route, call] of Object.entries(unsigned)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     expect(await invoke('bins/exists', { binId: 'b1' })).toEqual({ exists: false });
+    const about = async (route: string, subjectId = 'person-1') =>
+      host.withPlatformProof(await signed(t, s, post(`/internal/plugins/${route}`, { tenantId: t, scopeId: s, home: ulid(), plugin: PLUGIN, subjectId })));
+    expect(await (await about('redact-subject')).redactSubjectLocal(s, 'person-1')).toMatchObject({ events: 0 });
+    expect(await (await about('read-subject')).readSubjectLocal(s, 'person-1', {})).toMatchObject({ events: [] });
+    for (const route of ['redact-subject', 'read-subject']) {
+      const other = await about(route, 'person-2');
+      await expect(route === 'redact-subject' ? other.redactSubjectLocal(s, 'person-1') : other.readSubjectLocal(s, 'person-1', {}), route).rejects.toThrow(FINALLY);
+    }
     await host.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
     expect(await host.pluginStateLocal(s)).toMatchObject({ deleted: true });
   });

@@ -137,6 +137,33 @@ describe('Notes inside Todo', () => {
     expect((await install()).status, 'a deleted scope is not opened again').toBe(409);
   });
 
+  it("answers for a person's data and erases it, inside or taken out, and only under its own home and script", async () => {
+    const { ref, home, notes, install, write, ownerId } = await world();
+    const other = await world();
+    await write('kept');
+    // Notes keys no event to a person, so its one event is made to name one, through the plugin's own copy.
+    const who = ulid();
+    const copy = (await platform(`plugins/export?scopeId=${notes}&plugin=${PLUGIN}`)).body as { name: string; columns: string[]; rows: unknown[][] }[];
+    const outbox = copy.find((table) => table.name === '_substrat_outbox')!;
+    for (const [column, value] of [['subject_id', who], ['pii_class', 'pseudonymous']] as const) outbox.rows[0]![outbox.columns.indexOf(column)] = value;
+    expect((await platform('plugins/restore', { tenantId: ref.tenantId, scopeId: notes, plugin: PLUGIN, tables: copy })).status).toBe(200);
+    await install({ existing: true });
+    const read = async () => (await platform('plugins/read-subject', { ...ref, subjectId: who })).body;
+    const erase = (over: object = {}) => platform('plugins/redact-subject', { ...ref, subjectId: who, ...over });
+
+    expect((await read()).events).toEqual([expect.objectContaining({ type: 'notes.note-added', payload: expect.objectContaining({ author_id: ownerId }) })]);
+    for (const wrong of [{ home: other.home }, { tenantId: other.at.tenantId }, { tenantId: other.at.tenantId, home: other.home }]) expect((await erase(wrong)).status).toBe(409);
+    carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = {};
+    expect((await erase()).status, 'never an answer that it holds nothing').toBe(503);
+    carried[Symbol.for(PLATFORM_PLUGINS_KEY)] = PLUGINS;
+
+    await platform('plugins/remove', ref);
+    expect(await erase()).toMatchObject({ status: 200, body: { events: 1 } });
+    expect((await read()).events).toEqual([expect.objectContaining({ payload: null })]);
+    // The app's own scope was asked nothing by either.
+    expect((await platform('redact-subject', { scopeId: home, subjectId: who })).body).toMatchObject({ events: 0 });
+  });
+
   it('is put back as the directory records it with every reconcile, and an install names the version that was reviewed', async () => {
     const { at, notes, install, texts, write } = await world();
     await write('kept');
