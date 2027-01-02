@@ -45,6 +45,8 @@ const PLATFORM_SECRET = 'test-platform-secret';
 const PROVIDER = 'gate.crm';
 /** `one`'s tenant, known before its install: the script is started with its file store. */
 const ONE = ulid();
+/** How often one team's app may call one host in a minute here. */
+const RATE = 30;
 const [PLANE, ROUTER, EGRESS] = ['substrat-control-plane-test', 'substrat-router-test', 'substrat-vertical-egress-test'] as const;
 /** What the control plane is switched on with, beside TEST's own settings. */
 const PLANE_SWITCHES = { SCOPE_FACETS: SLUG, ROUTES_FACETS: 'on', PLATFORM_HOST: 'on', FACET_EGRESS_APPS: SLUG, EGRESS_GATE_SERVICE: EGRESS, CREDENTIAL_RESOLVER: 'on', GATED_FENCE: 'on' };
@@ -114,6 +116,7 @@ async function bundled(entry: string, digest: string): Promise<Worker['modules']
 
 interface WranglerEnv {
   vars: Record<string, string>;
+  ratelimits?: { name: string; namespace_id: string; simple: { limit: number; period: number } }[];
   durable_objects?: { bindings: { name: string; class_name: string; script_name?: string }[] };
 }
 const testEnv = (app: string) =>
@@ -353,6 +356,8 @@ beforeAll(async () => {
       modules: egressCode,
       compatibilityDate: '2025-01-01',
       bindings: { ...eg.vars, ...EGRESS_SWITCHES },
+      // TEST's own counter, its number turned down: this suite fills it with real calls.
+      ratelimits: Object.fromEntries(eg.ratelimits!.map((r) => [r.name, { namespace_id: r.namespace_id, simple: { ...r.simple, limit: RATE } }])),
       serviceBindings: { ROUTER: none, PEER_CALLS: { name: ROUTER, entrypoint: 'PeerCalls' }, CREDENTIALS: { name: PLANE, entrypoint: 'CredentialResolverCalls' } },
       outboundService: async (r: Request) => {
         sent.push({ url: r.url, headers: Object.fromEntries(r.headers), body: await r.text() });
@@ -538,5 +543,25 @@ describe("the app's own connector code, run by the platform for its connection",
     const { lines } = await swept(one, { afterEnd: true });
     expect(lines.slice(0, 2)).toEqual([expect.stringMatching(/^kept fetch: .*(has ended|disposed)/), expect.stringMatching(/^kept land: .*(has ended|disposed)/)]);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('the rate limit at the gate', () => {
+  it("is one count for a team's app and a host, whichever of its code calls, and no other team's or host's", async () => {
+    // The counter starts afresh with each minute of the clock: a round that saw one pass says nothing, and is made again.
+    const minute = () => Math.floor(Date.now() / 60_000);
+    let at: number;
+    do {
+      at = minute();
+      const filled = await tried(one, 'route', ...Array.from({ length: RATE + 1 }, () => orders()));
+      const from = sent.length;
+      const spent = [await tried(one, 'scope', orders()), (await swept(one, { tries: [orders()] })).lines.slice(0, 1)];
+      if (minute() !== at) continue;
+      expect(filled.at(-1)).toBe('429 rate-limited');
+      expect(spent).toEqual([['429 rate-limited'], ['429 rate-limited']]);
+      expect(sent.length).toBe(from);
+      expect(await tried(one, 'route', orders({}, 'api.second.example'))).toEqual([SENT]);
+      expect(await tried(other, 'route', orders())).toEqual([SENT]);
+    } while (minute() !== at);
   });
 });

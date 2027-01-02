@@ -467,7 +467,8 @@ function errorText(e: unknown): string {
  */
 async function egressRefusalOf(provider: string, input: string, response: ConnectorResponse): Promise<string | null> {
   const r = response as ConnectorResponse & { headers?: { get(name: string): string | null }; clone?(): ConnectorResponse };
-  if (r.status !== 403 || r.headers?.get(EGRESS_HEADER) !== 'refused') return null;
+  // 403 for a host it may not call, 429 for one it has called too often (D-91).
+  if ((r.status !== 403 && r.status !== 429) || r.headers?.get(EGRESS_HEADER) !== 'refused') return null;
   // The refusal's own `host`: after a redirect it is not the one the connector asked for.
   const problem = ((await r.clone?.().json().catch(() => null)) ?? {}) as { host?: unknown; detail?: unknown };
   const host = typeof problem.host === 'string' ? problem.host : new URL(input).hostname;

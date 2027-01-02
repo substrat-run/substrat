@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { judgeEgress, type EgressGateRules, type EgressRateKey } from '../src/egress-gate.js';
+import { judgeEgress, type EgressGateRules } from '../src/egress-gate.js';
 
 /**
- * The gate's decision (#3476): three levels of rule, first refusal wins, then a rate limit. A wrong
+ * The gate's decision (#3476): three levels of rule, first refusal wins. A wrong
  * order is quiet — a tenant's allow list that widened an app's surface, or a platform deny list a
  * pre-#303 version slipped past — so each layer is pinned against the one before it.
  */
@@ -42,22 +42,5 @@ describe('judgeEgress', () => {
     ['a name whose last label starts with a digit', get('api.0abc'), rules({ appHosts: null }), 'unenforced'],
   ])('%s', (_name, target, r, verdict) => {
     expect(judgeEgress(target, r).verdict).toBe(verdict);
-  });
-
-  it('asks the rate limit only for a call every rule admitted, counted per (tenant, app, host)', () => {
-    const taken: EgressRateKey[] = [];
-    let left = 1;
-    const limiter = { take: (key: EgressRateKey) => (taken.push(key), left-- > 0) };
-    const key = { tenant: 't1', app: 'acme' };
-
-    expect(judgeEgress(get('evil.example.net'), rules(), { limiter, key }).verdict).toBe('undeclared');
-    expect(taken).toEqual([]);
-    expect(judgeEgress(get('API.example.com'), rules(), { limiter, key }).verdict).toBe('allowed');
-    // The trailing-dot spelling counts against the same key, so it cannot reset the limit.
-    expect(judgeEgress(get('api.example.com.'), rules(), { limiter, key })).toMatchObject({ allowed: false, verdict: 'rate-limited' });
-    expect(taken).toEqual([
-      { tenant: 't1', app: 'acme', host: 'api.example.com' },
-      { tenant: 't1', app: 'acme', host: 'api.example.com' },
-    ]);
   });
 });

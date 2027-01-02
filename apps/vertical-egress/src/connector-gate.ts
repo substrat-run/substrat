@@ -1,6 +1,7 @@
 import { gateHostState } from '@substrat-run/contracts';
 import { gateEgress } from '@substrat-run/adapter-cloudflare/egress-gate';
 import { EGRESS_MUST_GATE_HEADER, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
+import { egressRateOf } from './egress-rate.js';
 import { GATED_FENCE_VAR } from './gated-caller.js';
 import fence, { byCode, hostRefusal, outboundRefused, problemResponse, refusedMark, type Env, type GatedTrust } from './worker.js';
 
@@ -9,7 +10,7 @@ import fence, { byCode, hostRefusal, outboundRefused, problemResponse, refusedMa
  * for a release on the platform's host. That code has no network: each of its requests is made by the host,
  * inside the router's dispatch, so it arrives here under the router's policy and not at the `EgressGate`
  * entrypoint. It is judged as a facet's call is (the platform's deny list, the version's hosts, the team's own
- * list), and the fence then judges it under that same policy, where a credential is put in.
+ * list, the rate limit), and the fence then judges it under that same policy, where a credential is put in.
  *
  * The host says so itself on each request (`EGRESS_MUST_GATE_HEADER`), since the control plane's record of it may
  * be missing: never written, or withdrawn while an upload runs. Such a request, and one whose build this
@@ -44,6 +45,7 @@ async function gated(
     // The address this connection's customer typed in is this one call's own, so the gate admits it beside the version's.
     { tenant: policy.tenant, app: policy.slug, version: 'connector', hosts: [...(policy.hosts ?? []), ...(policy.connectionHost ? [policy.connectionHost] : [])] },
     {
+      limiter: egressRateOf(env),
       forward: (r) => {
         admitted = true;
         return fence.fetch(r, env, ctx);
@@ -61,5 +63,6 @@ async function gated(
   // Marked as the platform's, as every refusal here is, so the connector's host blames no provider for it.
   const { code, detail } = (await answer.json()) as { code: string; detail: string };
   const host = new URL(request.url).hostname;
-  return problemResponse(byCode('forbidden', detail), refusedMark(), { error: 'outbound refused', host, vertical: policy.slug, verdict: code });
+  const wait = answer.headers.get('retry-after');
+  return problemResponse(byCode(answer.status === 429 ? 'rate_limited' : 'forbidden', detail), { ...refusedMark(), ...(wait ? { 'retry-after': wait } : {}) }, { error: 'outbound refused', host, vertical: policy.slug, verdict: code });
 }

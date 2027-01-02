@@ -136,6 +136,7 @@ import {
 import { EGRESS_MUST_GATE_HEADER, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
 import { CREDENTIAL_ANSWER_WITHHELD, inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
+import type { EgressRateEnv } from './egress-rate.js';
 import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
@@ -229,7 +230,7 @@ export interface OutboundPolicy {
   deploymentRef?: string | null;
 }
 
-export interface Env extends InjectionEnv {
+export interface Env extends InjectionEnv, EgressRateEnv {
   /**
    * The router's PEER entrypoint (#1706) — `substrat-router`'s `PeerCalls` class, bound with
    * `entrypoint`. A peer call is not an HTTP forward: what crosses is the CALLER, which the

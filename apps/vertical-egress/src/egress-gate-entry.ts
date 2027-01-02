@@ -1,4 +1,5 @@
 import { EgressGateEntrypoint, gateEgress } from '@substrat-run/adapter-cloudflare/egress-gate';
+import { egressRateOf } from './egress-rate.js';
 import { fenceGatedCall, gatedPolicy, type Env, type GatedTrust } from './worker.js';
 
 /**
@@ -18,7 +19,7 @@ import { fenceGatedCall, gatedPolicy, type Env, type GatedTrust } from './worker
  *
  * On that same path, the only one a call can leave by, the gate is handed the tenant's own policy for the
  * app (`gatedPolicy`, D-91's answer 4), read off the one directory answer the fence then judges the scope
- * by. Anywhere else it is handed none, and the fence refuses the call as before.
+ * by, and the rate limit (`egressRateOf`). Anywhere else it is handed neither, and the fence refuses the call as before.
  */
 export class EgressGate extends EgressGateEntrypoint {
   override fetch(request: Request): Promise<Response> {
@@ -31,5 +32,5 @@ export function gateAndFence(request: Request, props: unknown, env: Env, ctx?: E
   const policy = gatedPolicy(request, props, env, trust);
   const forward = (admitted: Request) => fenceGatedCall(admitted, props, env, ctx, trust, policy?.confirmed);
   if (policy === null) return gateEgress(request, props, { forward }, env);
-  return gateEgress(request, { ...(props as object), tenant: policy.tenant }, { forward, tenantPolicy: policy.tenantPolicy }, env);
+  return gateEgress(request, { ...(props as object), tenant: policy.tenant }, { forward, tenantPolicy: policy.tenantPolicy, limiter: egressRateOf(env) }, env);
 }

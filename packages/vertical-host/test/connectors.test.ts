@@ -289,6 +289,14 @@ describe('runConnectorCall', () => {
       expect(body).toMatchObject({ host: HOST, vertical: 'todo' });
     });
 
+    it("a sweep that fails on the platform's own rate limit may be tried again, and blames no credential (D-91)", async () => {
+      const spent: FetchLike = async () =>
+        Response.json({ host: HOST, detail: 'try again in a minute' }, { status: 429, headers: { 'x-substrat-egress': 'refused', 'retry-after': '60' } }) as unknown as ConnectorResponse;
+      const answer = await harness(def({ sweep: async (ctx) => void (await throwing(ctx)) }), spent).run(sweepReq());
+      expect(answer).toMatchObject({ ok: false, refused: false, nothingLanded: true, error: expect.stringMatching(new RegExp(`${blockedBy.source}: try again in a minute`)), uses: [{ ok: false }] });
+      expect(answer).not.toHaveProperty('status');
+    });
+
     it('a later answer, and a refusal of another kind, are not blamed on it', async () => {
       let n = 0;
       const second: FetchLike = async (...args) => (n++ === 0 ? refusedByPlatform(...args) : refusedByProvider(...args));

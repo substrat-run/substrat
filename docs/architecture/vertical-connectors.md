@@ -375,7 +375,7 @@ plane writes `hostRelease` on the call's target: the host build's digest and the
 or neither, and the router carries it on the policy. Where
 `GATED_FENCE=on`, the egress worker runs each of the connector's requests through the gate before the fence
 (`apps/vertical-egress/src/connector-gate.ts`): the platform's deny list, the version's hosts with the address this
-one connection names, then the team's list. So such a connector cannot call the platform's own domains, which one
+one connection names, then the team's list, then the rate limit. So such a connector cannot call the platform's own domains, which one
 in an app's own script can. A build that is revoked, not known or older than the gate takes (`EGRESS_GATE_HOST_FLOOR`) and a list that cannot be read refuse the
 request; where the directory cannot give the team's list, the call itself is not made.
 
@@ -385,6 +385,11 @@ connector, that the gate must judge it (`x-substrat-egress-must-gate`, which the
 off). With the gate on, such a request without a record is refused, and the platform tries the call again. The
 egress worker removes the header from every call. A call into any other script, a generated entry's included,
 carries neither and is judged by the fence alone, as before.
+
+The rate limit is asked last: one count per team, app and host name, kept apart in each Cloudflare location, so it
+stops a runaway loop and is no quota. An app that declares a wildcard host has one count for each name under it, and
+a preview shares its install's count. A spent one answers 429 as the platform's own refusal: the sweep fails as one
+to try again, and the connection's credential is not blamed.
 
 **Authentication** is the platform surface's own: both paths sit behind `mountPlatformSurface`'s
 platform-secret gate, and `wireEndpoint` admits the router as a signer on exactly these two paths and

@@ -28,6 +28,37 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("the gate's rate limit", () => {
+  const counted = (limit: (key: string) => Promise<{ success: boolean }>, over: Partial<OutboundPolicy> = {}) => {
+    const keys: string[] = [];
+    return { keys, ...setup(over, { EGRESS_RATE: { limit: ({ key }: { key: string }) => (keys.push(key), limit(key)) } } as never) };
+  };
+
+  it('counts a call every rule admitted, by team, app and the host\'s canonical name, and no refused one', async () => {
+    const s = counted(async () => ({ success: true }));
+    expect((await s.ask('https://elsewhere.example/'))!.status).toBe(403);
+    expect(s.keys).toEqual([]);
+    for (const url of ['https://API.crm.example/a', 'https://api.crm.example./b']) await s.ask(url);
+    expect(s.keys).toEqual(['T1/acme/api.crm.example', 'T1/acme/api.crm.example']);
+  });
+
+  it("refuses a spent one 429 in the platform's name, saying when to try again, with nothing sent", async () => {
+    const s = counted(async () => ({ success: false }));
+    const res = (await s.ask('https://api.crm.example/'))!;
+    expect([res.status, res.headers.get('retry-after'), res.headers.get('x-substrat-egress')]).toEqual([429, '60', 'refused']);
+    expect(await res.json()).toMatchObject({ code: 'rate_limited', verdict: 'rate-limited', detail: expect.stringContaining('api.crm.example') });
+    expect(s.sent).toEqual([]);
+  });
+
+  it('lets a call through when the counter itself fails, and logs it as an error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = counted(async () => { throw new Error('away'); });
+    expect((await s.ask('https://api.crm.example/'))!.status).toBe(200);
+    const logged = (to: typeof console.log) => vi.mocked(to).mock.calls.map(([l]) => (JSON.parse(l as string) as { verdict: string }).verdict);
+    expect([logged(console.error), logged(console.log)]).toEqual([['rate-limit-unavailable'], ['allowed']]);
+  });
+});
+
 describe("the gate on a connector's call", () => {
   it.each<[string, Parameters<typeof setup>]>([
     ["a dispatch the router did not mark: an app's own script, or no connector call", [{ hostRelease: undefined }]],

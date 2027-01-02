@@ -72,6 +72,10 @@
 
 	// No public route and no workers.dev hostname: this worker is only ever reached as the
 	// dispatch namespace's outbound worker, never addressed directly.
+	// D-91: how often one team's app may call one host through the egress gate (src/egress-rate.ts), counted
+	// by Cloudflare in each of its locations. Asked only where GATED_FENCE=on lets a gated call leave.
+	"ratelimits": [{ "name": "EGRESS_RATE", "namespace_id": "1601", "simple": { "limit": 600, "period": 60 } }],
+
 	"workers_dev": false,
 
 	// Invocation logs OFF: the runtime's record of each request carries its headers, and the
@@ -107,6 +111,7 @@
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts
 			"durable_objects": { "bindings": [{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["PublicReadBudget"] }],
+			"ratelimits": [{ "name": "EGRESS_RATE", "namespace_id": "1611", "simple": { "limit": 600, "period": 60 } }], // differs: namespace
 			"workers_dev": false,
 			"observability": { "enabled": true, "logs": { "invocation_logs": false } }
 		}
