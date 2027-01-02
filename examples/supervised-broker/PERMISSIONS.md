@@ -11,7 +11,7 @@
 
 | Key | Description | Declared by |
 | --- | --- | --- |
-| `fixture:connect` | Store this scope's loopback mail connection and relay a mail synchronously | `@fixture/supervised-broker` |
+| `fixture:connect` | Ask the platform's form to store a loopback mail connection | `@fixture/supervised-broker` |
 | `fixture:send` | Queue mail and read what became of it | `@fixture/supervised-broker` |
 
 ## 2. Roles — as defined by this app's provisioning code
@@ -39,9 +39,9 @@ shapes.
 
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
-| `fixture/authorize-relay` | `fixture:connect` | the scope | `@fixture/supervised-broker` |
 | `fixture/mail-requests` | `fixture:send` | the scope | `@fixture/supervised-broker` |
 | `fixture/queue-mail` | `fixture:send` | the scope | `@fixture/supervised-broker` |
+| `fixture/request-connect` | `fixture:connect` | the scope | `@fixture/supervised-broker` |
 
 ## 5. Not covered by this artifact
 

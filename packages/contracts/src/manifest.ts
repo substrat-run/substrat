@@ -509,6 +509,14 @@ export const PLATFORM_LAKE_PRUNE_HANDOFF_MARK = 'takeOutboxPruneHandOff';
  */
 export const PLATFORM_LAKE_PRUNE_ASK_MARK = 'askOutboxPrune';
 /**
+ * K-69 (#3540): the name of the scope object's method that lets its alarm have the outbox prune, by the pass's
+ * hand-over or by its own ask, only once that alarm has judged a prune with the subscribers it has now. The push
+ * route records it (`platformLakePruneJudged`), and the platform gives no prune to a version without it: an older
+ * bundle would take one for an app that was never compared. A method's name survives minification;
+ * adapter-cloudflare's suite holds its scope object to this name.
+ */
+export const PLATFORM_LAKE_PRUNE_JUDGED_MARK = 'outboxPruneNotJudged';
+/**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container
  * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass

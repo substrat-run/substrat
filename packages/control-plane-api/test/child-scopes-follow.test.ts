@@ -29,6 +29,9 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * K-64: a child scope follows its parent onto another script. It is born on its
@@ -53,7 +56,7 @@ function deployments() {
     return stores.get(ref)!;
   };
   const deployment = (ref: string): VerticalClient =>
-    ({
+    marked(ref, ({
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
       exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
       databaseSize: async () => 1024,
@@ -73,7 +76,7 @@ function deployments() {
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       deleteScope: async () => undefined,
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   return { storeOf, deployment };
 }
 
@@ -119,7 +122,7 @@ describe('a child scope follows its parent between majors (K-64)', () => {
     const id = scopeId.parse(ulid());
     const born = await provisionChildScope(
       { host, actor: staff, resolveVerticalForScope: async (s) => deployment(s.servingRef!) },
-      { tenantId: t, parentScopeId: parent, scopeId: id, slug: `r-${id.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record' },
+      { tenantId: t, parentScopeId: parent, scopeId: id, slug: `r-${id.toLowerCase()}`, name: 'Record', owner: principalId.parse(ulid()), scopeType: 'record', asker: { kind: 'pass' } },
     );
     expect(born).toMatchObject({ ok: true });
     storeOf((await scope(id)).servingRef!).set(id, data);

@@ -1528,7 +1528,7 @@ import {
 import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type RedeemedUploadLink, type UploadLinkRedeemInput, type UploadTarget } from '@substrat-run/kernel';
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
+  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, COPY_OPEN_MOVES_SQL, otherMoveUntil, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
   SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, COPY_SIGN_IN_RECORDS_INSERT_SQL, SIGN_IN_RECORDS_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
@@ -1912,8 +1912,8 @@ export interface SqliteScopeHostOptions {
   /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
   beforeConnectionsEndMs?: number;
   /**
-   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`. Bounded
-   * (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
+   * Work done once a held scope is active again, last in `unsuspendScope` and `unarchiveScope`, and for each
+   * active scope of a tenant `setTenantStatus` makes active again. Bounded (`afterScopeReturns`): it never fails or undoes the return. The control plane kicks the scope's drain
    * with it, so what waited while the scope was held runs at once; absent, nothing runs.
    */
   afterScopeReturns?: AfterScopeReturns;
@@ -5137,43 +5137,60 @@ export class SqliteScopeHost implements ScopeHost {
         typed,
       });
       if (secondHome) throw secondHome;
-      this.directory
-        .prepare(
-          `INSERT INTO scopes
-             (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
-              storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
-              serving_ref, created_at)
-           -- 'provisioning', not 'active' (K-31): the directory row exists before the
-           -- vertical has created the scope DO, and only activateScope says it has.
-           -- serving_ref sub-selected (#286): a scope born while its vertical serves
-           -- in place is born ON the serving script, so its routing points there.
-           -- EXCEPTION (#527): a PREVIEW binds a specific (usually not-yet-serving)
-           -- version and its data is restored into THAT version's per-version script;
-           -- inheriting serving_ref would route it to the prod serving script instead
-           -- (COALESCE(s.serving_ref, vv.deployment_ref)). A null slug matches no row,
-           -- so the sub-select is NULL and routing falls through to the bound version.
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
-                   (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
-        )
-        .run(
-          input.scopeId,
-          input.tenantId,
-          parentScopeId,
-          // NULL for 'home', the reading every row from before scope types has, so a host that
-          // declares no types writes exactly the row it always did.
-          scopeType === HOME_SCOPE_TYPE ? null : scopeType,
-          record.slug,
-          record.kind,
-          record.name,
-          record.vertical,
-          record.storageShape,
-          record.jurisdiction,
-          record.forkedFrom,
-          record.forkedAt,
-          record.expiresAt,
-          record.kind === 'preview' ? null : record.vertical,
-          new Date().toISOString(),
+      // The scope's row and the admin row of its creation, in one unit: an install that stops or fails after
+      // it has its creation on record. An idempotent re-provision creates nothing and writes none.
+      this.directory.transaction(() => {
+        this.directory
+          .prepare(
+            `INSERT INTO scopes
+               (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
+                storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
+                serving_ref, created_at)
+             -- 'provisioning', not 'active' (K-31): the directory row exists before the
+             -- vertical has created the scope DO, and only activateScope says it has.
+             -- serving_ref sub-selected (#286): a scope born while its vertical serves
+             -- in place is born ON the serving script, so its routing points there.
+             -- EXCEPTION (#527): a PREVIEW binds a specific (usually not-yet-serving)
+             -- version and its data is restored into THAT version's per-version script;
+             -- inheriting serving_ref would route it to the prod serving script instead
+             -- (COALESCE(s.serving_ref, vv.deployment_ref)). A null slug matches no row,
+             -- so the sub-select is NULL and routing falls through to the bound version.
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
+                     (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
+          )
+          .run(
+            input.scopeId,
+            input.tenantId,
+            parentScopeId,
+            // NULL for 'home', the reading every row from before scope types has, so a host that
+            // declares no types writes exactly the row it always did.
+            scopeType === HOME_SCOPE_TYPE ? null : scopeType,
+            record.slug,
+            record.kind,
+            record.name,
+            record.vertical,
+            record.storageShape,
+            record.jurisdiction,
+            record.forkedFrom,
+            record.forkedAt,
+            record.expiresAt,
+            record.kind === 'preview' ? null : record.vertical,
+            new Date().toISOString(),
+          );
+        this.recordAdmin(
+          actor,
+          'provisionScope',
+          { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
+          null,
+          // #2993: a typed scope's audit row names its type; a home scope's reads as it always did.
+          // #2995: a child's names its parent.
+          {
+            ...record,
+            ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
+            ...(parentScopeId === null ? {} : { parentScopeId }),
+          },
         );
+      })();
     }
     const rt = this.runtime(input.tenantId, input.scopeId);
     await this.applyPendingMigrations(rt);
@@ -5217,22 +5234,6 @@ export class SqliteScopeHost implements ScopeHost {
       // (`system-switch-record.ts`).
       this.reassertSwitchesInTurn(rt, actor, input.tenantId, input.scopeId);
     });
-    // Audit a real provision only; an idempotent re-provision changed nothing.
-    if (!existing) {
-      this.recordAdmin(
-        actor,
-        'provisionScope',
-        { tenantId: input.tenantId, scopeId: input.scopeId, vertical: record.vertical },
-        null,
-        // #2993: a typed scope's audit row names its type; a home scope's reads as it always did.
-        // #2995: a child's names its parent.
-        {
-          ...record,
-          ...(scopeType === HOME_SCOPE_TYPE ? {} : { scopeType }),
-          ...(parentScopeId === null ? {} : { parentScopeId }),
-        },
-      );
-    }
   }
 
   /**
@@ -15063,6 +15064,12 @@ export class SqliteScopeHost implements ScopeHost {
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         if (!scriptRef || !moveId) throw substratError('conflict', 'copy script and move must name a real script');
+        // No await from here to the insert, so no other move is recorded in between.
+        if (opts?.unlessMoving) {
+          const open = this.directory.prepare(COPY_OPEN_MOVES_SQL).all(tenantId, scopeId, new Date().toISOString()) as { move_id: string; lease_until: string }[];
+          const movingUntil = otherMoveUntil(open, [...opts.unlessMoving, moveId]);
+          if (movingUntil !== null) return { movingUntil };
+        }
         const result = this.directory.prepare(
           `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
            SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
@@ -15070,11 +15077,12 @@ export class SqliteScopeHost implements ScopeHost {
            ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
         ).run(scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
           new Date(Date.now() + (opts?.leaseMs ?? SCOPE_COPY_LEASE_MS)).toISOString(), tenantId, scopeId);
-        if (result.changes > 0) return;
+        if (result.changes > 0) return undefined;
         const scope = this.directory.prepare('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?')
           .get(tenantId, scopeId) as { reap_claimed_at: string | null } | undefined;
         if (!scope) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         if (scope.reap_claimed_at !== null) throw substratError('precondition_failed', `scope ${scopeId} is being reaped`);
+        return undefined;
       },
       backfillScopeScriptCopy: async (actor, tenantId, scopeId, scriptRef, opts) => {
         if (!scriptRef) throw substratError('conflict', 'a backfilled copy must name a real script');
@@ -16198,6 +16206,13 @@ export class SqliteScopeHost implements ScopeHost {
           { status: before!.status },
           { status },
         ));
+        if (status === 'active' && before!.status !== 'active') {
+          await afterScopeReturns(
+            this.onScopeReturned,
+            () => scopeRows({ tenantId, status: 'active' }).map((s) => ({ tenantId, scopeId: s.scope_id as ScopeId })),
+            this,
+          );
+        }
       },
       setTenantName: async (actor: PlatformActorId, tenantId: TenantId, name: string) => {
         // A no-op rename is not audited — nothing changed. #2528: judged, and `before` read, in the
@@ -19683,6 +19698,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'tenants', 'background_paused_until', 'background_paused_until TEXT');
     // D-91: the tenant's own egress policy per app (kernel `egress-policy.ts`). NULL narrows nothing.
     this.ensureColumn(this.directory, 'tenants', 'egress_policies', 'egress_policies TEXT');
+    // #3540: why a scope's last storage reading failed, as a code (kernel `ScopeVisitFailure`). NULL: it did not, or from before.
+    this.ensureColumn(this.directory, '_substrat_scope_storage_attempts', 'error_code', 'error_code TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

@@ -64,6 +64,7 @@ describe('Retry judges the app by what its scope really is', () => {
   const tenant = tenantId.parse(ulid());
   const dashScope = scopeId.parse(ulid());
   let dash: Awaited<ReturnType<SqliteScopeHost['getScope']>>;
+  let p: ReturnType<typeof principalId.parse>;
   let background: Promise<unknown>[];
   let env: Record<string, unknown>;
   let plane: ReturnType<typeof tenantPlane>;
@@ -76,7 +77,7 @@ describe('Retry judges the app by what its scope really is', () => {
     for (const m of MODULES) host.registerModule(m);
     background = [];
     await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
-    const p = principalId.parse(ulid());
+    p = principalId.parse(ulid());
     const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner: p, slug: 'first', name: 'first' });
     await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-owner', principal: p, tenantId: tenant, scopeId: dashScope });
     dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
@@ -123,7 +124,8 @@ describe('Retry judges the app by what its scope really is', () => {
     }
     // `stuck`: the row is left `provisioning`, as when the worker died mid-install.
     if (!stuck) await dash.invoke('dashboard/mark-app-failed', deleting ? { appScopeId: id, deleting: true } : { appScopeId: id, reason: 'interrupted' });
-    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
+    // The install is this person's own, as the plane records it.
+    await host.attributed({ principal: p, tenantId: tenant }).provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
     if (activate) await host.admin.activateScope(staff, tenant, id);
     await host.admin.bindScopeVersion(staff, tenant, id, version);
     return id;

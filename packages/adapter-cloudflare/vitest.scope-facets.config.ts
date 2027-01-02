@@ -77,6 +77,9 @@ writeFileSync(
         { name: 'OLDER_FACET_SCOPE', class_name: 'OlderFacetScopeDO' },
         { name: 'SIGNED_MOVE_SCOPE', class_name: 'SignedMoveScopeDO' },
         { name: 'SIGNED_MOVE_OBJECT_SCOPE', class_name: 'SignedMoveObjectScopeDO' },
+        // `install-move.test.ts`: the same app on a second script, which an install is moved to.
+        { name: 'SIGNED_NEXT_SCOPE', class_name: 'SignedNextScopeDO' },
+        { name: 'AUTH', class_name: 'IdentityDO' },
         // `move-wake-reset.test.ts`: the object form whose wake's transition claim is leased for a moment.
         { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
         // `move-try-bound.test.ts`: the object form whose wake judges a move against a 4 KB object limit.
@@ -130,7 +133,8 @@ writeFileSync(
       { tag: 'v23', new_sqlite_classes: ['ObjectScopeShortHoldDO'] },
       { tag: 'v24', new_sqlite_classes: ['ObjectScopeKeptCopyDO'] },
       { tag: 'v25', new_sqlite_classes: ['ObjectSignalsScopeDO'] },
-      { tag: 'v26', new_sqlite_classes: ['UnarmedScopeDO'] },
+      { tag: 'v26', new_sqlite_classes: ['SignedNextScopeDO', 'IdentityDO'] },
+      { tag: 'v27', new_sqlite_classes: ['UnarmedScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

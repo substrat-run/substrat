@@ -1201,10 +1201,13 @@ describe('VerticalClient.wipeCarriedCopy (#1722)', () => {
       platformSecret: 'secret',
     });
 
-  it.each(['wipeCarriedCopy', 'discardKeptCopy'] as const)('%s given a deadline is answered 504 at it, and its request is aborted', async (verb) => {
+  it.each(['wipeCarriedCopy', 'discardKeptCopy', 'loadMarker'] as const)('%s given a deadline is answered 504 at it, and its request is aborted', async (verb) => {
     let signal: AbortSignal | null | undefined;
     const client = new VerticalClient({ platformSecret: 's', fetch: (_url, init) => { signal = init?.signal; return new Promise<Response>(() => {}); } });
-    const err = await client[verb]({ scopeId: scopeId.parse(ulid()), expectLoadStamp: null, revision: null, carriedTo: 'x', at: '2026-10-03T00:00:00.000Z' }, { deadlineMs: 10 })
+    const sid = scopeId.parse(ulid());
+    const limit = { deadlineMs: 10 };
+    const err = await (verb === 'loadMarker' ? client.loadMarker(sid, limit)
+      : client[verb]({ scopeId: sid, expectLoadStamp: null, revision: null, carriedTo: 'x', at: '2026-10-03T00:00:00.000Z' }, limit))
       .then(() => null, (e: unknown) => e);
     expect([(err as ControlPlaneError).status, signal?.aborted]).toEqual([504, true]);
   });
@@ -1289,6 +1292,8 @@ describe('VerticalClient.loadMarker (#1722)', () => {
       loadStamp: null,
       revision: null,
     });
+    const since = (shutSince: unknown) => client(() => Response.json({ loadStamp: null, revision: null, shutSince })).loadMarker(s);
+    expect([await since(7), await since(null), await since('7')]).toEqual([{ loadStamp: null, revision: null, shutSince: 7 }, { loadStamp: null, revision: null, shutSince: null }, { loadStamp: null, revision: null }]);
     expect(new URL(urls[0]!).pathname).toBe('/internal/load-marker');
     expect(new URL(urls[0]!).searchParams.get('scopeId')).toBe(s);
   });
@@ -1365,15 +1370,23 @@ it('restoreScope sends the stamp a carry leaves on its copy, and none when not g
   const client = new VerticalClient({
     fetch: (async (_u: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
-      return Response.json({ tables: 0 });
+      return Response.json({ tables: 0, done: true });
     }) as unknown as typeof fetch,
     platformSecret: 'secret',
   });
   await client.restoreScope(t, s, [], { loadStamp: 'stamp-9', expect: { loadStamp: null, revision: 'ev' } });
   await client.restoreScope(t, s, []);
+  const marker = { loadStamp: 'l', revision: 'ev', awaits: null, shutSince: 7 };
+  await client.restoreScope(t, s, [], { expect: marker });
+  await client.clearCopyMark(s, { kind: 'install', forkedFrom: null } as never, { expect: marker });
+  for (const act of ['seal', 'hold'] as const) await client.moveSeal(s, { act, moveId: 'm', ms: 1, expect: marker });
   expect(bodies).toEqual([
     { tenantId: t, scopeId: s, tables: [], loadStamp: 'stamp-9', expect: { loadStamp: null, revision: 'ev' } },
     { tenantId: t, scopeId: s, tables: [] },
+    { tenantId: t, scopeId: s, tables: [], expect: { loadStamp: 'l', revision: 'ev', awaits: null } },
+    { scopeId: s, lineage: { kind: 'install', forkedFrom: null }, expect: { loadStamp: 'l', revision: 'ev' } },
+    { scopeId: s, act: 'seal', moveId: 'm', ms: 1, expect: { loadStamp: 'l', revision: 'ev' } },
+    { scopeId: s, act: 'hold', moveId: 'm', ms: 1, expect: { loadStamp: 'l' } },
   ]);
 });
 

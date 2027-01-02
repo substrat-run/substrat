@@ -4,16 +4,16 @@
  * already in use: its record is owed, not to be made anew.
  *
  * The directory's status tells the two apart. A scope is activated only once a provision has answered, and
- * nothing sets it back, so `provisioning` is a first install, or a retry of one whose answer was lost, and
- * is provisioned without a question. In any other status the app is asked for the scope's owner seat
- * first: with no owner of record the install is not run.
+ * nothing sets it back, so `provisioning` is a first install, or a retry of one whose answer was lost: the
+ * app is asked nothing, and the install is completed only for its initiator, or by staff. In any other status
+ * the app is asked for the scope's owner seat first: with no owner of record the install is not run.
  *
  * An app may answer that it keeps no owner seat (501), so nobody can say who owns the scope. That passes
  * only for an issuer app, whose provision seats nobody, and there only for staff or the person who started
  * the install. A platform pass that meets such a scope of any other app, already active, has nothing left to
  * provision and is told so.
  */
-import { usesInstallerSetup, type PlatformActorId, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
+import { usesInstallerSetup, type AdminLogEntry, type PlatformActorId, type PrincipalId, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
 import type { Principal } from './auth.js';
@@ -55,7 +55,7 @@ export async function establishedInstall(
   asker: ProvisionAsker,
   deps: { admin: Pick<HostAdmin, 'listVerticals' | 'auditLog' | 'resolveIdentity'>; actor: PlatformActorId },
 ): Promise<EstablishedInstall> {
-  if (scope.status === 'provisioning') return { go: true };
+  if (scope.status === 'provisioning') return unfinishedInstall(scope, asker, deps);
   try {
     if ((await vertical.ownerSeat(scope.tenantId, scope.scopeId)).state !== 'unknown') return { go: true };
   } catch (e) {
@@ -71,11 +71,25 @@ export async function establishedInstall(
   };
 }
 
-async function seatlessInstall(
-  scope: EstablishedScope,
-  asker: ProvisionAsker,
-  { admin, actor }: { admin: Pick<HostAdmin, 'listVerticals' | 'auditLog' | 'resolveIdentity'>; actor: PlatformActorId },
-): Promise<EstablishedInstall> {
+type InstallDeps = Parameters<typeof establishedInstall>[3];
+
+/**
+ * An install the platform or the studio started records no person. A pass completes any such install, and one
+ * whose row is gone; a team credential made for nobody completes only what the same actor started.
+ */
+async function unfinishedInstall(scope: EstablishedScope, asker: ProvisionAsker, deps: InstallDeps): Promise<EstablishedInstall> {
+  if (asker.kind === 'request' && asker.principal.kind === 'staff') return { go: true };
+  const created = await creationRow(scope, deps);
+  if (!created?.onBehalfOf) {
+    if (asker.kind === 'pass') return { go: true };
+    const { principal } = asker;
+    if (created && principal.kind === 'tenant' && !principal.onBehalfOf && created.actor === principal.actor) return { go: true };
+  }
+  return starterOnly(created?.onBehalfOf?.principal, scope, asker, deps);
+}
+
+async function seatlessInstall(scope: EstablishedScope, asker: ProvisionAsker, deps: InstallDeps): Promise<EstablishedInstall> {
+  const { admin, actor } = deps;
   const app = (await admin.listVerticals(actor)).find((v) => v.slug === scope.app);
   if (!app || !usesInstallerSetup(app.slug, app.provides, app.envSpec)) {
     if (asker.kind === 'pass' && scope.status === 'active' && scope.app === scope.intended) {
@@ -93,8 +107,14 @@ async function seatlessInstall(
     };
   }
   if (asker.kind === 'request' && asker.principal.kind === 'staff') return { go: true };
-  // The row written when the scope was created names who started it. A restore writes a `provisionScope`
-  // row too and the log is pruned, so the oldest row left counts only if it dates from the creation.
+  return starterOnly((await creationRow(scope, deps))?.onBehalfOf?.principal, scope, asker, deps);
+}
+
+/**
+ * The row written when the scope was created, which names who started it. A restore writes a `provisionScope`
+ * row too and the log is pruned, so the oldest row left counts only if it dates from the creation.
+ */
+async function creationRow(scope: EstablishedScope, { admin, actor }: InstallDeps): Promise<AdminLogEntry | undefined> {
   const [first] = await admin.auditLog(actor, {
     tenantId: scope.tenantId,
     scopeId: scope.scopeId,
@@ -104,7 +124,15 @@ async function seatlessInstall(
   });
   const fromCreation =
     first && scope.createdAt && Math.abs(Date.parse(first.at) - Date.parse(scope.createdAt)) <= CREATION_ROW_WINDOW_MS;
-  const starter = fromCreation ? first.onBehalfOf?.principal : undefined;
+  return fromCreation ? first : undefined;
+}
+
+async function starterOnly(
+  starter: PrincipalId | undefined,
+  scope: EstablishedScope,
+  asker: ProvisionAsker,
+  { admin }: InstallDeps,
+): Promise<EstablishedInstall> {
   if (starter && asker.kind === 'request' && (await memberFor(asker.principal, scope.tenantId, admin)) === starter) {
     return { go: true };
   }

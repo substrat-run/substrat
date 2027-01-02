@@ -34,7 +34,7 @@ describe('a scope’s ask for its outbox prune', () => {
     ['says it cannot', {}, { cannot: 'no-note' }],
     ['names no version', {}, {}],
     ['runs another version than the one on record', { askMark: async () => ({ versionId: 'v2' }) }, { versionId: 'v1' }],
-    ['runs a version not marked at push', { askMark: async () => false as const }, { versionId: 'v1' }],
+    ['runs a version whose record cannot be read', { askMark: async () => { throw new Error('unreadable'); } }, { versionId: 'v1' }],
   ])('is refused and the scope put behind when it %s', async (_, over, ask) => {
     const { d, behind } = deps(over);
     expect(await answerPruneAsk(d, rec, ask)).toEqual({ refused: expect.any(String) });
@@ -45,6 +45,7 @@ describe('a scope’s ask for its outbox prune', () => {
     ['the switch does not select the app', { selected: () => false }, { versionId: 'v1', report }, 'not selected'],
     ['the lake is not the broker’s', { lakeOwned: async () => false }, { versionId: 'v1', report }, 'not owned'],
     ['the lake is not the broker’s, even for a cannot', { lakeOwned: async () => false }, { cannot: 'this bundle registers no scope host that names its executors' }, 'not owned'],
+    ['the version carries no mark, an older bundle that asks: the pass visits it', { askMark: async () => false as const }, { versionId: 'v1', report }, 'its version is not marked for this'],
   ])('is refused without a trace where %s: the behind set only takes a scope the pass would have left', async (_, over, ask, why) => {
     const { d, behind, recordReport } = deps(over);
     expect(await answerPruneAsk(d, rec, ask)).toEqual({ refused: why });

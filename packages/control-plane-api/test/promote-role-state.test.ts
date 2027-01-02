@@ -18,6 +18,9 @@ import {
 } from '../src/index.js';
 import { ROLE_STATE_UNREAD_NOTE } from '../src/api.js';
 import { heldManifest, heldVersion } from './held-manifest.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * #2446: a prod promote judges the incoming version's role set against every scope it moves, with
@@ -44,7 +47,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
   const reads: string[] = [];
   const deploys: string[] = [];
   const clientFor = (ref: string) =>
-    ({
+    marked(ref, ({
       exportScope: async (sc: string) => ensure(ref).get(sc) ?? [],
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null }),
       wipeCarriedCopy: async () => 'unfenced',
@@ -65,7 +68,7 @@ describe('a promote judges its roles against the scopes it moves (#2446)', () =>
         if (a instanceof Error) throw a;
         return a;
       },
-    }) as unknown as VerticalClient;
+    }) as unknown as VerticalClient);
   const TENANT_SECRET = 'test-tenant-token-secret';
   const options = {
     authenticate: UNSAFE_devPlatformActorAuth(),

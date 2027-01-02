@@ -1100,7 +1100,7 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     await runDurableObjectAlarm(stub);
     expect(await askedFor(s)).toEqual([`asked:${s}=events,waiting`, `asked:${s}=waiting`]);
     // A kick ends the rest: the kept ask runs with the kick's, at the window's end.
-    expect(await ask(['more'])).toBe('deferred');
+    expect(await ask(['more'])).toBe('rested');
     const kicked = await stored();
     expect(kicked).not.toHaveProperty('restsUntil');
     expect((await storageOf(stub)).alarm).toBe(kicked.lastStartedAt + 60_000);

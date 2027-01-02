@@ -36,11 +36,26 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
     http: { method: 'GET', path: '/deliveries' },
   },
 
-  'callbacks/remember-connection': {
-    summary: 'Keep the id of the webhook connection this scope stored',
+  'callbacks/request-hook': {
+    summary: "Ask the platform's form to store the team's webhook connection, with a signing secret the person types there",
     permission: 'callbacks:connect',
-    input: z.object({ provider: z.literal('fixture.hook'), connectionId: z.string().min(1) }),
+    input: z.object({ returnUrl: z.string().url().optional() }),
+    output: z.object({ requestId: z.string() }),
+  },
+
+  'callbacks/request-round': {
+    summary: "Ask the platform's page to start the consent round of the app-defined OAuth connector",
+    permission: 'callbacks:connect',
+    input: z.object({ returnUrl: z.string().url().optional() }),
+    output: z.object({ requestId: z.string() }),
+  },
+
+  'callbacks/remember-connection': {
+    summary: "Keep the id of the webhook connection the platform's form stored",
+    permission: 'callbacks:connect',
+    input: z.object({ provider: z.literal('fixture.hook') }),
     output: z.object({ provider: z.string(), connectionId: z.string(), principal: z.string() }),
+    http: { method: 'POST', path: '/callbacks/keep' },
     emits: {
       entity: 'kept',
       entityIdFrom: 'provider',
@@ -49,13 +64,6 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
       piiClass: 'none',
       payload: ['provider', 'connectionId'],
     },
-  },
-
-  'callbacks/authorize-relay': {
-    summary: 'The check the fixture routes make before they ask the platform for a connection',
-    permission: 'callbacks:connect',
-    input: z.object({}),
-    output: z.object({ principal: z.string() }),
   },
 
   'callbacks/land': {

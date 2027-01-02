@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1538,6 +1538,73 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
   });
 });
 
+describe('setting a scope up again after a move of it took its data to the script the app is served from, or away from there', () => {
+  const staff = platformActorId.parse(ulid());
+  const owner = principalId.parse(ulid());
+  const SERVING = 'demo-vert-serving';
+  let dir: string;
+  let host: SqliteScopeHost;
+  afterEach(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['provision-sibling', 'destination'], ['provision-child', 'destination'], ['provision-tenant', 'destination'],
+    ['provision-sibling', 'source'], ['provision-child', 'source'],
+  ] as const)('%s leaves it where it is, and ends: that script is the %s of the move', async (kind, role) => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-drain-loaded-'));
+    host = new SqliteScopeHost({
+      dir,
+      ...(kind === 'provision-child' ? { permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] } } : {}),
+    });
+    const [t, parent, managed, proposed] = [tenantId.parse(ulid()), scopeId.parse(ulid()), ulid(), ulid()];
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug: 'demo-vert', name: 'Demo', source: 'cli' });
+    await host.admin.setVerticalTenantProvisioner(staff, 'demo-vert', true);
+    const version = ulid();
+    await host.admin.publishVersion(staff, {
+      id: version, verticalSlug: 'demo-vert', version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: 'demo-vert-v1',
+    });
+    await host.admin.admitVersion(staff, version);
+    await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, parent);
+    await host.admin.bindScopeVersion(staff, t, parent, version);
+
+    let calls = 0;
+    const vertical = { provisionInstance: async () => { calls++; throw new ControlPlaneError(503, 'not yet'); } } as unknown as VerticalClient;
+    const deps = { host, actor: staff, resolveVerticalForScope: async () => vertical };
+    const payload = {
+      'provision-sibling': { slug: 'next', name: 'Next', owner },
+      'provision-child': { scopeType: 'record', slug: 'next', name: 'Next', owner },
+      'provision-tenant': { tenant: { id: managed, slug: 'customer', name: 'Customer' }, instance: { vertical: 'demo-vert', scopeId: proposed, slug: 'main', name: 'Main', owner }, entitlements: [] },
+    }[kind];
+    const handler = { 'provision-sibling': provisionSiblingHandler, 'provision-child': provisionChildHandler, 'provision-tenant': provisionTenantHandler }[kind](deps);
+    const run = (result: PlatformRequest['result']) =>
+      handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE }, intent(kind, { payload, result }));
+
+    const first = await run(null);
+    expect([first.status, calls], JSON.stringify(first)).toEqual(['pending', 1]);
+    const at = kind === 'provision-tenant'
+      ? { t: tenantId.parse(managed), s: scopeId.parse(proposed) }
+      : { t, s: scopeId.parse((first.result as { scopeId: string }).scopeId) };
+    await host.admin.setVerticalServing(staff, 'demo-vert', { ref: SERVING, versionId: version, doClasses: [], migrationTag: 'g' });
+    await host.admin.setScopeServingRef(staff, t, parent, SERVING);
+    const moveId = ulid();
+    await host.admin.recordScopeScriptCopy(staff, at.t, at.s, SERVING, moveId, { role, ...(role === 'destination' ? { loadStamp: ulid() } : {}) });
+    await host.admin.settleScopeScriptCopy(staff, at.t, at.s, SERVING, moveId, ...(role === 'source' ? ['eligible', { loadStamp: ulid(), revision: '1' }] as const : ['retained'] as const));
+    const before = await host.admin.getScopeRecord(staff, at.t, at.s);
+
+    const { client, settled } = fakeTransport([intent(kind, { payload, result: first.result as PlatformRequest['result'] })]);
+    const filed: unknown[] = [];
+    const report = await drainScopePlatformRequests(client, { tenantId: t, scopeId: parent, vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE }, { [kind]: handler }, { recordFailure: (row) => void filed.push(row) });
+    expect([report.failed, calls, await host.admin.getScopeRecord(staff, at.t, at.s)]).toEqual([1, 1, before]);
+    expect(settled[0]).toMatchObject({ status: 'failed', lastError: expect.stringContaining('with its data') });
+    // Staff learn of it, and of which scope to move: the row itself names the one that asked.
+    expect(filed).toEqual([expect.objectContaining({ operation: `intent.${kind}`, stage: 'terminal', detail: expect.stringMatching(new RegExp(`scope ${at.s} .*with its data`)) })]);
+  });
+});
+
 describe('archiveScopeHandler — archives a sibling named in the intent', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -2347,8 +2414,8 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
     ]);
   });
 
-  it('marks each instance it delivers to, and only once the directory holds its scope', async () => {
-    fresh();
+  /** The host as the hosted one marks: `marked` and `released` list each scope, `beforeMark` runs before the nth mark is given. */
+  const marking = (beforeMark: (nth: number) => Promise<void> = async () => {}) => {
     const marked: string[] = [];
     const released: string[] = [];
     // As the hosted directory answers: a scope it does not hold cannot be marked.
@@ -2356,6 +2423,7 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
       get(target, name) {
         if (name === 'markScopeSettings') {
           return async (actor: typeof staff, tenant: TenantId, scope: ScopeId) => {
+            await beforeMark(marked.length + 1);
             const row = await target.getScopeRecord(actor, tenant, scope);
             if (!row) throw Object.assign(new Error(`no scope ${scope}`), { code: 'not_found' });
             marked.push(scope);
@@ -2374,6 +2442,43 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+    return { markingHost, marked, released };
+  };
+
+  it('delivers the config to the script the scope is bound to as its mark is given, not the one it was provisioned on', async () => {
+    fresh();
+    const p = { ...payloadFor(ulid(), ulid()), config: { 'app:theme': 'dark' } };
+    const versionId = ulid();
+    await host.admin.registerVertical(staff, { slug: 'managed-product', name: 'Managed', source: 'cli' });
+    await host.admin.publishVersion(staff, {
+      id: versionId, verticalSlug: 'managed-product', version: '1.0.0',
+      manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: 'managed-product-v1',
+    });
+    await host.admin.admitVersion(staff, versionId);
+    const received: string[] = [];
+    const { markingHost } = marking(async (nth) => {
+      // The first mark is the provision's, the second the config's.
+      if (nth === 2) await host.admin.bindScopeVersion(staff, tenantId.parse(p.tenant.id), scopeId.parse(p.instance.scopeId), versionId);
+    });
+    const outcome = await provisionTenantHandler({
+      ...deps(),
+      host: markingHost,
+      resolveVerticalForScope: async (rec: { id: string; verticalVersionId?: string | null }) => {
+        const script = rec.verticalVersionId === versionId ? 'new' : 'old';
+        return {
+          ...verticalFor(rec.id),
+          provisionInstance: async (input: { owner: string }) => (received.push(`${script}: provision`), input),
+          configureInstance: async (input: { entries: { key: string }[] }) => void received.push(`${script}: ${input.entries[0]!.key}`),
+        } as unknown as VerticalClient;
+      },
+    })(ctx, intent('provision-tenant', { payload: { ...p, instance: { ...p.instance, signIn: undefined } } }));
+    expect(outcome).toMatchObject({ status: 'done' });
+    expect(received).toEqual(['old: provision', 'new: app:theme']);
+  });
+
+  it('marks each instance it delivers to, and only once the directory holds its scope', async () => {
+    fresh();
+    const { markingHost, marked, released } = marking();
     const p = { ...payloadFor(ulid(), ulid()), config: { 'app:theme': 'dark' } };
     const outcome = await provisionTenantHandler({ ...deps(), host: markingHost })(ctx, intent('provision-tenant', { payload: p }));
     expect(outcome).toMatchObject({ status: 'done' });
