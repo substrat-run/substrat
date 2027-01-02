@@ -763,6 +763,7 @@ import { tenantDueEvidenceRange, tenantDueObjectsOf, type DirectoryArmedWorkRead
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
+  keepsSupervisorClass,
   platformBrokerDecision,
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
@@ -21502,8 +21503,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   // -- Track B: a version without the supervisor class never serves a scope a facet holds ----------
   // The serving record keeps the union of every class a script has run, and an upload declares only
-  // the classes it adds, so serving a version whose bundle does not export `SupervisedScopeDO` deletes
-  // nothing: the scopes a facet holds simply stop answering. So every door that changes what serves a
+  // the classes it adds and asks for none to be deleted. A version whose bundle does not export
+  // `SupervisedScopeDO` is uploaded with a class of that name that answers no call (`keepSupervisorClass`),
+  // so the scopes a facet holds would stop answering. So every door that changes what serves a
   // scope asks, before it uploads, binds or copies anything, where those scopes stand, and refuses
   // (409, `FACET_SCOPES_NEED_CLASS_REASON`) while any is supervised, moving into a facet or rolling
   // back out of one, or cannot be read (fail closed). There is no override. A target that declares the
@@ -21596,7 +21598,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         .then((d) => (d ? d.client.facetMoveState(scope.id) : null))
         .catch(() => null);
       if (!state || state.class === 'none') unread += 1;
-      else if (state.class !== 'object' || state.registration) inFacets += 1;
+      // A copy marked in the facet counts: a version without the class could not reach it, so an erasure would miss it.
+      else if (state.class !== 'object' || state.registration || state.keptCopy === 'facet') inFacets += 1;
+      // A deployment from before the mark was read does not say, which is not that there is none.
+      else if (state.keptCopy === undefined) unread += 1;
     });
     return { inFacets, unread };
   };
@@ -22016,6 +22021,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #3491: what a request the broker relays may target, held by the relay binding's props.
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(keepsSupervisorClass(prior?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
@@ -22431,6 +22437,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #3491: what a request the broker relays may target, held by the relay binding's props.
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(keepsSupervisorClass(base?.doClasses, manifest.doClasses) ? { keepSupervisorClass: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
