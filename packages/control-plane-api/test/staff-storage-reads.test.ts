@@ -6,7 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
-import { erasuresCountedSince } from '../src/erasure-counts.js';
+import { erasuresCountedSince, storageOnRecordOf } from '../src/erasure-counts.js';
 import { declaredStorageOf } from '../src/uncarried-state.js';
 import { heldVersion } from './held-manifest.js';
 
@@ -78,6 +78,39 @@ describe('staff reads of storage and of erasures', () => {
     for (const old of ['{}', null]) expect(declaredStorageOf(old)).toEqual({ kind: 'not-on-record' });
     expect(await read(await publish(JSON.stringify({ bindings: [{ type: 'd1' }] })))).toEqual({ storage: { kind: 'unreadable' } });
     expect((await app.request(`/verticals/docs/versions/${full}/storage`, { headers: { [BUILDER]: T } })).status).toBe(403);
+  });
+
+  it("counts an app's versions in use, now or before, whose declared storage is not on record", async () => {
+    const slug = 'kept';
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: T });
+    const versions: string[] = [];
+    // One pushed before manifests named their bindings, then two that do, and one never put to use.
+    for (const full of [false, true, true, false]) {
+      const id = ulid();
+      const version = await heldVersion({
+        id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p',
+        migrationDigest: 'g', deploymentRef: `kept-${id.toLowerCase()}`, manifestJson: '{}',
+      });
+      const { bindings: _, ...bare } = JSON.parse(version.manifestJson!) as Record<string, unknown>;
+      await host.admin.publishVersion(staff, full ? version : { ...version, manifestJson: JSON.stringify(bare) });
+      await host.admin.admitVersion(staff, id);
+      versions.push(id);
+    }
+    for (const id of versions.slice(0, 3)) await host.admin.promoteVersion(staff, slug, 'prod', id);
+    const read = async (log?: { page: number; pages: number }) => (await apiOf(log).request(`/verticals/${slug}/storage-on-record`, { headers: asStaff })).json();
+    expect(await read()).toEqual({ versions: 3, notOnRecord: 1, complete: true });
+    expect(await read({ page: 1, pages: 2 })).toEqual({ versions: 2, notOnRecord: 0, complete: false });
+    // Each source on its own: the channel's history, the promotes in the log, an install's own version.
+    const app = { slug };
+    const none = { rows: [], complete: true };
+    expect(await storageOnRecordOf(host.admin, staff, app, none, 10)).toEqual({ versions: 3, notOnRecord: 1, complete: true });
+    expect(await storageOnRecordOf(host.admin, staff, app, none, 2)).toEqual({ versions: 2, notOnRecord: 0, complete: false });
+    const rows = await host.admin.auditLog(staff, { vertical: slug, action: 'promoteVersion' });
+    const noHistory = { listScopes: async () => [], listStoredChannelHistory: async () => [], versionManifest: host.admin.versionManifest.bind(host.admin) } as never;
+    expect(await storageOnRecordOf(noHistory, staff, app, { rows, complete: true }, 10)).toMatchObject({ versions: 3 });
+    const installs = { ...(noHistory as object), listScopes: async () => [{ verticalVersionId: versions[3] }] } as never;
+    expect(await storageOnRecordOf(installs, staff, app, none, 10)).toEqual({ versions: 1, notOnRecord: 1, complete: true });
+    expect((await apiOf().request(`/verticals/${slug}/storage-on-record`, { headers: { [BUILDER]: T } })).status).toBe(403);
   });
 
   it('says from when it counts: the log, its window or the cap, whichever is the latest', () => {
