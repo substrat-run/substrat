@@ -1,0 +1,176 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { memoryCopyJobs } from '../src/copy-job.js';
+import { markErasedSignIns } from '../src/erased-in-old-copies.js';
+import { onlyInKeptCopy } from '../src/sign-in-move.js';
+import { SCOPE_STORE_BINDING } from './held-manifest.js';
+import { SIGN_IN_BINDING, SignInStores } from './helpers/sign-in-stores.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+
+/** A copy of a scope keeps its sign-ins in a store of its own, so the people erased from the scope are marked there too. */
+describe("the people erased from a scope are marked in a copy's sign-in store", () => {
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const signIn = new SignInStores();
+  const dump: ScopeDumpTable[] = [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
+  /** Each script's scope stores, by the stamp of the load that made them. */
+  const stamps = new Map<string, string | null>();
+  /** What happened at each script, in order. */
+  const order: string[] = [];
+  /** Whom each load found marked there, and whether a copy is read in pages, which takes a job. */
+  const markedAtLoad: unknown[][] = [];
+  let paged = false;
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  let prod: ScopeId;
+  let jobs: ReturnType<typeof memoryCopyJobs>;
+  const versions: string[] = [];
+
+  const deployment = (ref: string) => {
+    const marker = (sid: string) => ({ loadStamp: stamps.get(`${ref} ${sid}`) ?? null, revision: '1' });
+    return {
+      ...NO_SERVICE_ACCOUNTS, scriptRef: ref, ...signIn.of(ref), ...signIn.sealsOf(ref, marker),
+      listScopeTables: async () => [],
+      exportScope: async () => dump,
+      exportScopeStamped: async (sid: string) => ({ tables: dump, ...marker(sid) }),
+      ...(paged ? {
+        exportScopePage: async (_s: string, cursor: string | null) => ({ tables: dump, next: cursor === null ? 'last' : null, loadStamp: null, revision: '1' }),
+        stageScopePage: async () => ({ staged: true }),
+        discardStagedScope: async () => undefined,
+      } : {}),
+      databaseSize: async () => 1024,
+      loadMarker: async (sid: string) => signIn.marked(ref, sid, marker(sid)),
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { loadStamp?: string; awaits?: string; owedErasures?: string[] }) => {
+        stamps.set(`${ref} ${sid}`, opts?.loadStamp ?? null);
+        markedAtLoad.push(marked(ref, sid));
+        signIn.loaded(ref, sid, opts);
+        return { tables: tables.length, ...(opts?.owedErasures ? { erasuresOwed: opts.owedErasures.length } : {}) };
+      },
+      configureInstance: async ({ scopeId: sid, entries }: { scopeId: string; entries: { key: string; value: string }[] }) => {
+        order.push(`configure ${sid}`);
+        for (const { key, value } of entries) signIn.set(ref, t, sid, key, value);
+      },
+      redactSubject: async () => ({ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }),
+      deleteScope: async () => undefined,
+    } as unknown as VerticalClient;
+  };
+  const marked = (ref: string, sid: string) => signIn.run(ref, t, 'SELECT principal FROM person_erased WHERE scope_id = ?', sid).map((r) => r['principal']);
+  const erase = async (sid: ScopeId, who = dataSubjectId.parse(ulid())) => {
+    const res = await app.request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers });
+    expect(res.status, await res.clone().text()).toBe(200);
+    return who;
+  };
+  const preview = async (versionId: string, tag: string) => {
+    const res = await app.request('/verticals/notes/previews', { method: 'POST', headers, body: JSON.stringify({ tag, versionId, tenantId: t, sourceScopeId: prod }) });
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    return ((await res.json()) as { scopeId: ScopeId }).scopeId;
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-copy-erased-'));
+    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(5)) });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug: 'notes', name: 'notes', source: 'cli', ownerTenant: t });
+    for (const n of [1, 2]) {
+      const id = ulid();
+      versions.push(id);
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: 'notes', version: `1.${n}.0`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `notes-${id.toLowerCase()}`,
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', digests: { manifest: 'm', permission: 'p', migration: 'g' }, bindings: [SCOPE_STORE_BINDING, SIGN_IN_BINDING] }),
+      });
+      await host.admin.admitVersion(staff, id);
+    }
+    await host.admin.setVerticalServing(staff, 'notes', { ref: 'notes-serving', versionId: versions[0]!, doClasses: ['ScopeDO', 'IdentityDO'], migrationTag: 'v1' }, null);
+    jobs = memoryCopyJobs({ clientForRef: async (ref) => deployment(ref), admin: host.admin });
+    prod = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: prod, vertical: 'notes' });
+    await host.admin.bindScopeVersion(staff, t, prod, versions[0]!);
+    await host.admin.activateScope(staff, t, prod);
+    await host.admin.bindHostname(staff, { hostname: 'notes-acme.global.substrat.run', tenantId: t, scopeId: prod, surface: 'app', region: null, canonical: true });
+    app = createControlPlaneApi({
+      host, copyJobs: jobs, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['global.substrat.run'],
+      resolveVerticalRef: async (ref) => deployment(ref),
+      resolveVerticalVersion: async (_slug, id) => deployment(`notes-${id.toLowerCase()}`),
+    });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('on the script the scope runs on, before anybody has signed in there', async () => {
+    const who = await erase(prod);
+    expect(marked('notes-serving', prod)).toEqual([who]);
+  });
+
+  it('in a new preview of the scope, and on the next version it is pushed to', async () => {
+    signIn.fill('notes-serving', t, prod);
+    const who = await erase(prod);
+    const [first, second] = versions.map((id) => `notes-${id.toLowerCase()}`);
+    const fork = await preview(versions[0]!, 'pr-1');
+    expect(marked(first!, fork)).toContain(who);
+    expect(await preview(versions[1]!, 'pr-1')).toBe(fork);
+    expect(marked(second!, fork)).toContain(who);
+  });
+
+  it('and in one whose data a job copies, before it is loaded', async () => {
+    const who = await erase(prod);
+    paged = true;
+    const ask = () => app.request('/verticals/notes/previews', { method: 'POST', headers, body: JSON.stringify({ tag: 'pr-job', versionId: versions[0], tenantId: t, sourceScopeId: prod, async: true }) });
+    try {
+      expect((await ask()).status).toBe(202);
+      await jobs.pump();
+      const res = await ask();
+      expect(res.status, await res.clone().text()).toBeLessThan(202);
+      expect(markedAtLoad.at(-1)).toContain(who);
+    } finally {
+      paged = false;
+    }
+  });
+
+  it('where they are not marked yet, the erasure asked again marks them in the install and in its preview', async () => {
+    const who = await erase(prod);
+    const fork = await preview(versions[0]!, 'pr-3');
+    const at = [['notes-serving', prod], [`notes-${versions[0]!.toLowerCase()}`, fork]] as const;
+    for (const [ref] of at) signIn.run(ref, t, 'DELETE FROM person_erased');
+    await erase(prod, who);
+    for (const [ref, sid] of at) expect(marked(ref, sid)).toEqual([who]);
+  });
+
+  it('or nothing is copied there: a version that does not take them is refused before the load', async () => {
+    const ref = `notes-${versions[0]!.toLowerCase()}`;
+    await erase(prod);
+    const loads = stamps.size;
+    signIn.without.set(ref, () => new Response('not found', { status: 404 }));
+    const ask = () => app.request('/verticals/notes/previews', { method: 'POST', headers, body: JSON.stringify({ tag: 'pr-2', versionId: versions[0], tenantId: t, sourceScopeId: prod }) });
+    const res = await ask();
+    signIn.without.delete(ref);
+    expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('who was erased. Use a version pushed since')]);
+    expect(stamps.size).toBe(loads);
+    expect((await ask()).status).toBeLessThan(300);
+  });
+
+  it('and a script the scope left, which holds nothing of anybody, is not marked', async () => {
+    const scope = (await host.admin.getScopeRecord(staff, t, prod))!;
+    const stores = new Map(['left', 'runs-on'].map((ref) => [ref, deployment(ref)]));
+    await markErasedSignIns({ admin: host.admin, actor: staff, serving: 'runs-on' }, scope, 'P-ann', stores);
+    expect([...stores.keys()].map((ref) => marked(ref, prod))).toEqual([[], ['P-ann']]);
+  });
+
+  it('a mark alone is nobody who signs in: a kept copy that holds somebody may still be the only one', async () => {
+    signIn.fill('kept', t, prod);
+    await deployment('live').signInRecords('append', t, prod, { erased: ['P-ann'] });
+    const [kept, live] = await Promise.all(['kept', 'live'].map((ref) => deployment(ref).signInRecords('read', t, prod, {})));
+    signIn.run('kept', t, 'DELETE FROM identity');
+    const settingsOnly = await deployment('kept').signInRecords('read', t, prod, {});
+    expect([onlyInKeptCopy(kept!, live!), onlyInKeptCopy(settingsOnly, live!)]).toEqual([true, true]);
+  });
+});

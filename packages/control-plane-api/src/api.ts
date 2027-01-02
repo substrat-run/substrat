@@ -420,7 +420,7 @@ import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-s
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
-import { EraseMarkOwed, markErasedSignIns, unmarkedSignIn, type SignInMarks, type SignInStores } from './erased-in-old-copies.js';
+import { EraseMarkOwed, markErasedBeforeLoad, markErasedSignIns, unmarkedSignIn, type SignInMarks, type SignInStores } from './erased-in-old-copies.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   bindingsIntoFamily,
@@ -8570,6 +8570,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     [...(await shreddedSubjectsOf({ admin, actor, tenantId, target, source })).subjects];
 
   /**
+   * Who was erased in each scope a copy came from, from `origin` up. Their rows went from the copy's data when it was
+   * made, and its sign-ins are kept anew in every script it goes to, so each is told of them (`markErasedBeforeLoad`).
+   */
+  const erasedAbove = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, origin: ScopeId | null | undefined): Promise<string[]> => {
+    const erased: string[] = [];
+    const seen = new Set<ScopeId>();
+    for (let at = origin; at && !seen.has(at); at = (await admin.getScopeRecord(actor, tenantId, at))?.forkedFrom) {
+      seen.add(at);
+      erased.push(...(await owedErasuresFor(admin, actor, tenantId, at, at)));
+    }
+    return erased;
+  };
+
+  /**
    * One ops-failure entry when a load's erasures did not finish: the scope then refuses every call until
    * a later try finishes them, which an operator must know without reading the receipt. Ids and a status
    * only, never a subject.
@@ -8682,7 +8696,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const restoreCarryingSwitches = async (
     admin: HostAdmin, actor: PlatformActorId,
-    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker' | 'redactSubject'>,
+    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker' | 'redactSubject' | 'signInRecords' | 'scriptRef'>,
     tenantId: TenantId,
     scopeId: ScopeId,
     tables: Parameters<VerticalClient['restoreScope']>[2],
@@ -8718,6 +8732,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       : null;
     // The erasures the load may undo, owed at the deployment before it loads.
     const owed = await owedErasuresFor(admin, actor, tenantId, scopeId, source.scopeId);
+    // An install's own records come with its move, marks included. A copy brings none.
+    if (rec && markCopy) {
+      const erased = [...new Set([...owed, ...(await erasedAbove(admin, actor, tenantId, rec.forkedFrom))])];
+      await retryTransient(() => markErasedBeforeLoad({ admin, actor }, rec, dest, erased));
+    }
     await oweEpochBeforeLoad(admin, actor, tenantId, scopeId, owed, !(source.epochMoves ?? !source.exact));
     const loaded = await retryTransient(async () => {
       const carried = await switchCarryFor(admin, actor, { tenantId, scopeId });
@@ -15490,7 +15509,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      * letting the person in before anything of theirs is removed, so they write nothing between.
      */
     const markedIn = async (ref: string, script: VerticalClient) => {
-      const missed = await unmarkedSignIn({ admin: c.var.admin, actor: c.get('actor'), gone, logins: actorsOfLogins }, scope, subjectId, ref, script);
+      const missed = await unmarkedSignIn({ admin: c.var.admin, actor: c.get('actor'), gone, serving: currentRef ?? (bySlug && (bySlug.scriptRef ?? scope.vertical!)), logins: actorsOfLogins }, scope, subjectId, ref, script);
       if (missed) unmarked.push(missed);
     };
     const redactIn = async (ref: string) => {
@@ -16034,7 +16053,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * ones `shredOnce` redacts, one that cannot be reached named with no client. A move in flight keeps the row owed,
    * as it refuses a whole try: it can restore records into a script nothing names yet.
    */
-  const signInStoresOf = async (c: ReqCtx, scope: Scope): Promise<{ stores: SignInStores; gone: NonNullable<SignInMarks['gone']> }> => {
+  const signInStoresOf = async (c: ReqCtx, scope: Scope): Promise<{ stores: SignInStores; serving: string | undefined; gone: NonNullable<SignInMarks['gone']> }> => {
     const copies = await listAllScopeScriptCopies(c.var.admin, c.get('actor'), scope.tenantId, scope.id);
     if (copies.some((copy) => copy.state === 'pending')) throw new ControlPlaneError(412, `scope ${scope.id} has a copy move in flight`);
     const currentRef = await routeOf(c, scope);
@@ -16044,13 +16063,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     for (const ref of refs) stores.set(ref, await options.resolveVerticalRef?.(ref, { tenantId: scope.tenantId, id: scope.id }));
     const bySlug = currentRef ? undefined : (await deploymentForScope(c, scope))?.client;
     if (bySlug) stores.set(bySlug.scriptRef ?? scope.vertical!, bySlug);
+    const serving = currentRef ?? (bySlug && (bySlug.scriptRef ?? scope.vertical!));
     const part = new ScriptsInParts(askedSoFar(''), scriptsForTry(otherScriptsPerRun, otherScriptsAsked.get(c) ?? 0));
     const earlier = await earlierMajorScriptsOf(c, scope, { route: currentRef, copies, own: bySlug?.scriptRef, part });
     // More than one try asks: the whole erasure, run once these have taken the mark, takes it there in parts and keeps its place.
-    if (part.left > 0) return { stores, gone: earlierScriptGone(earlier) };
+    if (part.left > 0) return { stores, serving, gone: earlierScriptGone(earlier) };
     for (const [ref, script] of earlier) stores.set(ref, script);
     otherScriptsAsked.set(c, (otherScriptsAsked.get(c) ?? 0) + earlier.size);
-    return { stores, gone: earlierScriptGone(earlier) };
+    return { stores, serving, gone: earlierScriptGone(earlier) };
   };
 
   /**
@@ -16060,7 +16080,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const lateMarkTaken = async (c: ReqCtx, scope: Scope, row: DueOwedErasure, claimed: boolean): Promise<boolean> => {
     try {
-      const { stores, gone } = await signInStoresOf(c, scope);
+      const { stores, serving, gone } = await signInStoresOf(c, scope);
       // A login made since the erasure asked goes with the mark. Kept first, which also owes the whole erasure again.
       const finder = row.actors || !options.storeActorKeys || !(await platformStoresOf(c, scope)) ? undefined : await storeActorFinder(c, scope);
       const logins = finder?.of && (async (subs: readonly string[]) => {
@@ -16071,7 +16091,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       const from = Date.now();
       const until = otherScriptsUntil(c);
-      await markErasedSignIns({ admin: c.var.admin, actor: c.get('actor'), gone, logins }, scope, row.subjectId, stores, { timeUp: () => Date.now() >= until, silent: row.reason })
+      await markErasedSignIns({ admin: c.var.admin, actor: c.get('actor'), gone, serving, logins }, scope, row.subjectId, stores, { timeUp: () => Date.now() >= until, silent: row.reason })
         .finally(() => tookOnOtherScripts(c, from));
       return true;
     } catch (err) {
@@ -27042,7 +27062,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             const lineage = copyLineageOf({ kind: preview.kind ?? '', forkedFrom });
             const fence = copyRestoreFence(spec.moveId, lease.renewedAt, copyLeaseMs, spec.erasureEpoch);
             const owed = await owedErasuresFor(c.var.admin, actor, tenantId, preview.id, forkedFrom);
+            const erased = [...new Set([...owed, ...(await erasedAbove(c.var.admin, actor, tenantId, parent?.forkedFrom))])];
             load = async () => {
+              await retryTransient(() => markErasedBeforeLoad({ admin: c.var.admin, actor }, preview, loadInto, erased));
               await oweEpochBeforeLoad(c.var.admin, actor, tenantId, preview.id, owed, true);
               return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId, epochMoves: false }, loadInto, preview.id, owed, await loadInto.restoreScope(tenantId, preview.id, done.dump, {
                 sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
@@ -27440,6 +27462,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // The source's erasures are owed at the fork: read when it loads, after its row exists.
       restore = async (fenced, dump) => {
         const owed = await owedErasuresFor(c.var.admin, actor, tenantId, previewId, source.id);
+        const erased = [...new Set([...owed, ...(await erasedAbove(c.var.admin, actor, tenantId, source.forkedFrom))])];
+        await retryTransient(() => markErasedBeforeLoad({ admin: c.var.admin, actor }, { tenantId, id: previewId, vertical: slug }, target, erased));
         await oweEpochBeforeLoad(c.var.admin, actor, tenantId, previewId, owed, true);
         return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId, epochMoves: false }, target, previewId, owed, await target.restoreScope(tenantId, previewId, dump ?? [], {
           sourceScopeId: source.id, exact: true, ...markCopyOfRow(), ...fenced, ...(owed.length > 0 ? { owedErasures: owed } : {}),

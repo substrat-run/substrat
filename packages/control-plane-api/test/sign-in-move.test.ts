@@ -434,6 +434,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
           await host.admin.archiveScope(staff, t, second); // it can come back
         }, /another site of this app/],
         ['when the app names an owner and no records are found', { fill: false }, () => {}, /names an owner/],
+        ['when the app names an owner and all there is says who was erased', { fill: false }, (m) => signIn.run(m.from, t, 'INSERT INTO person_erased VALUES (?, ?)', m.sid, 'P-ann'), /names an owner/],
         ['when the script it leaves answers with a page of the app', {}, (m) => signIn.without.set(m.from, () => new Response('<html>', { status: 200 })), /Push the app again/],
         ['when the script it leaves does not know the question', {}, (m) => signIn.without.set(m.from, () => new Response('not found', { status: 404 })), /Push the app again/],
         ['when the script it goes to does not know the question', {}, (m) => signIn.without.set(m.to, () => new Response('not found', { status: 404 })), /Push the app again/],

@@ -18,7 +18,7 @@ import { platformSignedFetch } from '../src/platform-wire.js';
 import { VerticalClient } from '../src/vertical-client.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { drainScopeScriptCopies, reapSignInRecords, sweepScopeScriptCopies } from '../src/scope-copy-cleanup.js';
-import { markErasedSignIns } from '../src/erased-in-old-copies.js';
+import { markErasedBeforeLoad, markErasedSignIns } from '../src/erased-in-old-copies.js';
 import { dropPeopleLeft, leftRecordsOf, markPeopleLeft } from '../src/sign-in-move.js';
 import { SignInRecordsRefused } from '../src/sign-in-records.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -543,6 +543,28 @@ describe('the records a preview leaves in its earlier version’s script', () =>
 });
 
 describe('a person erased, in the script an app runs on and one a move left', () => {
+  it('is marked in the store of a copy before its data is there, and everybody else gets in to it as to a new one', async () => {
+    const copy = script('copy-store');
+    const { t, sc } = await installed();
+    const scope = (await host.admin.getScopeRecord(staff, t, sc))!;
+    const told = () => markErasedBeforeLoad({ admin: host.admin, actor: staff }, scope, copy.client, ['P-ann', 'P-bo']);
+    const erased = () => Promise.all(['P-ann', 'P-bo', 'P-owner'].map((who) => copy.store(t, 'personErased', sc, who)));
+    await told();
+    expect(await erased()).toEqual([true, true, false]);
+
+    // Settings land, and the owner's first sign-in takes the seat.
+    await copy.store(t, 'setScopeConfig', sc, [{ key: 'GREETING', value: 'hello' }]);
+    await copy.store(t, 'setPendingOwner', sc, 'P-owner');
+    expect(await copy.store(t, 'resolvePrincipal', sc, 'sub|owner')).toBe('P-owner');
+    // Invited again, the same login is somebody new, and being told once more of who was erased leaves them as they are.
+    await copy.store(t, 'bindNewcomer', sc, 'sub|ann', 'P-ann-anew');
+    await copy.store(t, 'savePersonSeated', sc, 'P-ann-anew', ['reader']);
+    await told();
+    expect([await copy.store(t, 'resolvePrincipal', sc, 'sub|ann'), await copy.store(t, 'personSeated', sc, 'P-ann-anew')]).toEqual(['P-ann-anew', ['reader']]);
+    expect([await copy.store(t, 'resolvePrincipal', sc, 'sub|owner'), await copy.store(t, 'getScopeConfig', sc)]).toEqual(['P-owner', { GREETING: 'hello' }]);
+    expect(await erased()).toEqual([true, true, false]);
+  });
+
   /** The subject erasure's own call for one person, over the scripts it reached. */
   const erase = async (t: TenantId, sc: ScopeId, ...scripts: Script[]) => markErasedSignIns(
     { admin: host.admin, actor: staff },

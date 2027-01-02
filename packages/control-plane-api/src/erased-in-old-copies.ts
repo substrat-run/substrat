@@ -16,6 +16,8 @@ export interface SignInMarks {
   actor: PlatformActorId;
   /** Whether a script that failed is gone, and its sign-in records with it: nothing is then left there to mark. */
   gone?: (ref: string, e: unknown) => Promise<boolean>;
+  /** The script the scope runs on. Its store takes the mark even where it holds nothing yet: whoever signs in next, does so there. */
+  serving?: string | null;
   /** Told the logins a script binds to the person, before its mark removes them. A throw leaves the mark not taken. */
   logins?: (subs: readonly string[]) => Promise<void>;
 }
@@ -71,7 +73,7 @@ export async function markErasedSignIns(
 }
 
 async function markIn(
-  { admin, actor, logins }: SignInMarks, scope: Scope, ref: string, holder: Pick<VerticalClient, 'signInRecords'>, principal: string,
+  { admin, actor, serving, logins }: SignInMarks, scope: Scope, ref: string, holder: Pick<VerticalClient, 'signInRecords'>, principal: string,
 ): Promise<void> {
   const { tenantId, id: scopeId } = scope;
   let before: SignInRecords;
@@ -83,8 +85,8 @@ async function markIn(
     if (await isNamelessSnapshot(admin, actor, tenantId, scopeId)) return;
     throw e;
   }
-  // Nothing about anybody is there, and a mark on its own would read to the copy sweep as a change.
-  if (before.empty) return;
+  // Nothing about anybody is there. In a copy the scope left, a mark on its own would read to the copy sweep as a change.
+  if (before.empty && ref !== serving) return;
   const subs = (before.rows[LOGINS_TABLE] ?? []).filter((row) => row['principal'] === principal).map((row) => String(row['sub']));
   if (subs.length > 0) await logins?.(subs);
   try {
@@ -107,4 +109,25 @@ async function markIn(
   // A script from before the mark closed an unclaimed owner seat takes the mark and leaves the seat, which a sign-in
   // could still claim. The erasure stays owed until the app is pushed again.
   if (waiting(after.rows)) throw new SignInRecordsRefused(409, 'not-stored', 'the owner seat of a person erased is still open');
+}
+
+/**
+ * A copy's sign-ins are kept in a store of its own, so who was erased in it, and in the scopes it came from, is marked
+ * there too, before its data is loaded. Throws where the script does not take the marks, and nothing is loaded then.
+ * A store from before erasure marks can take none, as at an erasure.
+ */
+export async function markErasedBeforeLoad(
+  { admin, actor }: Pick<SignInMarks, 'admin' | 'actor'>, scope: Pick<Scope, 'tenantId' | 'id' | 'vertical'>,
+  dest: Partial<Pick<VerticalClient, 'signInRecords' | 'scriptRef'>>, erased: readonly string[],
+): Promise<void> {
+  if (erased.length === 0 || typeof dest.signInRecords !== 'function') return;
+  const { tenantId, id: scopeId } = scope;
+  try {
+    await dest.signInRecords('append', tenantId, scopeId, { erased: [...erased] });
+  } catch (e) {
+    if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
+    if (e.why === 'missing-table' || (dest.scriptRef && await scriptKeepsNoSignInStore(admin, actor, scope, dest.scriptRef))) return;
+    if (await isNamelessSnapshot(admin, actor, tenantId, scopeId)) return;
+    throw new ControlPlaneError(409, `nothing was copied into scope ${scopeId}: that version cannot take the record of who was erased. Use a version pushed since`);
+  }
 }
