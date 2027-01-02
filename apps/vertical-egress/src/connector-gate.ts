@@ -1,8 +1,8 @@
-import { platformHostBuildState } from '@substrat-run/contracts';
+import { gateHostState } from '@substrat-run/contracts';
 import { gateEgress } from '@substrat-run/adapter-cloudflare/egress-gate';
 import { EGRESS_MUST_GATE_HEADER, type EgressTenantPolicy } from '@substrat-run/contracts/egress-gate';
 import { GATED_FENCE_VAR } from './gated-caller.js';
-import fence, { byCode, outboundRefused, problemResponse, refusedMark, type Env, type GatedTrust } from './worker.js';
+import fence, { byCode, hostRefusal, outboundRefused, problemResponse, refusedMark, type Env, type GatedTrust } from './worker.js';
 
 /**
  * D-91 (`docs/architecture/vertical-connectors.md` §6.3): the gate in front of an app's own connector code,
@@ -25,10 +25,9 @@ export function gateConnectorCall(request: Request, env: Env, ctx?: ExecutionCon
   if (env[GATED_FENCE_VAR] !== 'on' || (!must && release === undefined)) return null;
   const host = new URL(request.url).hostname;
   const refuse = (detail: string) => Promise.resolve(outboundRefused(env, 'refused', host, policy?.slug ?? null, `${detail} (D-91)`));
-  if (!policy || release === undefined) return refuse("the platform has no record of the host this release runs on, so nothing it asks for is sent; it may be tried again, and a new push writes the record");
-  const state = platformHostBuildState(release.digest, trust?.builds);
-  if (state === 'revoked') return refuse('this release runs on a platform host build the platform has revoked, so nothing it asks for is sent; it runs again once pushed on a trusted build');
-  if (state !== 'trusted') return refuse('this release runs on a platform host build this deployment does not know, so nothing it asks for is sent');
+  if (!policy || release === undefined) return refuse("this app's calls to other hosts are not sent, because the platform has no record of the host it runs on. This passes by itself when a push has just been made; if it stays, push the app again");
+  const state = gateHostState(release.digest, trust?.builds);
+  if (state !== 'trusted') return refuse(hostRefusal(state));
   return gated(request, { ...policy, slug: policy.slug ?? '' }, release.egressPolicy, env, ctx);
 }
 

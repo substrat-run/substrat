@@ -3,7 +3,7 @@ import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { connectorStateNoticeOf, CONNECTOR_STATE_USAGE_KEY } from '@substrat-run/contracts';
 import { facetUsageQuery } from '@substrat-run/contracts';
-import { egressTenantPolicySchema, platformHostBuildState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
+import { egressTenantPolicySchema, gateHostState, type PlatformHostBuild, type EgressPolicyAnswer, type EgressPolicyView } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
@@ -28426,7 +28426,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const held = await Promise.all(refs.map(async (deploymentRef) => {
       if (deploymentRef === null) return false;
       const [stored] = await admin.listWireAuth!(c.get('actor'), { reach: { fleet: true }, verticalSlug: slug, deploymentRef, limit: 1 });
-      return platformHostBuildState(stored?.record.platformHost?.digest, fence.builds) === 'trusted';
+      return gateHostState(stored?.record.platformHost?.digest, fence.builds) === 'trusted';
     }));
     return !held.includes(true) ? 'none' : held.includes(false) ? 'some' : 'all';
   };

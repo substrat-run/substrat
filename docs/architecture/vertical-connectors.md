@@ -376,7 +376,7 @@ or neither, and the router carries it on the policy. Where
 `GATED_FENCE=on`, the egress worker runs each of the connector's requests through the gate before the fence
 (`apps/vertical-egress/src/connector-gate.ts`): the platform's deny list, the version's hosts with the address this
 one connection names, then the team's list. So such a connector cannot call the platform's own domains, which one
-in an app's own script can. A build that is revoked or not known and a list that cannot be read refuse the
+in an app's own script can. A build that is revoked, not known or older than the gate takes (`EGRESS_GATE_HOST_FLOOR`) and a list that cannot be read refuse the
 request; where the directory cannot give the team's list, the call itself is not made.
 
 The record behind `hostRelease` is written beside an upload and may be missing: a write that failed, an upload

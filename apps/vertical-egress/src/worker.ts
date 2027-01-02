@@ -120,7 +120,8 @@ import {
   publicReadLineTarget,
   publicReadRedirect,
   publicReadRefusal,
-  platformHostBuildState,
+  EGRESS_GATE_HOST_FLOOR,
+  gateHostState,
   RELAY_CALLER_HEADER,
   substratError,
   tenantAddress,
@@ -544,6 +545,16 @@ export function outboundRefused(
     { [EGRESS_HEADER]: 'refused' },
     { error: 'outbound refused', host: hostname, vertical: slug },
   );
+}
+
+/** Why an app on this host build sends nothing through the gate, and what its developer does about it. */
+export function hostRefusal(state: 'revoked' | 'too-old' | 'unknown'): string {
+  const host = '@substrat-run/platform-host';
+  const [why, want] =
+    state === 'too-old' ? [`its version of ${host} is older than ${EGRESS_GATE_HOST_FLOOR}`, `version ${EGRESS_GATE_HOST_FLOOR} or later`]
+    : state === 'revoked' ? [`its version of ${host} was withdrawn`, 'the newest version']
+    : [`its build of ${host} is not one this platform has published`, 'a published version'];
+  return `this app's calls to other hosts are not sent, because ${why}. Set ${host} to ${want} in the app's package.json, install, and push the app again`;
 }
 
 /** The structured `egress.refused` line; `verdict` tells the refusals apart (`peer` is a peer
@@ -1386,7 +1397,7 @@ export interface GatedPolicy {
 export function gatedPolicy(request: Request, props: unknown, env: Env, trust?: GatedTrust): GatedPolicy | null {
   const caller = gatedCallerOf(props);
   if (caller === null || !caller.isolated || caller.hosts === null || env[GATED_FENCE_VAR] !== 'on') return null;
-  if (platformHostBuildState(caller.hostDigest, trust?.builds) !== 'trusted') return null;
+  if (gateHostState(caller.hostDigest, trust?.builds) !== 'trusted') return null;
   const identity = gatedIdentityOf(request.headers.get(GATED_CALLER_HEADER));
   if (identity === null) return null;
   let asked: Promise<GatedConfirmation> | undefined;
@@ -1475,15 +1486,15 @@ export async function fenceGatedCall(request: Request, props: unknown, env: Env,
   const named = request.headers.get(GATED_CALLER_HEADER);
   if (named !== null) (request = new Request(request)).headers.delete(GATED_CALLER_HEADER);
   if (caller !== null && caller.isolated && env[GATED_FENCE_VAR] === 'on') {
-    const state = platformHostBuildState(caller.hostDigest, trust?.builds);
-    if (state === 'revoked') {
+    const state = gateHostState(caller.hostDigest, trust?.builds);
+    if (state === 'revoked' || state === 'too-old') {
       const gated: Env = { ...env, OUTBOUND_POLICY: { slug: caller.app, tenant: '', hosts: caller.hosts, primary: false } };
       return outboundRefused(
         gated,
         'refused',
         hostname,
         caller.app,
-        'this release runs on a platform host build the platform has revoked, so nothing it asks for is sent; it runs again once pushed on a trusted build (D-91)',
+        `${hostRefusal(state)} (D-91)`,
       );
     }
     if (state === 'trusted') return trustedGatedCall(request, caller, gatedIdentityOf(named), env, ctx, confirmed);

@@ -104,7 +104,7 @@ async function bundled(entry: string, digest: string): Promise<Worker['modules']
         name: 'this-host-is-trusted',
         setup: (b) =>
           b.onLoad({ filter: /platform-host-builds\.js$/ }, ({ path }) => ({
-            contents: readFileSync(path, 'utf8').replace('// platform-host-builds: rows', `{ digest: '${digest}', version: '0.0.0', state: 'trusted' },`),
+            contents: readFileSync(path, 'utf8').replace('// platform-host-builds: rows', `{ digest: '${digest}', version: '999.0.0', state: 'trusted' },`),
           })),
       },
     ],
@@ -503,7 +503,7 @@ describe("the app's own connector code, run by the platform for its connection",
     const rows = (await res.json()) as object[];
     expect(rows.length).toBeGreaterThan(0);
     try {
-      expect(await plane(`/tenants/${one.t}/connections/${one.c}/verify`, {})).toMatchObject({ ok: false, error: expect.stringContaining('no record of the host') });
+      expect(await plane(`/tenants/${one.t}/connections/${one.c}/verify`, {})).toMatchObject({ ok: false, error: expect.stringContaining('no record of the host it runs on') });
       expect((await swept(one, { tries: [orders()] })).lines[0]).toBe('403 forbidden');
       expect(sent).toEqual([]);
     } finally {

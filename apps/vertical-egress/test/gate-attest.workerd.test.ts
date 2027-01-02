@@ -57,8 +57,8 @@ beforeEach(() => {
 });
 
 const DIGEST = 'f'.repeat(64);
-const TRUSTED = [{ digest: DIGEST, version: '0.1.0', state: 'trusted' }];
-const REVOKED = [{ digest: DIGEST, version: '0.1.0', state: 'revoked', revoked: { on: '2026-12-24', reason: 'a hole in the host' } }];
+const TRUSTED = [{ digest: DIGEST, version: '999.0.0', state: 'trusted' }];
+const REVOKED = [{ digest: DIGEST, version: '999.0.0', state: 'revoked', revoked: { on: '2026-12-24', reason: 'a hole in the host' } }];
 /** The props an upload writes for a release on the platform's host (`wfp.ts`), and for one that is not. */
 const ISOLATED = { app: 'acme', version: '01VERSION', hosts: ['api.declared.example'], isolated: true, hostDigest: DIGEST };
 const PLAIN = { app: 'acme', version: '01VERSION', hosts: ['api.declared.example'] };

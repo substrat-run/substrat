@@ -10,7 +10,7 @@ const { default: fence } = await import('../src/worker.js');
  * takes, and what it refuses before the fence. The whole path, its key put in, is demos/tock's gate.test.ts.
  */
 const DIGEST = 'a'.repeat(64);
-const build = { digest: DIGEST, version: '0.1.0', state: 'trusted' as const };
+const build = { digest: DIGEST, version: '999.0.0', state: 'trusted' as const };
 const release = { digest: DIGEST, egressPolicy: null };
 
 function setup(over: Partial<OutboundPolicy> = {}, env: Partial<Env> = {}, builds: unknown[] = [build]) {
@@ -37,6 +37,7 @@ describe("the gate on a connector's call", () => {
   });
 
   it.each<[string, Parameters<typeof setup>, string, string | undefined]>([
+    ['a host older than the gate takes', [{}, {}, [{ ...build, version: '0.312.0' }]], 'https://api.crm.example/', undefined],
     ['a build this deployment has no row for', [{}, {}, []], 'https://api.crm.example/', undefined],
     ['a mark without its policy', [{ hostRelease: { digest: release.digest } as never }], 'https://api.crm.example/', 'tenant-policy-unavailable'],
     ['a revoked build', [{}, {}, [{ ...build, state: 'revoked', revoked: { on: '2027-01-01', reason: 'a hole' } }]], 'https://api.crm.example/', undefined],

@@ -87,3 +87,26 @@ export function platformHostBuildState(digest: unknown, builds: readonly Platfor
   const row = builds.find((b) => b.digest === digest);
   return row === undefined ? 'unknown' : row.state;
 }
+
+/**
+ * The oldest host build the egress gate (D-91) believes: the first whose scopes each have an isolate of their
+ * own while the gate is on. An older one stays `trusted` for everything else, a store's proof among it, so this
+ * is a floor and not a revocation. Only ever raised (`lint:platform-host-builds`).
+ */
+export const EGRESS_GATE_HOST_FLOOR = '0.313.0';
+
+/** Is `version` before `floor`, by their three numbers? A pre-release of the floor is before it. */
+function before(version: string, floor: string): boolean {
+  const [a, b] = [version, floor].map((v) => v.split('-')[0]!.split('.').map(Number));
+  for (let i = 0; i < 3; i++) if (a![i] !== b![i]) return !(a![i]! > b![i]!);
+  return version !== floor;
+}
+
+/**
+ * What the egress gate says of a host build: {@link platformHostBuildState}, but `too-old` for a trusted one before
+ * {@link EGRESS_GATE_HOST_FLOOR}. Asked at every call, so a release uploaded before the floor is held by it too.
+ */
+export function gateHostState(digest: unknown, builds: readonly PlatformHostBuild[] = PLATFORM_HOST_BUILDS): PlatformHostBuildState | 'too-old' | 'unknown' {
+  const state = platformHostBuildState(digest, builds);
+  return state === 'trusted' && before(builds.find((b) => b.digest === digest)!.version, EGRESS_GATE_HOST_FLOOR) ? 'too-old' : state;
+}

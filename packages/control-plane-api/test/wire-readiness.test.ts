@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, PLATFORM_HOST_BUILDS, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
@@ -390,6 +390,20 @@ describe('the readiness report', () => {
     expect(reasonsFor((await report(app)).signedOnly, serving)).toEqual([]);
     // Unverified with no hold cannot be written (the record refuses it), so unverified is always held.
     await expect(rewrite(await recordOf(v.slug, serving), { state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unverified' })).rejects.toThrow();
+  });
+
+  it('names the platform host each script runs on, and whether the egress gate takes it', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'ready-host');
+    const [serving] = v.scripts as [string];
+    const own = await recordOf(v.slug, serving);
+    const old = PLATFORM_HOST_BUILDS[0]!;
+    const seen = async () => (await report(app)).scripts.find((s) => s.deploymentRef === serving)!.platformHost;
+    expect(await seen()).toBeUndefined();
+    await rewrite(own, { platformHost: { digest: old.digest } });
+    expect(await seen()).toEqual({ version: old.version, state: 'too-old' });
+    await rewrite(own, { platformHost: { digest: 'f'.repeat(64) } });
+    expect(await seen()).toEqual({ version: null, state: 'unknown' });
   });
 
   it('names each script whose bundle can make an up-call with the shared credential on the withdrawal alone, and one whose record predates the reading as unknown', async () => {

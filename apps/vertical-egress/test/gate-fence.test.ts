@@ -76,7 +76,7 @@ describe('the trusted gate path', () => {
   const SECRET = 'sk_live_gated_0a1b2c';
   const REF = credentialRefHeader({ provider: 'acme.crm', field: 'apiKey' });
   const DIGEST = 'a'.repeat(64);
-  const trustedBuild = { digest: DIGEST, version: '0.1.0', state: 'trusted' as const };
+  const trustedBuild = { digest: DIGEST, version: '999.0.0', state: 'trusted' as const };
   const revokedBuild = { ...trustedBuild, state: 'revoked' as const, revoked: { on: '2026-12-24', reason: 'a hole' } };
   const isolated = { ...caller, isolated: true, hostDigest: DIGEST };
   const install = JSON.stringify({ tenant: 't1', scope: 's1' });
@@ -114,6 +114,7 @@ describe('the trusted gate path', () => {
     ['an isolated mark with no host digest', {}, { ...caller, isolated: true }, install, TRUST, confirms],
     ['a host build this fence does not know', {}, isolated, install, { builds: [] }, confirms],
     ['a host build this fence revoked', {}, isolated, install, { builds: [revokedBuild] }, confirms],
+    ['a host build older than the gate takes', {}, isolated, install, { builds: [{ ...trustedBuild, version: '0.312.0' }] }, confirms],
     ['no caller header', {}, isolated, null, TRUST, confirms],
     ['a caller header that is not JSON', {}, isolated, 'tenant=t1', TRUST, confirms],
     ['a caller header with a key besides the two', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1', primary: true }), TRUST, confirms],

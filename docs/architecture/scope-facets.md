@@ -1871,7 +1871,8 @@ adds `isolated: true` and the build's digest to the egress gate binding's props,
 exits name the caller on every call they hand the gate: the scope facet's the tenant and scope its supervisor pinned,
 the routes' the asserted tenant and scope, the routes isolate being one per scope while the gate is on, so an install
 and a fork of one tenant never share one. The fence, behind `GATED_FENCE=on`, reads the build's state again at every
-call (a revoked build's calls are refused, an unknown build is no mark), takes only which scope from the caller, and
+call (a revoked build's calls are refused, and those of one before `EGRESS_GATE_HOST_FLOOR`, the
+first whose scopes each have an isolate of their own; an unknown build is no mark), takes only which scope from the caller, and
 asks the directory whose scope it is, whether it is active and whether it is the install. Injection follows that
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
