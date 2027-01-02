@@ -2870,6 +2870,28 @@ export class ControlPlaneDO extends DurableObject {
     return [...new Set(scopeIds)].reduce<T | Promise<T>>((settled, id) => (id === null ? settled : this.armingReconcile(settled, id, when)), result);
   }
 
+  /**
+   * #4795, K-69 (`RECONCILE_OWNER`): `result` once the write behind it has made every active install of the tenant due. A scope's
+   * gate reads the entitlements its last reconcile left in it, so a grant, and a revoke above all, is done only
+   * when each has been reconciled. The caller's own delivery (`deliverEntitlements`) usually gets there first,
+   * and the alarm then finds the receipt naming the new list; this is what reaches the install it did not.
+   */
+  private armingEntitlements<T>(result: T | Promise<T>, tenantId: string, wrote: (result: T) => boolean): T | Promise<T> {
+    if (!reconcileOwnedByTenant(this.env as ReconcileOwnerEnv)) return result;
+    const arm = async (settled: T): Promise<T> => {
+      if (!wrote(settled)) return settled;
+      const dueAt = Date.now() + RECONCILE_DUE_AFTER_MS;
+      // A cut-over tenant's copy may lag its own object, so there the status is the alarm's to judge, as above.
+      const installs = this.sql.exec<{ scope_id: string; kind: string | null; forked_from: string | null }>(
+        "SELECT scope_id, kind, forked_from FROM scopes WHERE tenant_id = ? AND (? OR status = 'active') AND vertical IS NOT NULL",
+        tenantId, this.scopesCutOver(tenantId) ? 1 : 0,
+      ).toArray().filter(isPrimaryScopeRow);
+      await this.handOverTenantDueWork(tenantId, installs.map((s) => ({ kind: 'reconcile', unit: s.scope_id, dueAt, fresh: true })));
+      return settled;
+    };
+    return result instanceof Promise ? result.then(arm) : arm(result);
+  }
+
   /** The installs a caller's live contract bindings point at: each delivers another list once the caller is retired or returns. */
   private contractTargetsOf(tenantId: string, callerScopeIds: readonly string[]): string[] {
     return callerScopeIds.flatMap((caller) =>
@@ -10257,13 +10279,13 @@ export class ControlPlaneDO extends DurableObject {
     audit?: AdminEntryInput,
   ): EntitlementGrantResult | Promise<EntitlementGrantResult> {
     if (this.entitlementsCutOver(tenantId)) {
-      return this.directoryCutover!.tupleWrite<{ grant: EntitlementGrantResult }>(tenantId, {
+      return this.armingEntitlements(this.directoryCutover!.tupleWrite<{ grant: EntitlementGrantResult }>(tenantId, {
         kind: 'grantEntitlement', key, input, actor, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
       }).then((r) => {
         // An object from before this family answers no grant, having written nothing.
         if (!r?.grant) throw new Error(`tenant object did not grant ${key}: it predates the entitlement cut-over`);
         return r.grant;
-      });
+      }), tenantId, (r) => r.changed);
     }
     let result!: EntitlementGrantResult;
     this.writeAndAudit(() => {
@@ -10274,7 +10296,7 @@ export class ControlPlaneDO extends DurableObject {
       before: result.before ? entitlementAuditOf(key, result.before) : null,
       after: { ...entitlementAuditOf(key, result.after), ...(input.note !== undefined ? { note: input.note } : {}) },
     })));
-    return result;
+    return this.armingEntitlements(result, tenantId, (r) => r.changed);
   }
 
   /**
@@ -10284,19 +10306,19 @@ export class ControlPlaneDO extends DurableObject {
    */
   revokeEntitlement(tenantId: string, key: string, audit?: AdminEntryInput): EntitlementRow | null | Promise<EntitlementRow | null> {
     if (this.entitlementsCutOver(tenantId)) {
-      return this.directoryCutover!.tupleWrite<{ revoked: EntitlementRow | null }>(tenantId, {
+      return this.armingEntitlements(this.directoryCutover!.tupleWrite<{ revoked: EntitlementRow | null }>(tenantId, {
         kind: 'revokeEntitlement', key, audit: (audit ?? null) as unknown as TupleAdminEntry | null,
       }).then((r) => {
         if (!r || !('revoked' in r)) throw new Error(`tenant object did not revoke ${key}: it predates the entitlement cut-over`);
         return r.revoked;
-      });
+      }), tenantId, (r) => r !== null);
     }
     let existing: EntitlementRow | null = null;
     this.writeAndAudit(() => {
       existing = revokeEntitlementIn({ sql: this.sql }, tenantId, key);
       return existing !== null;
     }, audit && (() => ({ ...audit, before: entitlementAuditOf(key, existing!) })));
-    return existing;
+    return this.armingEntitlements<EntitlementRow | null>(existing, tenantId, (r) => r !== null);
   }
 
   tenantHoldsEntitlement(tenantId: string, key: string): boolean | Promise<boolean> {
