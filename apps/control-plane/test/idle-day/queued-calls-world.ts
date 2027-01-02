@@ -84,6 +84,9 @@ export const target = {
   asked: 0,
 };
 
+/** The caller's own asks: whether the one a scope makes as it first hears that it is live is lost on the way. */
+export const asks = { loseLive: false, lostLive: 0 };
+
 interface AppEnv {
   SCOPE: DurableObjectNamespace;
   PLATFORM_SECRET: string;
@@ -96,8 +99,14 @@ const envOf = (env: Record<string, unknown>, app: string): AppEnv => ({
   SUBSTRAT_VERTICAL: app,
   ...(app === CALLER ? { [PLATFORM_BROKER_BINDING]: env.QUEUE_BROKER } : {}),
   [SCOPE_PROMPTS_BINDING]: {
-    fetch: (url: string, init: RequestInit) =>
-      new controlPlane.ScopePrompts({ props: { app } } as unknown as ExecutionContext, env as never).fetch(new Request(url, init)),
+    fetch: async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { source?: string; broker?: boolean };
+      if (asks.loseLive && body.source === 'scope' && body.broker === true) {
+        asks.lostLive++;
+        throw new Error('the ask was lost');
+      }
+      return new controlPlane.ScopePrompts({ props: { app } } as unknown as ExecutionContext, env as never).fetch(new Request(url, init));
+    },
   },
 });
 

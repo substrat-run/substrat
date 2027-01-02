@@ -69,8 +69,10 @@
  *   whatever its age, and the pass counts those it would have run (`overduePeerCalls`). Still run: a call the
  *   broker hands back (`BROKER_PEER_RETURNED_KICK`), the scope's own kick as it goes live
  *   (`BROKER_SEED_KICK`), a row that does not decode, and everything while the scope is near the pending cap.
- *   Nothing runs a call the broker neither holds nor handed back:
- *   `/api/delivery-broker/peer-retirement` names each.
+ *   A call past the hold that the broker does not hold (never handed over, or lost) is taken by name by the
+ *   scope's drain object, which asks the broker first (`takePeerCalls`), with a `peer-calls-taken` line.
+ *   `/api/delivery-broker/peer-retirement` names each. Since no other hold judges these calls, a lost wake
+ *   with nothing but peer calls pending is counted here and not in `intent-net-unwoken`.
  * - `ENVIRONMENT_BROKER_RELAY` (D-83, #3530): `on` lets a named environment's scope owe its events to
  *   the relay too, where `DELIVERY_BROKER_RELAY` names its app. It is the sending half of the router's
  *   switch of the same name, which carries them to the environment's pair: turn the router's on
@@ -342,7 +344,8 @@ export interface DrainRetiredReport {
  * - `scopes`: retired scopes the pass drained; `heldIntents`: their intents left to the broker.
  * - `overdueScopes`/`overdueIntents`: of those, the ones older than the hold, which the drain would have run.
  * - `overduePeerCalls` (D-90 §5): the same for queued peer calls the broker delivers itself, apart from
- *   `overdueIntents` because the pass hands none of them on. One is still being tried by its broker, or nobody's.
+ *   `overdueIntents` because most are still being tried by their broker; the scope's drain object takes
+ *   the ones it does not hold.
  * - `crowdedScopes`/`crowdedIntents`: retired scopes near the pending cap, whose intents the pass still ran.
  * - `heldUnproven`: production scopes the switch names whose retirement is withheld, because the version
  *   they run is not recorded as handing a sweeper's report to its broker (`brokerRetirementVerdict`), or

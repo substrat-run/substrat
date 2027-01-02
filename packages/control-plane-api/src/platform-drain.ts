@@ -315,6 +315,8 @@ export interface PlatformDrainReport {
    * when none were.
    */
   peerOverdue?: number;
+  /** Which those were, so the caller can ask the broker for each and take the ones it does not hold. */
+  peerOverdueIds?: string[];
   /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
@@ -1143,8 +1145,11 @@ export async function drainScopePlatformRequests(
         report.pending += newlyHeld.length;
         report.leftToBroker = (report.leftToBroker ?? 0) + newlyHeld.length;
         report.peerLeftToBroker = (report.peerLeftToBroker ?? 0) + newlyHeld.length;
-        const overdue = retired ? newlyHeld.filter((e) => e.requestedAt! < retired.overdueBefore).length : 0;
-        if (overdue > 0) report.peerOverdue = (report.peerOverdue ?? 0) + overdue;
+        const overdue = retired ? newlyHeld.filter((e) => e.requestedAt! < retired.overdueBefore) : [];
+        if (overdue.length > 0) {
+          report.peerOverdue = (report.peerOverdue ?? 0) + overdue.length;
+          report.peerOverdueIds = [...(report.peerOverdueIds ?? []), ...overdue.map((e) => e.id!)];
+        }
       }
       // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
       const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];

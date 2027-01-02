@@ -75,6 +75,16 @@ export const RETURNED_KICK = 'returned';
 /** #3461: the storage key of the scope's drain object that holds its wake's last ask (ISO 8601). */
 export const SCOPE_WOKE_AT_KEY = 'scope-woke-at';
 
+/**
+ * D-90 (§5): when the scope's drain object last asked the app's broker which of the scope's overdue queued
+ * peer calls it holds, kept across its windows, and how long until it asks again: a target away for a day
+ * leaves calls overdue at every pass, all of them the broker's.
+ */
+export const PEER_BROKER_ASKED_AT_KEY = 'peer-broker-asked-at';
+export const PEER_BROKER_ASK_MS = 10 * 60_000;
+/** The most calls a drain object takes this way at a time; the rest follow as these settle. */
+export const PEER_TAKEN_MAX = 100;
+
 /** Events one kicked lake drain ships for a scope; a full batch runs again at the window's end. */
 export const SCOPE_WAKE_EVENT_BATCH = 200;
 

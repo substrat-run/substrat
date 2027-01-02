@@ -9,7 +9,8 @@
  * - `handed-back`: the broker's live receiver has it, which asks the drain for it: a call from before the
  *   scope was told its peer calls are the broker's, or one the platform declined to deliver;
  * - `dead-letter`: the broker gave up on it. Resend it there;
- * - `not-at-broker`: the broker holds no delivery of it: never handed over, handed back already, or lost;
+ * - `not-at-broker`: the broker holds no delivery of it: never handed over, handed back already, or lost. Once it
+ *   is older than the drain's hold, the scope's drain object takes it by name (`takePeerCalls`), if it has not already;
  * - `undecodable`: the row does not read as a call; only a drain refuses such a row. It is not held;
  * - `not-the-brokers`: the scope's calls are not its broker's at all (`owner` says why).
  *
@@ -97,6 +98,20 @@ export interface PeerRetirementDeps {
   clientFor(scope: Scope): Promise<PeerRetirementClient | undefined>;
 }
 
+/**
+ * The queued peer calls an app's broker still owes a delivery, by id: its own, and those its live receiver
+ * asks the drain for by name. A dead letter is not one, nor is a call past a full list, which is taken
+ * as not held: run twice, it has one effect. Empty where the deployment runs no broker.
+ */
+export async function peerCallsAtBroker(client: Pick<PeerRetirementClient, 'brokerQueue'>, t: TenantId): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for (const receiver of [PEER_RECEIVER, LIVE_RECEIVER]) {
+    const queued = await client.brokerQueue(t, { receiver, limit: LIST_MAX }, false);
+    if (queued !== null) for (const d of queueView(queued, false, PRODUCTION_ENVIRONMENT).deliveries) ids.add(d.messageId);
+  }
+  return ids;
+}
+
 /** The ids each of the broker's lists holds, for one tenant and app: the broker is one for all its installs. */
 async function brokerHoldings(client: PeerRetirementClient, t: TenantId, gaps: string[]) {
   const lists = { peer: new Set<string>(), live: new Set<string>(), dead: new Set<string>() };
@@ -115,16 +130,17 @@ async function brokerHoldings(client: PeerRetirementClient, t: TenantId, gaps: s
 
 export async function readPeerRetirement(deps: PeerRetirementDeps, q: ReadinessQuery): Promise<PeerRetirement> {
   const gaps: string[] = [];
-  const listed = (await deps.admin.listScopes(deps.actor, { tenantId: q.tenantId, vertical: q.app, status: 'active' }))
-    .filter((s) => s.tenantId === q.tenantId && s.vertical === q.app)
+  // A suspended scope's calls wait for it, so they are read too.
+  const listed = (await deps.admin.listScopes(deps.actor, { tenantId: q.tenantId, vertical: q.app }))
+    .filter((s) => s.tenantId === q.tenantId && s.vertical === q.app && (s.status === 'active' || s.status === 'suspended'))
     .sort((a, b) => (a.id < b.id ? -1 : 1));
   const named = q.scopeIds ? new Set<string>(q.scopeIds) : null;
   const unknown = [...(named ?? [])].find((id) => !listed.some((s) => s.id === id));
-  if (unknown) throw new ReadinessNotFound(`scope ${unknown} is not an active scope of ${q.app} in tenant ${q.tenantId}`);
+  if (unknown) throw new ReadinessNotFound(`scope ${unknown} is not an active or suspended scope of ${q.app} in tenant ${q.tenantId}`);
   const limit = Math.min(Math.max(1, q.limit ?? READINESS_SCOPES_DEFAULT), READINESS_SCOPES_MAX);
   const read = named ? listed.filter((s) => named.has(s.id)) : listed.slice(0, limit);
-  if (read.length < listed.length) gaps.push(`read ${read.length} of ${listed.length} active scopes`);
-  if (listed.length === 0) gaps.push('no active scope of this app in this tenant');
+  if (read.length < listed.length) gaps.push(`read ${read.length} of ${listed.length} active or suspended scopes`);
+  if (listed.length === 0) gaps.push('no active or suspended scope of this app in this tenant');
 
   const needs: PeerRetirement['needs'] = { 'handed-back': 0, 'dead-letter': 0, 'not-at-broker': 0, undecodable: 0, 'not-the-brokers': 0 };
   const scopes: PeerRetirementScope[] = [];

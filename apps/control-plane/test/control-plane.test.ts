@@ -872,7 +872,7 @@ describe('router kick — /internal/drain-scope', () => {
       expect(spy.asked).toEqual([]);
     });
 
-    it("D-90 (§5): a live receiver's drain ask names the peer call it delivers, and the scope's going-live kick holds none, only while switched on", async () => {
+    it("D-90 (§5): a live receiver's drain ask names the peer call it delivers, and the scope's going-live kick holds none while switched on", async () => {
       const asks: (readonly string[] | undefined)[] = [];
       const ns = {
         idFromName: (name: string) => ({ name }),
@@ -884,9 +884,9 @@ describe('router kick — /internal/drain-scope', () => {
       const liveAsk = { tenantId: t, scopeId: leaving, platformRequests: true, events: false, broker: true, peerCall: call };
       const goingLive = { tenantId: t, scopeId: leaving, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true };
 
-      // Off: the drain object is asked as before, whatever the ask names.
+      // Off: nothing is held, and the name is kept all the same: switched on again, it is what the call is followed by.
       for (const body of [liveAsk, goingLive]) expect((await kickRoute(reads, body)).status).toBe(200);
-      expect(asks).toEqual([['intents', 'broker'], ['intents', 'broker', 'scope-wake']]);
+      expect(asks).toEqual([['intents', 'broker', `broker-peer-returned:${call}`], ['intents', 'broker', 'scope-wake']]);
       asks.length = 0;
       // On: the named call is the way back past the peer hold, and the going-live kick holds no peer call.
       for (const body of [liveAsk, goingLive]) expect((await kickRoute(on, body)).status).toBe(200);
