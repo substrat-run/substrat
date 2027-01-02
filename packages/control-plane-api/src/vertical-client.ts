@@ -1129,6 +1129,9 @@ function settledMailOf(answer: { settledMail?: unknown }): { settledMail?: Settl
   return parsed.success ? { settledMail: parsed.data } : {};
 }
 
+/** What a write into a store is fenced on, of its marker. What else a marker says is not sent: the store holds a signed call to the fields it knows. */
+const fenceOf = ({ loadStamp, revision }: LoadMarker) => ({ loadStamp, revision });
+
 export class VerticalClient {
   constructor(private readonly options: VerticalClientOptions) {}
 
@@ -2901,6 +2904,8 @@ export class VerticalClient {
       sourceScopeId?: ScopeId;
       exact?: boolean;
       loadStamp?: string;
+      /** The move the load is for: the store takes no call until it is opened by that name (`MoveAwaits`). */
+      awaits?: string;
       expect?: LoadMarker;
       markCopy?: ScopeLineage;
       /** #1722: the copy move's lease, carried to the store; a load after `notAfter` is refused. */
@@ -2963,7 +2968,8 @@ export class VerticalClient {
         ...(opts?.sourceScopeId ? { sourceScopeId: opts.sourceScopeId } : {}),
         ...(opts?.exact ? { exact: true } : {}),
         ...(opts?.loadStamp ? { loadStamp: opts.loadStamp } : {}),
-        ...(opts?.expect ? { expect: opts.expect } : {}),
+        ...(opts?.awaits ? { awaits: opts.awaits } : {}),
+        ...(opts?.expect ? { expect: { ...fenceOf(opts.expect), ...(opts.expect.awaits !== undefined ? { awaits: opts.expect.awaits } : {}) } } : {}),
         ...(opts?.markCopy ? { markCopy: opts.markCopy } : {}),
         ...(opts?.fence ? { fence: opts.fence } : {}),
         ...(opts?.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
@@ -3101,7 +3107,7 @@ export class VerticalClient {
   ): Promise<{ taken: number; queued: number; marker: LoadMarker } | 'changed' | 'predates'> {
     const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('attachment-text', FENCED, () =>
-        this.postRaw('/internal/attachment-text', { scopeId, rows, first: opts.first, last: opts.last, ...(opts.expect ? { expect: opts.expect } : {}) }, signal)));
+        this.postRaw('/internal/attachment-text', { scopeId, rows, first: opts.first, last: opts.last, ...(opts.expect ? { expect: fenceOf(opts.expect) } : {}) }, signal)));
     if (answer === PREDATES) return 'predates';
     const taken = attachmentTextTaken.safeParse(answer);
     if (!taken.success) throw new ControlPlaneError(502, 'attachment-text: the app answered something that is not a take');
@@ -3209,6 +3215,10 @@ export class VerticalClient {
     expectRevision?: string | null;
     /** The caller read that the scope does not route here: a copy changed since is kept. */
     protectIfChanged?: boolean;
+    /** The move whose load is to go: only while the store still awaits it, so never one that was served. */
+    expectAwaits?: string;
+    /** ISO: a wipe that reaches the store later than this is refused, with nothing written. Only for a store that says since when it is shut: an older one does not know it. */
+    notAfter?: string;
     carriedTo: string;
     at: string;
     /** #2005: the directory's classification, sent when the scope is not primary, so a copy
@@ -3260,21 +3270,25 @@ export class VerticalClient {
    * the store's write revision. `'unfenced'` on `wipeCarriedCopy`'s terms: only the
    * deployment's own answer that it predates the route; everything else is a failure.
    */
-  async loadMarker(scopeId: ScopeId): Promise<LoadMarker | 'unfenced'> {
+  async loadMarker(scopeId: ScopeId, opts: { deadlineMs?: number } = {}): Promise<LoadMarker | 'unfenced'> {
     const verb = 'load-marker';
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
-    const answer = await this.routeAnswer(verb, FENCED, () =>
+    const answer = await withinDeadline(verb, opts.deadlineMs, (signal) => this.routeAnswer(verb, FENCED, () =>
       this.options.fetch(`${base}/internal/load-marker?scopeId=${encodeURIComponent(scopeId)}`, {
         headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        ...(signal ? { signal } : {}),
       }),
-    );
+    ));
     if (answer === PREDATES) return 'unfenced';
-    const { loadStamp, revision } = (answer ?? {}) as { loadStamp?: unknown; revision?: unknown };
+    const { loadStamp, revision, awaits, shutSince } = (answer ?? {}) as { loadStamp?: unknown; revision?: unknown; awaits?: unknown; shutSince?: unknown };
     const field = (v: unknown) => v === null || (typeof v === 'string' && v.length > 0);
     if (!field(loadStamp) || !field(revision)) {
       throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
-    return { loadStamp: loadStamp as string | null, revision: revision as string | null };
+    return {
+      loadStamp: loadStamp as string | null, revision: revision as string | null, ...(field(awaits) ? { awaits: awaits as string | null } : {}),
+      ...(shutSince === null || typeof shutSince === 'number' ? { shutSince } : {}),
+    };
   }
 
   /**
@@ -3283,8 +3297,10 @@ export class VerticalClient {
    */
   async moveSeal(scopeId: ScopeId, call: MoveSealCall): Promise<MoveSealAnswer | 'unfenced'> {
     const verb = 'move-seal';
+    const sent = call.act === 'seal' ? { ...call, expect: fenceOf(call.expect) }
+      : call.act === 'hold' ? { ...call, expect: { loadStamp: call.expect.loadStamp } } : call;
     const ask = (signal?: AbortSignal) =>
-      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...call }, signal));
+      this.routeAnswer(verb, FENCED, () => this.postRaw('/internal/move-seal', { scopeId, ...sent }, signal));
     // What lets a store go follows a route that is already decided, so it never holds up the answer to the move for long.
     const answer = call.act === 'seal' || call.act === 'hold' ? await ask() : await withDeadline(verb, MOVE_SEAL_CALL_DEADLINE_MS, ask);
     if (answer === PREDATES) return 'unfenced';
@@ -3458,7 +3474,7 @@ export class VerticalClient {
   ): Promise<{ cleared: boolean }> {
     return this.postInternal<{ cleared: boolean }>(
       '/internal/clear-copy-mark',
-      { scopeId, lineage, ...(opts.expect ? { expect: opts.expect } : {}) },
+      { scopeId, lineage, ...(opts.expect ? { expect: fenceOf(opts.expect) } : {}) },
       'clear-copy-mark',
     );
   }

@@ -3790,9 +3790,12 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     /** Which end of the move this script is, and for a destination the load stamp its restore
      *  will leave: what a crash-recovery sweep fences its wipe on. The entry is leased to the
-     *  recording move for `leaseMs` (default `SCOPE_COPY_LEASE_MS`). */
-    opts?: { role?: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number },
-  ): Promise<void>;
+     *  recording move for `leaseMs` (default `SCOPE_COPY_LEASE_MS`).
+     *  `unlessMoving`: record nothing while another move of the scope may still land, judged in the write itself.
+     *  It lists the caller's own earlier moves, which do not count. Absent, the entry is recorded whatever is open. */
+    opts?: { role?: ScopeCopyRole; loadStamp?: string | null; leaseMs?: number; unlessMoving?: readonly string[] },
+    /** `movingUntil`: nothing was recorded, and the other move has ended by then at the latest. */
+  ): Promise<{ movingUntil: string } | undefined>;
   /**
    * Renew the lease of every entry `moveId` recorded for this scope (#2450), to `leaseMs` from now
    * (default `SCOPE_COPY_LEASE_MS`): all of them, or none. Only while each is still pending,

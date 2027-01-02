@@ -49,7 +49,9 @@ beforeAll(async () => {
       manifestJson: JSON.stringify({
         platformBroker: true,
         ...(kind === 'unmarked' ? {} : { platformBrokerSweepHandOff: true }),
-        ...(kind === 'handIn' || kind === 'handOut' ? { platformLakePruneHandOff: true } : {}),
+        ...(kind === 'handIn' || kind === 'handOut' ? { platformLakePruneHandOff: true, platformLakePruneJudged: true } : {}),
+        // The older mark alone: a version pushed before the scope checked that its own alarm had judged stays with the pass.
+        ...(kind === 'owned' ? { platformLakePruneHandOff: true } : {}),
       }),
     });
     await host.admin.setVerticalServing(staff, slug, { versionId, ref: `${kind}-${tail}`, doClasses: [], migrationTag: 'v1' });
@@ -189,7 +191,7 @@ it('asks only an owned scope to compare, prunes every scope once as before, and 
 });
 
 it('compares nothing and writes no line unset, and reads `on` without the owner\'s day as compare, with a line that says so', async () => {
-  for (const [settings, compared] of [[{}, false], [{ LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10) }, false], [{ LAKE_PASS_NET: `on:${apps.owned},${apps.handIn}`, LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 6 * DAY).toISOString().slice(0, 10) }, true]] as const) {
+  for (const [settings, compared] of [[{}, false], [{ LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10) }, false], [{ LAKE_PASS_NET: `on:${apps.owned},${apps.handIn}`, LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - DAY).toISOString().slice(0, 10) }, true]] as const) {
     const { prunes, line, refused } = await pass(settings);
     expect([...prunes.values()].flat().some((body) => 'handOff' in body)).toBe(false);
     // Off (unset, whatever else is set): every scope pruned exactly once as before, no pass state kept, nothing handed over.

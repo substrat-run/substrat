@@ -28,8 +28,8 @@
 
   <div class="card">
     <h2>1. Store the webhook connection</h2>
-    <p>Type a signing secret of your own (16 characters or more). The page sends it once and keeps nothing; you sign calls with it. The platform binds the connection on its next connector pass: wait for that before the first call.</p>
-    <div class="row"><input id="secret" type="password" autocomplete="off" placeholder="your own signing secret" /><button data-call="hook">Store connection</button></div>
+    <p>Store connection opens the platform's form: type a signing secret of your own there (you sign calls with it; this app never sees it). Back here, press Keep its id. The platform binds the connection on its next connector pass: wait for that before the first call. The address a provider calls is on the connection in the dashboard.</p>
+    <div class="row"><button data-call="hook">Store connection</button> <button data-call="keep">Keep its id</button></div>
     <pre id="out-hook"></pre>
   </div>
 
@@ -44,6 +44,7 @@
     <p>Needs the platform's consent switch on and the app's OAuth client held by the platform.</p>
     <div class="row"><button data-call="idp">Start the round</button></div>
     <pre id="out-idp"></pre>
+    <pre id="out-keep" hidden></pre>
   </div>
 
 <script>
@@ -59,9 +60,14 @@
   const said = (a) => (a.json && (a.json.detail || a.json.message || a.json.error || (a.json.body && (a.json.body.detail || a.json.body.error || a.json.body.message)))) || a.text.slice(0, 300);
   const calls = {
     hook: async () => {
-      const a = await call('POST', '/api/callbacks/hook', { signingSecret: $('secret').value });
-      $('secret').value = '';
-      return a.status === 200 && a.json ? 'Stored. The connection id is ' + a.json.connectionId + '. ' + (a.json.webhookAddress ? 'The address to call is ' + a.json.webhookAddress + ' and is not shown again until you store once more.' : 'The platform gave no address to call: it takes no webhook now.') + ' A new connection is bound on the platform\'s next connector pass, and a call sent before that lands nothing.' : 'Not stored (' + a.status + '): ' + said(a);
+      const a = await call('POST', '/api/callbacks/hook');
+      if (a.status === 200 && a.json && typeof a.json.url === 'string') { location.assign(a.json.url); return 'To the platform form …'; }
+      return 'Not asked (' + a.status + '): ' + said(a);
+    },
+    keep: async () => {
+      const a = await call('POST', '/api/callbacks/keep', { provider: 'fixture.hook' });
+      $('out-hook').textContent = new Date().toISOString() + '\n' + (a.status === 200 && a.json ? 'Kept. The connection id is ' + a.json.connectionId + '. A new connection is bound on the platform\'s next connector pass, and a call sent before that lands nothing.' : 'Not kept (' + a.status + '): ' + said(a));
+      return '';
     },
     read: async () => {
       const a = await call('GET', '/api/deliveries');
@@ -71,7 +77,8 @@
     },
     idp: async () => {
       const a = await call('POST', '/api/callbacks/idp');
-      return a.status === 200 && a.json ? 'Open this address in this browser: ' + a.json.url : 'Not started (' + a.status + '): ' + said(a);
+      if (a.status === 200 && a.json && typeof a.json.url === 'string') { location.assign(a.json.url); return 'To the platform page …'; }
+      return 'Not started (' + a.status + '): ' + said(a);
     },
   };
   for (const b of document.querySelectorAll('button[data-call]')) {

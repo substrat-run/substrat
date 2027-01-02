@@ -133,18 +133,21 @@ describe('naming an install’s owner', () => {
     expect(res.status).toBe(expected === 'passes' ? 404 : 403);
   });
 
-  it('runs an issuer’s install in use again for the person who started it, not for a teammate', async () => {
+  it('runs an issuer’s install again for the person who started it, not for a teammate, unfinished or in use', async () => {
     const used = scopeId.parse(ulid());
     const install = { tenantId: t, scopeId: used, slug: 'signin', name: 'Sign-in' };
     expect((await post('/scopes', 'team', { ...install, vertical: 'auth-server', jurisdiction: 'global' })).status).toBe(201);
+    const refusedForTeammate = async () => {
+      const teammate = await app.request('/verticals/auth-server/instances', {
+        method: 'POST', headers: await teamFor(TEAMMATE), body: JSON.stringify({ ...install, owner: TEAMMATE }),
+      });
+      expect(teammate.status).toBe(409);
+      expect(((await teammate.json()) as { error: string }).error).toContain('only the person who started this install');
+      expect(provisioned).toEqual([]);
+    };
+    await refusedForTeammate();
     await host.admin.activateScope(staff, t, used);
-
-    const teammate = await app.request('/verticals/auth-server/instances', {
-      method: 'POST', headers: await teamFor(TEAMMATE), body: JSON.stringify({ ...install, owner: TEAMMATE }),
-    });
-    expect(teammate.status).toBe(409);
-    expect(((await teammate.json()) as { error: string }).error).toContain('only the person who started this install');
-    expect(provisioned).toEqual([]);
+    await refusedForTeammate();
 
     expect((await post('/verticals/auth-server/instances', 'team', { ...install, owner: ME })).status).toBe(201);
     expect(provisioned).toEqual([ME]);

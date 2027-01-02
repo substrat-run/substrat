@@ -76,14 +76,31 @@ describe('the drain door (K-58 step 6)', () => {
     expect(record).toHaveBeenCalledTimes(2);
   });
 
-  it('writes one line when a binding names no app: the scope asked for, and nothing else', async () => {
+  it('writes one line when a binding names no app: the scope asked for and its app from the directory, and the same refusal whatever that read gave', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect((await ask({ props: undefined }, { exports: true })).status).toBe(503);
-    expect((await ask({ props: {} }, { tenantId: 'x' })).status).toBe(503);
+    const record = vi.fn<ScopePromptDeps['record']>(async () => rec);
+    const refused = async (over: Partial<ScopePromptDeps>, body: unknown = {}) => {
+      const answered = await ask({ props: undefined, record, ...over }, body);
+      expect(answered.status).toBe(503);
+      expect(answered.drain).not.toHaveBeenCalled();
+    };
+    await refused({}, { exports: true });
+    await refused({ props: {}, record: async () => undefined });
+    await refused({ record: async () => ({ ...rec, tenantId: ulid() as Scope['tenantId'] }) });
+    await refused({ record: async () => Promise.reject(new Error('directory')) });
+    await refused({}, { tenantId: 'x' });
+    // Read once, for the first ask alone: one that names no scope reads nothing.
+    expect(record).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-      { message: SCOPE_PROMPT_NO_APP, tenantId: t, scopeId: s },
-      { message: SCOPE_PROMPT_NO_APP, tenantId: null, scopeId: s },
+      { message: SCOPE_PROMPT_NO_APP, app, record: 'read', tenantId: t, scopeId: s },
+      { message: SCOPE_PROMPT_NO_APP, app: null, record: 'none', tenantId: t, scopeId: s },
+      { message: SCOPE_PROMPT_NO_APP, app: null, record: 'none', tenantId: t, scopeId: s },
+      { message: SCOPE_PROMPT_NO_APP, app: null, record: 'unreadable', tenantId: t, scopeId: s },
+      { message: SCOPE_PROMPT_NO_APP, app: null, record: 'not-asked', tenantId: null, scopeId: s },
     ]);
+    // An admitted ask reads the record once, as before.
+    await ask({ record });
+    expect(record).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
 

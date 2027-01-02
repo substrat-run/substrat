@@ -57,10 +57,10 @@ shapes.
 
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
-| `fixture/authorize-relay` | `fixture:connect` | the scope | `@fixture/environment-recorded` |
+| `fixture/bind-stored` | `fixture:connect` | the scope | `@fixture/environment-recorded` |
 | `fixture/complete-order` | `fixture:complete` | the scope | `@fixture/environment-recorded` |
 | `fixture/record-commerce` | `commerce:record` | the scope | `@fixture/environment-recorded` |
-| `fixture/remember-connection` | `fixture:connect` | the scope | `@fixture/environment-recorded` |
+| `fixture/request-connect` | `fixture:connect` | the scope | `@fixture/environment-recorded` |
 | `fixture/requests` | `fixture:complete` | the scope | `@fixture/environment-recorded` |
 
 ## 6. Not covered by this artifact

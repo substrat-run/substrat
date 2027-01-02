@@ -86,6 +86,12 @@ export const andring = z.discriminatedUnion('del', [
 /** What a visitor presents: which dialog, and the key that proves it is theirs. */
 const nyckelInput = { dialogId: z.string().min(1), nyckel: z.string().min(20).max(100) };
 
+/**
+ * The refusal of a dialog the key does not open. The homepage's script (`site/assets/start.js`) reads
+ * this sentence to tell it from the 404 the router answers for a hostname that is not serving.
+ */
+export const INGEN_DIALOG = 'dialog not found';
+
 /** The answer limit a visitor may send. A long paste is a document, not an answer. */
 export const MAX_SVAR = 2000;
 

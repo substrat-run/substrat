@@ -140,6 +140,7 @@ export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
 export * from './scope-facet-move.js';
+export * from './unbound-installs.js';
 export * from './facet-usage.js';
 export * from './broker-dead-letters.js';
 export * from './broker-queue.js';

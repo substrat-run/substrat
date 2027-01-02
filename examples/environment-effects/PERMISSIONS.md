@@ -11,7 +11,7 @@
 
 | Key | Description | Declared by |
 | --- | --- | --- |
-| `fixture:connect` | Store this scope's loopback mail connection and relay a mail synchronously | `@fixture/environment-effects` |
+| `fixture:connect` | Ask the platform's form to store a loopback mail connection | `@fixture/environment-effects` |
 | `fixture:send` | Queue mail and read what became of it | `@fixture/environment-effects` |
 
 ## 2. Roles — as defined by this app's provisioning code
@@ -39,9 +39,9 @@ shapes.
 
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
-| `fixture/authorize-relay` | `fixture:connect` | the scope | `@fixture/environment-effects` |
 | `fixture/mail-requests` | `fixture:send` | the scope | `@fixture/environment-effects` |
 | `fixture/queue-mail` | `fixture:send` | the scope | `@fixture/environment-effects` |
+| `fixture/request-connect` | `fixture:connect` | the scope | `@fixture/environment-effects` |
 
 ## 5. Not covered by this artifact
 

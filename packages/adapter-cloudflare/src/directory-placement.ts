@@ -374,6 +374,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['tenants', 'serving_notice TEXT'],
   ['tenants', 'background_paused_until TEXT'],
   ['tenants', 'egress_policies TEXT'],
+  ['_substrat_scope_storage_attempts', 'error_code TEXT'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],

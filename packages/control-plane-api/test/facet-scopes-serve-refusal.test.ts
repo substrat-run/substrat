@@ -14,6 +14,9 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { storeMarks } from './helpers/store-marks.js';
+
+const marked = storeMarks();
 
 /**
  * Track B: a version whose bundle lacks the supervisor class (`SupervisedScopeDO`) cannot serve a scope
@@ -48,7 +51,7 @@ describe('a version without the supervisor class is refused while scopes live in
   let onRegister: (() => Promise<void>) | null = null;
   const deployment = {
     databaseSize: async () => 1024,
-    loadMarker: async () => 'unfenced' as const,
+    loadMarker: async () => 'unfenced',
     listScopeTables: async () => [],
     requestFacetMove: async (s: string) => {
       moveCalls.push(`request ${s}`);
@@ -85,8 +88,8 @@ describe('a version without the supervisor class is refused while scopes live in
       fetchVerticalModules: async () => [
         { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
       ],
-      resolveVerticalRef: async () => deployment,
-      resolveVerticalVersion: async () => deployment,
+      resolveVerticalRef: async (ref) => marked(ref, deployment),
+      resolveVerticalVersion: async (slug, id) => marked(`${slug} ${id}`, deployment),
       scopeFacetMoveApps: 'all',
       platformBaseDomains: ['global.substrat.run'],
     });
