@@ -3,7 +3,6 @@ import {
   isPlatformStoreCode,
   issueScopeStoreEnvelope,
   nextTraceparent,
-  PLATFORM_SECRET_HEADER,
   PLATFORM_STORE_CODE,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -79,8 +78,6 @@ export interface StoreCallEnv {
   };
   /** A scope's link in the directory, asked only for a call naming another scope than the dispatched one. */
   readonly scopeLink?: ScopeLinkReader;
-  /** The platform credential every `/internal` call presents; the ask to the scope carries it. */
-  readonly PLATFORM_SECRET?: string;
   /**
    * K-64 (#4187): the apps whose store calls are confirmed only by platform code, read as K-58's
    * rollout settings are (`wireRolloutOf`): unset or `off`, `canary:<app>`, or `fleet`. For an app it
@@ -96,7 +93,7 @@ export interface StoreCallEnv {
   readonly platformHostBuilds?: readonly PlatformHostBuild[];
   /**
    * The router's own signature on the ask, as on every call it makes into a deployment (`routerCall`,
-   * the platform row). Absent (a test), the ask goes with the platform credential alone.
+   * the platform row). Absent, no call's proof can be confirmed, so each is refused.
    */
   readonly signCall?: (
     unsigned: () => Request,
@@ -241,8 +238,7 @@ export async function handleStoreCall(
  * B5 (owner decision 2026-12-08): ask the scope the call names, through the deployment it came from,
  * whether `proof` is one that scope's door spent for this binding and operation, inside its minute.
  * The scope confirms it once (`confirmStoreProof`), so a proof cannot be sent through here twice. The
- * ask carries the platform credential every `/internal` call presents and the router's own
- * signature: no new key. Fails closed: a scope that cannot be asked refuses the call, unsent.
+ * ask goes on the router's own signature: no new key. Fails closed: a scope that cannot be asked refuses the call, unsent.
  *
  * What it trusts: the answer. The route is served inside the app's own worker (vertical-host, behind
  * the platform entry, which hands the verified request to the app's fetch handler), so an app that
@@ -261,11 +257,11 @@ async function confirmProof(
     console.warn('scope store call refused: the dispatch names no deployment to confirm its proof with');
     return unavailable("this store call's proof cannot be confirmed: its dispatch names no deployment to ask");
   }
-  if (!env.PLATFORM_SECRET) {
-    console.warn('scope store call refused: no platform credential to confirm its proof with');
+  const { signCall } = env;
+  if (!signCall) {
+    console.warn('scope store call refused: nothing signs the ask that confirms its proof');
     return unavailable('this router is not configured to confirm store proofs');
   }
-  const secret = env.PLATFORM_SECRET;
   if (attestedApp(env.STORE_PROOF_ATTESTED, caller.vertical)) {
     const unattested = await attestationRefusal(env, caller, deploymentRef, request);
     if (unattested) return unattested;
@@ -274,14 +270,13 @@ async function confirmProof(
   const unsigned = (): Request =>
     new Request(`https://vertical${STORE_PROOF_CONFIRM_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: secret, 'x-substrat-vertical': caller.vertical },
+      headers: { 'content-type': 'application/json', 'x-substrat-vertical': caller.vertical },
       body,
     });
   let response: Response;
   try {
-    const { signCall } = env;
     const claims = { aud: deploymentRef, tenantId: caller.tenantId, scopeId: request.scopeId, vertical: caller.vertical };
-    response = await sendRouterCall(deploymentRef, dispatch.get(deploymentRef), () => (signCall ? signCall(unsigned, claims) : unsigned()));
+    response = await sendRouterCall(deploymentRef, dispatch.get(deploymentRef), () => signCall(unsigned, claims));
   } catch (error) {
     console.warn(`scope store proof confirm at ${deploymentRef} failed: ${dispatchFailure(error)}`);
     return unavailable("the scope could not be asked whether this store call's proof is live");

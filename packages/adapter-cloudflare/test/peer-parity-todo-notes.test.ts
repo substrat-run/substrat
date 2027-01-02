@@ -7,6 +7,7 @@ import todoPackage from '../../../demos/todo/package.json' with { type: 'json' }
 import notesPackage from '../../../demos/notes/package.json' with { type: 'json' };
 import todoModel from '../../../demos/todo/model.json' with { type: 'json' };
 import notesModel from '../../../demos/notes/model.json' with { type: 'json' };
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import router, { type Env } from '../../../apps/router/src/worker.js';
 import {
   createPeerCallResolver,
@@ -143,11 +144,11 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
 
     // What the router dispatched each install with, on a public request: the caller egress builds.
     const dispatched: Array<{ ref: string; policy: Record<string, unknown> }> = [];
+    const { privateKey: routerKey } = await generateScopeStoreKeyPair();
     const routerEnv = (extra: Partial<Record<string, unknown>> = {}) => ({
       // No `ROUTES`: the public request that sets each caller's dispatch reads the directory.
       CONTROL_PLANE: env.ROUTES_CONTROL_PLANE,
-      ROUTER_SECRET: 'test-router-credential',
-      PLATFORM_SECRET: 'test-platform-credential',
+      WIRE_ROUTER_KEY: routerKey,
       DISPATCH: {
         get: (ref: string, _args: unknown, opts: { outbound: { OUTBOUND_POLICY: Record<string, unknown> } }) => {
           dispatched.push({ ref, policy: opts.outbound.OUTBOUND_POLICY });

@@ -9,6 +9,7 @@ import {
 } from '@substrat-run/adapter-cloudflare/routing';
 import { ROUTER_REQUEST_POINT } from '@substrat-run/contracts';
 import worker, { type Env } from '../src/worker.js';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 
 /**
  * #3395: the router reads routes from the KV read model the control plane publishes, falling back
@@ -122,7 +123,7 @@ describe('#3395: the router reads routes from the read model', () => {
   it('every request line and datapoint records how the route was read and what answered (#3707)', async () => {
     const vertical = { fetch: vi.fn(async () => new Response('ok')) } as unknown as Fetcher;
     const points: Array<{ blobs?: string[] }> = [];
-    const base = { ROUTER_SECRET: 'shhh', VERTICAL_FSM: vertical, ANALYTICS: { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) } };
+    const base = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, VERTICAL_FSM: vertical, ANALYTICS: { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) } };
     const blob = (ordinal: string) => Number(ordinal.slice('blob'.length)) - 1;
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const recorded = async (host: string, env: Record<string, unknown>) => {

@@ -68,7 +68,7 @@ const wireLines = (spy: { mock: { calls: unknown[][] } }) =>
 
 async function send(env: Partial<Env>, t: unknown, r: unknown, state?: string | null) {
   const ns = namespace(state);
-  const out = await handleConnectorScriptCall({ PLATFORM_SECRET: 'p', DISPATCH: ns, ...env } as unknown as Env, t, r);
+  const out = await handleConnectorScriptCall({ DISPATCH: ns, ...env } as unknown as Env, t, r);
   return { out, request: ns.sent[0]! };
 }
 

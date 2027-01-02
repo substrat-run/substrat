@@ -40,7 +40,7 @@
  */
 import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
-import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
+import { wireUploadSettings } from '@substrat-run/contracts/wire-signing';
 import { READ_SIGNALS_BINDING, type HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { WireFleetTooLarge, type WireFleetScripts } from './wire-faults.js';
@@ -87,7 +87,7 @@ export interface WireBlocker {
    * settings. `confirmation`: the last confirming walk. `counters`: the cutover counts (RFC §8).
    * `script`: one script, named.
    */
-  readonly kind: 'standing' | 'settings' | 'confirmation' | 'counters' | 'script';
+  readonly kind: 'settings' | 'confirmation' | 'counters' | 'script';
   readonly deploymentRef?: string;
   readonly vertical?: string;
   readonly reason: string;
@@ -614,9 +614,7 @@ export async function wireReadinessReport(
   const upCallBlockers: WireBlocker[] = [];
   /** Each judged script's up-call families as its record states them, read beside the arrivals after the page. */
   const upCallTexts = new Map<string, { readonly perDeployment: boolean; readonly upCalls: readonly WireUpCall[] | undefined }>();
-  const signedOnly: WireBlocker[] = [
-    ...WIRE_UNSIGNED_ROUTES.map((r) => ({ kind: 'standing' as const, reason: `${r.method} ${r.path}: ${r.reason}` })),
-  ];
+  const signedOnly: WireBlocker[] = [];
   // RFC §8: the counts, judged as the flip's gate judges them: what holds the fleet here, until a walk
   // admitted the flip; what a script's own lines hold on that script, below.
   const counts = deps.counts ?? { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
@@ -922,7 +920,7 @@ export async function wireReadinessReport(
   // that is not signed-only yet, whose legacy credential still admits a call down to it; and every
   // script that can still make an up-call with the credential, or might: these are the versions that
   // hold step 7 back by name, a script with no record among them as unknown.
-  const withdrawal: WireBlocker[] = [...signedOnly.filter((b) => b.kind !== 'standing'), ...notSignedOnly, ...upCallBlockers];
+  const withdrawal: WireBlocker[] = [...signedOnly, ...notSignedOnly, ...upCallBlockers];
   const reading = deps.downChannel;
   return {
     advisory: WIRE_READINESS_ADVISORY,

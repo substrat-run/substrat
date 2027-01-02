@@ -38,7 +38,6 @@ import { heldManifest } from './held-manifest.js';
 
 const WIRE = /^SUBSTRAT_WIRE_/;
 
-// The signers' withhold setting (`WIRE_LEGACY_WITHHOLD`); the uploader's own two are gone.
 describe('wireRolloutOf: the per-app rollout setting’s one reading', () => {
   it.each([undefined, null, '', '  ', 'off', ' off '])('%j is off', (value) => {
     expect(wireRolloutOf(value)).toEqual({ kind: 'off' });

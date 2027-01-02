@@ -57,7 +57,6 @@ import {
   WIRE_STATES,
   WIRE_STREAM_CALLS,
   WIRE_STREAM_MARKER_TAG,
-  WIRE_UNSIGNED_ROUTES,
   wireStreamCallOf,
   wireStreamMarkerOf,
   wireStreamSignerOf,
@@ -1472,13 +1471,12 @@ describe('a streamed call: a stream marker in the body line (RFC §3.6, Q5)', ()
   /** The body line's index in a canonical text. */
   const BODY_LINE = 14;
 
-  it('names the streamed attachment upload and the header its route reads, and leaves no route unsigned', () => {
+  it('names the streamed attachment upload and the header its route reads', () => {
     expect(WIRE_STREAM_CALLS).toEqual([{ method: 'POST', path: '/internal/connector-attachment-stream', header: CONNECTOR_ATTACHMENT_META_HEADER }]);
     expect(wireStreamCallOf('post', STREAM.path)).toBe(STREAM);
     for (const [method, path] of [['PUT', STREAM.path], ['POST', `${STREAM.path}/`], ['POST', '/INTERNAL/connector-attachment-stream']]) {
       expect(wireStreamCallOf(method!, path!), `${method} ${path}`).toBeUndefined();
     }
-    expect(WIRE_UNSIGNED_ROUTES).toEqual([]);
   });
 
   it('parses a marker only in the platform call’s body line, and only as the signer writes it', async () => {

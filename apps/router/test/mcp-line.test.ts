@@ -181,7 +181,6 @@ function world() {
     },
   };
   const env = {
-    ROUTER_SECRET: 'router-held-value',
     MCP_LINE: 'on',
     // The router's v2 signing key, which the line requires.
     WIRE_ROUTER_KEY: pair.privateKey,

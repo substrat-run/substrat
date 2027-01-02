@@ -27,7 +27,7 @@ const asked: string[] = [];
 
 /** What the alarm needs to reach a deployment: the doors, by the scope's script. */
 const reach = {
-  PLATFORM_SECRET: 'test-secret',
+  WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
   DISPATCH: {
     get: () => ({
       fetch: async (input: string | Request, init?: RequestInit) => {

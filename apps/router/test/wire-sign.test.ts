@@ -20,9 +20,8 @@ import worker, { handleConnectorCall, handlePeerCall, type Env } from '../src/wo
 
 /**
  * The router's wire signer (RFC wire-signing §5, §9 step 2): a route envelope on every dispatch
- * into the namespace, a router `call` on every peer invocation, each beside the legacy headers,
- * which stay. Off by default, and off means the router sends exactly what it sent before signing
- * existed. Every request it signs is also run through the verifier the platform's entry wraps
+ * into the namespace, a router `call` on every peer invocation, each with no shared credential beside
+ * it (K-58 step 7), and nothing sent that could not be signed. Every request it signs is also run through the verifier the platform's entry wraps
  * around a deployment (#2511), in `dual` and `signed-only`.
  */
 
@@ -30,8 +29,9 @@ const T = '01JZ0000000000000000000001';
 const S = '01JZ0000000000000000000002';
 const TARGET_SCOPE = '01JZ0000000000000000TARGET';
 const CALLER_SCOPE = '01JZ0000000000000000CA11R2';
-const SECRET = 'router-legacy-value';
-const CALL_SECRET = 'platform-legacy-value';
+/** What the deployment's own checks hold; the router holds neither. */
+const SECRET = 'own-router-value';
+const CALL_SECRET = 'own-platform-value';
 const REF = 'fsm-01ky535a';
 const PEER_REF = 'crm-01jz';
 
@@ -86,7 +86,7 @@ function namespace(serve?: (request: Request) => Promise<Response> | Response) {
 }
 
 function routerEnv(dispatch: ReturnType<typeof namespace>, wire: Record<string, string | undefined> = {}, over: Record<string, unknown> = {}): Env {
-  return { ROUTER_SECRET: SECRET, PLATFORM_SECRET: CALL_SECRET, CONTROL_PLANE: directory(), DISPATCH: dispatch, ...wire, ...over } as unknown as Env;
+  return { CONTROL_PLANE: directory(), DISPATCH: dispatch, ...wire, ...over } as unknown as Env;
 }
 
 const ON = () => ({ WIRE_ROUTER_KEY: active.privateKey });
@@ -99,6 +99,10 @@ async function shapeOf(request: Request) {
   );
   return { method: request.method, url: request.url, headers: headers.sort(), body: await request.text() };
 }
+
+/** The node and credential headers on a request: none, on one the router signed. */
+const legacyHeadersOf = (request: Request) =>
+  [...request.headers.keys()].filter((n) => ['x-substrat-router', 'x-substrat-platform', 'x-substrat-tenant', 'x-substrat-scope', 'x-substrat-surface'].includes(n));
 
 const claimsOf = (request: Request): WireClaims => decodeWireEnvelope(request.headers.get(WIRE_ENVELOPE_HEADER) ?? '')!.claims;
 
@@ -137,7 +141,7 @@ function peerDirectory(ref = PEER_REF) {
 }
 
 const peerEnv = (dispatch: ReturnType<typeof namespace>, wire: Record<string, string | undefined> = {}) =>
-  ({ PLATFORM_SECRET: CALL_SECRET, CONTROL_PLANE: peerDirectory(), DISPATCH: dispatch, ...wire }) as unknown as Env;
+  ({ CONTROL_PLANE: peerDirectory(), DISPATCH: dispatch, ...wire }) as unknown as Env;
 
 const PEER_ANSWER = () => Response.json({ result: { listed: 3 } });
 
@@ -160,7 +164,7 @@ describe('always on (K-66): no switch turns signing off', () => {
   });
 });
 
-describe('on: a route envelope beside the legacy headers', () => {
+describe('a route goes on its envelope alone', () => {
   it('names the router, the dispatched deployment, the identity the router resolved, and this request', async () => {
     const d = namespace();
     const log = captured();
@@ -180,9 +184,8 @@ describe('on: a route envelope beside the legacy headers', () => {
       bodyDigest: null,
     });
     expect(request.headers.get(WIRE_SIGNATURE_HEADER)).toMatch(/^[A-Za-z0-9_-]{86}$/);
-    // The legacy headers stay, and so does everything the request carried.
-    expect(request.headers.get('x-substrat-router')).toBe(SECRET);
-    expect(request.headers.get('x-substrat-tenant')).toBe(T);
+    // No node header and no credential beside it; everything the request carried stays.
+    expect(legacyHeadersOf(request)).toEqual([]);
     expect(request.headers.get('cookie')).toBe('session=abc');
     expect(await request.text()).toBe('{"total":"100.00"}');
     expect(log.requestLine()).toMatchObject({ wire: 'signed' });
@@ -196,26 +199,22 @@ describe('on: a route envelope beside the legacy headers', () => {
     expect(d.seen()[0]!.request.headers.has('x-substrat-vertical')).toBe(false);
   });
 
-  it('a caller-supplied envelope is stripped, never forwarded as the router’s', async () => {
+  it('a caller-supplied envelope is replaced by the router’s own', async () => {
     const d = namespace();
     captured();
     const forged = new Request('https://acme.example.com/api/orders', { headers: { [WIRE_ENVELOPE_HEADER]: 'forged', [WIRE_SIGNATURE_HEADER]: 'forged' } });
-    await worker.fetch(forged, routerEnv(d));
-    expect(d.seen()[0]!.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(d.seen()[0]!.request.headers.has(WIRE_SIGNATURE_HEADER)).toBe(false);
-    // Its twin, signing on: the router's own envelope replaces it.
-    const on = namespace();
-    await worker.fetch(new Request(forged), routerEnv(on, ON()));
-    expect(claimsOf(on.seen()[0]!.request).aud).toBe(REF);
+    await worker.fetch(forged, routerEnv(d, ON()));
+    expect(claimsOf(d.seen()[0]!.request).aud).toBe(REF);
   });
 
-  it('never signs a request to a path the entry reads as the internal surface, in any spelling', async () => {
+  it('answers a path the entry reads as the internal surface itself, in any spelling, and sends nothing', async () => {
     for (const path of ['/internal/vertical-invoke', '/internal/provision', '/INTERNAL/query', '/api/../internal/x', '/%69nternal/x']) {
       const d = namespace();
       const log = captured();
-      await worker.fetch(new Request(`https://acme.example.com${path}`), routerEnv(d, ON()));
-      expect(d.seen()[0]!.request.headers.has(WIRE_ENVELOPE_HEADER), path).toBe(false);
-      expect(log.requestLine(), path).not.toHaveProperty('wire');
+      const res = await worker.fetch(new Request(`https://acme.example.com${path}`), routerEnv(d, ON()));
+      expect(res.status, path).toBe(404);
+      expect(d.seen(), path).toEqual([]);
+      expect(log.errors, path).toEqual([]);
       vi.restoreAllMocks();
     }
     // Its twin: a path that merely mentions the word is a route, and signed.
@@ -230,7 +229,8 @@ describe('on: a route envelope beside the legacy headers', () => {
     const log = captured();
     await worker.fetch(get(), routerEnv(namespace(), ON(), { CONTROL_PLANE: directory({ deployment_ref: null }), VERTICAL_FSM: binding.get('VERTICAL_FSM') }));
     expect(binding.seen()[0]!.request.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(binding.seen()[0]!.request.headers.get('x-substrat-router')).toBe(SECRET);
+    // Its node goes as plain headers, with no credential beside it.
+    expect(legacyHeadersOf(binding.seen()[0]!.request).sort()).toEqual(['x-substrat-scope', 'x-substrat-surface', 'x-substrat-tenant']);
     // Not a failed signature either: no attempt, so no count and no alarm.
     expect(log.requestLine()).not.toHaveProperty('wire');
     expect(log.errors).toEqual([]);
@@ -251,42 +251,26 @@ describe('on: a route envelope beside the legacy headers', () => {
   });
 });
 
-describe('on, a signer that cannot sign: the legacy headers carry the request, and an alarm is written', () => {
+describe('a route the router cannot sign is refused: nothing is sent, and an alarm is written', () => {
   it.each([
-    ['unset', undefined, 'unset'],
-    ['not base64url', '!!not-a-key!!', 'encoding'],
-    ['not a PKCS8 key', 'AAAA', 'not-pkcs8-v1'],
-  ])('a key that is %s: served unsigned, the line says failed, the alarm names why and never the value', async (_, key, reason) => {
+    ['a key that is not base64url', '!!not-a-key!!', REF, 'encoding'],
+    ['a key that is not PKCS8', 'AAAA', REF, 'not-pkcs8-v1'],
+    ['an over-long deployment name, which no verifier would accept', null, 'r'.repeat(256), 'claims'],
+  ])('%s: 503, the alarm naming why and never the value', async (_, key, ref, reason) => {
     const d = namespace();
     const log = captured();
-    const res = await worker.fetch(get(), routerEnv(d, { WIRE_ROUTER_KEY: key }));
-    expect(res.status).toBe(200);
-    const sent = d.seen()[0]!.request;
-    expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(sent.headers.get('x-substrat-router')).toBe(SECRET);
-    expect(log.requestLine()).toMatchObject({ wire: 'failed' });
-    expect(log.errors.map((e) => JSON.parse(e) as Record<string, unknown>)).toEqual([{ router: 'wire-sign-failed', kind: 'route', aud: REF, reason }]);
+    const res = await worker.fetch(post(), routerEnv(d, { WIRE_ROUTER_KEY: key ?? active.privateKey }, { CONTROL_PLANE: directory({ deployment_ref: ref }) }));
+    expect(res.status).toBe(503);
+    expect(d.seen()).toEqual([]);
+    expect(log.errors.map((e) => JSON.parse(e) as Record<string, unknown>)).toEqual([{ router: 'wire-sign-refused', kind: 'route', aud: ref, v: 2, reason }]);
     if (key) expect(log.errors.join('')).not.toContain(key);
   });
 
-  it('claims no verifier would accept (an over-long deployment name) are not signed, and the request still goes', async () => {
+  it('a 255-character deployment name is signed', async () => {
     const d = namespace();
-    const log = captured();
-    const ref = 'r'.repeat(256);
-    const res = await worker.fetch(post(), routerEnv(d, ON(), { CONTROL_PLANE: directory({ deployment_ref: ref }) }));
-    expect(res.status).toBe(200);
-    const sent = d.seen()[0]!.request;
-    expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(sent.headers.get('x-substrat-router')).toBe(SECRET);
-    expect(await sent.text()).toBe('{"total":"100.00"}');
-    expect(JSON.parse(log.errors[0]!)).toMatchObject({ router: 'wire-sign-failed', reason: 'claims' });
-    expect(log.requestLine()).toMatchObject({ wire: 'failed' });
-    // Its twin: a 255-character name is signed.
-    vi.restoreAllMocks();
-    const twin = namespace();
     captured();
-    await worker.fetch(post(), routerEnv(twin, ON(), { CONTROL_PLANE: directory({ deployment_ref: 'r'.repeat(255) }) }));
-    expect(claimsOf(twin.seen()[0]!.request).aud).toBe('r'.repeat(255));
+    await worker.fetch(post(), routerEnv(d, ON(), { CONTROL_PLANE: directory({ deployment_ref: 'r'.repeat(255) }) }));
+    expect(claimsOf(d.seen()[0]!.request).aud).toBe('r'.repeat(255));
   });
 });
 
@@ -310,8 +294,8 @@ describe('on: a peer invocation is a router call', () => {
       targetDigest: await wireDigest('/internal/vertical-invoke'),
       bodyDigest: await wireDigest(body),
     });
-    // The legacy credential and the informational headers stay beside it.
-    expect(request.headers.get('x-substrat-platform')).toBe(CALL_SECRET);
+    // No shared credential; the informational headers stay.
+    expect(legacyHeadersOf(request)).toEqual([]);
     expect(request.headers.get('x-substrat-parent-request-id')).toBe('01JZ0000000000000000PAR001');
     expect(log.lines).toContainEqual({ router: 'wire-sign', kind: 'call', aud: PEER_REF, v: 2, outcome: 'signed' });
   });
@@ -374,65 +358,20 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     return Object.assign(d, { lines, handed });
   }
 
-  it('no verifier configured: the envelope is carried and ignored, by a current entry with no key lists, the entry before it, and no entry at all', async () => {
-    const seen: Request[] = [];
-    const lines: string[] = [];
-    // What a vertical runs itself, as every vertical-host build does: its own legacy check.
-    const vertical = {
-      fetch: async (request: Request, e: { ROUTER_SECRET: string }) => {
-        seen.push(request);
-        return Response.json({ node: readRoutedNode(request.headers, { expectedSecret: e.ROUTER_SECRET }) });
-      },
-    };
-    const env = { ROUTER_SECRET: SECRET, CALL_SECRET };
-    const current = withWireGate<typeof env>(withInvocationLog<typeof env>(vertical as never, { routerSecret: (e) => e.ROUTER_SECRET }) as never, {
-      routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e.ROUTER_SECRET }),
-      routerSecret: (e) => e.ROUTER_SECRET,
-      platformSecret: (e) => e.CALL_SECRET,
-      log: (line) => lines.push(line),
-    });
-    const before = withInvocationLog<typeof env>(vertical as never, { routerSecret: (e) => e.ROUTER_SECRET });
-    captured();
-    for (const deployed of [current, before, vertical]) {
-      seen.length = 0;
-      const d = namespace((request) => deployed.fetch!(request, env, {}) as Promise<Response>);
-      const res = await worker.fetch(post(), routerEnv(d, ON()));
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as { node: unknown }).node).toEqual({ tenantId: T, scopeId: S, surface: 'app', verticalSlug: 'fsm' });
-      // Carried: the envelope reached the vertical beside the legacy headers, and changed nothing.
-      expect(seen[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
-      expect(seen[0]!.headers.get('x-substrat-router')).toBe(SECRET);
-      expect(await seen[0]!.text()).toBe('{"total":"100.00"}');
-    }
-    // Ignored: with no key lists the current entry judges nothing and writes no wire line.
-    expect(lines).toEqual([]);
-  });
-
   it('dual: a signed route is counted signed-accepted, with no mismatch, and served as the router resolved it', async () => {
     const d = deployment(deploymentEnv('dual'));
     captured();
     const res = await worker.fetch(post(), routerEnv(d, ON()));
     expect(res.status).toBe(200);
     expect(((await res.json()) as { node: unknown }).node).toEqual({ tenantId: T, scopeId: S, surface: 'app', verticalSlug: 'fsm' });
-    expect(d.lines).toEqual([expect.objectContaining({ state: 'dual', issuer: 'router', kind: 'route', outcome: 'signed-accepted', reason: null, legacy: 'valid', tenantId: T, scopeId: S })]);
-    // Its twin: the same deployment, the router not signing, counts the legacy acceptance.
-    const unsigned = deployment(deploymentEnv('dual'));
-    await worker.fetch(post(), routerEnv(unsigned));
-    expect(unsigned.lines).toEqual([expect.objectContaining({ outcome: 'legacy-accepted', reason: 'missing' })]);
-  });
-
-  it('dual: a route with no vertical slug agrees with its legacy headers too', async () => {
-    const d = deployment(deploymentEnv('dual'));
-    captured();
-    await worker.fetch(get(), routerEnv(d, ON(), { CONTROL_PLANE: directory({ vertical_slug: null }) }));
-    expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', legacy: 'valid' })]);
+    expect(d.lines).toEqual([expect.objectContaining({ state: 'dual', issuer: 'router', kind: 'route', outcome: 'signed-accepted', reason: null, legacy: 'absent', tenantId: T, scopeId: S })]);
   });
 
   it('a deployment named otherwise refuses the envelope as another audience’s', async () => {
     const d = deployment(deploymentEnv('dual', active.publicKey, 'another-script'));
     captured();
     await worker.fetch(get(), routerEnv(d, ON()));
-    expect(d.lines).toEqual([expect.objectContaining({ outcome: 'legacy-accepted', reason: 'audience' })]);
+    expect(d.lines).toEqual([expect.objectContaining({ outcome: 'refused', reason: 'audience' })]);
   });
 
   it('signed-only: a signed route is served on its envelope alone, and a sampled one still arms the field walk', async () => {
@@ -443,10 +382,6 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     const handed = d.handed[0]!;
     expect(handed.headers.get('x-substrat-field-coverage')).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(d.lines).toEqual([expect.objectContaining({ state: 'signed-only', outcome: 'signed-accepted' })]);
-    // Its twin: the router not signing is refused there, and the vertical never runs.
-    const refused = deployment(deploymentEnv('signed-only'));
-    expect((await worker.fetch(get(), routerEnv(refused))).status).toBe(401);
-    expect(refused.handed).toEqual([]);
   });
 
   it('dual: a signed peer invocation is accepted as the router’s call, its nonce claimed in the target scope', async () => {
@@ -456,7 +391,7 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     });
     captured();
     expect(await peer(peerEnv(d, ON()), { parentInvocationId: '01JZ0000000000000000PAR001' })).toMatchObject({ ok: true });
-    expect(d.lines).toEqual([expect.objectContaining({ issuer: 'router', kind: 'call', outcome: 'signed-accepted', legacy: 'valid' })]);
+    expect(d.lines).toEqual([expect.objectContaining({ issuer: 'router', kind: 'call', outcome: 'signed-accepted', legacy: 'absent' })]);
     expect(claimed).toEqual([TARGET_SCOPE]);
   });
 
@@ -478,7 +413,7 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     const claimed: string[] = [];
     const d = deployment(deploymentEnv('signed-only'), { nonceCache: (_, scopeId) => ({ claim: () => (claimed.push(scopeId), true) }) });
     captured();
-    const env = { PLATFORM_SECRET: CALL_SECRET, DISPATCH: d, ...ON() } as unknown as Env;
+    const env = { DISPATCH: d, ...ON() } as unknown as Env;
     const target = { deploymentRef: REF, slug: 'fsm', tenantId: T, hosts: [] };
     const probe = await handleConnectorCall(env, { ...target, scopeId: null }, { role: 'probe', provider: 'acme.docbox', connection, state: [] });
     const sweep = await handleConnectorCall(env, { ...target, scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] });
@@ -498,7 +433,7 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     const calls = {
       peer: async (d: ReturnType<typeof deployment>) => (await peer(peerEnv(d, ON()))).ok,
       sweep: async (d: ReturnType<typeof deployment>) =>
-        (await handleConnectorCall({ PLATFORM_SECRET: CALL_SECRET, DISPATCH: d, ...ON() } as unknown as Env, { deploymentRef: PEER_REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] })).status === 200,
+        (await handleConnectorCall({ DISPATCH: d, ...ON() } as unknown as Env, { deploymentRef: PEER_REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] })).status === 200,
     };
     for (const call of Object.values(calls)) {
       for (const failures of [1, 2]) {
@@ -544,6 +479,6 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     const stale = deployment(deploymentEnv('dual', active.publicKey));
     captured();
     await worker.fetch(get(), routerEnv(stale, { WIRE_ROUTER_KEY: standby.privateKey }));
-    expect(stale.lines).toEqual([expect.objectContaining({ outcome: 'legacy-accepted', reason: 'kid' })]);
+    expect(stale.lines).toEqual([expect.objectContaining({ outcome: 'refused', reason: 'kid' })]);
   });
 });

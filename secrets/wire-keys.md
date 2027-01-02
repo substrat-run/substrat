@@ -68,10 +68,8 @@ Public keys go out before private keys, and signing goes on last. Test environme
 for dispatched requests carry `wire: 'signed'`, a peer invocation writes `router: 'wire-sign'` with
 `outcome: 'signed'`, and the control plane writes `substrat: 'wire-sign'` lines with
 `outcome: 'signed'`. Any `failed` names its reason (`unset`, a key-form refusal such as
-`not-pkcs8-v1`, `claims`, or `error`), and the router also writes `router: 'wire-sign-failed'` to its error
-log. A failed signature never fails a request: it goes with its legacy headers, as before. A
-control-plane line with `outcome: 'skipped'` and `reason: 'stream'` is a streamed call left unsigned
-by design (RFC §3.6), not a failure.
+`not-pkcs8-v1`, `claims`, or `error`), and each signer also writes a `wire-sign-refused` line: what it
+could not sign was not sent.
 
 ## Giving deployments their lists
 
@@ -405,8 +403,8 @@ control plane accepts the app's up-calls on it for the scopes that script serves
   for about that long after the upload the new script's up-calls that carry no dispatch proof (drain prompts and other
   calls from inside a Durable Object) may answer 401. A 401 that outlasts it is a broken withdrawal;
   the first ones are not.
-- **Router requests that still go on the shared value are refused.** After signing's switch is gone, two
-  kinds of route still leave the router without an envelope: one to a path the entry reads as internal,
+- **Router requests that go without an envelope are refused.** Until the signers send the envelope alone
+  (below), two kinds of route leave the router without one: one to a path the entry reads as internal,
   and one whose signing failed, which writes a `wire-sign-failed` line. A script holding values of its
   own refuses both, and from this release that is every script that qualifies. `wire-sign-failed` is the
   line to watch.
@@ -418,37 +416,32 @@ control plane accepts the app's up-calls on it for the scopes that script serves
   secret on the worker, until this release is past its rollback window: a control plane rolled back below
   it reads them again, and without them it stops minting.
 
-The router still sends the shared value to such a script until it withholds it (below).
+## The signers send the envelope alone
 
-## The router withholding the shared values from an app
+K-58 step 7, the signers' half: the router and the control plane send no shared value to any deployment,
+and the calls down need neither. A route, a peer invocation, a broker relay, a connector call, a
+store-proof ask and every call the control plane makes go on their envelope, and the entry of the script
+they reach hands the app that script's own value. What cannot be signed is refused (503,
+`wire-sign-refused`) and not sent. The setting that did this per app (`WIRE_LEGACY_WITHHOLD`) is gone. A
+region node, and a binding outside the dispatch namespace, are handed the node as plain headers and no
+credential.
 
-K-58 step 7, the signers' `legacy` flag (RFC wire-signing §3.3, §9), on the router, per app. The
-router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`, the app
-named by its registry slug; a router setting) sends an app it names every route and every call on
-the envelope alone: no shared router value on a route, no shared platform value on a peer invocation,
-a broker relay, a connector call or a store-proof ask. The entry of a script that verifies hands the
-app its own value in their place. Unset or `off`, the router sends what it sent before. A value it
-cannot read withholds nothing, and each isolate writes one `wire-legacy-withhold-refused` warning per
-reason (the reason, never the value). A route or call the router cannot sign (no usable key) to an
-app it names is refused (503, `wire-sign-refused` on a call) and nothing is sent: never a request with
-neither credential. A binding outside the dispatch namespace has no entry and keeps its legacy headers.
-The control plane's `WIRE_LEGACY_WITHHOLD` (same values, a control plane setting) does the same for every
-call it makes to a deployment, with one more guard: it withholds the shared platform value only from a
-script whose record holds a platform value of its own (the held digests the relay's check reads, at most
-once a minute per isolate). A script the set does not name, or a set cut at its page cap, keeps the
-shared value. With signing off, such a call is refused and not sent (`wire-sign-refused`, `unsigned`).
-
-- **Before naming an app**, an upload must have given values of its own to every script of it that the
-  router can reach (its serving script, each version an install, a preview or an environment runs,
-  each environment's script), and each must read `verifies` with values of its own in the readiness
-  report. A script still on the shared values, or given no lists, is handed a request with no legacy
-  node and refuses it.
-- **Check it:** the app answers as before, and its `wire` lines read `signed-accepted` with
-  `legacy: absent` where they read `legacy: invalid` before. Set it on the router and the control plane
-  separately: each reads its own.
-- **A public request to the app's internal paths** (which the router never signs) is answered 503 by
-  the router while the app is named, rather than reaching the app.
-- **Revert:** set it back (or delete it). It is read on every request, so nothing is re-pushed.
+- **Before deploying this release**, every script either signer can reach must hold values of its own: a
+  serving script, each version an install, a preview or an environment runs, each environment's script.
+  The readiness report says it per script (`perDeployment`), and one that does not is re-wrapped, pushed
+  again, or has its installs moved first. A script still on the shared values gets a request with no
+  legacy node and **refuses it: that app is down.** On the release before, the `wire` lines of every
+  script in a full day read `signed-accepted` with `legacy: invalid` (the shared value beside an envelope,
+  at a script that holds its own), and `wire-sign-failed` reads zero.
+- **Take it in two deploys**, the router first and then the control plane: each stops on its own.
+- **Check it:** the apps answer as before, and the same lines read `legacy: absent`. Any
+  `wire-sign-refused` line is a call that did not happen.
+- **A public request to an app's internal paths**, which no signer signs as a route, is answered 404 by
+  the router and never reaches the app.
+- **Undo:** roll that worker back. The release before sends the shared values again at once, and nothing is
+  pushed again. That holds **only while `ROUTER_SECRET` and `PLATFORM_SECRET` are still on the workers**,
+  so keep them until this release is past its rollback window, and delete `WIRE_LEGACY_WITHHOLD` or set
+  it to `fleet` before a rollback, as the release before reads it.
 
 ## The drain prompts without the credential
 
@@ -628,10 +621,9 @@ up-channel still uses it, and only step 7 withdraws it.
 ## There is no off
 
 Signing has no switch (K-66). A signer signs every call with its key; with no key, or one that will
-not import, the control plane refuses every call it makes, and the router refuses every call while a
-route still goes on its legacy headers. **Deleting a key does not stop signing: it stops every call to
+not import, the control plane refuses every call it makes, and the router every request and call. **Deleting a key does not stop signing: it stops every call to
 every app.** A signing fault is fixed forward: `pnpm wire-keys doctor --env <env>`, put the right key,
-push that worker (`--only router` or `--only control-plane`) and deploy it. Each `wire-sign-failed` or
+push that worker (`--only router` or `--only control-plane`) and deploy it. Each
 `wire-sign-refused` line names the reason, never the value.
 
 The old `WIRE_SIGN` secret on each signer is read by nothing on this release, but **keep it, set to

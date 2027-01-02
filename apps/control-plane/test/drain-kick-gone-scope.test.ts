@@ -28,7 +28,7 @@ const drains = Reflect.get(env, 'PLATFORM_DRAIN_KICK') as DurableObjectNamespace
 /** The control plane's bindings, with a deployment that refuses every call, as it does for a scope it no longer holds. */
 const bindings = (over: Record<string, unknown> = {}) => ({
   ...env,
-  PLATFORM_SECRET: 'test-secret',
+  WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
   DISPATCH: { get: () => ({ fetch: async (input: string | Request, init?: RequestInit) => {
     asked.push(new URL(new Request(input as string, init).url).pathname);
     return Response.json({ error: 'no such scope' }, { status: 404 });

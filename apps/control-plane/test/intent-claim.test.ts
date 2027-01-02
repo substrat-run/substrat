@@ -112,7 +112,7 @@ describe('one mail, two drains at once', () => {
     let answerSend = async () => {};
     const switches: Record<string, unknown> = {};
     const bindings = () => ({
-      ...env, PLATFORM_SECRET: 'test-secret',
+      ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       EMAIL: { send: async (m: { subject: string }) => { sends.push(m.subject); await answerSend(); return { delivered: [], messageId: `m-${sends.length}` }; } },
       DISPATCH: {
         get: (script: string) => ({

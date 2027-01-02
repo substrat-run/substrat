@@ -640,7 +640,7 @@ describe('router kick — /internal/drain-scope', () => {
           headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET },
           body: JSON.stringify(body),
         }),
-        { ...env, PLATFORM_SECRET: SECRET, ...over } as never,
+        { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over } as never,
       );
     const exportsKick = (scopeId: string, tenant: string = t) => ({ tenantId: tenant, scopeId, platformRequests: false, exports: true });
     /** A coalescer namespace that records whether it was ever asked for an object. */
@@ -831,7 +831,7 @@ describe('router kick — /internal/drain-scope', () => {
       answer = async () => 'ran';
       asks.length = 0;
       const rec = (await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(staff, t, leaving as never))!;
-      const passEnv = { ...env, PLATFORM_SECRET: SECRET } as never as Parameters<typeof delegateLakeToDrainObject>[0];
+      const passEnv = { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY } as never as Parameters<typeof delegateLakeToDrainObject>[0];
       expect(await delegateLakeToDrainObject({ ...passEnv, ...on } as never, rec)).toBe(true);
       expect(asks).toEqual([{ name: kickCoalescerName(t, leaving as never), wants: ['events'] }]);
       expect(await delegateLakeToDrainObject({ ...passEnv, ...wired } as never, rec)).toBe(false);
@@ -925,7 +925,7 @@ describe('router kick — /internal/drain-scope', () => {
         return (await res.json()) as { brokerLake?: string; broker?: string; wake: Record<string, unknown> };
       };
       const rec = (await host.admin.getScopeRecord(staff, t, staging))!;
-      const passEnv = { ...env, PLATFORM_SECRET: SECRET } as never as Parameters<typeof delegateLakeToDrainObject>[0];
+      const passEnv = { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY } as never as Parameters<typeof delegateLakeToDrainObject>[0];
 
       // The pass reads a preview's reach only for a tenant and app inside the rollout: a canary for
       // another app, or the lake switch alone, costs no directory call at all, and the drain keeps the lake.
@@ -1065,7 +1065,7 @@ describe('router kick — /internal/drain-scope', () => {
     expect(brokerHoldFrom(live, true, Date.now())).toBeUndefined();
     // A6 (#3472): the lake switch alone gives the broker the production install's lake; an environment's
     // stays the drain's until the environments switch names it too, and then only by its reach.
-    const wired = { PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DISPATCH: {}, PLATFORM_SECRET: 's' };
+    const wired = { PLATFORM_DRAIN_KICK: {}, SUBSTRAT_OUTBOX_STREAM: {}, DISPATCH: {}, WIRE_PLATFORM_KEY: 's' };
     const lakeOn = { ...wired, DELIVERY_BROKER_LAKE: t } as never;
     expect(deliveryOfScope(lakeOn, install)).toEqual({ mode: 'live', lake: true });
     expect(deliveryOfScope(lakeOn, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
@@ -1135,7 +1135,7 @@ describe('router kick — /internal/drain-scope', () => {
     };
     const [old, supported, handsOff] = [await publish('1.0.0'), await publish('1.0.1', true), await publish('1.0.2', true, true)];
     const install = { tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug, verticalVersionId: old } as Scope;
-    const reads = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's' };
+    const reads = { ...env, DISPATCH: {}, WIRE_PLATFORM_KEY: 's' };
     const modeUnder = async (over: object, versionId: string, rec: object = {}, reach?: 'own') =>
       effectiveDeliveryOfScope({ ...reads, ...over } as never, { ...install, verticalVersionId: versionId, ...rec } as Scope, reach);
 
@@ -1143,7 +1143,7 @@ describe('router kick — /internal/drain-scope', () => {
     expect(await modeUnder({}, handsOff)).toEqual({ mode: 'live' });
     for (const versionId of [old, supported, ulid()]) expect(await modeUnder({}, versionId)).toEqual({ mode: 'off' });
     // Without the means to read a version, nothing is live.
-    expect(await effectiveDeliveryOfScope({ ...env, DISPATCH: undefined, PLATFORM_SECRET: 's' } as never, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'off' });
+    expect(await effectiveDeliveryOfScope({ ...env, DISPATCH: undefined, WIRE_PLATFORM_KEY: 's' } as never, { ...install, verticalVersionId: handsOff })).toEqual({ mode: 'off' });
     // The serving pointer is read where the scope names its reference, and one it cannot place is drain only.
     const servingRef = slug;
     await host.admin.setVerticalServing(actor, vertical, { versionId: handsOff, ref: servingRef, doClasses: [], migrationTag: 'v1' });
@@ -1229,7 +1229,7 @@ describe('router kick — /internal/drain-scope', () => {
     const install = {
       tenantId: tenant, vertical, status: 'active', kind: 'install', forkedFrom: null, slug: appName, servingRef: tag, verticalVersionId: id,
     } as Scope;
-    const selected = { ...env, DISPATCH: {}, PLATFORM_SECRET: 's', DELIVERY_DRAIN_RETIRED: 'all' };
+    const selected = { ...env, DISPATCH: {}, WIRE_PLATFORM_KEY: 's', DELIVERY_DRAIN_RETIRED: 'all' };
     const result = await effectiveDeliveryOfScope(selected as never, install);
     expect(result).toEqual({ mode: 'off' });
     expect(brokerHoldFrom(result.mode, false, Date.now())).toBeUndefined();

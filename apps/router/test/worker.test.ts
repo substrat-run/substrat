@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { PROBLEM_CONTENT_TYPE, RESPONSE_SIZE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, SERVING_HELD_DETAIL, substratError } from '@substrat-run/contracts';
 import { problemFor } from '@substrat-run/vertical-host';
 import worker, { type Env } from '../src/worker.js';
+import { decodeWireEnvelope, WIRE_ENVELOPE_HEADER } from '@substrat-run/contracts/wire-signing';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 
 /**
  * The router's job is small and the ways it can be wrong are not: forwarding to the
@@ -11,8 +13,6 @@ import worker, { type Env } from '../src/worker.js';
 
 const T = '01JZ0000000000000000000001';
 const S = '01JZ0000000000000000000002';
-/** Every env below holds the shared secret: without one the router refuses to dispatch (#966). */
-const SECRET = 'shhh';
 
 interface Row {
   tenant_id: string;
@@ -111,7 +111,7 @@ describe('router', () => {
   it('resolves the hostname and forwards to that vertical', async () => {
     const fsm = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: fsm.binding,
     } as unknown as Env;
@@ -133,7 +133,7 @@ describe('router', () => {
     // the vertical serves whichever tenant the caller named.
     const fsm = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: fsm.binding,
     } as unknown as Env;
@@ -152,16 +152,15 @@ describe('router', () => {
     expect(seen.headers.get('x-substrat-tenant')).toBe(T);
     expect(seen.headers.get('x-substrat-scope')).toBe(S);
     expect(seen.headers.get('x-substrat-surface')).toBe('app');
-    // The router's own signature is forwarded — the caller's guess must not
-    // survive as one.
-    expect(seen.headers.get('x-substrat-router')).toBe(SECRET);
+    // The router writes no credential, and the caller's guess must not survive as one.
+    expect(seen.headers.has('x-substrat-router')).toBe(false);
   });
 
   it("drops a caller's own platform credential and wire proof before the vertical, on a platform path too", async () => {
     // The credential and the proof are the platform's to write, so a caller's own copy never arrives.
     const fsm = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: fsm.binding,
     } as unknown as Env;
@@ -183,23 +182,23 @@ describe('router', () => {
     expect(seen.headers.get('x-substrat-wire-signature')).toBeNull();
   });
 
-  it('refuses to dispatch at all without ROUTER_SECRET (#966)', async () => {
+  it('refuses to dispatch at all without WIRE_ROUTER_KEY (#966)', async () => {
     // Fail closed. An unsigned forward is one a vertical must refuse, so a router
-    // deployed without its secret is an outage to make loud here, not a 400 from
+    // deployed without its key is an outage to make loud here, not a 400 from
     // every vertical with no explanation.
     const fsm = spyVertical();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = {
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: fsm.binding,
-      // ROUTER_SECRET intentionally unset.
+      // WIRE_ROUTER_KEY intentionally unset.
     } as unknown as Env;
 
     try {
       const res = await worker.fetch(get('https://acme.example.com/api/repairs'), env);
       expect(res.status).toBe(500);
       expect(() => fsm.seen()).toThrow(/never called/);
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ROUTER_SECRET'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('WIRE_ROUTER_KEY'));
       // The body names nothing about the tenant it did not resolve.
       expect(await res.text()).not.toContain('acme');
     } finally {
@@ -210,7 +209,7 @@ describe('router', () => {
   it('preserves headers it does not own', async () => {
     const fsm = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: fsm.binding,
     } as unknown as Env;
@@ -224,24 +223,12 @@ describe('router', () => {
     expect(fsm.seen().headers.get('x-request-id')).toBe('r1');
   });
 
-  it('presents the router secret on every forward', async () => {
-    const fsm = spyVertical();
-    const env = {
-      ROUTER_SECRET: SECRET,
-      CONTROL_PLANE: directory({ 'acme.example.com': row() }),
-      VERTICAL_FSM: fsm.binding,
-    } as unknown as Env;
-
-    await worker.fetch(get('https://acme.example.com/'), env);
-    expect(fsm.seen().headers.get('x-substrat-router')).toBe(SECRET);
-  });
-
   it('sends two surfaces of one scope to the binding, distinguished by header', async () => {
     // A scope fronts a storefront and a back office. Same vertical, same data,
     // different app — the vertical needs to be told which.
     const shop = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({
         'shop.example.com': row({ vertical_slug: 'shop', surface: 'storefront' }),
         'admin.shop.example.com': row({ vertical_slug: 'shop', surface: 'back-office' }),
@@ -268,7 +255,7 @@ describe('router', () => {
       },
     };
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
       DISPATCH,
     } as unknown as Env;
@@ -280,8 +267,7 @@ describe('router', () => {
       expect(res.status).toBe(200);
       // It dispatched on the deploymentRef, not the slug.
       expect(dispatched).toBe('fsm-01ky535a');
-      expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
-      expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+      expect(decodeWireEnvelope(fsm.seen().headers.get(WIRE_ENVELOPE_HEADER) ?? '')!.claims).toMatchObject({ tenantId: T, scopeId: S });
       // K-58, #3373: its line names the script it was handed to, which the readiness report compares
       // with the `wire` lines that script's entry wrote.
       expect(JSON.parse(logs.find((l) => l.includes('"router":"request"'))!)).toMatchObject({ deploymentRef: 'fsm-01ky535a', status: 200 });
@@ -305,7 +291,7 @@ describe('router', () => {
       },
     };
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({
         'acme.example.com': row({
           deployment_ref: 'fsm-01ky535a',
@@ -349,7 +335,7 @@ describe('router', () => {
     let options: { outbound?: Record<string, unknown> } | undefined;
     const fsm = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({
         'acme.example.com': row({
           deployment_ref: 'fsm-01ky535a',
@@ -382,7 +368,7 @@ describe('router', () => {
       'lapsed.example.com': row({ serving_held_until: '2000-01-01T00:00:00.000Z' }),
     };
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory(hosts),
       VERTICAL_FSM: fsm.binding,
       ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) },
@@ -414,7 +400,7 @@ describe('router', () => {
     let options: { outbound?: Record<string, unknown> } | undefined;
     const fsm = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({
         'acme.example.com': row({ deployment_ref: 'fsm-01ky535a', primary: false, scope_hostnames: ['acme.example.com', 'api.acme.example.com'] }),
       }),
@@ -438,7 +424,7 @@ describe('router', () => {
       let options: { outbound?: Record<string, unknown> } | undefined;
       const fsm = spyVertical();
       const env = {
-        ROUTER_SECRET: SECRET,
+        WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
         CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a', primary }) }),
         DISPATCH: {
           get: (_name: string, _args?: unknown, opts?: { outbound?: Record<string, unknown> }) => {
@@ -464,7 +450,7 @@ describe('router', () => {
       },
     };
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
       DISPATCH,
     } as unknown as Env;
@@ -482,7 +468,7 @@ describe('router', () => {
       },
     };
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }), // no deployment_ref
       DISPATCH,
       VERTICAL_FSM: fsm.binding,
@@ -493,7 +479,7 @@ describe('router', () => {
   it('maps a dashed slug to its binding name', async () => {
     const bikes = spyVertical();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'bikes.example.com': row({ vertical_slug: 'bike-shop' }) }),
       VERTICAL_BIKE_SHOP: bikes.binding,
     } as unknown as Env;
@@ -508,7 +494,7 @@ describe('router', () => {
     const fetch = vi.fn(async () => new Response('active'));
     const dispatch = vi.fn(() => ({ fetch }));
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: {
         idFromName: () => 'control-plane', get: () => ({ readRoute }),
       },
@@ -530,7 +516,7 @@ describe('router', () => {
     // and the vertical's gate met it suspended (or unrecorded). Both are the public edge.
     const readRoute = vi.fn().mockResolvedValue(undefined);
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: { idFromName: () => 'control-plane', get: () => ({ readRoute }) },
       DISPATCH: { get: vi.fn() },
     } as unknown as Env;
@@ -553,7 +539,7 @@ describe('router', () => {
   });
 
   it('404s an unknown hostname', async () => {
-    const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE:directory({}) } as unknown as Env;
+    const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE:directory({}) } as unknown as Env;
     expect((await worker.fetch(get('https://nobody.example.com/'), env)).status).toBe(404);
   });
 
@@ -561,7 +547,7 @@ describe('router', () => {
     // Still validating DNS, or its certificate failed. From outside, all the same:
     // which of those it is belongs in the console, not in a public response.
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'soon.example.com': row({ status: 'pending' }) }),
       VERTICAL_FSM: spyVertical().binding,
     } as unknown as Env;
@@ -571,7 +557,7 @@ describe('router', () => {
   it('502s when the map names a vertical nothing is bound to', async () => {
     // Our misconfiguration, not the caller's, so it must not read as 404.
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'orphan.example.com': row({ vertical_slug: 'ghost' }) }),
     } as unknown as Env;
     const res = await worker.fetch(get('https://orphan.example.com/'), env);
@@ -581,7 +567,7 @@ describe('router', () => {
     expect(await res.json()).toMatchObject({ status: 502, detail: 'This application is not available.', error: 'This application is not available.' });
   });
 
-  it('500s a router with no secret as a problem document, before any lookup', async () => {
+  it('500s a router with no key as a problem document, before any lookup', async () => {
     const res = await worker.fetch(get('https://acme.example.com/'), {} as unknown as Env);
     expect(res.status).toBe(500);
     expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
@@ -589,7 +575,7 @@ describe('router', () => {
   });
 
   it('does not leak which tenant a 404 nearly matched', async () => {
-    const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE:directory({ 'acme.example.com': row() }) } as unknown as Env;
+    const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE:directory({ 'acme.example.com': row() }) } as unknown as Env;
     const body = await (await worker.fetch(get('https://typo.example.com/'), env)).text();
     expect(body).not.toContain(T);
     expect(body).not.toContain('acme');
@@ -614,7 +600,7 @@ describe('router', () => {
 
   const envWith = (binding: Fetcher) =>
     ({
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: binding,
     }) as unknown as Env;
@@ -672,7 +658,7 @@ describe('router', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
       DISPATCH: { get: () => fsm.binding },
     } as unknown as Env;
@@ -708,7 +694,7 @@ describe('router', () => {
     // behalf of a different request" — but not until the second request, so the
     // first one succeeds and it looks healthy. Only the namespace may be held.
     const cp = directory({ 'acme.example.com': row() });
-    const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE:cp, VERTICAL_FSM: spyVertical().binding } as unknown as Env;
+    const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE:cp, VERTICAL_FSM: spyVertical().binding } as unknown as Env;
 
     for (let i = 0; i < 3; i++) {
       cp.beginRequest();
@@ -722,7 +708,7 @@ describe('router', () => {
     // Stated separately from the stub count because this is the SYMPTOM: production
     // returned 1101 on every request after the first, while the first looked fine.
     const cp = directory({ 'acme.example.com': row() });
-    const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE:cp, VERTICAL_FSM: spyVertical().binding } as unknown as Env;
+    const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE:cp, VERTICAL_FSM: spyVertical().binding } as unknown as Env;
 
     cp.beginRequest();
     expect((await worker.fetch(get('https://acme.example.com/'), env)).status).toBe(200);
@@ -740,7 +726,7 @@ describe('router', () => {
       logs.push(line);
     });
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: spyVertical().binding,
       ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) },
@@ -785,7 +771,7 @@ describe('router', () => {
     const points: Array<{ indexes?: string[]; blobs?: string[]; doubles?: number[] }> = [];
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: spyVertical({
         'x-substrat-invocation-record': 'operation=repairs%2Fclose&problemCode=conflict&principalKind=user&entityTypes=repair%2Cvisit&route=POST+%2Fapi%2Frepairs%2F%3Aid&processStates=repair%3Aclosed%2Cvisit%3Adone',
@@ -852,7 +838,7 @@ describe('router', () => {
       logs.push(line);
     });
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: {
         fetch: async () => new Response(new Uint8Array(4096), { status: 206, headers: { 'content-range': 'bytes 8192-12287/150000000' } }),
@@ -884,7 +870,7 @@ describe('router', () => {
     const points: Array<{ indexes?: string[]; blobs?: string[]; doubles?: number[] }> = [];
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: spyVertical({
         'x-substrat-invocation-record': 'operation=repairs%2Fclose&problemCode=conflict&principalKind=user',
@@ -912,7 +898,7 @@ describe('router', () => {
     const points: Array<{ blobs?: string[]; doubles?: number[] }> = [];
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       // No VERTICAL_FSM binding → dispatch answers 502; that must still be metered.
       ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) },
@@ -936,7 +922,7 @@ describe('router', () => {
   it('a metering failure never fails the request', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: spyVertical().binding,
       ANALYTICS: {
@@ -973,7 +959,7 @@ describe('a routed request body', () => {
       const tasks: Promise<unknown>[] = [];
       const ctx = { waitUntil: (p: Promise<unknown>) => void tasks.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
       const unread = { fetch: async () => new Response('not here', { status: 404 }) } as unknown as Fetcher;
-      const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: unread } as unknown as Env;
+      const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: unread } as unknown as Env;
       const post = new Request('https://acme.example.com/wp-json/batch/v1', { method: 'POST', body, duplex: 'half' } as RequestInit);
 
       expect((await worker.fetch(post, env, ctx)).status).toBe(404);
@@ -1000,7 +986,7 @@ describe('the trace a routed request carries (#3368)', () => {
     const logs: string[] = [];
     const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
     const fsm = spyVertical();
-    const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: fsm.binding } as unknown as Env;
+    const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: fsm.binding } as unknown as Env;
     try {
       await worker.fetch(get('https://acme.example.com/api/repairs', headers), env);
     } finally {
@@ -1073,7 +1059,7 @@ describe('router kick (platform-intents)', () => {
     const kick = kickSpy();
     const { ctx, settle } = collectingCtx();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: verticalFlaggingIntent(),
       ROUTER_KICKS: kick.binding,
@@ -1103,7 +1089,7 @@ describe('router kick (platform-intents)', () => {
       const kick = kickSpy();
       const { ctx, settle } = collectingCtx();
       const env = {
-        ROUTER_SECRET: SECRET,
+        WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
         CONTROL_PLANE: directory({ 'acme.example.com': row() }),
         VERTICAL_FSM: { fetch: async () => new Response('accepted', { status: 202, headers: { 'x-substrat-platform-request': value } }) },
         ROUTER_KICKS: kick.binding,
@@ -1121,24 +1107,22 @@ describe('router kick (platform-intents)', () => {
 
   it('a kick that throws is not asked again another way, a control plane worker bound beside it included, and the response is unaffected', async () => {
     const { ctx, settle } = collectingCtx();
-    const worker_ = kickSpy(); // what an older config bound as CONTROL_PLANE_KICK, with the secret beside it
+    const worker_ = kickSpy(); // what an older config bound as CONTROL_PLANE_KICK
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: verticalFlaggingIntent(),
       ROUTER_KICKS: { fetch: async () => Promise.reject(new TypeError('no such entrypoint')) } as unknown as Fetcher,
       CONTROL_PLANE_KICK: worker_.binding,
-      PLATFORM_SECRET: 'sekret',
     } as unknown as Env;
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect((await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx)).status).toBe(202);
       await settle();
       expect(worker_.calls()).toEqual([]);
-      // One bounded line names the scope and why, and no credential (#966: never a silent fifteen minutes).
+      // One bounded line names the scope and why (#966: never a silent fifteen minutes).
       const lines = errors.mock.calls.map(([l]) => String(l)).filter((l) => l.includes('router-kick-failed'));
       expect(lines.map((l) => JSON.parse(l))).toEqual([{ substrat: 'router-kick-failed', scopeId: S, reason: 'TypeError: no such entrypoint' }]);
-      expect(lines.join('')).not.toContain('sekret');
     } finally {
       errors.mockRestore();
     }
@@ -1149,7 +1133,7 @@ describe('router kick (platform-intents)', () => {
     let cancelled = false;
     const body = new ReadableStream({ cancel: () => void (cancelled = true) });
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: verticalFlaggingIntent(),
       ROUTER_KICKS: { fetch: async () => new Response(body, { status }) } as unknown as Fetcher,
@@ -1170,7 +1154,7 @@ describe('router kick (platform-intents)', () => {
     const kick = kickSpy();
     const { ctx, settle } = collectingCtx();
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: spyVertical().binding, // a plain 200, no flag
       ROUTER_KICKS: kick.binding,
@@ -1189,7 +1173,7 @@ describe('router kick (platform-intents)', () => {
   describe('exported events (#1705)', () => {
     const envWith = (vertical: Fetcher, kick: ReturnType<typeof kickSpy>) =>
       ({
-        ROUTER_SECRET: SECRET,
+        WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
         CONTROL_PLANE: directory({ 'acme.example.com': row() }),
         VERTICAL_FSM: vertical,
         ROUTER_KICKS: kick.binding,
@@ -1246,7 +1230,7 @@ describe('router kick (platform-intents)', () => {
     const { ctx, settle } = collectingCtx();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = {
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: verticalFlaggingIntent(),
       // No ROUTER_KICKS binding at all: the documented dev / self-host / regional shape.
@@ -1270,7 +1254,7 @@ describe('field-coverage sampling (#1923)', () => {
   const HEADER = 'x-substrat-field-coverage';
   const envAt = (rate: string | undefined, binding: Fetcher) =>
     ({
-      ROUTER_SECRET: SECRET,
+      WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: binding,
       ...(rate === undefined ? {} : { FIELD_COVERAGE_SAMPLE_RATE: rate }),
@@ -1314,7 +1298,7 @@ describe('field-coverage sampling (#1923)', () => {
     const { lines } = await withRouterLines(() => worker.fetch(get('https://acme.example.com/'), envAt('1', fsm.binding)));
     const id = fsm.seen().headers.get(HEADER);
     expect(id).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
-    expect(fsm.seen().headers.get('x-substrat-router')).toBe(SECRET);
+    expect(fsm.seen().headers.has('x-substrat-router')).toBe(false);
     // The provenance a reader joins on: this tenant, this app, this id — written by the router.
     expect(lines).toEqual([expect.objectContaining({ tenantId: T, vertical: 'fsm', fieldCoverageId: id, fieldCoverageRate: 1 })]);
 
@@ -1373,7 +1357,7 @@ describe('field-coverage sampling (#1923)', () => {
 
 describe('client geo (#3708)', () => {
   const env = (fsm: ReturnType<typeof spyVertical>) =>
-    ({ ROUTER_SECRET: SECRET, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: fsm.binding }) as unknown as Env;
+    ({ WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: fsm.binding }) as unknown as Env;
   /** A request as the edge hands it over, `cf` attached the way workerd attaches it. */
   const fromEdge = (cf: unknown, headers: Record<string, string> = {}) => Object.assign(get('https://acme.example.com/', headers), { cf });
   const FORGED = { 'x-substrat-geo-country': 'US', 'X-Substrat-Geo-Region': 'US-CA', 'x-substrat-geo-continent': 'NA', 'x-substrat-geo-asn': '15169' };

@@ -24,7 +24,7 @@ function deployment(status = 200) {
   const asked: string[] = [];
   return {
     asked,
-    PLATFORM_SECRET: 'test-secret',
+    WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
     DISPATCH: {
       get: () => ({
         fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -103,7 +103,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       const key = `row:reconcile:${s}`;
       for (const [i, answer] of answers.entries()) {
         const app = {
-          PLATFORM_SECRET: 'test-secret',
+          WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
           DISPATCH: { get: () => ({ fetch: async (input: RequestInfo | URL) => (new URL(new Request(input).url).pathname === '/internal/reconcile' ? answer() : new Response('{}', { status: 404 })) }) },
         };
         const owner = new TenantDueWorkDO(state, { ...env, RECONCILE_OWNER: 'tenant', ...app } as never);
@@ -330,7 +330,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
   /** Every install bound to `next`, then each tenant's alarm at the same time, all answered `answer`. */
   const refusedAtOnce = async (next: string, answer: (running: string) => Response, installs: { t: TenantId; s: ScopeId }[]) => {
     const app = {
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: { get: () => ({ fetch: async (input: RequestInfo | URL) => (new URL(new Request(input).url).pathname === '/internal/reconcile' ? answer(next) : new Response('{}', { status: 404 })) }) },
     };
     for (const { t: of, s } of installs) await host().admin.bindScopeVersion(staff, of, s, next);
@@ -396,7 +396,7 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
       let during: (() => Promise<unknown>) | undefined;
       const app = deployment(503);
       const owner: InstanceType<typeof TenantDueWorkDO> = new TenantDueWorkDO(state, {
-        ...env, RECONCILE_OWNER: 'tenant', PLATFORM_SECRET: app.PLATFORM_SECRET,
+        ...env, RECONCILE_OWNER: 'tenant', WIRE_PLATFORM_KEY: app.WIRE_PLATFORM_KEY,
         DISPATCH: { get: () => ({ fetch: async (input: RequestInfo | URL, init?: RequestInit) => (await during?.(), app.DISPATCH.get().fetch(input, init)) }) },
       } as never);
       const held = { kind: 'reconcile', unit: s, dueAt: 1, nextAt: Date.now() + 6 * 3_600_000, attempts: 10, generation: 1 } as const;

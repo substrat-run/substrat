@@ -3,7 +3,7 @@ import { reconcileOwnedByTenant } from '@substrat-run/adapter-cloudflare';
 import { facetUploadOptions } from '../src/facet-settings.js';
 import { DUE_KINDS, dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf, type DueWorkEnv } from '../src/switches-in-force.js';
 
-const bound = { TENANT_DUE_WORK: {}, DISPATCH: {}, PLATFORM_SECRET: 's', CF_API_TOKEN: 't', CF_SAAS_ZONE_ID: 'z' };
+const bound = { TENANT_DUE_WORK: {}, DISPATCH: {}, WIRE_PLATFORM_KEY: 's', CF_API_TOKEN: 't', CF_SAAS_ZONE_ID: 'z' };
 afterEach(() => void vi.restoreAllMocks());
 
 describe('who owns each kind of due work, and why', () => {
@@ -42,7 +42,7 @@ describe('who owns each kind of due work, and why', () => {
 
   it('places reconcile as the directory and the due-work object do', () => {
     for (const RECONCILE_OWNER of ['tenant', 'Tenant', undefined]) {
-      for (const drop of [undefined, 'TENANT_DUE_WORK', 'DISPATCH', 'PLATFORM_SECRET'] as const) {
+      for (const drop of [undefined, 'TENANT_DUE_WORK', 'DISPATCH', 'WIRE_PLATFORM_KEY'] as const) {
         const env = { ...bound, RECONCILE_OWNER, ...(drop ? { [drop]: undefined } : {}) } as DueWorkEnv & { RECONCILE_OWNER?: string };
         expect(dueWorkOwner(env, 'reconcile').owner === 'tenant', `${RECONCILE_OWNER} without ${drop}`).toBe(reconcileOwnedByTenant(env as never));
       }

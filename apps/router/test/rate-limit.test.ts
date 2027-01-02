@@ -4,6 +4,7 @@ import { unstable_readConfig } from 'wrangler';
 import { DEFAULT_RATE_LIMITS, parseRateLimits, PROBLEM_CONTENT_TYPE, ROUTER_REQUEST_POINT, type RateLimiter } from '@substrat-run/contracts';
 import worker, { type Env } from '../src/worker.js';
 import { parsePublicDeliveryPolicy } from '../src/rate-limit-policy.js';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 
 /**
  * #130: the router counts every resolved request against two budgets before it dispatches.
@@ -51,7 +52,7 @@ function envWith(over: Partial<Env> = {}) {
     'media.other.example.com': route(T2, S2, 'media'),
   };
   const env = {
-    ROUTER_SECRET: SECRET,
+    WIRE_ROUTER_KEY: TEST_ROUTER_KEY,
     CONTROL_PLANE: { idFromName: () => 'id', get: () => ({ readRoute: async (h: string) => rows[h] }) },
     VERTICAL_FSM: {
       fetch: async (req: Request) => {

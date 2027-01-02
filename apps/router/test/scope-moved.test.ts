@@ -3,6 +3,7 @@ import { routeKvKey, type RouteEntry } from '@substrat-run/adapter-cloudflare/ro
 import { SCOPE_MOVED_HEADER } from '@substrat-run/contracts';
 import worker, { handlePeerCall, type Env } from '../src/worker.js';
 import { SCOPE_MOVED_HOLD_MS, SCOPE_MOVED_RESEND_MAX_BYTES } from '../src/scope-moved.js';
+import { TEST_ROUTER_KEY } from './wire-key.js';
 
 /**
  * A copy of a scope that is no longer the one served answers with `SCOPE_MOVED_HEADER`, and nothing of the
@@ -59,7 +60,7 @@ const moved = (scope = S) => () =>
   new Response(JSON.stringify({ code: 'conflict', reason: 'scope_moved' }), { status: 409, headers: { 'content-type': 'application/problem+json', [SCOPE_MOVED_HEADER]: scope } });
 
 function envOf(dir: ReturnType<typeof directory>, dispatch: ReturnType<typeof namespace>, over: Record<string, unknown> = {}): Env {
-  return { ROUTER_SECRET: 'router-secret', CONTROL_PLANE: dir, DISPATCH: dispatch, ...over } as unknown as Env;
+  return { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: dir, DISPATCH: dispatch, ...over } as unknown as Env;
 }
 
 /** A read model with the route published at OLD, counting reads. */
@@ -300,7 +301,7 @@ describe('a peer call whose target copy says the scope moved', () => {
         },
       }),
     };
-    const env = { PLATFORM_SECRET: 'platform-secret', CONTROL_PLANE: dir, DISPATCH: dispatch } as unknown as Env;
+    const env = { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: dir, DISPATCH: dispatch } as unknown as Env;
     const outcome = await handlePeerCall(
       env,
       { vertical: 'acme/board-room', tenantId: T, scopeId: CALLER_SCOPE, calls: ['acme/crm'], depth: 0 },
@@ -328,7 +329,7 @@ describe('a peer call whose target copy says the scope moved', () => {
         },
       }),
     };
-    return { env: { PLATFORM_SECRET: 'platform-secret', CONTROL_PLANE: dir, DISPATCH: dispatch } as unknown as Env, dir, seen };
+    return { env: { WIRE_ROUTER_KEY: TEST_ROUTER_KEY, CONTROL_PLANE: dir, DISPATCH: dispatch } as unknown as Env, dir, seen };
   }
   /** Every caller its own scope: a hold is the isolate's, shared across tests. */
   let callers = 0;

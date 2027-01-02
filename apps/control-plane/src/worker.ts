@@ -36,7 +36,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, webhookSourceKey, legacyWithholdOf, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, webhookSourceKey, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeAppRefusedLine, writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import { appConnectorOAuthOn, connectorOAuthClientIn, connectorOAuthClientsOf, connectorOAuthResponse } from './connector-oauth.js';
@@ -106,7 +106,6 @@ import {
   mailInRelayRequest,
   errorCodeOf,
   type ErrorCode,
-  wireLegacyWithheldFor,
   isUndecodablePlatformRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
@@ -2446,7 +2445,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * to the tenant's alarm. The pass still draws its window of scopes and hands each over due now; the
    * alarm makes the visit, under the same rules (`ORPHAN_ATTACHMENT_SWEEP`'s mode, read when it runs,
    * a dry run before any delete, the admin-log row). Off by default. Needs the deployment's reach
-   * (DISPATCH, PLATFORM_SECRET), as the visit does.
+   * (DISPATCH, WIRE_PLATFORM_KEY), as the visit does.
    */
   ORPHAN_ATTACHMENT_OWNER?: string;
   /**
@@ -2742,13 +2741,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * control-plane-api). Unset, only its dry run answers.
    */
   VERSION_REWRAP?: string;
-  /**
-   * K-58 step 7, the signer's `legacy` flag per app: `off` (unset), `canary:<app>` or `fleet`, read by
-   * contracts' `wireLegacyWithheldFor`. Every call this control plane makes to a script of an app it names
-   * goes on the envelope alone, without the shared platform credential, but only to a script whose record
-   * holds a platform value of its own (`ownValuesHolderAt`); one it cannot sign is refused and not sent.
-   */
-  WIRE_LEGACY_WITHHOLD?: string;
   /**
    * The environment's DEFAULT head sampling rate (0–1) for Workers traces on a vertical's serving
    * script (#858, #3358). An app's owner can ask for more (`setVerticalTraceSampling`), never for
@@ -4043,14 +4035,13 @@ export function staleScopesLogOf(stale: StaleScopeSweepReport | null | undefined
 /**
  * Resolve a pushed vertical for provisioning: slug → its `prod` channel version →
  * `env.DISPATCH.get(deploymentRef)` (orchestration.md §5.4). The mirror of the router's
- * verticalFor. Absent DISPATCH or PLATFORM_SECRET ⇒ no vertical is reached.
+ * verticalFor. Absent DISPATCH or WIRE_PLATFORM_KEY ⇒ no vertical is reached.
  */
 function resolveVerticalFor(
   env: Env,
 ): ((slug: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
-  const secret = env.PLATFORM_SECRET;
-  if (!dispatch || !secret) return undefined;
+  if (!dispatch || !env.WIRE_PLATFORM_KEY) return undefined;
   return async (slug, actor, on) => {
     const host = hostFor(env);
     // A vertical serving in place (#286) provisions into its stable serving script —
@@ -4062,43 +4053,25 @@ function resolveVerticalFor(
       if (errorCodeOf(e) === 'not_found') return null;
       throw e;
     });
-    if (serving) return verticalClientAt(env, dispatch, serving.ref, secret, on);
+    if (serving) return verticalClientAt(env, dispatch, serving.ref, on);
     const prod = (await host.admin.listChannels(actor, slug)).find((c) => c.channel === 'prod');
     if (!prod) return undefined;
     const version = await host.admin.getVersion(actor, prod.versionId, slug);
     if (!version?.deploymentRef) return undefined;
-    return verticalClientAt(env, dispatch, version.deploymentRef, secret, on);
+    return verticalClientAt(env, dispatch, version.deploymentRef, on);
   };
 }
 
 /**
  * The client for the deployment the namespace knows as `ref`. RFC wire-signing step 2: every call
- * carries a `call` envelope for that same `ref`, beside the legacy header. Every
+ * carries a `call` envelope for that same `ref`, and no shared credential (K-58 step 7). Every
  * call the control plane makes to a deployment is made through a client from here. `on` is the scope it
  * was resolved for: what a call leaves out of its tenant and scope is signed for that one.
  */
-function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string, on: ClientScope | null): VerticalClient {
+function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, on: ClientScope | null): VerticalClient {
   const fetcher = dispatch.get(ref);
-  // K-58 step 7: to a script of an app `WIRE_LEGACY_WITHHOLD` names, and only one whose record holds a
-  // platform value of its own, a call goes on the envelope alone, without the shared platform credential.
-  const withhold = legacyWithholdOf(env.WIRE_LEGACY_WITHHOLD);
-  const fetch = platformSignedFetch(
-    {
-      key: env.WIRE_PLATFORM_KEY,
-      ...(withhold
-        ? {
-            withhold: async () => {
-              const holder = await ownValuesHolderAt(deploymentValuesFor(env), ref);
-              return holder !== undefined && wireLegacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, holder.vertical).withhold;
-            },
-          }
-        : {}),
-    },
-    ref,
-    fetcher.fetch.bind(fetcher),
-    on,
-  );
-  return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
+  const fetch = platformSignedFetch({ key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher), on);
+  return new VerticalClient({ fetch, scriptRef: ref });
 }
 
 /** The names of every script in the namespace `DISPATCH` is bound to (`DISPATCH_NAMESPACE` is stated to match it). */
@@ -4114,9 +4087,8 @@ function resolveVerticalRefFor(
   env: Env,
 ): ((deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
-  const secret = env.PLATFORM_SECRET;
-  if (!dispatch || !secret) return undefined;
-  return async (deploymentRef, on) => verticalClientAt(env, dispatch, deploymentRef, secret, on);
+  if (!dispatch || !env.WIRE_PLATFORM_KEY) return undefined;
+  return async (deploymentRef, on) => verticalClientAt(env, dispatch, deploymentRef, on);
 }
 
 /**
@@ -4130,13 +4102,12 @@ function resolveVerticalVersionFor(
   env: Env,
 ): ((slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>) | undefined {
   const dispatch = env.DISPATCH;
-  const secret = env.PLATFORM_SECRET;
-  if (!dispatch || !secret) return undefined;
+  if (!dispatch || !env.WIRE_PLATFORM_KEY) return undefined;
   return async (slug, versionId, actor, on) => {
     const host = hostFor(env);
     const version = await host.admin.getVersion(actor, versionId, slug);
     if (!version?.deploymentRef) return undefined;
-    return verticalClientAt(env, dispatch, version.deploymentRef, secret, on);
+    return verticalClientAt(env, dispatch, version.deploymentRef, on);
   };
 }
 
@@ -4528,12 +4499,12 @@ function parseNonNegativeInteger(raw: string | undefined): number | undefined {
  * deployment — this routes `getConnectorScope().invoke` / attachment upload / grant
  * delivery over that vertical's platform-secret-gated `/internal/connector-*` surface,
  * resolved by the same serving-ref → bound-version → prod ladder every other delegated
- * verb uses. Undefined without DISPATCH/PLATFORM_SECRET — a deployment that cannot
+ * verb uses. Undefined without DISPATCH/WIRE_PLATFORM_KEY — a deployment that cannot
  * reach a vertical fails the connector call loudly instead of writing into the CP's
  * own module-less placeholder DO.
  */
 function connectorDelegationFor(env: Env): ConnectorDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const clientFor = async (tenantId: TenantId, scopeId: ScopeId): Promise<VerticalClient> => {
     // A bare directory host (no delegation) — this is a read of our own directory,
     // not a connector call; constructed per invocation like every other host here.
@@ -4666,12 +4637,12 @@ export async function connectorRevokeThrough(
  * land on the host below, whose own `SCOPE` namespace is the module-less placeholder — a
  * hosted scope's `system:<module>` grants live in its vertical's dispatch deployment. This
  * is the reach, over the same `/internal/*` seam and serving-ref → bound-version → prod
- * ladder the connector write-back uses. Undefined without DISPATCH/PLATFORM_SECRET, and then
+ * ladder the connector write-back uses. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then
  * the host switches in its own placeholder, finds nothing held, and answers 404 — never a
  * switch reported pulled while the vertical's schedules keep firing.
  */
 function systemSwitchDelegationFor(env: Env): SystemSwitchDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return {
     switch: async (a) => {
       const directory = directoryHostFor(env);
@@ -4722,11 +4693,11 @@ async function switchFenceOf(env: Env, a: { tenantId: TenantId; scopeId: ScopeId
  * the deployment serving a hosted scope has none to read, so the host delivers the scope's
  * lifecycle to it after every transition and on the heal sweep. This is the reach, over the same
  * `/internal/*` seam and serving-ref → bound-version → prod ladder the schedule switch uses.
- * Undefined without DISPATCH/PLATFORM_SECRET, and then nothing is delivered: the router still
+ * Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then nothing is delivered: the router still
  * refuses a held scope's requests from the directory (#1730).
  */
 function lifecycleDelegationFor(env: Env): LifecycleDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return lifecycleDelegationOver(
     (t, s) => directoryHostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
     resolveVerticalForScopeFor(env),
@@ -4764,12 +4735,12 @@ export function lifecycleDelegationOver(
  * scope's `vertical:<slug>` grants, which decide what another of the tenant's apps may do
  * here, live in its vertical's dispatch deployment. This is the reach, over the same
  * `/internal/*` seam and the same serving-ref → bound-version → prod ladder the schedule
- * switch uses. Undefined without DISPATCH/PLATFORM_SECRET, and then the host refuses a
+ * switch uses. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses a
  * scope served elsewhere outright — never a peer reported cut off while its calls keep
  * being admitted.
  */
 function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return {
     switch: async (a) => {
       const directory = directoryHostFor(env);
@@ -4802,11 +4773,11 @@ function peerSwitchDelegationFor(env: Env): PeerSwitchDelegation | undefined {
 /**
  * The replay lever's reach (#1705 PR 3): a hosted consumer's watermark lives in its vertical's
  * dispatch deployment, so the move is made there, over `/internal/import-cursor` and the same
- * ladder the switches use. Undefined without DISPATCH/PLATFORM_SECRET, and then the host refuses
+ * ladder the switches use. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses
  * a scope served elsewhere outright, never a replay reported while the watermark stood still.
  */
 function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   return {
     move: async (a) => {
       const directory = directoryHostFor(env);
@@ -4831,11 +4802,11 @@ function importCursorDelegationFor(env: Env): ImportCursorDelegation | undefined
  * ladder (`scopeDeployment`, the #417 prefixed-slug retry included) over the same resolvers the
  * API is given, so a scope whose capabilities the console can list can also be revoked. The
  * other delegations here still climb `resolveVerticalForScopeFor`. Undefined without
- * DISPATCH/PLATFORM_SECRET, and then the host refuses a scope served elsewhere outright, never a
+ * DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses a scope served elsewhere outright, never a
  * leaked link reported revoked while it still opens.
  */
 function capabilityDelegationFor(env: Env): CapabilityDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const ladder = scopeDeploymentLadderFor(env);
   return capabilityDelegationOver(async (actor, scope) => (await scopeDeployment(ladder, actor, scope))?.client);
 }
@@ -4843,10 +4814,10 @@ function capabilityDelegationFor(env: Env): CapabilityDelegation | undefined {
 /**
  * Staff's revoke of a per-entity grant, platform half (#4586): the same reach as the capability
  * revoke's, over `/internal/entity-grants/revoke`, found by the same ladder. Undefined without
- * DISPATCH/PLATFORM_SECRET, and then the host refuses a scope served elsewhere `unavailable`.
+ * DISPATCH/WIRE_PLATFORM_KEY, and then the host refuses a scope served elsewhere `unavailable`.
  */
 function entityGrantDelegationFor(env: Env): EntityGrantDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const ladder = scopeDeploymentLadderFor(env);
   return entityGrantDelegationOver(async (actor, scope) => (await scopeDeployment(ladder, actor, scope))?.client);
 }
@@ -5081,7 +5052,7 @@ const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
  * module-less placeholder — a hosted scope's outbox lives in its vertical's dispatch
  * deployment. This is the reach, over the same `/internal/*` seam and the same
  * serving-ref → bound-version → prod ladder the connector write-back and the intent
- * drain use. Undefined without DISPATCH/PLATFORM_SECRET, and then the sink is not
+ * drain use. Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the sink is not
  * bound either (below): a deployment that cannot reach a vertical must not run a
  * drain that would read empty placeholders and report the fleet as eventless.
  *
@@ -5091,7 +5062,7 @@ const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
  * seam exists to remove.
  */
 function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const directory = directoryHostFor(env);
   const resolved = async (tenantId: TenantId, scopeId: ScopeId, vertical: string, known?: Scope): Promise<{ client: VerticalClient; rec: Scope }> => {
     const rec = known ?? (await directory.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId));
@@ -5254,13 +5225,13 @@ const WIRE_COUNTS_CACHE = wireCountsCache();
  * deployments, so the reach goes over their `/internal` surface, resolved by the same ladder
  * every other delegated verb uses (`hostedCrossVerticalReach`).
  *
- * Undefined without DISPATCH/PLATFORM_SECRET, and then the phase does not run at all. The
+ * Undefined without DISPATCH/WIRE_PLATFORM_KEY, and then the phase does not run at all. The
  * alternative is the kernel's default reach, which is THIS host's own verbs over the
  * placeholder namespace. Those refuse a hosted scope (`assertServedHere`), so every edge would
  * report `failed` every tick, a fleet of red for a deployment that simply cannot reach a vertical.
  */
 function crossVerticalFor(env: Env, host: CloudflareScopeHost): CrossVerticalOptions | undefined {
-  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  if (!env.DISPATCH || !env.WIRE_PLATFORM_KEY) return undefined;
   const maxConsumers = parseNonNegativeInteger(env.CROSS_VERTICAL_CONSUMERS_PER_PASS);
   return {
     reach: hostedCrossVerticalReach({
@@ -7294,7 +7265,7 @@ export function deliveryOfScope(
     | 'PLATFORM_DRAIN_KICK'
     | 'SUBSTRAT_OUTBOX_STREAM'
     | 'DISPATCH'
-    | 'PLATFORM_SECRET'
+    | 'WIRE_PLATFORM_KEY'
   >,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
@@ -7817,7 +7788,7 @@ export async function effectiveDeliveryOfScope(
 
   // Only regular production installs are read. An issuer or a named environment keeps its selection
   // without the drain's retirement; an install with no version read, or a failed one, is drain only.
-  const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
+  const eligible = install && Boolean(env.DISPATCH && env.WIRE_PLATFORM_KEY);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible ? await retirementVerdictOf(env, rec, verdicts) : null;
   // H (#3473): a production scope the switch names whose retirement is withheld is counted on the pass's
@@ -7864,8 +7835,8 @@ function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<
 }
 
 /** A6: this deployment can ship a scope's lake from its drain object: the object, the stream, and a way to the vertical. */
-function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'PLATFORM_SECRET'>): boolean {
-  return Boolean(env.PLATFORM_DRAIN_KICK && env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.PLATFORM_SECRET);
+function lakeShipsFromDrainObject(env: Pick<Env, 'PLATFORM_DRAIN_KICK' | 'SUBSTRAT_OUTBOX_STREAM' | 'DISPATCH' | 'WIRE_PLATFORM_KEY'>): boolean {
+  return Boolean(env.PLATFORM_DRAIN_KICK && env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.WIRE_PLATFORM_KEY);
 }
 
 /**
@@ -9030,7 +9001,7 @@ export default {
    * drain their own. The reap is the ORCHESTRATED delete: wipe the fork's storage in
    * the vertical deployment that actually holds it (resolved by bound version, like
    * introspection), then the in-process delete for the directory row + audit. Without
-   * DISPATCH/PLATFORM_SECRET the vertical hop is skipped and only co-located storage
+   * DISPATCH/WIRE_PLATFORM_KEY the vertical hop is skipped and only co-located storage
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
@@ -9372,7 +9343,7 @@ export default {
         // beside it: §5.3's adapter table names "Pipelines → Iceberg/R2" as the Cloudflare
         // row for event transport, and the seam means the drain never learns which it got.
         // Unbound ⇒ skipped, so a self-host that ships nowhere stays a supported deployment.
-        // Bound but unable to reach a vertical (no DISPATCH / PLATFORM_SECRET) ⇒ ALSO
+        // Bound but unable to reach a vertical (no DISPATCH / WIRE_PLATFORM_KEY) ⇒ ALSO
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)

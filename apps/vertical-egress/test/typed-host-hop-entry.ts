@@ -11,6 +11,8 @@ import { handleConnectorCall, type Env as RouterEnv } from '../../router/src/wor
  */
 interface HopEnv extends EgressEnv {
   LOADER: WorkerLoader;
+  /** The router's signing key, without which it makes no call. */
+  WIRE_ROUTER_KEY: string;
 }
 
 export class Egress extends WorkerEntrypoint<HopEnv, { OUTBOUND_POLICY: OutboundPolicy }> {
@@ -59,6 +61,6 @@ export default class Router extends WorkerEntrypoint<HopEnv> {
           globalOutbound: exports.Egress({ props: options.outbound }),
         }).getEntrypoint(),
     };
-    return Response.json(await handleConnectorCall({ PLATFORM_SECRET: 'hop', DISPATCH } as unknown as RouterEnv, target, call));
+    return Response.json(await handleConnectorCall({ WIRE_ROUTER_KEY: this.env.WIRE_ROUTER_KEY, DISPATCH } as unknown as RouterEnv, target, call));
   }
 }

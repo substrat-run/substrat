@@ -627,7 +627,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     return { fetch, lines, handed };
   }
 
-  describe('K-58 step 7, withheld: a call goes on the envelope alone, never with neither', () => {
+  describe('K-58 step 7: the control plane’s client holds no credential', () => {
     /** A script the withdrawal gave a platform value of its own, in `dual`. */
     const own = () => ({ ...deploymentEnv('dual'), CALL_SECRET: 'own-platform-value' });
     const sentThrough = (fetch: typeof globalThis.fetch) => {
@@ -640,32 +640,14 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       return { through, sent };
     };
 
-    it('withheld: no shared value leaves, the entry admits on the envelope and hands the app its own value', async () => {
+    it('no shared value leaves, the entry admits on the envelope and hands the app its own value', async () => {
       const d = deployment(own(), () => ({ claim: () => true }));
       const { through, sent } = sentThrough(d.fetch);
-      const fetch = platformSignedFetch({ key: active.privateKey, withhold: async () => true }, AUD, through);
-      await new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S);
-      expect(sent[0]!.headers.get('x-substrat-platform')).toBeNull();
+      await new VerticalClient({ fetch: signed(through) }).listPlatformRequests(T, S);
+      expect(sent[0]!.headers.has('x-substrat-platform')).toBe(false);
       expect(sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
       expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', legacy: 'absent' })]);
       expect(d.handed[0]!.headers.get('x-substrat-platform')).toBe('own-platform-value');
-    });
-
-    it('not withheld: the shared value still goes beside the envelope, as before', async () => {
-      const d = deployment(own(), () => ({ claim: () => true }));
-      const { through, sent } = sentThrough(d.fetch);
-      const fetch = platformSignedFetch({ key: active.privateKey, withhold: async () => false }, AUD, through);
-      await new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S);
-      expect(sent[0]!.headers.get('x-substrat-platform')).toBe(SECRET);
-    });
-
-    it('withheld with no key: refused, and nothing is sent', async () => {
-      const send = recorder();
-      const lines: string[] = [];
-      const fetch = platformSignedFetch({ withhold: async () => true, log: (l) => lines.push(l) }, AUD, send.fetch);
-      await expect(new VerticalClient({ fetch, platformSecret: SECRET }).listPlatformRequests(T, S)).rejects.toThrow();
-      expect(send.sent).toEqual([]);
-      expect(lines.map((l) => JSON.parse(l) as unknown)).toContainEqual({ substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'unset' });
     });
   });
 

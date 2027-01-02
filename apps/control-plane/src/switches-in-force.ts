@@ -30,7 +30,7 @@ import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 export interface DueWorkEnv {
   TENANT_DUE_WORK?: unknown;
   DISPATCH?: unknown;
-  PLATFORM_SECRET?: unknown;
+  WIRE_PLATFORM_KEY?: unknown;
   CF_API_TOKEN?: unknown;
   CF_SAAS_ZONE_ID?: unknown;
   HOSTNAME_OWNER?: string;
@@ -40,8 +40,8 @@ export interface DueWorkEnv {
   METER_ON_WAKE?: string;
 }
 
-type Binding = 'TENANT_DUE_WORK' | 'DISPATCH' | 'PLATFORM_SECRET' | 'CF_API_TOKEN' | 'CF_SAAS_ZONE_ID';
-const REACH: readonly Binding[] = ['TENANT_DUE_WORK', 'DISPATCH', 'PLATFORM_SECRET'];
+type Binding = 'TENANT_DUE_WORK' | 'DISPATCH' | 'WIRE_PLATFORM_KEY' | 'CF_API_TOKEN' | 'CF_SAAS_ZONE_ID';
+const REACH: readonly Binding[] = ['TENANT_DUE_WORK', 'DISPATCH', 'WIRE_PLATFORM_KEY'];
 const CLOUDFLARE: readonly Binding[] = ['TENANT_DUE_WORK', 'CF_API_TOKEN', 'CF_SAAS_ZONE_ID'];
 const DUE_ONLY: readonly Binding[] = ['TENANT_DUE_WORK'];
 

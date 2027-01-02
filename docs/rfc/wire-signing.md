@@ -654,15 +654,10 @@ step 6, withdraws the credential.
   `wire: 'signed' | 'failed'` for a dispatch it tried to sign, and a peer invocation writes
   `{ router: 'wire-sign', kind, aud, outcome }` whichever the outcome; the control plane writes
   `{ substrat: 'wire-sign', issuer: 'platform', aud, outcome }` per call. Each carries a `reason`
-  beside `failed`, and the control plane writes `outcome: 'skipped'` with `reason: 'stream'` for a
-  streamed call to a route it leaves unsigned by design (none since Q5's answer, §3.6), so a readiness report never reads a deliberate
-  skip as a signing failure. A failure names why (`unset`, the key form's refusal, `claims` for the
+  beside `failed`. A failure names why (`unset`, the key form's refusal, `claims` for the
   encoder's own refusal, or `error` for anything else, an unreadable body included), never a key. Both signers decide through one function, contracts' `wireSignerOf`, so the
-  reasons are the same on both. None of these is written while `sign` is off. A signer whose key will not import keeps sending the legacy
-  headers and raises an alarm (`router: 'wire-sign-failed'` on the router's error log). Where
-  every environment it signs for is still `dual`, that is degraded but serving. In a
-  `signed-only` environment it is an outage that pages, and the fix is at the signer: its standby
-  key (§6).
+  reasons are the same on both. A signer whose key will not import sends nothing and raises an alarm per call (`wire-sign-refused`):
+  an outage that pages, and the fix is at the signer, its standby key (§6).
 - **The cutover criterion** for one script: over the window (a week, or the hours a person sets), in
   the lines that script wrote at the version it runs, zero `legacy-accepted`, zero `dual-mismatch`,
   zero `fault`, and zero `refused:*` (a line with a `reason`, whatever its `outcome`) outside

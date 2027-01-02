@@ -17,7 +17,6 @@ const SENDER_SCOPE = '01JZ0000000000000000SENDER';
 const PRIMARY_SCOPE = '01JZ000000000000000000PASS';
 const TARGET_SCOPE = '01JZ0000000000000000TARGET';
 const MESSAGE_ID = '01JZ00000000000000000MSG01';
-const SECRET = 'platform-shhh';
 
 interface DirectoryShape {
   callerState?: 'ok' | 'unknown' | 'not-primary' | 'inactive';
@@ -98,7 +97,7 @@ const handoff = (message: Record<string, unknown> = {}, over: Record<string, unk
 });
 
 const relay = (env: Partial<Env>, c: unknown, h: unknown) =>
-  handleBrokerRelay({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, c, h);
+  handleBrokerRelay({ WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, c, h);
 
 describe('the broker relay (K-74, #3469)', () => {
   it('carries a message to the receiving instance, the caller written from the dispatch', async () => {
@@ -113,7 +112,7 @@ describe('the broker relay (K-74, #3469)', () => {
     const [sent] = d.seen();
     expect(sent!.name).toBe('billing-01jz');
     expect(new URL(sent!.request.url).pathname).toBe('/internal/broker-relay');
-    expect(sent!.request.headers.get(PLATFORM_SECRET_HEADER)).toBe(SECRET);
+    expect(sent!.request.headers.has(PLATFORM_SECRET_HEADER)).toBe(false);
     expect(JSON.parse(sent!.text)).toEqual({
       tenantId: TENANT,
       caller: { app: 'shop', scopeId: SENDER_SCOPE, actor: 'app' },

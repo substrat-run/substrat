@@ -18,7 +18,6 @@ import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/con
 const TENANT = '01JZ0000000000000000TENANT';
 const CALLER_SCOPE = '01JZ0000000000000000CA11R2';
 const TARGET_SCOPE = '01JZ0000000000000000TARGET';
-const SECRET = 'platform-shhh';
 let testTime = Date.now();
 beforeEach(() => {
   // The actual router shares an isolate cache across peer requests.
@@ -181,7 +180,7 @@ const request = (over: Record<string, unknown> = {}) => ({
  */
 const entrypoint = (env: Partial<Env>) => ({
   invoke: (caller: unknown, request: unknown, context?: unknown, ctx?: Pick<ExecutionContext, 'waitUntil'>) =>
-    handlePeerCall({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, caller, request, context, ctx),
+    handlePeerCall({ WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, caller, request, context, ctx),
 });
 
 describe('the calling request’s id reaches the target as a header (#2192)', () => {
@@ -410,7 +409,7 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(cp.asked()).toHaveLength(1);
   });
 
-  it('dispatches the resolved instance, with the platform secret and the caller the platform named', async () => {
+  it('dispatches the resolved instance, with no shared credential and the caller the platform named', async () => {
     const cp = directory();
     const d = dispatch();
     const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request());
@@ -424,7 +423,7 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(call!.name).toBe('crm-01jz');
     const sent = call!.request!;
     expect(new URL(sent.url).pathname).toBe('/internal/vertical-invoke');
-    expect(sent.headers.get('x-substrat-platform')).toBe(SECRET);
+    expect(sent.headers.has('x-substrat-platform')).toBe(false);
     expect(await sent.json()).toEqual({
       caller: { vertical: 'acme/board-room', scope: CALLER_SCOPE },
       tenantId: TENANT,
@@ -774,9 +773,9 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(outcome).toMatchObject({ ok: false, status: 503 });
   });
 
-  it('refuses every call when the platform secret is missing — a half-provisioned router is loud', async () => {
+  it('refuses every call when the signing key is missing — a half-provisioned router is loud', async () => {
     const cp = directory();
-    const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: dispatch() as never, PLATFORM_SECRET: undefined }).invoke(
+    const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: dispatch() as never, WIRE_ROUTER_KEY: undefined }).invoke(
       caller(),
       request(),
     );

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { SUPERVISOR_RELAY_BINDING, SUPERVISOR_RELAY_ENTRYPOINT } from '@substrat-run/contracts';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
+import { TEST_ROUTER_KEY } from './test/wire-key.js';
 
 const router = async () =>
   (
@@ -54,7 +55,7 @@ export default defineConfig(async () => ({
             name: 'router',
             modules: [{ type: 'ESModule', path: 'router.mjs', contents: await router() }],
             compatibilityDate: '2025-01-01',
-            bindings: { PLATFORM_SECRET: 'test-platform-secret' },
+            bindings: { WIRE_ROUTER_KEY: TEST_ROUTER_KEY },
           },
         ],
       },

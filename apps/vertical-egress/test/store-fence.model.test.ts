@@ -149,7 +149,7 @@ function world(object: FakeObject, gates?: Gates) {
     return object.fetch(request, entryEnv);
   };
   const dispatch = { get: (script: string) => ({ fetch: (request: Request) => (script === SCRIPT ? deliver(request) : Promise.resolve(Response.json({ confirmed: true }))) }) };
-  const callerCall = (operation: string) => handleStoreCall({ STORE_CALLER_KEY: caller.privateKey, PLATFORM_SECRET: 'platform-secret', DISPATCH: dispatch }, callerIdentity, callOf(operation));
+  const callerCall = (operation: string) => handleStoreCall({ STORE_CALLER_KEY: caller.privateKey, signCall: async (unsigned) => unsigned(), DISPATCH: dispatch }, callerIdentity, callOf(operation));
   const stores = platformScopeStoresFor({
     platformKey: platform.privateKey,
     fetch: (_script, request) => object.fetch(request, entryEnv),

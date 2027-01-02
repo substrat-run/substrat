@@ -18,7 +18,6 @@ const T = tenantId.parse(ulid());
 const S = scopeId.parse(ulid());
 const INTENT = platformRequestId.parse(ulid());
 const SERVING = 'acme-stable';
-const SECRET = 'platform-legacy-value';
 
 /** A dispatch namespace whose scripts answer the drain: one intent nobody handles, then its settle. */
 function namespace() {
@@ -54,9 +53,9 @@ const ctx = drainContextOf({ tenantId: T, id: S, verticalVersionId: null, kind: 
 /** The drain of one scope served by `SERVING`, through the control plane's own client factory. */
 async function drainedThroughFactory(wire: Record<string, string | undefined>) {
   const d = namespace();
-  const resolve = resolveVerticalForScopeFor({ PLATFORM_SECRET: SECRET, DISPATCH: d, ...wire } as never);
+  const resolve = resolveVerticalForScopeFor({ DISPATCH: d, ...wire } as never);
   const target = await drainTarget({ tenantId: T, id: S, vertical: 'acme', verticalVersionId: null, servingRef: SERVING }, resolve);
-  if (!('client' in target)) throw new Error('the factory gave no client');
+  if (!('client' in target)) return d.calls;
   await drainScopePlatformRequests(target.client, ctx, {}).catch(() => {});
   return d.calls;
 }
@@ -83,8 +82,8 @@ describe('the control plane’s calls to a deployment, signed through one factor
       const claims = decodeWireEnvelope(request.headers.get(WIRE_ENVELOPE_HEADER)!)!.claims;
       expect(claims).toMatchObject({ iss: 'platform', kind: 'call', aud: SERVING, tenantId: T, scopeId: S, vertical: null });
       expect(request.headers.get(WIRE_SIGNATURE_HEADER)).toBeTruthy();
-      // The legacy credential stays beside it.
-      expect(request.headers.get('x-substrat-platform')).toBe(SECRET);
+      // K-58 step 7: no shared credential beside it.
+      expect(request.headers.has('x-substrat-platform')).toBe(false);
     }
     expect(JSON.parse(calls[1]!.body)).toMatchObject({ tenantId: T, scopeId: S, id: INTENT, status: 'failed' });
   });
@@ -92,7 +91,7 @@ describe('the control plane’s calls to a deployment, signed through one factor
   it('a call that names only its scope is signed for the tenant of the scope the client was resolved for, its body unchanged', async () => {
     const pair = await generateScopeStoreKeyPair();
     const d = namespace();
-    const resolve = resolveVerticalForScopeFor({ PLATFORM_SECRET: SECRET, DISPATCH: d, WIRE_PLATFORM_KEY: pair.privateKey } as never);
+    const resolve = resolveVerticalForScopeFor({ DISPATCH: d, WIRE_PLATFORM_KEY: pair.privateKey } as never);
     const client = await resolve({ tenantId: T, id: S, vertical: 'acme', verticalVersionId: null, servingRef: SERVING });
     await client!.connectorGrant({ connectionId: ulid() as never, scopeId: S, permission: 'a:b' as never });
     const request = d.calls[0]!.args[0] as Request;

@@ -1457,29 +1457,6 @@ export function wireSignedTargetHeadersOf(claims: Pick<WireClaims, 'iss' | 'kind
   return marks.length === 1 && marks[0] === PEER_CALL_QUEUED ? [[PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED]] : [];
 }
 
-/** A platform call a signer sends unsigned by design, and why. */
-export interface WireUnsignedRoute {
-  readonly method: string;
-  readonly path: string;
-  readonly reason: string;
-}
-
-/**
- * The platform calls a signer leaves unsigned by design. The control plane's signer skips a streamed
- * call only to a route listed here (counted `skipped`), so each one is named, and the readiness report
- * lists each as a standing blocker of the move to `signed-only` until it has its own answer. Empty: the
- * one there was, the streamed attachment upload, is signed with a stream marker now
- * ({@link WIRE_STREAM_CALLS}, RFC §3.6, Q5). A streamed read's request has no body and is signed like
- * any call; only its response streams, and no version signs a response.
- */
-// Pure, so a bundle that never reads it (the platform's entry) leaves it out.
-export const WIRE_UNSIGNED_ROUTES: readonly WireUnsignedRoute[] = /* @__PURE__ */ Object.freeze([]);
-
-/** The listed route ({@link WIRE_UNSIGNED_ROUTES}) a call goes to, by method and path, or `undefined`. */
-export function wireUnsignedRouteOf(method: string, pathname: string): WireUnsignedRoute | undefined {
-  return WIRE_UNSIGNED_ROUTES.find((r) => r.method === method.toUpperCase() && r.path === pathname);
-}
-
 /**
  * The listed headers ({@link WIRE_UNSIGNED_HEADERS}) a request of `kind` hands on, as name and value:
  * only those listed for that kind, and only a value its reader's check accepts. A header sent twice

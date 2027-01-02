@@ -5,7 +5,7 @@ import { migrationDigestOf, platformActorId, principalId, scopeId, SOCIAL_RELAY_
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import worker, { RelayGateway } from '../src/worker.js';
-import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, relayCallerRequired, relayGatewayRequest, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
+import { platformCallRefusalFor, relayCallerCoverageOf, relayCallerRequired, relayGatewayRequest, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
 import { upCallLineOf, writeAppRefusedLine } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -52,7 +52,7 @@ describe('the relay holds a proven caller to its own scope', () => {
   const testEnv = (over: Record<string, unknown> = {}) =>
     ({
       ...env,
-      PLATFORM_SECRET: SECRET,
+      PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       EMAIL: { send: async (m: unknown) => (sent.push(m), { delivered: [], queued: [], permanent_bounces: [] }) },
       // This suite judges who may call a relay route, not what a drain does. With the binding, a stored
       // connection and a drain prompt hand their scope to its drain object, which runs the drain from
@@ -518,11 +518,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(reads).toEqual({ held: 2, scope: 2 });
       for (let i = 0; i < 5; i++) expect((await call(`not-held-${i}`, t0 + 5_001 + i))?.status).toBe(403);
       expect(reads).toEqual({ held: 2, scope: 2 });
-      // K-58 step 7: the control plane's signer withholds the shared value only from a script this set
-      // names by its reference, read from the same window, with no read of its own.
-      expect(await ownValuesHolderAt(values, 'fresh-script', t0 + 5_010)).toEqual(fresh);
-      expect(await ownValuesHolderAt(values, 'unheld-script', t0 + 5_011)).toBeUndefined();
-      expect(reads).toEqual({ held: 2, scope: 2 });
     });
 
     // After the case above, whose window it moves past again.
@@ -540,8 +535,6 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(await call('late-value', t0)).toBeUndefined();
       expect((await call('another-value', t0 + 1))?.status).toBe(403);
       expect(reads.record).toBe(2);
-      // Nor is it proof for the signer: a script the cut set does not name keeps the shared value.
-      expect(await ownValuesHolderAt(values, script.deploymentRef, t0 + 2)).toBeUndefined();
     });
   });
 });
@@ -589,20 +582,6 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
     await ask(relayGatewayRequest(post({ 'x-substrat-relay-caller': JSON.stringify({ vertical: 'crm', ...t0 }) })) as Request);
     const line = { substrat: 'relay-refused', family: 'consent', path: route, reason: 'retired', origin: 'public', ...script };
     expect(lines).toEqual([{ ...line, caller: null }, { ...line, caller: 'crm' }]);
-  });
-});
-
-describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): the control plane’s reading', () => {
-  it('unset or off withholds from nothing; a refused value neither, and it warns once per reason, never naming the value', () => {
-    const warned: string[] = [];
-    const warn = (line: string) => warned.push(line);
-    expect([legacyWithholdOf(undefined, warn), legacyWithholdOf('off', warn)]).toEqual([null, null]);
-    expect(legacyWithholdOf('canary:acme/crm', warn)).toEqual({ kind: 'canary', vertical: 'acme/crm' });
-    expect(legacyWithholdOf('everyone', warn)).toBeNull();
-    expect(legacyWithholdOf('everyone', warn)).toBeNull();
-    expect(legacyWithholdOf('canary:a,b', warn)).toBeNull();
-    expect(warned.map((l) => (JSON.parse(l) as { reason: string }).reason)).toEqual([expect.stringContaining('`fleet`'), 'a canary names one app']);
-    expect(warned.join('')).not.toContain('everyone');
   });
 });
 

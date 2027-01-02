@@ -3642,7 +3642,7 @@ export async function crossVerticalHealth(
   if (!cv.reach && host.servesScopesElsewhere?.()) {
     report.unavailable =
       "edge health cannot reach the deployments that serve this tenant's apps: no cross-app reach is " +
-      'configured on this control plane (DISPATCH / PLATFORM_SECRET)';
+      'configured on this control plane (DISPATCH / WIRE_PLATFORM_KEY)';
     return report;
   }
   const reach: CrossVerticalReach = cv.reach ?? {

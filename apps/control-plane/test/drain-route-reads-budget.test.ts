@@ -49,7 +49,7 @@ it('a drain prompt on the shared credential reads the routed scope record once, 
     // A public origin, on which the line names the serving script; the drain object is asked to run and runs nothing here.
     const res = await worker.fetch(
       new Request('https://cp.test/internal/drain-scope', { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET }, body: JSON.stringify({ tenantId: t, scopeId: s }) }),
-      { ...env, PLATFORM_SECRET: SECRET, PLATFORM_DRAIN_KICK: { idFromName: () => ({}), get: () => ({ kick: async () => 'ran' }) } } as never,
+      { ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, PLATFORM_DRAIN_KICK: { idFromName: () => ({}), get: () => ({ kick: async () => 'ran' }) } } as never,
       ctx,
     );
     await waitOnExecutionContext(ctx);

@@ -59,7 +59,7 @@ describe('a broker-owned lake with the drain retired', () => {
           }
           return new Response('not here', { status: 404 });
         } }) },
-        PLATFORM_SECRET: 's',
+        WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
         DELIVERY_BROKER_LAKE: t,
         DELIVERY_DRAIN_RETIRED: t,
         SUBSTRAT_OUTBOX_STREAM: { send: async (rows: { id: string }[]) => void lake.push(...rows.map((r) => r.id)) },

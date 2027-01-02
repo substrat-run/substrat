@@ -182,7 +182,7 @@ describe('POST /internal/builder/studio-install refusals (D-94)', () => {
  */
 describe('the /internal relay routes answer problem documents', () => {
   const SECRET = 'problem-refusals-relay-secret';
-  const relayEnv = (over: Record<string, unknown> = {}) => ({ ...env, PLATFORM_SECRET: SECRET, ...over }) as never;
+  const relayEnv = (over: Record<string, unknown> = {}) => ({ ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over }) as never;
   const relay = (path: string, body: unknown, over: Record<string, unknown> = {}, headers: Record<string, string> = { 'x-substrat-platform': SECRET }) =>
     worker.fetch(
       new Request(`https://cp.test${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }),

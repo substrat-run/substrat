@@ -5,10 +5,6 @@
 // binding.
 //
 // Deploy:
-//   wrangler secret put ROUTER_SECRET      # must match each vertical's own
-//   wrangler secret put PLATFORM_SECRET     # presented on the router's calls into a vertical's
-//                                           # /internal gate; the same global secret the
-//                                           # control plane + verticals hold
 //   pnpm --filter @substrat-run/router run deploy
 //
 // Optional (#1923): the field-coverage walk's sample rate, a decimal in (0, 1] — `0.01` is
@@ -16,13 +12,10 @@
 // it changes without a code deploy, and never with a vertical re-push:
 //   wrangler secret put FIELD_COVERAGE_SAMPLE_RATE      # `wrangler secret delete` turns it off
 //
-// Required (RFC wire-signing, K-66): WIRE_ROUTER_KEY, the router's wire key. Every call the router
-// makes is signed; with no usable key a call is refused and a route goes with its legacy headers only.
+// Required (RFC wire-signing, K-66): WIRE_ROUTER_KEY, the router's wire key. Every request the router
+// dispatches and every call it makes goes on its envelope alone; with no usable key nothing is sent.
+// ROUTER_SECRET and PLATFORM_SECRET are not read any more.
 // Pushed with scripts/secrets.mjs; runbook secrets/wire-keys.md.
-//
-// Optional (K-58 step 7): WIRE_LEGACY_WITHHOLD, `off` (unset), `canary:<app>` or `fleet`. To an app it
-// names the router sends routes and calls on the envelope alone, with neither shared value; one it
-// cannot sign is refused. A person's step: runbook secrets/wire-keys.md.
 //
 // Route reads and peer-call answers (#3395, K-72) come from the ROUTES KV namespace below, which
 // the control plane's directory publishes: memory → KV → the directory, which answers every key the
@@ -82,8 +75,6 @@
 	// router dispatches on the scope's bound version — verticalFor does
 	// env.DISPATCH.get(deploymentRef) (orchestration.md §5.4). A route with no bound
 	// version falls back to a static VERTICAL_<SLUG> binding (none bound today).
-	// ROUTER_SECRET is set together with the first vertical's own, not before: with
-	// nothing to forward to, there is no secret to match.
 	//
 	// `outbound` names the egress worker (`substrat-vertical-egress`) that every dispatched
 	// vertical's `fetch()` is routed through (#442). It sends platform-bound egress back

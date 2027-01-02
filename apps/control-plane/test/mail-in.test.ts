@@ -30,7 +30,7 @@ describe('inbound mail on the control plane', () => {
       controlPlane: env.CONTROL_PLANE,
       secretBox: webCryptoSecretBox('sb1', Uint8Array.from(atob(env.SECRET_BOX_KEY!), (ch) => ch.charCodeAt(0))),
     });
-  const testEnv = (over: Record<string, unknown> = {}) => ({ ...env, PLATFORM_SECRET: SECRET, ...over }) as never;
+  const testEnv = (over: Record<string, unknown> = {}) => ({ ...env, PLATFORM_SECRET: SECRET, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...over }) as never;
 
   /** A routed message, as Email Routing hands it over, recording what the handler refused with. */
   const routed = (to: string, raw: string) => {

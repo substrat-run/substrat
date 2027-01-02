@@ -17,7 +17,6 @@ import {
 import { readRoutedNode } from '@substrat-run/vertical-host';
 import worker, { handleBrokerRelay, handleConnectorCall, handlePeerCall, type Env } from '../src/worker.js';
 import { handleSupervisorRelay } from '../src/supervisor-relay.js';
-import { legacyWithheldFor } from '../src/wire-version.js';
 
 /**
  * What the calls the router signs name (K-66, #3372). A peer invocation and a broker relay name the
@@ -31,8 +30,8 @@ const T = '01JZ0000000000000000000001';
 const S = '01JZ0000000000000000000002';
 const TARGET_SCOPE = '01JZ0000000000000000TARGET';
 const CALLER_SCOPE = '01JZ0000000000000000CA11R2';
-const SECRET = 'router-legacy-value';
-const CALL_SECRET = 'platform-legacy-value';
+const SECRET = 'deployment-router-value';
+const CALL_SECRET = 'deployment-platform-value';
 const REF = 'fsm-01ky535a';
 const PEER_REF = 'crm-01jz';
 
@@ -137,7 +136,7 @@ function directory(ref = PEER_REF) {
 }
 
 const envOf = (dispatch: unknown, wire: Record<string, string | undefined>, ref = PEER_REF) =>
-  ({ ROUTER_SECRET: SECRET, PLATFORM_SECRET: CALL_SECRET, CONTROL_PLANE: directory(ref), DISPATCH: dispatch, ...wire }) as unknown as Env;
+  ({ CONTROL_PLANE: directory(ref), DISPATCH: dispatch, ...wire }) as unknown as Env;
 
 /** The dispatch parameters egress reads: the calling app and the scope its dispatch served. */
 const CALLER = { vertical: 'acme/board-room', tenantId: T, scopeId: CALLER_SCOPE, calls: ['acme/crm'], depth: 0 };
@@ -163,18 +162,17 @@ const binding = { scopeId: S, operation: 'docs/land', permission: 'documents:lan
 const sweep = (env: Env) =>
   handleConnectorCall(env, { deploymentRef: REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] });
 
-describe('no key: no call goes unsigned (K-66)', () => {
-  it('a peer invocation, a broker relay and a connector call are each refused, and nothing leaves the router', async () => {
-    const off = { ...V2(), WIRE_ROUTER_KEY: undefined };
+describe('no key: nothing goes unsigned (K-66)', () => {
+  it('a route, a peer invocation, a broker relay and a connector call are each refused, and nothing leaves the router', async () => {
+    const off = { WIRE_ROUTER_KEY: undefined };
     const toPeer = deployment(PEER_REF);
-    const toConnector = deployment(REF);
-    const log = captured();
-    // What left the router; the deployment here is signed-only, so its answer is beside the point.
-    await peer(envOf(toPeer, off));
-    await relay(envOf(toPeer, off));
-    await sweep(envOf(toConnector, off));
-    expect([toPeer.sent.length, toConnector.sent.length]).toEqual([0, 0]);
-    expect(log.errors.filter((l) => l['router'] === 'wire-sign-refused').map((l) => l['reason'])).toEqual(['unset', 'unset', 'unset']);
+    const toApp = deployment(REF);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toApp, off))).status).toBe(500);
+    expect(await peer(envOf(toPeer, off))).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
+    expect(await relay(envOf(toPeer, off))).toMatchObject({ ok: false, status: 503 });
+    expect((await sweep(envOf(toApp, off))).status).toBe(503);
+    expect([toPeer.sent, toApp.sent]).toEqual([[], []]);
   });
 });
 
@@ -237,7 +235,6 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
 
 describe('on, a call that cannot go as version 2: refused, never sent another way', () => {
   it.each([
-    ['no key', { WIRE_ROUTER_KEY: undefined }, PEER_REF, 'unset'],
     ['a key that will not import', { WIRE_ROUTER_KEY: '!!not-a-key!!' }, PEER_REF, 'encoding'],
     ['claims the encoder refuses (an over-long deployment name)', {}, 'r'.repeat(256), 'claims'],
   ] as const)('a peer invocation with %s', async (_, over, ref, reason) => {
@@ -250,84 +247,32 @@ describe('on, a call that cannot go as version 2: refused, never sent another wa
     if ('WIRE_ROUTER_KEY' in over && over.WIRE_ROUTER_KEY) expect(JSON.stringify([outcome, log])).not.toContain(over.WIRE_ROUTER_KEY);
   });
 
-  it('a route the signer cannot sign still goes with its legacy headers: it names no caller', async () => {
-    const d = deployment(REF);
-    const log = captured();
-    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(d, { ...V2(), WIRE_ROUTER_KEY: undefined }));
-    expect(d.sent).toHaveLength(1);
-    expect(d.sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(d.sent[0]!.headers.get('x-substrat-router')).toBe(SECRET);
-    // signed-only refuses it, as it refuses every unsigned route: the route's fallback, unchanged.
-    expect(res.status).toBe(401);
-    expect(log.errors).toEqual([{ router: 'wire-sign-failed', kind: 'route', aud: REF, reason: 'unset' }]);
-  });
 });
 
-describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): an app it names is sent neither shared value', () => {
-  /** A script given values of its own by the withdrawal (W6), in `dual`: the shared ones are no use to it. */
+describe('no shared value leaves the router (K-58 step 7)', () => {
+  /** A script holding values of its own, in `dual`. */
   const OWN = { router: 'own-router-value', platform: 'own-platform-value', state: 'dual' } as const;
-  const shared = (r: Request) => [r.headers.get('x-substrat-router'), r.headers.get('x-substrat-platform')];
 
-  it('fleet: a route, a peer invocation, a broker relay and a connector call each go on the envelope alone, and the entry hands the app its own values', async () => {
+  it('a route, a peer invocation, a broker relay and a connector call each go on the envelope alone, and the entry hands the app its own values', async () => {
     const toRoute = deployment(REF, OWN);
     const toPeer = deployment(PEER_REF, OWN);
     const toConnector = deployment(REF, OWN);
     captured();
-    const withheld = { ...V2(), WIRE_LEGACY_WITHHOLD: 'fleet' };
-    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toRoute, withheld));
+    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toRoute, V2()));
     expect(res.status).toBe(200);
     expect(((await res.json()) as { node: unknown }).node).toMatchObject({ tenantId: T, scopeId: S });
-    expect(await peer(envOf(toPeer, withheld))).toMatchObject({ ok: true });
-    expect(await relay(envOf(toPeer, withheld))).toMatchObject({ ok: true });
-    expect((await sweep(envOf(toConnector, withheld))).status).toBe(200);
+    expect(await peer(envOf(toPeer, V2()))).toMatchObject({ ok: true });
+    expect(await relay(envOf(toPeer, V2()))).toMatchObject({ ok: true });
+    expect((await sweep(envOf(toConnector, V2()))).status).toBe(200);
     const sent = [...toRoute.sent, ...toPeer.sent, ...toConnector.sent];
     expect(sent).toHaveLength(4);
     for (const r of sent) {
-      expect(shared(r)).toEqual([null, null]);
+      expect([r.headers.get('x-substrat-router'), r.headers.get('x-substrat-platform')]).toEqual([null, null]);
       expect(r.headers.has(WIRE_ENVELOPE_HEADER)).toBe(true);
     }
     for (const d of [toRoute, toPeer, toConnector]) for (const line of d.lines) expect(line).toMatchObject({ outcome: 'signed-accepted' });
-    expect(JSON.stringify(sent.map((r) => [...r.headers]))).not.toContain(SECRET);
   });
 
-  it('canary: only the app it names; any other app, or a refused value, still gets the legacy headers', async () => {
-    captured();
-    const named = deployment(REF, OWN);
-    const other = deployment(PEER_REF);
-    const canary = { ...V2(), WIRE_LEGACY_WITHHOLD: 'canary:fsm' };
-    await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(named, canary));
-    await peer(envOf(other, canary));
-    expect(shared(named.sent[0]!)).toEqual([null, null]);
-    expect(shared(other.sent[0]!)).toEqual([null, CALL_SECRET]);
-    const typo = deployment(REF);
-    await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(typo, { ...V2(), WIRE_LEGACY_WITHHOLD: 'canary:fsm,crm' }));
-    expect(shared(typo.sent[0]!)).toEqual([SECRET, null]);
-  });
-
-  it('a refused value withholds nothing and warns once per reason, naming the reason and never the value', () => {
-    const warned: string[] = [];
-    const warn = (line: string) => warned.push(line);
-    expect(legacyWithheldFor('everyone', 'fsm', warn)).toBe(false);
-    expect(legacyWithheldFor('everyone', 'acme/crm', warn)).toBe(false);
-    expect(legacyWithheldFor('canary:fsm,crm', 'fsm', warn)).toBe(false);
-    expect(warned.map((l) => JSON.parse(l) as unknown)).toEqual([
-      { router: 'wire-legacy-withhold-refused', reason: expect.stringContaining('`off`, `canary:<vertical>` or `fleet`') },
-      { router: 'wire-legacy-withhold-refused', reason: 'a canary names one app' },
-    ]);
-    expect(warned.join('')).not.toContain('everyone');
-  });
-
-  it('with no key, a withheld app is sent nothing at all: never a request with neither credential', async () => {
-    const toRoute = deployment(REF, OWN);
-    const toPeer = deployment(PEER_REF, OWN);
-    const log = captured();
-    const off = { ...V2(), WIRE_ROUTER_KEY: undefined, WIRE_LEGACY_WITHHOLD: 'fleet' };
-    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(toRoute, off));
-    expect(res.status).toBe(503);
-    expect(await peer(envOf(toPeer, off))).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
-    expect([toRoute.sent, toPeer.sent]).toEqual([[], []]);
-    expect(log.errors).toContainEqual({ router: 'wire-sign-refused', kind: 'call', aud: PEER_REF, v: 2, reason: 'unset' });
-  });
 });
 
 describe('a region node’s dispatch: never signed, never signed-only, no router credential', () => {
@@ -335,19 +280,17 @@ describe('a region node’s dispatch: never signed, never signed-only, no router
 
   it.each([
     ['with a signing key', () => V2()],
-    ['with no signing key', () => ({ WIRE_SIGN: 'on' })],
+    ['with no signing key', () => ({})],
   ])('%s: the request goes on its node headers, with no envelope and no credential', async (_, wire) => {
     const handed: Request[] = [];
     const log = captured();
     const env = {
-      ROUTER_SECRET: SECRET,
       CONTROL_PLANE: directory(),
       regionResolve: async () => target,
       regionDispatch: async (_target: unknown, request: Request) => {
         handed.push(request);
         return new Response('ok');
       },
-      WIRE_LEGACY_WITHHOLD: 'fleet',
       ...wire(),
     } as unknown as Env;
     const asked = new Request('https://acme.example.com/api/orders', { headers: { 'x-substrat-router': 'caller-sent' } });

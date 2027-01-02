@@ -13,7 +13,6 @@ const TENANT = '01JZ0000000000000000TENANT';
 const OTHER_TENANT = '01JZ00000000000000000THER0';
 const SCOPE = '01JZ0000000000000000SC0PE0';
 const OTHER_SCOPE = '01JZ0000000000000000SC0PE1';
-const SECRET = 'platform-shhh';
 
 const CONNECTION = {
   id: '01JZ00000000000000C0NNECT0',
@@ -76,13 +75,13 @@ function dispatch(response: () => Response = () => Response.json({ ok: true, res
 }
 
 const call = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown) =>
-  handleConnectorCall({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t, r, context);
+  handleConnectorCall({ WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t, r, context);
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('ConnectorCalls', () => {
   it.each([
-    ['PLATFORM_SECRET', { PLATFORM_SECRET: undefined }],
+    ['WIRE_ROUTER_KEY', { WIRE_ROUTER_KEY: undefined }],
     ['DISPATCH', { DISPATCH: undefined }],
   ])('refuses every call, loudly, when %s is missing', async (_, missing) => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -120,7 +119,7 @@ describe('ConnectorCalls', () => {
     expect(ns.seen()).toHaveLength(0);
   });
 
-  it("dispatches under the target version's outbound policy, with the platform secret and the request as the body", async () => {
+  it("dispatches under the target version's outbound policy, with no shared credential and the request as the body", async () => {
     const ns = dispatch();
     const out = await call({ DISPATCH: ns }, target(), sweep());
     expect(out).toEqual({ status: 200, body: { ok: true, result: { landed: 2, more: false }, state: [], uses: [] } });
@@ -132,7 +131,7 @@ describe('ConnectorCalls', () => {
     const sent = seen!.request!;
     expect(sent.method).toBe('POST');
     expect(new URL(sent.url).pathname).toBe(CONNECTOR_CALL_PATH);
-    expect(sent.headers.get(PLATFORM_SECRET_HEADER)).toBe(SECRET);
+    expect(sent.headers.get(PLATFORM_SECRET_HEADER)).toBeNull();
     expect(sent.headers.get('x-substrat-vertical')).toBe('acme-crm');
     expect(await sent.json()).toEqual(sweep());
   });
@@ -217,7 +216,7 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
   });
   const candidate = { role: 'probe-candidate', provider: 'bolagsverket', secret: { clientId: 'c', clientSecret: 's' }, config: { environment: 'prod' } };
   const callScript = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown, attachments?: readonly ConnectorCallByteStream[]) =>
-    handleConnectorScriptCall({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t, r, context, attachments);
+    handleConnectorScriptCall({ WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t, r, context, attachments);
 
   const SCRIVE = scriptTarget({ script: 'substrat-connector-scrive', hosts: ['api.scrive.example'] });
   const opened = (...lengths: number[]) => ({
@@ -400,7 +399,7 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
 });
 
 describe('ConnectorCalls.describeScript (B16)', () => {
-  const describeScript = (env: Partial<Env>, t: unknown) => handleConnectorScriptDescribe({ PLATFORM_SECRET: SECRET, WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t);
+  const describeScript = (env: Partial<Env>, t: unknown) => handleConnectorScriptDescribe({ WIRE_ROUTER_KEY: TEST_ROUTER_KEY, ...env } as unknown as Env, t);
   const declared = { provider: 'bolagsverket', credentialBinding: true };
 
   it('asks the script alone what it declares: a GET with no body, no secret, no tenant and no egress host', async () => {

@@ -233,7 +233,7 @@ describe('K-69 tenant due work', () => {
 
     const wipes: unknown[] = [];
     const bindings = {
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: {
         get: (ref: string) => ({
           fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -324,7 +324,7 @@ describe('K-69 tenant due work', () => {
     const record = () => preview.h.admin.getScopeRecord(actor, preview.t, preview.s);
     const wipes: unknown[] = [];
     const bindings = {
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: {
         get: (ref: string) => ({
           fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -440,7 +440,7 @@ describe('K-69 tenant due work', () => {
     const move = ulid();
     await deadMove({ h, t, s }, 'copy-destination', move, 'initial');
     const copies = async () => (await h.admin.listScopeScriptCopies(actor, { tenantId: t })).filter((c) => c.role === 'destination');
-    const bindings = { PLATFORM_SECRET: 'test-secret', DISPATCH: {} };
+    const bindings = { WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, DISPATCH: {} };
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
     await pass({ ...bindings, TENANT_DUE_WORK });
     await fire(t, handoffs.get(t) ?? [], bindings);
@@ -751,7 +751,7 @@ describe('K-69 tenant due work', () => {
     });
     const delivered: string[] = [];
     const bindings = {
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: {
         get: (script: string) => ({
           fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -796,7 +796,7 @@ describe('K-69 tenant due work', () => {
     });
     const asked: string[] = [];
     const bindings = {
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: {
         get: (script: string) => ({
           fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -849,7 +849,7 @@ describe('K-69 tenant due work', () => {
       ORPHAN_ATTACHMENT_SWEEP: 'dry-run',
       ORPHAN_ATTACHMENT_SWEEP_BATCH: '100000',
       ORPHAN_ATTACHMENT_OWNER: 'tenant',
-      PLATFORM_SECRET: 'test-secret',
+      WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
       DISPATCH: {
         get: (script: string) => ({
           fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1214,7 +1214,7 @@ describe('K-69 tenant due work', () => {
         },
       }),
     };
-    const bindings = { TENANT_RETENTION_DAYS: '0', PLATFORM_SECRET: 'test-secret', DISPATCH };
+    const bindings = { TENANT_RETENTION_DAYS: '0', WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, DISPATCH };
     const run = () => runInDurableObject(ownerOf(t), async (_instance, state) => {
       const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
       const key = `row:tenant:${t}`;
@@ -1305,7 +1305,7 @@ describe('K-69 tenant due work', () => {
       const one = await provision(false);
       const other = await provision(false);
       const { wipes, DISPATCH } = wipeRecorder();
-      const bindings = { PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const bindings = { WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, DISPATCH };
 
       const handoffs = await moveAway(bindings, [one, other]);
       expect(handoffs.get(one.t)).toEqual([expect.objectContaining({ kind: 'copies', unit: one.t })]);
@@ -1339,7 +1339,7 @@ describe('K-69 tenant due work', () => {
         await runInDurableObject(ownerOf(t), async (_instance, state) => {
           const key = `row:copies:${t}`;
           for (const [i, run] of sequence.entries()) {
-            const bindings = { PLATFORM_SECRET: 'test-secret', ...(run === 'fail' ? failing : wipeRecorder()) };
+            const bindings = { WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...(run === 'fail' ? failing : wipeRecorder()) };
             const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
             // Handed over once: a later hand-over is new work, which ends the count (as it should).
             if (i === 0) await owner.ensure(t, [{ kind: 'copies', unit: t, dueAt: Date.now() - 1 }]);
@@ -1358,7 +1358,7 @@ describe('K-69 tenant due work', () => {
 
       it('tells staff once, from the third run in a row that threw, naming the scope and the move, and a healed copy starts the count again', async () => {
         const one = await provision(false);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [one]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [one]);
         expect(await runs(one.t, one.s, ['fail', 'fail', 'fail', 'fail'])).toEqual([0, 0, 1, 1]);
         const [row] = await told(one.s);
         expect(row).toMatchObject({ tenantId: null, scopeId: one.s, status: null });
@@ -1369,13 +1369,13 @@ describe('K-69 tenant due work', () => {
 
         // Two failures, a run that wipes, two failures more: the count began again, so nobody is told.
         const other = await provision(false);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [other]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [other]);
         expect(await runs(other.t, other.s, ['fail', 'fail', 'wipe'])).toEqual([0, 0, 0]);
         expect(await sourceState(other)).toBe('done');
         const second = { ...other, s: scopeId.parse(ulid()) };
         await other.h.provisionScope(actor, { tenantId: tenantId.parse(other.t), scopeId: second.s });
         await other.h.admin.activateScope(actor, tenantId.parse(other.t), second.s);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [second]);
         expect(await runs(other.t, second.s, ['fail', 'fail'])).toEqual([0, 0]);
       });
 
@@ -1392,12 +1392,12 @@ describe('K-69 tenant due work', () => {
 
       it('tells of a second copy that starts to fail at run 4 within the hour, at run 7', async () => {
         const at = await provision(false);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [at]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [at]);
         expect(await runs(at.t, at.s, ['fail', 'fail', 'fail'])).toEqual([0, 0, 1]);
         const second = { ...at, s: scopeId.parse(ulid()) };
         await at.h.provisionScope(actor, { tenantId: tenantId.parse(at.t), scopeId: second.s });
         await at.h.admin.activateScope(actor, tenantId.parse(at.t), second.s);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [second]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [second]);
         expect(await runs(at.t, second.s, ['fail', 'fail', 'fail', 'fail'], 3)).toEqual([0, 0, 0, 1]);
         expect((await told(second.s))[0]!.message).toContain("the tenant's copy clean-up has failed 7 runs in a row");
       });
@@ -1428,7 +1428,7 @@ describe('K-69 tenant due work', () => {
             // The directory is another object, so its lease is moved between runs, never inside one.
             if (i % 2 === 0 && !measured) await expire();
             await runInDurableObject(ownerOf(t), async (_instance, state) => {
-              const owner = new TenantDueWorkDO(state, { ...env, PLATFORM_SECRET: 'test-secret', ...failing } as never);
+              const owner = new TenantDueWorkDO(state, { ...env, WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing } as never);
               if (i === 0) await owner.ensure(t, [{ kind: 'copies', unit: t, dueAt: Date.now() - 1 }]);
               const row = await state.storage.get<TenantDueRow>(key);
               await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
@@ -1474,10 +1474,10 @@ describe('K-69 tenant due work', () => {
       it('writes the staff row only on the third run, and reads the ledger again only on every 4th after it', async () => {
         // Another scope told first, so the issue its rows count on exists and every run below meets it the same way.
         const first = await provision(false);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [first]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [first]);
         await runs(first.t, first.s, ['fail'], 2, false);
         const one = await provision(false);
-        await moveAway({ PLATFORM_SECRET: 'test-secret', ...failing }, [one]);
+        await moveAway({ WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY, ...failing }, [one]);
         const run = (thrownBefore: number) => writtenBy(() => runs(one.t, one.s, ['fail'], thrownBefore, false));
         // What a failing run writes when nobody is told, as it did before staff were: the copy's touch and its reads' access rows.
         const failingRun = { _substrat_access_log: 6, scope_script_copies: 1 };

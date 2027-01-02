@@ -51,7 +51,7 @@ const world = async (count: number, room: number) => {
   const listed = () => rows.filter((r) => !settles.some((x) => x.id === r.id && x.status !== 'pending')).slice(0, room);
   const bindings = {
     ...env,
-    PLATFORM_SECRET: 'test-secret',
+    WIRE_PLATFORM_KEY: env.TEST_PLATFORM_KEY,
     DISPATCH: {
       get: () => ({
         fetch: async (input: string | Request, init?: RequestInit) => {

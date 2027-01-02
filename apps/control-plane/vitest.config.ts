@@ -118,9 +118,9 @@ export default defineConfig(async () => ({
           // disabled, so a config change on the deploy side would otherwise turn every
           // ingress assertion into an unrelated 500. A test names its own world.
           SCRIVE_BASE_URL: 'https://api-testbed.scrive.com',
-          // K-66: every call to a deployment is signed, and one the control plane cannot sign is refused, so
-          // the suite holds a key as a deployed environment must. Drawn per run, never written down.
-          WIRE_PLATFORM_KEY: generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
+          // The control plane reaches an app only with a wire key, so a test that reaches one binds this as
+          // `WIRE_PLATFORM_KEY`. Drawn per run, never written down.
+          TEST_PLATFORM_KEY: generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
         },
         // The vertical service binding names a SEPARATELY deployed worker
         // (`substrat-fsm`), which does not exist in the test runtime — without a
