@@ -38,6 +38,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
   let on: ReturnType<typeof createControlPlaneApi>;
   let routesOn: ReturnType<typeof createControlPlaneApi>;
   let hostOn: ReturnType<typeof createControlPlaneApi>;
+  let hostWithoutBroker: ReturnType<typeof createControlPlaneApi>;
   const auth = { [DEV_ACTOR_HEADER]: platformActorId.parse(ulid()) };
   const deployVertical = vi.fn(async (_ref: string, _bundle: VerticalBundle) => {});
 
@@ -49,6 +50,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     on = createControlPlaneApi({ ...common, scopeFacetApps: 'all', brokerFacetApps: 'all' });
     routesOn = createControlPlaneApi({ ...common, scopeFacetApps: 'all', brokerFacetApps: 'all', routesFacets: true });
     hostOn = createControlPlaneApi({ ...common, scopeFacetApps: 'all', brokerFacetApps: 'all', routesFacets: true, platformHost: true });
+    hostWithoutBroker = createControlPlaneApi({ ...common, scopeFacetApps: 'all', routesFacets: true, platformHost: true });
   });
   afterAll(async () => {
     await host.close();
@@ -179,8 +181,14 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     for (const undeclared of [{ data: {} }, { brokerFacet: false }, { data: {}, brokerFacet: false }]) {
       const refused = await pushHost(hostOn, undeclared);
       expect(refused.status).toBe(422);
-      expect(await refused.text()).toMatch(/has to declare its delivery broker.*substrat\.entry\.broker to \\"supervised\\"/);
+      expect(await refused.text()).toMatch(/has to declare its delivery broker.*substrat\.entry\.broker to \\"supervised\\".*ask its operator to open it \(BROKER_FACETS, the whole id team\/slug\), or remove substrat\.entry\.platformHost/);
     }
+    // Nor does a plane that leaves the app out of its list say to take the broker out again: that is the refusal above.
+    const unnamed = await pushHost(hostWithoutBroker);
+    expect(unnamed.status).toBe(422);
+    const why = await unnamed.text();
+    expect(why).toMatch(/for 'desk-[a-z0-9]+': ask the platform's operator to open it for 'desk-[a-z0-9]+' \(BROKER_FACETS\), or remove substrat\.entry\.platformHost/);
+    expect(why).not.toContain('remove substrat.entry.broker');
     expect(deployVertical.mock.calls.length).toBe(calls);
 
     const taken = await pushHost(hostOn);

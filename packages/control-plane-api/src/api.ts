@@ -24635,7 +24635,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         c,
         422,
         `this release serves its broker through the supervisor (substrat.entry.broker), and this platform does not ship a supervised broker's facet for '${slug}': ` +
-          `remove substrat.entry.broker, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${BROKER_FACETS_SETTING})`,
+          // An app on the platform's host has to declare its broker, so taking that out is no way on for it.
+          (modules.some((m) => m.name === PLATFORM_HOST_MODULE)
+            ? `ask the platform's operator to open it for '${slug}' (${BROKER_FACETS_SETTING}), or remove substrat.entry.platformHost, run \`substrat entry\`, and push again`
+            : `remove substrat.entry.broker, run \`substrat entry\`, and push again, or ask the platform's operator to open it for '${slug}' (${BROKER_FACETS_SETTING})`),
       );
     }
     const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply, declaresSupervisedClass(manifest.doClasses));

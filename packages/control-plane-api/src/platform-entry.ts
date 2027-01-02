@@ -870,7 +870,8 @@ export async function platformHostDecision(
   if ((parsed as { broker?: unknown }).broker !== true || !bundle.modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE)) {
     return refuse(
       'an app has to declare its delivery broker there, and this release does not. Set substrat.entry.broker to "supervised", ' +
-        'run `substrat entry`, and push again. Nothing was moved or changed',
+        "run `substrat entry`, and push again. If this platform does not ship a supervised broker's facet for the app, ask its operator to open it " +
+        '(BROKER_FACETS, the whole id team/slug), or remove substrat.entry.platformHost. Nothing was moved or changed',
     );
   }
   const digest = await sha256Hex(host.content);

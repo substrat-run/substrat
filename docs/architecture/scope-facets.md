@@ -2034,7 +2034,10 @@ beside it, whose data is missing or of another version, or whose scopes or route
 delivery broker, and names the build by its digest and what this deployment's table says of it. The broker is asked for
 twice, in the host's data and as the broker facet's module, so neither says what the other does not: the host registers a
 broker only where its data declares one, while its file always carries the key the platform supplies its broker class by, and
-that class with nothing registered behind it would answer no message. Read from the bundle, so every later
+that class with nothing registered behind it would answer no message. So the setting that
+opens the broker's facet for the app (`BROKER_FACETS`) is opened before its push onto the host, also for an app that was never
+pushed, and an app whose brokers are objects moves them first (below). `PLATFORM_HOST` is not turned on on a control plane
+older than this rule. Read from the bundle, so every later
 upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
 `PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
 switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
