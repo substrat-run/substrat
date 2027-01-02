@@ -7,11 +7,12 @@
  * a control-plane host, held to the shared `scopeTypesContractSuite` the pure host passes, and a
  * CP-less host, the one a deployed vertical provisions through (`/internal/provision`).
  */
-import { env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { env, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
 import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import {
   childScopesContractSuite,
+  scopeFamilyContractSuite,
   connectionsEndingContractSuite,
   scopeReturnedContractSuite,
   SCOPE_TYPE_CLINIC_ROLE,
@@ -20,7 +21,7 @@ import {
   SCOPE_TYPE_RECORD_ROLE,
   scopeTypesContractSuite,
 } from '@substrat-run/contract-tests';
-import { ROLE_NOT_ON_SCOPE_TYPE, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { ROLE_NOT_ON_SCOPE_TYPE, tenantOwnerOf, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 
 const ownerRoles = [
@@ -78,6 +79,29 @@ childScopesContractSuite(
   },
   { reapsChildren: false },
 );
+
+// K-64: judged in the write that moves one of a family, in the directory and, of a cut-over team, in its own object.
+const familyHost = (controlPlane: typeof env.CONTROL_PLANE) => async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE_TYPES_SCOPE, controlPlane, permissions: SCOPE_TYPE_PERMISSIONS });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return { host, cleanup: async () => host.close() };
+};
+scopeFamilyContractSuite('adapter-cloudflare, the directory', familyHost(env.CONTROL_PLANE));
+scopeFamilyContractSuite("adapter-cloudflare, a cut-over team's object", familyHost(env.BACKFILL_CONTROL_PLANE as never), {
+  settled: async (t) => {
+    const directory = env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName('control-plane'));
+    // The team was made after the directory's first fill, so it is filled by itself before the comparison reads it.
+    await runInDurableObject(directory, (o) => void (o as unknown as { directoryBackfill: { fillAgain(owner: string): void } }).directoryBackfill.fillAgain(tenantOwnerOf(t)));
+    await directory.settleDirectoryMirror();
+    await directory.settleDirectoryBackfill();
+    await vi.waitFor(async () => {
+      await directory.settleDirectoryVerify();
+      expect(await directory.directoryVerifyStatus()).toMatchObject({ enabled: true, phase: 'done' });
+    });
+    await directory.settleDirectoryMirror();
+    expect(await directory.cutOverTenantDirectory(t, 'on', 'staff:test')).toMatchObject({ row: { state: 'on' } });
+  },
+});
 
 describe('scope types through a CP-less provision (#2993 part 3)', () => {
   const t = tenantId.parse(ulid());

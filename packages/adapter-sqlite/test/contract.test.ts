@@ -125,6 +125,7 @@ import {
   manyMigrationsContractSuite,
   scopeTypesContractSuite,
   childScopesContractSuite,
+  scopeFamilyContractSuite,
   untypedScopeTypeContractSuite,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
@@ -1948,6 +1949,19 @@ scopeTypesContractSuite('adapter-sqlite', async () => {
 childScopesContractSuite('adapter-sqlite', async (scopeStores) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-child-scopes-'));
   const host = new SqliteScopeHost({ dir, scopeStores, permissions: SCOPE_TYPE_PERMISSIONS });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+// K-64: a parent and its children run on one script, judged in the write that moves one of them.
+scopeFamilyContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-family-'));
+  const host = new SqliteScopeHost({ dir, permissions: SCOPE_TYPE_PERMISSIONS });
   for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return {
     host,
