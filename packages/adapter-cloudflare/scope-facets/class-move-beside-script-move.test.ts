@@ -120,6 +120,22 @@ it('a load in pieces that has begun before a tombstone arrives: refused, and the
   expect([await facetNotes(s), await side(e.SCOPE, s).keptCopy(), unwrapReply(await facet.moveCheck()).carriedAwayTo]).toEqual([3, null, null]);
 }, 60_000);
 
+it('a tombstone that names the revision of now and the load of before: refused, by the load stamp alone', async () => {
+  const w = await inFacet();
+  const facet = side(e.SCOPE, w.s);
+  const tables = await routed.exportScopeLocal(w.s);
+  await facet.exportDumpPage(null, { stamp: true });
+  const { loadStamp } = await facet.loadMarker();
+  await loadFor(w, withOnly(tables, 'new'));
+  const now = await facet.loadMarker();
+  expect(now.loadStamp).not.toBe(loadStamp);
+  const claimed = await objectStub(w.s).claimScopeTransition(ulid(), 'object');
+  if ('refused' in claimed) throw new Error(claimed.refused);
+  const sealed = facet.wipeCarried(w.s, loadStamp, { to: classMoveTarget('object'), at: new Date().toISOString() }, { expectRevision: now.revision, transitionFence: claimed.fence });
+  await expect(sealed).resolves.toBe(false);
+  expect(await facetNotes(w.s)).toBe(1);
+}, 60_000);
+
 it.each([
   ['with no write since: it moves whole', [], 1, ['a', 'b']],
   ['and written: copied again, with the write', ['late'], 2, ['a', 'b', 'late']],

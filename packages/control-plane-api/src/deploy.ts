@@ -12,6 +12,7 @@ import {
   STORE_DRIVERS,
   storeNamesOfBindings,
   substratError,
+  SCOPE_OBJECT_BINDING,
   SCOPE_SUPERVISED_BINDING,
   SUPERVISED_SCOPE_CLASS,
   verticalScriptStem,
@@ -440,7 +441,8 @@ export function supervisorBoundAsScope(bindings: readonly { readonly name: strin
 /**
  * Track B, the end form (scope-facets.md §7): the bindings of a release that runs both scope classes, as its
  * script binds them once every scope on it is in a facet: `SCOPE` names the supervisor class and
- * `SCOPE_SUPERVISED` is gone. Every other binding stays, and so do the release's classes, the object form's
+ * `SCOPE_SUPERVISED` is gone. `SCOPE_OBJECT` names the object form's class, for the door that empties a left copy alone
+ * (`left-copy-door.ts`). Every other binding stays, and so do the release's classes, the object form's
  * included, so no migration is sent and nothing is deleted. Null where the release does not bind both on its
  * own script: it has no such form.
  */
@@ -448,7 +450,7 @@ export function endFormBindings<B extends { readonly name: string; readonly clas
   const own = bindings.filter((b) => b.name === 'SCOPE' && typeof b.class_name === 'string' && b.script_name === undefined);
   const supervised = bindings.filter((b) => b.name === SCOPE_SUPERVISED_BINDING && b.class_name === SUPERVISED_SCOPE_CLASS && b.script_name === undefined);
   if (own.length !== 1 || supervised.length !== 1 || own[0]!.class_name === SUPERVISED_SCOPE_CLASS) return null;
-  return bindings.filter((b) => b !== supervised[0]).map((b) => (b === own[0] ? { ...b, class_name: SUPERVISED_SCOPE_CLASS } : b));
+  return bindings.map((b) => (b === own[0] ? { ...b, class_name: SUPERVISED_SCOPE_CLASS } : b === supervised[0] ? { ...own[0]!, name: SCOPE_OBJECT_BINDING } : b));
 }
 
 /**
@@ -524,6 +526,10 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // declaring a binding of that name is refused, so no script ever carries one.
     if (b.name === CONNECT_STATE_KEY_NAME) {
       refuse(`'${CONNECT_STATE_KEY_NAME}' is a platform key, never an app's binding`);
+    }
+    // Bound by the end form alone, as the one way to an old object of the app (`endFormBindings`).
+    if (b.name === SCOPE_OBJECT_BINDING) {
+      refuse(`'${SCOPE_OBJECT_BINDING}' is bound by the platform alone, once every scope on a script is in a facet`);
     }
     if (b.name.startsWith(PLATFORM_BINDING_PREFIX)) {
       refuse(`the '${PLATFORM_BINDING_PREFIX}' binding namespace is the platform's — these names are injected at deploy, never declared`);

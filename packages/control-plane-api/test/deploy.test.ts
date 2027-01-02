@@ -138,6 +138,10 @@ describe('assertSandboxContract', () => {
     expectRefusal([{ type: 'plain_text', name: 'CONTROL_PLANE' }], /'CONTROL_PLANE' is the platform's directory/);
   });
 
+  it('refuses the name the platform binds the object form by once a script is turned', () => {
+    expectRefusal([{ type: 'durable_object_namespace', name: 'SCOPE_OBJECT', class_name: 'ScopeDO' }], /bound by the platform alone/);
+  });
+
   it("refuses the SUBSTRAT_ binding namespace by name — an injected stamp cannot be forged (#1242)", () => {
     // Matched on the guard's own reason, not the name: every refusal echoes the
     // binding's name, so /SUBSTRAT_/ would pass even if this rule did not exist.

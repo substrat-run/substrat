@@ -521,6 +521,27 @@ const CASES: DirectoryCase[] = [
     },
   },
   {
+    // Track B: staff cleared the copy of one scope that a way back left in its old object.
+    action: 'clearLeftScopeCopy',
+    write: { table: 'vertical_wire_auth', verb: 'UPDATE' },
+    arrange: async (host, staff) => {
+      const slug = await newVertical(host, staff);
+      const deploymentRef = `${slug}-serving`;
+      const record = { envelope: 1 as const, entrySkipped: null, state: 'dual' as const, audience: deploymentRef, routerKids: ['2026-09'], platformKids: ['2026-10'], withheld: null };
+      await host.admin.recordWireAuth!(staff, { deploymentRef, verticalSlug: slug, versionId: 'v1', record, recordedAt: '2026-10-24T10:00:00.000Z' });
+      const at = '2027-01-02T10:00:00.000Z';
+      const [tenantId, scopeId] = [ulid() as TenantId, ulid() as ScopeId];
+      await host.admin.setScriptScopeForm!(staff, { deploymentRef, verticalSlug: slug, expected: null, next: { state: 'supervised', at, left: [scopeId] } });
+      const cleared = { reason: 'an erasure waits', step: 'done' as const, tables: [{ table: '_substrat_roles', rows: 1 }] };
+      return {
+        call: () => host.admin.setScriptScopeForm!(staff, { deploymentRef, verticalSlug: slug, expected: 'supervised', next: { state: 'supervised', at }, cleared: { tenantId, scopeId, ...cleared } }),
+        state: async () => (await host.admin.scriptScopeForm!(staff, deploymentRef))?.left ?? null,
+        changed: null,
+        row: { before: null, after: { vertical: slug, deploymentRef, ...cleared } },
+      };
+    },
+  },
+  {
     // #2351: the digest of the migrations read from a version's bundle.
     action: 'recordMigrationsExtracted',
     write: { table: 'vertical_versions', verb: 'UPDATE' },

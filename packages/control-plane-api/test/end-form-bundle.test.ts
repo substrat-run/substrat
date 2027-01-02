@@ -52,7 +52,10 @@ async function released(options: string, minify: boolean): Promise<Parameters<ty
 describe.each([false, true])('a real esbuild bundle on a turned script (minify: %s)', (minify) => {
   it('is taken where its host starts with SCOPE alone, and bound to the supervisor class', async () => {
     const turned = endFormBundle(await released('...supervisedScopesFrom(env)', minify), 'acme');
-    expect(turned.bindings).toEqual([{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'SupervisedScopeDO' }]);
+    expect(turned.bindings).toEqual([
+      { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'SupervisedScopeDO' },
+      { type: 'durable_object_namespace', name: 'SCOPE_OBJECT', class_name: 'ScopeDO' },
+    ]);
   });
 
   it.each([

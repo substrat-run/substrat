@@ -1386,6 +1386,7 @@ export {
 export {
   DEPLOYMENT_WIRE_AUTH_DDL,
   scriptScopeFormOf,
+  scriptScopeFormAudit,
   setScriptScopeFormIn,
   WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
   readWireDownChannel,

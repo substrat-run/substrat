@@ -79,7 +79,7 @@ const PLUGIN_MODULE = 'plugin.js';
 /** Calls about which form serves a scope, or a move between forms: a plugin's scope has one form. */
 const NOT_A_PLUGINS: ReadonlySet<string> = new Set([
   'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove', 'requestFacetRollback',
-  'withdrawFacetMove', 'withdrawFacetRollback', 'facetMoveState',
+  'withdrawFacetMove', 'withdrawFacetRollback', 'leftCopyRead', 'emptyLeftCopy', 'facetMoveState',
 ]);
 
 /**

@@ -878,7 +878,7 @@ import {
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
-import { type setScriptScopeFormIn, assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
+import { scriptScopeFormAudit, type setScriptScopeFormIn, assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, refuseStrayStoreCells, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
 import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
@@ -973,6 +973,7 @@ import {
   ROUTE_BACK_STATE,
   type ScopeClass,
 } from './scope-facet-move.js';
+import type { LeftCopyMark, LeftCopyReading } from '@substrat-run/contracts';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
 import { assertPluginName } from './plugin-name.js';
@@ -2770,6 +2771,9 @@ interface ScopeStubRpc {
   requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer>;
   /** Track B: withdraw a rollback by wakes before the facet's seal. */
   withdrawFacetRollback(): Promise<FacetRollbackWithdrawn>;
+  /** Track B: what an old object holds of a scope a facet serves (`left-copy.ts`), and the emptying of it. */
+  leftCopyRead(tenant: string, scopeId: string): Promise<LeftCopyReading>;
+  emptyLeftCopy(tenant: string, scopeId: string, expect: LeftCopyMark): Promise<{ done: 'empty' } | { refused: string }>;
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
@@ -3919,6 +3923,11 @@ export interface CloudflareScopeHostOptions {
    */
   supervisedScope?: DurableObjectNamespace;
   /**
+   * Track B (scope-facets.md §7): the object form's class on a script whose `scope` is the supervisor, for reading and
+   * emptying a left copy alone (`leftCopyLocal`, `emptyLeftCopyLocal`). No other call goes to it.
+   */
+  leftObjectScope?: DurableObjectNamespace;
+  /**
    * Track B: which class a scope this deployment does not hold yet starts in, with `supervisedScope`
    * given. `'supervised'`: its first provision or load goes to a facet. A scope that already has rows
    * here stays where it is until it is moved. Absent: the object form, as before.
@@ -4666,6 +4675,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly scopeNs: DurableObjectNamespace;
   /** Track B: the supervisor class beside the object form, or undefined (`supervisedScope`). */
   private readonly supervisedNs: DurableObjectNamespace | undefined;
+  /** Track B: the object form's class once `scopeNs` is the supervisor, for the left-copy door alone (`leftObjectScope`). */
+  private readonly leftNs: DurableObjectNamespace | undefined;
   /** #3535: the class of this app's plugins' scopes, or undefined (`pluginScope`). */
   private readonly pluginNs: DurableObjectNamespace | undefined;
   /** #3535: the plugin whose scopes this view of the host addresses (`forPlugin`), or undefined: the app's own. */
@@ -4867,6 +4878,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.supervisedNs = options.supervisedScope;
+    this.leftNs = options.leftObjectScope;
     this.pluginNs = options.pluginScope;
     this.newScopesSupervised = options.newScopes === 'supervised';
     if (this.newScopesSupervised && !this.supervisedNs) {
@@ -12934,9 +12946,10 @@ export class CloudflareScopeHost implements ScopeHost {
       scriptScopeForm: async (_actor, deploymentRef) => this.cp.scriptScopeForm(deploymentRef),
       setScriptScopeForm: async (actor, input) => {
         const step = scriptScopeFormStep.parse(input);
-        const outcome = await this.cp.setScriptScopeForm(step, this.adminEntry(actor, 'setScriptScopeForm', { tenantId: null, vertical: step.verticalSlug }, { state: step.expected }, { vertical: step.verticalSlug, deploymentRef: step.deploymentRef, state: step.next?.state ?? null }));
+        const { action, target, before, after } = scriptScopeFormAudit(step);
+        const outcome = await this.cp.setScriptScopeForm(step, this.adminEntry(actor, action, target, before, after));
         if (outcome === 'no-record') throw substratError('not_found', `no capability record for '${step.deploymentRef}' of '${step.verticalSlug}': upload the app to it first`);
-        if (outcome === 'moved') throw substratError('precondition_failed', `the record of what '${step.deploymentRef}' binds as SCOPE is not '${step.expected ?? 'none'}' any more; read it again`);
+        if (outcome === 'moved') throw substratError('precondition_failed', `the record of what '${step.deploymentRef}' binds as SCOPE is not the '${step.expected ?? 'none'}' it was read as any more; read it again`);
       },
       listWireAuth: async (actor, input) => {
         // Judged here, before the call into the directory's object, so a refusal keeps its code; the
@@ -16739,6 +16752,29 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Withdraw a rollback by wakes before the facet's seal; the facet goes on serving the scope. */
   async withdrawFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackWithdrawn> {
     return this.objectFormStub(scopeId).withdrawFacetRollback();
+  }
+
+  /** What a scope's old object holds of it, on a script turned to the end form (`scriptScopeForm.left`). Writes nothing. */
+  async leftCopyLocal(at: { tenantId: TenantId; scopeId: ScopeId }): Promise<LeftCopyReading> {
+    return this.leftCopyStub(at.scopeId).leftCopyRead(at.tenantId, at.scopeId);
+  }
+
+  /**
+   * Empty it, where it is as `expect` says and holds nothing but what beginning a scope writes. The object ends with the
+   * emptying and the call breaks with it, so what is answered is a reading made after it. An object already empty is done.
+   */
+  async emptyLeftCopyLocal(at: { tenantId: TenantId; scopeId: ScopeId; expect: LeftCopyMark }): Promise<LeftCopyReading> {
+    let broke: unknown;
+    const said = await this.leftCopyStub(at.scopeId).emptyLeftCopy(at.tenantId, at.scopeId, at.expect).catch((e: unknown) => void (broke = e));
+    if (said && 'refused' in said) throw substratError('conflict', `the old object of scope ${at.scopeId} was not emptied: ${said.refused}. Nothing was changed`);
+    const after = await this.leftCopyLocal(at);
+    if (!after.empty) throw broke ?? substratError('conflict', `the old object of scope ${at.scopeId} holds rows after it was emptied; read it again`);
+    return after;
+  }
+
+  private leftCopyStub(scopeId: ScopeId): ScopeStubRpc {
+    if (!this.leftNs) throw substratError('precondition_failed', 'this script does not bind its object form beside the supervisor class, so no old object is reached. Push the app again, then retry. Nothing was changed');
+    return this.leftNs.get(this.leftNs.idFromName(scopeId)) as unknown as ScopeStubRpc;
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */

@@ -10,7 +10,7 @@
  * A vertical's rows go with the vertical (`forgetVerticalWireAuth`), so none outlives what it
  * describes.
  */
-import { scriptScopeForm, type ScriptScopeForm, deploymentWireAuth, LIST_PAGE_MAX, substratError, tenantId, wireAuthRecord, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
+import { scriptScopeForm, type scriptScopeFormStep, type z, type ScriptScopeForm, deploymentWireAuth, LIST_PAGE_MAX, substratError, tenantId, wireAuthRecord, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import type { SwitchSql } from './system-switch.js';
 
 export type { DeploymentWireAuthInput } from '@substrat-run/contracts';
@@ -351,16 +351,28 @@ export function scriptScopeFormOf(db: SwitchSql, deploymentRef: string): ScriptS
   return stored == null ? null : scriptScopeForm.parse(JSON.parse(String(stored)));
 }
 
+/** What the admin log says of one step, the same on every host: the state's change, or one left copy cleared. */
+export function scriptScopeFormAudit(step: z.infer<typeof scriptScopeFormStep>) {
+  const at = { vertical: step.verticalSlug, deploymentRef: step.deploymentRef };
+  if (!step.cleared) {
+    return { action: 'setScriptScopeForm' as const, target: { tenantId: null, vertical: step.verticalSlug }, before: { state: step.expected }, after: { ...at, state: step.next?.state ?? null } };
+  }
+  const { tenantId, scopeId, ...cleared } = step.cleared;
+  return { action: 'clearLeftScopeCopy' as const, target: { tenantId, scopeId, vertical: step.verticalSlug }, before: null, after: { ...at, ...cleared } };
+}
+
 /**
- * Write one step, where the record still holds `expected`. `no-record`: nothing was ever uploaded to that
+ * Write one step, where the record still holds `expected` and is the write the step rests on. `no-record`: nothing was ever uploaded to that
  * script for the app, so there is nothing to change. `moved`: another step was written first.
  */
 export function setScriptScopeFormIn(
   db: SwitchSql,
-  step: { deploymentRef: string; verticalSlug: string; expected: ScriptScopeForm['state'] | null; next: ScriptScopeForm | null },
+  step: { deploymentRef: string; verticalSlug: string; expected: ScriptScopeForm['state'] | null; expectedWritten?: string | null | undefined; next: ScriptScopeForm | null },
 ): 'set' | 'no-record' | 'moved' {
   if (db.all('SELECT 1 FROM vertical_wire_auth WHERE deployment_ref = ? AND vertical_slug = ?', step.deploymentRef, step.verticalSlug).length === 0) return 'no-record';
-  if ((scriptScopeFormOf(db, step.deploymentRef)?.state ?? null) !== step.expected) return 'moved';
+  const stored = scriptScopeFormOf(db, step.deploymentRef);
+  if ((stored?.state ?? null) !== step.expected) return 'moved';
+  if (step.expectedWritten !== undefined && (stored?.written ?? null) !== step.expectedWritten) return 'moved';
   db.run('UPDATE vertical_wire_auth SET scope_form = ? WHERE deployment_ref = ?', step.next === null ? null : JSON.stringify(step.next), step.deploymentRef);
   return 'set';
 }

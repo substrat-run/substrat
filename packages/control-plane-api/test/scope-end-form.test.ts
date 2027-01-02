@@ -1,16 +1,17 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formWriter } from '../src/scope-end-form.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
-import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, SCOPE_END_FORM_MARK, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, SCOPE_END_FORM_MARK, scopeId, tenantId, type LeftCopyMark, type LeftCopyReading, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
-import { ControlPlaneError, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '../src/index.js';
 import { endFormBindings } from '../src/deploy.js';
-import { SCOPE_END_FORM_REASON } from '../src/script-form-hold.js';
+import { SCOPE_END_FORM_REASON, scriptFormHoldKey } from '../src/script-form-hold.js';
 import { reconcileThenReassert } from '../src/reconcile.js';
 import { settleRecordsGoneWithScript, strandedClassOf } from '../src/scope-copy-cleanup.js';
 import { collectBlobStoreHandles } from '../src/tenant-stores.js';
@@ -31,8 +32,8 @@ const SUPERVISED: Binding = { type: 'durable_object_namespace', name: 'SCOPE_SUP
 
 describe('endFormBindings', () => {
   const other: Binding = { type: 'kv_namespace', name: 'KV' };
-  it('names the supervisor class as SCOPE, drops the second name, and keeps the rest in place', () => {
-    expect(endFormBindings([other, SCOPE, SUPERVISED])).toEqual([other, { ...SCOPE, class_name: 'SupervisedScopeDO' }]);
+  it('names the supervisor class as SCOPE and the object form for the left-copy door, and keeps the rest in place', () => {
+    expect(endFormBindings([other, SCOPE, SUPERVISED])).toEqual([other, { ...SCOPE, class_name: 'SupervisedScopeDO' }, { ...SCOPE, name: 'SCOPE_OBJECT' }]);
   });
   it.each<[string, Binding[]]>([
     ['the object form alone', [SCOPE]],
@@ -63,6 +64,8 @@ describe('a script turned to the end form, and back', () => {
   const facets = new Set<string>();
   /** Scopes a reconcile began afresh in a facet. */
   const begun: string[] = [];
+  /** By script and scope, the rows of one that is not served there. */
+  const unnamed = new Map<string, number | 'throw'>();
   const reconciled: { scopeId: string; existing?: true }[] = [];
   /** The app keeps no owner of record: its reconcile is a seat. */
   let ownerless = false;
@@ -85,6 +88,14 @@ describe('a script turned to the end form, and back', () => {
   /** The script goes back to answering as the other form with the last reconciles. */
   let staleLate = false;
   const loaded: string[] = [];
+  /** `<scope>`: what its old object answers on a turned script, and its facet's tables. */
+  const oldObjects = new Map<string, LeftCopyReading>();
+  const facetTables = new Map<string, Record<string, Record<string, unknown>[]>>();
+  /** What each emptying was asked with. It empties, and `lost` keeps its answer. */
+  const emptyings: LeftCopyMark[] = [];
+  let emptying: 'ok' | 'lost' = 'ok';
+  /** Runs once, after an emptying and before its answer. */
+  let onEmptied: (() => Promise<unknown>) | null = null;
   const stamps = new Map<string, string>();
   let putAnswers: 'ok' | 'lost' | 'refused' = 'ok';
 
@@ -95,7 +106,29 @@ describe('a script turned to the end form, and back', () => {
     // As a release new enough to be turned answers: its store can stay shut until the route names it.
     loadMarker: async (s: string) => ({ loadStamp: stamps.get(`${ref} ${s}`) ?? null, revision: '0', awaits: null }),
     moveSeal: async () => ({ done: true as const }),
-    listScopeTables: async () => [],
+    listScopeTables: async (s: string) => {
+      const facet = facetTables.get(s);
+      if (facet) return Object.entries(facet).map(([name, rows]) => ({ name, rowCount: rows.length, system: name.startsWith('_') }));
+      const rows = unnamed.get(`${ref} ${s}`);
+      if (rows === 'throw') throw new ControlPlaneError(502, 'the deployment did not answer');
+      return rows ? [{ name: 'notes', rowCount: rows }] : [];
+    },
+    readScopeTable: async (s: string, { table, limit, offset }: { table: string; limit: number; offset: number }) => {
+      const rows = facetTables.get(s)![table]!;
+      const columns = Object.keys(rows[0] ?? {});
+      // Two a page, so a read that stops at its first page is found out.
+      return { table, columns, rows: rows.slice(offset, offset + 2).map((r) => columns.map((c) => r[c])), rowCount: rows.length, limit, offset };
+    },
+    leftCopy: async (at: { scopeId: string }) => oldObjects.get(at.scopeId)!,
+    emptyLeftCopy: async (at: { scopeId: string; expect: LeftCopyMark }) => {
+      emptyings.push(at.expect);
+      oldObjects.set(at.scopeId, { loadStamp: null, revision: '0', empty: true, tables: [], other: [], keyed: [], refused: null });
+      const run = onEmptied;
+      onEmptied = null;
+      await run?.();
+      if (emptying === 'lost') throw new ControlPlaneError(504, 'no answer in time');
+      return oldObjects.get(at.scopeId)!;
+    },
     ...NO_SERVICE_ACCOUNTS,
     facetMoveState: async (s: string) => {
       asked.push(s);
@@ -188,6 +221,7 @@ describe('a script turned to the end form, and back', () => {
   });
   beforeEach(() => {
     states.clear();
+    unnamed.clear();
     holds = [];
     ownerless = false;
     beginsEmpty = false;
@@ -260,6 +294,20 @@ describe('a script turned to the end form, and back', () => {
     if (held !== 'object') facets.add(`${ref} ${s}`);
     return s;
   };
+  /** One of the app's that ran on `ref` and was moved off it, with no copy on record. */
+  const movedUnrecorded = async (slug: string, ref: string) => {
+    const s = await scopeOn(slug, ref, { held: 'object' });
+    await host.admin.setScopeServingRef(staff, t, s, 'elsewhere');
+    return s;
+  };
+  /** And then bound to another app, all of it before moves were recorded. */
+  const goneToAnotherApp = async (s: ScopeId) => {
+    const other = await push('another-app', `0.${++others}.0`);
+    await host.admin.bindScopeVersion(staff, t, s, other.id);
+    directory().prepare("UPDATE _substrat_admin_log SET at = '2026-09-01T00:00:00.000Z' WHERE scope_id = ?").run(s);
+    puts.length = 0;
+  };
+  let others = 0;
   const world = async (name: string, installs = 2) => {
     const one = await push(name, '0.1.0');
     const two = await push(name, '0.2.0');
@@ -278,7 +326,7 @@ describe('a script turned to the end form, and back', () => {
   const recorded = async (ref: string) => (await host.admin.scriptScopeForm!(staff, ref))?.state ?? null;
   const boundTo = (ref: string) => live.get(ref)!.filter((b) => b.name.startsWith('SCOPE') && b.class_name).map((b) => `${b.name}=${b.class_name}`);
   const BOTH = ['SCOPE=ScopeDO', 'SCOPE_SUPERVISED=SupervisedScopeDO'];
-  const END = ['SCOPE=SupervisedScopeDO'];
+  const END = ['SCOPE=SupervisedScopeDO', 'SCOPE_OBJECT=ScopeDO'];
   const turned = async (name: string, installs = 2) => {
     const w = await world(name, installs);
     const res = await change(w.slug, w.ref, 'supervised');
@@ -302,9 +350,9 @@ describe('a script turned to the end form, and back', () => {
       ['one scope is rolling back', 'on their way', (w) => states.set(w.scopes[1]!, { rollback: { registration: { attempts: 0 } } })],
       ['one scope\'s route back is held', 'on their way', (w) => states.set(w.scopes[1]!, { routeBack: { attempts: 1 } })],
       ['a rollback left a copy of one scope in its old object', 'a copy a rollback left', (w) => states.set(w.scopes[1]!, { keptCopy: 'object' })],
-      ['no kept copy is told of by one scope\'s release', 'not read', (w) => states.set(w.scopes[1]!, { keptCopy: undefined })],
-      ['one scope cannot be read', 'not read', (w) => states.set(w.scopes[1]!, 'throw')],
-      ['one scope\'s release does not say whether it is rolling back', 'not read', (w) => states.set(w.scopes[1]!, { rollback: undefined })],
+      ['no kept copy is told of by one scope\'s release', 'the release the script runs predates the question', (w) => states.set(w.scopes[1]!, { keptCopy: undefined })],
+      ['one scope cannot be read', 'the script did not say where they stand', (w) => states.set(w.scopes[1]!, 'throw')],
+      ['one scope\'s release does not say whether it is rolling back', 'the release the script runs predates the question', (w) => states.set(w.scopes[1]!, { rollback: undefined })],
       ['an archived scope is in the object form', 'not in a facet', async (w) => host.admin.archiveScope(staff, t, await scopeOn(w.slug, w.ref, { held: 'object' }))],
       ['a preview is in the object form', 'not in a facet', (w) => scopeOn(w.slug, w.ref, { held: 'object', kind: 'preview' })],
       ['a child is in the object form', 'not in a facet', (w) => scopeOn(w.slug, w.ref, { held: 'object', child: w.scopes[0]! })],
@@ -339,6 +387,41 @@ describe('a script turned to the end form, and back', () => {
         await host.admin.setScopeServingRef(staff, t, s, 'elsewhere');
         await host.admin.recordScopeScriptCopy(staff, t, s, w.ref, ulid());
         directory().prepare("UPDATE scope_script_copies SET state = 'stranded' WHERE scope_id = ?").run(s);
+      }],
+      ['a scope moved off it with no copy on record left rows there', '1 scopes served elsewhere have rows on it', async (w) => {
+        unnamed.set(`${w.ref} ${await movedUnrecorded(w.slug, w.ref)}`, 1);
+      }],
+      ['rows of a scope moved off it with no copy on record cannot be ruled out', '1 scopes served elsewhere may have rows on it', async (w) => {
+        unnamed.set(`${w.ref} ${await movedUnrecorded(w.slug, w.ref)}`, 'throw');
+      }],
+      ['the release predates the question of a scope moved off it', 'may have rows on it that no record names, and the release it runs predates the question', async (w) => {
+        const s = await movedUnrecorded(w.slug, w.ref);
+        vi.spyOn(states, 'get').mockImplementation((id) => { if (id === s) throw new ControlPlaneError(501, 'predates the read'); return undefined; });
+      }],
+      ['a scope another app has now left rows there', '1 scopes served elsewhere have rows on it', async (w) => {
+        const s = await movedUnrecorded(w.slug, w.ref);
+        await goneToAnotherApp(s);
+        unnamed.set(`${w.ref} ${s}`, 1);
+      }],
+      ['a fork the admin log shows there left rows there', '1 scopes served elsewhere have rows on it', async (w) => {
+        const s = await movedUnrecorded(w.slug, w.ref);
+        directory().prepare('UPDATE scopes SET forked_from = ? WHERE scope_id = ?').run(w.scopes[0], s);
+        directory().prepare("UPDATE _substrat_admin_log SET at = '2026-09-01T00:00:00.000Z' WHERE scope_id = ?").run(s);
+        unnamed.set(`${w.ref} ${s}`, 1);
+      }],
+      ['a scope of another app by now, never given a script by name, left rows there', '1 scopes served elsewhere have rows on it', async (w) => {
+        const s = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: w.slug });
+        directory().prepare('UPDATE scopes SET serving_ref = NULL WHERE scope_id = ?').run(s);
+        await goneToAnotherApp(s);
+        unnamed.set(`${w.ref} ${s}`, 1);
+      }],
+      ['the record of where scopes ran cannot be read', 'could not be told', () => {
+        const real = host.admin.auditLog.bind(host.admin);
+        vi.spyOn(host.admin, 'auditLog').mockImplementation(async (who, filter) => {
+          if (filter?.until) throw new Error('the log did not answer');
+          return real(who, filter);
+        });
       }],
       ['a rewind hold stands', /1 rewind holds stand.*notes on/, (w) => { holds = [{ scopeId: w.scopes[0]!, moduleId: 'notes' }]; }],
       ['whether a rewind hold stands cannot be read', 'could not be read', () => { holds = 'throw'; }],
@@ -387,7 +470,8 @@ describe('a script turned to the end form, and back', () => {
       const { ref } = (await host.admin.verticalServing(staff, v.verticalSlug))!;
       puts.length = 0;
       await refusedWith(await change(v.verticalSlug, ref, 'supervised'), 'predates the end form');
-      expect(puts).toEqual([]);
+      // Nor is anything on record, which would refuse every later promote.
+      expect([puts, await recorded(ref)]).toEqual([[], null]);
     });
 
     it('the app is not selected: a turn only, never the read or the way back', async () => {
@@ -430,6 +514,14 @@ describe('a script turned to the end form, and back', () => {
     // Asked again, nothing is uploaded.
     expect((await change(w.slug, w.ref, 'supervised')).status).toBe(200);
     expect(puts).toEqual([w.ref]);
+  });
+
+  it('is turned past scopes moved off it with no copy on record that left nothing there', async () => {
+    const w = await world('left-nothing');
+    await movedUnrecorded(w.slug, w.ref);
+    await goneToAnotherApp(await movedUnrecorded(w.slug, w.ref));
+    const res = await change(w.slug, w.ref, 'supervised');
+    expect([res.status, await res.json()]).toEqual([200, expect.objectContaining({ outcome: 'supervised', scopes: 2 })]);
   });
 
   it('is turned past an install of another team that names an app as this team\'s is named without its prefix', async () => {
@@ -655,7 +747,11 @@ describe('a script turned to the end form, and back', () => {
       const reap = (s: string) => app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: json, body: '{"backup":false}' });
       // An erasure stays owed, with the reason, and is tried again.
       const owedFor = async (s: string) => { const res = await erase(s); return [res.status, await res.text()]; };
-      for (const s of born) expect(await owedFor(s)).toEqual([202, expect.stringMatching(/the erasure was refused: .*on its way back/)]);
+      // Nor of one served elsewhere that may have rows there.
+      const away = await movedUnrecorded(w.slug, w.ref);
+      for (const s of [...born, away]) expect(await owedFor(s)).toEqual([202, expect.stringMatching(/the erasure was refused: .*on its way back/)]);
+      await host.admin.archiveScope(staff, t, away);
+      await refusedWith(await reap(away), /the deletion was refused: .*on its way back/);
       // And the way out of that: turned again over the two, by name, and every one answers from its facet.
       puts.length = 0;
       await refusedWith(await change(w.slug, w.ref, 'supervised'), /2 scopes .*`born: 2`/);
@@ -674,7 +770,7 @@ describe('a script turned to the end form, and back', () => {
       const leftThere = async () => [...((await host.admin.scriptScopeForm!(staff, w.ref))?.left ?? [])].sort();
       expect(await leftThere()).toEqual([...born].sort());
       const failures = await host.admin.listOpsFailures(staff, { operation: 'scope-form.turn' });
-      expect(failures.map((f) => f.message)).toEqual([expect.stringContaining('2 scopes')]);
+      expect(failures.map((f) => f.message)).toEqual([expect.stringMatching(/2 scopes .*in production each `apply` is a deletion and needs the owner's own yes/)]);
       expect(await owedFor(born[0]!)).toEqual([202, expect.stringMatching(/the erasure was refused: .*a second copy of this scope/)]);
       await host.admin.archiveScope(staff, t, born[1]!);
       await refusedWith(await reap(born[1]!), /the deletion was refused: .*a second copy of this scope/);
@@ -741,6 +837,196 @@ describe('a script turned to the end form, and back', () => {
       expect(puts).toEqual([]);
       expect(boundTo(w.ref)).toEqual(END);
       expect(await recorded(w.ref)).toBe('supervised');
+    });
+  });
+
+  describe('clears the copy an unfinished way back left in a scope\'s old object', () => {
+    const REASON = 'an erasure waits for it';
+    const mark = { loadStamp: null, revision: '4' };
+    /** A turned script with one scope in `left`, begun in its facet and begun again in its object. */
+    const withLeft = async (name: string) => {
+      const w = await turned(name, 1);
+      const s = w.scopes[0]!;
+      const form = (await host.admin.scriptScopeForm!(staff, w.ref))!;
+      await host.admin.setScriptScopeForm!(staff, { deploymentRef: w.ref, verticalSlug: w.slug, expected: 'supervised', next: { ...form, left: [s] } });
+      const seat = (who: string) => ({ subject: `principal:${who}`, relation: 'role:owner', object: `scope:${s}`, revoked_at: null });
+      facetTables.set(s, {
+        _substrat_meta: [{ key: 'write_revision', value: '9' }, { key: 'permission_source', value: 'local' }, { key: 'provisioned_for', value: t }],
+        _substrat_tuples: [seat('a'), seat('b'), seat('owner')],
+        notes: [{ id: 'kept' }],
+      });
+      oldObjects.set(s, {
+        ...mark, empty: false, refused: null, other: [],
+        tables: [{ table: '_substrat_meta', rows: 4 }, { table: '_substrat_tuples', rows: 1 }],
+        keyed: [{ table: '_substrat_tuples', key: JSON.stringify(['principal:owner', 'role:owner', `scope:${s}`]), value: 'null', gone: false }],
+      });
+      emptyings.length = 0;
+      emptying = 'ok';
+      return { ...w, s };
+    };
+    const clear = (w: { slug: string; ref: string; s: ScopeId }, extra: object = {}) =>
+      app.request(`/verticals/${encodeURIComponent(w.slug)}/scope-form/clear`, { method: 'POST', headers: json, body: JSON.stringify({ script: w.ref, tenantId: t, scopeId: w.s, reason: REASON, ...extra }) });
+    let refusedCases = 0;
+    const leftOn = async (ref: string) => (await host.admin.scriptScopeForm!(staff, ref))!.left ?? [];
+    const logged = async (s: string) => (await host.admin.auditLog(staff, { action: 'clearLeftScopeCopy' })).filter((r) => r.scopeId === s).map((r) => (r.after as { step: string }).step).sort();
+
+    it('read first, then emptied as that reading says, with who asked and why on record, and an erasure no longer refused', async () => {
+      const w = await withLeft('clear');
+      const erase = async () => {
+        const answered = await app.request(`/tenants/${t}/scopes/${w.s}/subjects/${ulid()}/shred`, { method: 'POST', headers: json, body: '{}' });
+        return [answered.status, await answered.text()];
+      };
+      expect(await erase()).toEqual([202, expect.stringMatching(/the erasure was refused: .*scope-form\/clear/)]);
+      const res = await clear(w);
+      expect(await res.json()).toEqual({
+        script: w.ref, scopeId: w.s, outcome: 'read', refusals: [],
+        object: { ...mark, empty: false, tables: oldObjects.get(w.s)!.tables, other: [] },
+        facet: { tables: [{ table: '_substrat_meta', rows: 3 }, { table: '_substrat_tuples', rows: 3 }, { table: 'notes', rows: 1 }] },
+      });
+      await refusedWith(await clear(w, { apply: true }), 'read it again');
+      await refusedWith(await clear(w, { apply: true, expect: { ...mark, revision: '3' } }), 'read it again');
+      expect([emptyings, await leftOn(w.ref), await logged(w.s)]).toEqual([[], [w.s], []]);
+
+      const done = await clear(w, { apply: true, expect: mark });
+      expect([done.status, await done.json()]).toEqual([200, expect.objectContaining({ outcome: 'cleared' })]);
+      expect([emptyings, await leftOn(w.ref), await recorded(w.ref), await logged(w.s)]).toEqual([[mark], [], 'supervised', ['asked', 'done']]);
+      expect((await host.admin.auditLog(staff, { action: 'clearLeftScopeCopy' })).find((r) => r.scopeId === w.s)).toMatchObject({
+        actor: staff, tenantId: t, vertical: w.slug, after: { deploymentRef: w.ref, reason: REASON, tables: [{ table: '_substrat_meta', rows: 4 }, { table: '_substrat_tuples', rows: 1 }] },
+      });
+      expect(await erase()).toEqual([200, expect.not.stringContaining('refused')]);
+      await refusedWith(await clear(w), 'no copy of scope');
+    });
+
+    it('ended by the same call where the answer of the emptying was lost', async () => {
+      const w = await withLeft('clear-lost');
+      emptying = 'lost';
+      expect((await clear(w, { apply: true, expect: mark })).status).toBe(504);
+      expect([await leftOn(w.ref), await logged(w.s)]).toEqual([[w.s], ['asked']]);
+      // Whatever the facet answers by now: nothing is left there to lose.
+      states.set(w.s, 'throw');
+      expect((await clear(w, { apply: true, expect: mark })).status).toBe(200);
+      expect([emptyings.length, await leftOn(w.ref), await logged(w.s)]).toEqual([1, [], ['asked', 'done']]);
+    });
+
+    it.each<[string, string, (w: { s: ScopeId; ref: string }) => unknown]>([
+      ['holds a row that beginning a scope does not write', 'notes: 2', ({ s }) => oldObjects.set(s, { ...oldObjects.get(s)!, other: [{ table: 'notes', rows: 2 }] })],
+      ['holds a seat the facet does not', '_substrat_tuples: 1', ({ s }) => facetTables.get(s)!['_substrat_tuples']!.pop()],
+      ['holds a seat with another expiry', '_substrat_tuples: 1', ({ s }) => oldObjects.set(s, { ...oldObjects.get(s)!, keyed: oldObjects.get(s)!.keyed.map((k) => ({ ...k, value: '"2027-02-01T00:00:00.000Z"' })) })],
+      ['holds a role the facet does not', '_substrat_roles: 1', ({ s }) => oldObjects.set(s, { ...oldObjects.get(s)!, keyed: [...oldObjects.get(s)!.keyed, { table: '_substrat_roles', key: JSON.stringify([t, 'owner']), value: null, gone: false }] })],
+      ['holds a connection\'s key the facet does not', '_substrat_tuples: 1', ({ s }) => oldObjects.set(s, { ...oldObjects.get(s)!, keyed: [...oldObjects.get(s)!.keyed, { table: '_substrat_tuples', key: JSON.stringify(['connection:c', 'granted:notes:write', 'note:kept']), value: null, gone: false }] })],
+      ['is empty and carries a mark', 'the mark of a deletion', ({ s }) => oldObjects.set(s, { ...mark, empty: true, tables: [], other: [], keyed: [], refused: 'it carries the mark of a deletion' })],
+      ['took back a seat that stands in the facet', '_substrat_tuples: 1', ({ s }) => oldObjects.set(s, { ...oldObjects.get(s)!, keyed: oldObjects.get(s)!.keyed.map((k) => ({ ...k, gone: true })) })],
+      ['is no left copy', 'the mark of a move', ({ s }) => oldObjects.set(s, { ...oldObjects.get(s)!, refused: 'it carries the mark of a move' })],
+      ['belongs to a scope the facet does not answer for', 'does not serve the scope', ({ s }) => states.set(s, 'throw')],
+      ['belongs to a scope on its way', 'does not serve the scope', ({ s }) => states.set(s, { registration: { attempts: 0 } })],
+      ['belongs to a scope served elsewhere', "served by 'elsewhere'", ({ s }) => host.admin.setScopeServingRef(staff, t, s, 'elsewhere')],
+      ['may be the only copy', 'the only copy', ({ s }) => facetTables.set(s, { _substrat_meta: facetTables.get(s)!['_substrat_meta']! })],
+      ['belongs to a scope whose facet names another team', 'this team', ({ s }) => { facetTables.get(s)!['_substrat_meta'] = [{ key: 'provisioned_for', value: 'another' }]; }],
+    ])('never where it %s', async (_name, text, make) => {
+      const w = await withLeft(`clear-no-${++refusedCases}`);
+      await make(w);
+      expect(((await (await clear(w)).json()) as { refusals: string[] }).refusals).toEqual([expect.stringContaining(text)]);
+      await refusedWith(await clear(w, { apply: true, expect: mark }), text);
+      expect([emptyings, await leftOn(w.ref), await logged(w.s)]).toEqual([[], [w.s], []]);
+    });
+
+    it('says to push the app again where it was built before the door', async () => {
+      const client = new VerticalClient({ platformSecret: 'x', fetch: async () => new Response('404 Not Found', { status: 404 }) });
+      await expect(client.leftCopy({ tenantId: t, scopeId: scopeId.parse(ulid()) })).rejects.toMatchObject({ status: 501, message: expect.stringContaining('push the app again') });
+    });
+
+    /** What another holder writes meanwhile: the script taken back and turned again over `left`. */
+    const turnedAgain = async (w: { slug: string; ref: string }, left: ScopeId[]) => {
+      const form = (await host.admin.scriptScopeForm!(staff, w.ref))!;
+      const write = formWriter({ admin: host.admin, actor: staff } as never, w.slug, w.ref, form);
+      for (const state of ['returning', 'turning', 'supervised'] as const) await write({ ...form, state, left });
+    };
+    it.each<[string, string, boolean]>([
+      ['emptied, with another scope beside it by then', 'emptied', true],
+      ['emptied, and left there once more', 'emptied', false],
+      ['found empty, with another scope beside it by then', 'found', true],
+      ['found empty, and left there once more', 'found', false],
+    ])('takes no scope off a list written since it was read: %s', async (name, when, beside) => {
+      const w = await withLeft(`clear-late-${name.length}-${when}`);
+      const now = [w.s, ...(beside ? [scopeId.parse(ulid())] : [])];
+      const meanwhile = () => turnedAgain(w, now);
+      if (when === 'emptied') onEmptied = meanwhile;
+      else {
+        oldObjects.set(w.s, { ...mark, empty: true, tables: [], other: [], keyed: [], refused: null });
+        onAsked = meanwhile;
+      }
+      const late = await clear(w, { apply: true, expect: mark });
+      expect([late.status, await late.text()]).toEqual([expect.any(Number), expect.stringContaining('read it again')]);
+      expect(late.ok).toBe(false);
+      expect([await leftOn(w.ref), (await logged(w.s)).includes('done')]).toEqual([now, false]);
+      // The same call again rests on the list as it is now.
+      expect((await clear(w, { apply: true, expect: mark })).status).toBe(200);
+      expect(await leftOn(w.ref)).toEqual(now.slice(1));
+    });
+
+    it.each(['emptied', 'found'])('leaves the scope on the list once its hold has lapsed: %s', async (when) => {
+      const w = await withLeft(`clear-lapsed-${when}`);
+      const real = host.admin.holdStoreDriver.bind(host.admin);
+      let lapsed = false;
+      const spy = vi.spyOn(host.admin, 'holdStoreDriver').mockImplementation(async (actor, input) => (input.renew && lapsed ? false : real(actor, input)));
+      if (when === 'emptied') onEmptied = async () => { lapsed = true; };
+      else {
+        lapsed = true;
+        oldObjects.set(w.s, { ...mark, empty: true, tables: [], other: [], keyed: [], refused: null });
+      }
+      try {
+        await refusedWith(await clear(w, { apply: true, expect: mark }), 'lapsed before the next step');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await leftOn(w.ref)).toEqual([w.s]);
+    });
+
+    it('a way back that stalled writes over no list written since, either', async () => {
+      const w = await withLeft('back-late');
+      const now = [w.s, scopeId.parse(ulid())];
+      onAsked = () => turnedAgain(w, now);
+      const late = await change(w.slug, w.ref, 'object');
+      expect([late.ok, await late.text()]).toEqual([false, expect.stringContaining('read it again')]);
+      expect([await recorded(w.ref), await leftOn(w.ref), puts]).toEqual(['supervised', now, []]);
+    });
+
+    it('where the facet has taken back since what still stands in the object', async () => {
+      const w = await withLeft('clear-taken-back');
+      const seats = facetTables.get(w.s)!['_substrat_tuples']!;
+      seats[seats.length - 1] = { ...seats.at(-1)!, revoked_at: '2027-01-02T10:00:00.000Z' };
+      expect((await clear(w, { apply: true, expect: mark })).status).toBe(200);
+      expect(await leftOn(w.ref)).toEqual([]);
+    });
+
+    it('where a connection\'s key has another expiry by now, standing in the facet or taken back there', async () => {
+      const w = await withLeft('clear-key-moved');
+      const key = (object: string) => ({ subject: 'connection:c', relation: 'granted:notes:write', object });
+      facetTables.get(w.s)!['_substrat_tuples']!.push({ ...key('note:kept'), expires_at: '2027-02-01T00:00:00.000Z', revoked_at: null }, { ...key(`scope:${w.s}`), expires_at: null, revoked_at: '2027-01-02T10:00:00.000Z' });
+      const held = oldObjects.get(w.s)!;
+      oldObjects.set(w.s, { ...held, keyed: [...held.keyed, ...['note:kept', `scope:${w.s}`].map((object) => ({ table: '_substrat_tuples', key: JSON.stringify(Object.values(key(object))), value: null, gone: false }))] });
+      expect((await clear(w, { apply: true, expect: mark })).status).toBe(200);
+      expect(await leftOn(w.ref)).toEqual([]);
+    });
+
+    it('never where the script binds something else than its record says', async () => {
+      const w = await withLeft('clear-bound-else');
+      live.set(w.ref, [SCOPE, SUPERVISED]);
+      await refusedWith(await clear(w, { apply: true, expect: mark }), 'not turned');
+      expect([emptyings, await leftOn(w.ref)]).toEqual([[], [w.s]]);
+    });
+
+    it('never while the script is held or on its way back, nor without a reason', async () => {
+      const w = await withLeft('clear-held');
+      const form = (await host.admin.scriptScopeForm!(staff, w.ref))!;
+      expect((await clear(w, { reason: ' ' })).status).toBe(400);
+      const hold = { driver: scriptFormHoldKey(w.ref), holder: 'another', mode: 'shared' as const, ttlMs: 60_000 };
+      expect(await host.admin.holdStoreDriver(staff, hold)).toBe(true);
+      await refusedWith(await clear(w), 'is held');
+      await host.admin.releaseStoreDriverHold(staff, hold);
+      await host.admin.setScriptScopeForm!(staff, { deploymentRef: w.ref, verticalSlug: w.slug, expected: 'supervised', next: { ...form, state: 'returning' } });
+      await refusedWith(await clear(w, { apply: true, expect: mark }), 'not turned');
+      expect(emptyings).toEqual([]);
     });
   });
 
@@ -853,6 +1139,13 @@ describe('a script turned to the end form, and back', () => {
     const w = await turned('deleted');
     await settleRecordsGoneWithScript(host.admin, staff, w.slug, w.ref, { deleted: false });
     expect(await recorded(w.ref)).toBe('supervised');
+    // Turned anew under that name since the record was read: the same state, and another turn's.
+    const stale = (await host.admin.scriptScopeForm!(staff, w.ref))!;
+    await host.admin.setScriptScopeForm!(staff, { deploymentRef: w.ref, verticalSlug: w.slug, expected: 'supervised', next: { ...stale, written: 'later' } });
+    const read = vi.spyOn(host.admin, 'scriptScopeForm').mockResolvedValueOnce(stale);
+    await settleRecordsGoneWithScript(host.admin, staff, w.slug, w.ref, { deleted: true });
+    read.mockRestore();
+    expect(await recorded(w.ref)).toBe('supervised');
     await settleRecordsGoneWithScript(host.admin, staff, w.slug, w.ref, { deleted: true });
     expect(await recorded(w.ref)).toBeNull();
   });
@@ -908,7 +1201,7 @@ describe('a script turned to the end form, and back', () => {
     const w = await turned('readers');
     expect(await strandedClassOf(host.admin, staff, t, w.scopes[0]!, w.ref)).toBe('SupervisedScopeDO');
     const manifest = JSON.stringify({ bindings: [SCOPE, SUPERVISED] });
-    expect(scriptClassesHeld(w.ref, [{ ...SCOPE, class_name: 'SupervisedScopeDO' }], { manifestJson: manifest })).not.toBeNull();
+    expect(scriptClassesHeld(w.ref, [{ ...SCOPE, class_name: 'SupervisedScopeDO' }, { ...SCOPE, name: 'SCOPE_OBJECT' }], { manifestJson: manifest })).toEqual(['ScopeDO']);
     // A script that lost a class for any other reason is still one that does not match its version.
     expect(scriptClassesHeld(w.ref, [SCOPE], { manifestJson: manifest })).toBeNull();
   });

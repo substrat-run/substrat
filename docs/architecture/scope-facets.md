@@ -1001,7 +1001,11 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     the directory places on the script, archived ones, previews and children included, and every copy still
     kept there must answer `supervised` with no move and no rollback under way and no copy left unserved in its old object,
     which nothing could reach once that class is unbound, and no rewind hold may stand.
-    One that cannot be read refuses it, and so does one on no script whose version names none. There is no override,
+    One that cannot be read refuses it, and so does one on no script whose version names none.
+    So do the rows of a living scope no record places there: one of the app's that an erasure would ask the script
+    for (`otherScriptNamesOf`), or one of another app by now that the admin log from before copies were recorded shows
+    there (`unlistedOn`). Each of them has to hold no row in the object form there, and one that does not say refuses it
+    too. There is no override,
     and all of it is judged again right before the upload. Meanwhile no other upload, move, rollback, restore or
     rewind runs on the script, no scope is begun or loaded there, and no write of its settings (a store attach,
     the wire walk), which would send back the `SCOPE` it read before (`script-form-hold.ts`).
@@ -1022,20 +1026,50 @@ serves and tries again from the start after its backoff. Shown in local workerd 
     behind there. No other scope may be in the object form for it. That copy holds the scope's owner and
     sign-in links, and nothing reaches it while the class is unbound, so its scope is named in the state (`left`)
     through every later one, staff get an operational failure naming it, and an erasure or a deletion of it is
-    refused, an erasure staying owed with that reason. Nothing clears such a copy yet. An erasure or a deletion is
+    refused, an erasure staying owed with that reason, until staff clear the copy (below). An erasure or a deletion is
     refused for every scope on a script that is on its way back, too: the object form has not been told of them all. A scope that
     began or arrived meanwhile answers nothing from the upload to its reconcile, so the door says how many there
     are and goes on when asked with that number (`born`). A plain preview, a fork or a kept copy among them has no reconcile and has to go first;
   - the state goes with a deleted script, whose name may be used again;
-  - **owed before the first app is turned:** a way to clear a copy named in `left`, without which an erasure of its
-    scope stays owed with no end, and a real turn and way back in TEST with a scope begun in between;
-  - **before the first app is turned**, every control plane that can upload to it has to run this code, and none
-    may be rolled back below it while a script has a state: an older one keeps the record and does not follow
-    it, so its next upload would bind the object form again.
+  - **clearing a copy named in `left`** (`POST /verticals/:slug/scope-form/clear`, `left-copy-door.ts`) empties one
+    scope's old object. No door here puts it back; what Cloudflare keeps for point-in-time recovery of that object goes
+    after its 30 days, as with every erasure. Staff ask for one scope a call, with a reason. Without `apply` it is a reading: each
+    side's tables with their counts, the object's load stamp and revision, and which of its rows beginning a scope does
+    not write. With `apply` and that reading, it is emptied in the object itself, compared and deleted in one step, and
+    only then does the scope leave `left`. Two admin rows say so (`clearLeftScopeCopy`), one before anything is deleted.
+    A call cut short is ended by the same call: an object that is empty already is that step done.
+    The scope leaves the list only as the call read it, with the hold still held. Every write of a script's state is
+    named (`written`) and every next one rests on that name, the turn's and the way back's too: `supervised` with the
+    same scopes in `left` may be another turn's, over a copy begun there since. Refused, the scope stays listed.
+    **In production each `apply` is a deletion, and needs the owner's own yes.**
+    - It takes the facet serving the scope, on record for the same team, with its rows and nothing under way.
+    - A scope on the list that was moved to another script since is refused, and its erasure stays owed. Two ways out: move
+      it back, with its data, and ask again; or take the script back to both forms, which ends the list once it is done.
+    - A script turned by a release before this door, or an app built before it, is refused until the app is pushed again.
+    - What beginning a scope writes: the store's own records, and the directory's rows. A role, a seat on the scope and a
+      connection's key on one record have to be in the facet too, standing or taken back there; a person's seat is
+      compared with its expiry, and a connection's key is not, since that follows the directory's. The tenant's seats, its entitlements, its sign-in links and
+      its connections' public keys are copies that the directory's projection alone writes and removes, and the
+      facet, which the directory keeps writing, says what holds now: one taken back has no use. Every other row is a person's
+      or unknown: one in an app's own table, an event, a job run, an attachment, somebody's grant or a link on one record, and any
+      row of a table nobody has placed. One such row refuses it, naming the table and how many, and no word gets past.
+    - So a copy that took a person's writes meanwhile stays, and so does the refusal: an erasure of its scope is owed and
+      shown as owed, never as done. What to do with such a copy is not decided.
+    - The object is left as one never begun, with no tombstone, so that a later way back can put the scope on record there.
+    - While the script is turned it binds the object form's class as `SCOPE_OBJECT`, for this door alone: the turn adds it,
+      the way back takes it away, no push may declare it, and no other call of the host goes to it. The platform's own host
+      has no object form and never carries it, so a script with a scope in `left` may not take that host;
+  - **asked before a turn** is every scope that is on the script, or was and may have rows there, by the directory's
+    record;
+  - **owed before the first app is turned:** a real turn and way back in TEST with a scope begun in between;
+  - **before the first app is turned**, every control plane that can upload to it, or reaches the same directory, has to
+    run this code, and none may be rolled back below it while a script has a state: an older one keeps the record and
+    does not follow it, so its next upload would bind the object form again. Nor does an older one name its writes of a
+    state, which the next write rests on. After a step back to one, no script is turned until all run this code again.
 
   What a release carries for it:
   - its host starts with `SCOPE` alone. `supervisedScopesFrom(env)` adds nothing where the second class is
-    not bound, in a generated entry as in one written by hand;
+    not bound but the object form's class for clearing a left copy, in a generated entry as in one written by hand;
   - the supervisor, asked where a scope's move stands, says `supervised` for a scope its facet holds and
     `none` for any other: one never provisioned there, one handed back to the object form, one whose load is
     not finished. An object that only answers to a scope's name is never taken for its facet;

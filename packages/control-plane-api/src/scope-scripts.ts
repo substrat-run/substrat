@@ -117,19 +117,35 @@ export async function asking<T>(ref: string, ask: () => Promise<T>): Promise<T> 
  * Refuses where it cannot answer for all of them. A record that holds none reads back absent, so an empty list is one
  * that could not be read (`earlierMajorsOf`), which is not "none".
  */
-export async function earlierMajorScriptsOf(
-  { admin, actor, resolveRef, deadlineMs = OTHER_SCRIPT_DEADLINE_MS }: ScopeScriptDeps, scope: Scope, { route, copies, own, part }: KnownCopies = { route: null, copies: [] },
-): Promise<Map<string, VerticalClient>> {
+export async function earlierMajorScriptsOf(deps: ScopeScriptDeps, scope: Scope, known?: KnownCopies): Promise<Map<string, VerticalClient>> {
+  return scriptsNamed(deps, scope, (await otherScriptNamesOf(deps, scope, known)).refs);
+}
+
+/** The scripts of {@link otherScriptNamesOf}'s names, each call to one ended in time. */
+export async function scriptsNamed({ resolveRef, deadlineMs = OTHER_SCRIPT_DEADLINE_MS }: ScopeScriptDeps, scope: Scope, refs: Iterable<string>): Promise<Map<string, VerticalClient>> {
   const scripts = new Map<string, VerticalClient>();
-  if (!scope.vertical) return scripts;
+  for (const ref of refs) {
+    const script = await resolveRef?.(ref, { tenantId: scope.tenantId, id: scope.id });
+    if (!script) throw new OtherScriptSilent(ref, 502, 'cannot be reached');
+    scripts.set(ref, inTime(ref, script, deadlineMs));
+  }
+  return scripts;
+}
+
+/** The names {@link earlierMajorScriptsOf} answers the scripts of, none of them reached. `own`: those named as a version's own script alone. */
+export async function otherScriptNamesOf(
+  { admin, actor }: Pick<ScopeScriptDeps, 'admin' | 'actor'>, scope: Scope, { route, copies, own, part }: KnownCopies = { route: null, copies: [] },
+): Promise<{ refs: Set<string>; own: ReadonlySet<string> }> {
+  const refs = new Set<string>();
+  if (!scope.vertical) return { refs, own: refs };
   const apps = await admin.listVerticals(actor);
   const registered = (slug: string) => apps.find((a) => a.slug === slug);
   // A bare name may be registered under its team's prefix (`registeredSlugOf`). A read of the team that fails is thrown.
   const app = registered(scope.vertical) ?? (scope.vertical.includes('/') ? undefined
     : registered(`${(await admin.getTenant(actor, scope.tenantId))?.slug}/${scope.vertical}`));
-  if (!app) return scripts;
+  if (!app) return { refs, own: refs };
   if (app.earlierMajors?.length === 0) throw new ControlPlaneError(503, `the earlier majors '${app.slug}' serves could not be read`);
-  const refs = new Set((app.earlierMajors ?? []).map((major) => major.ref));
+  for (const major of app.earlierMajors ?? []) refs.add(major.ref);
   let resolved = own ?? app.servingRef;
   const bound = unrecordedMovesRefusal(scope.createdAt) === null ? { scripts: [], whole: true } : await scriptsBoundTo(admin, actor, scope);
   const versions = route === null || refs.size > 0 || !bound.whole || mayPredateServing(scope, copies, app.servingRef)
@@ -137,19 +153,22 @@ export async function earlierMajorScriptsOf(
   resolved ??= versions.prod;
   const asked = new Set(versions.scripts.map((own) => own.ref));
   const owns = [...versions.scripts, ...bound.scripts.filter((own) => !asked.has(own.ref))];
-  for (const ref of part?.take(owns) ?? owns.map((own) => own.ref)) refs.add(ref);
+  const only = new Set<string>();
+  for (const ref of part?.take(owns) ?? owns.map((own) => own.ref)) {
+    if (!refs.has(ref)) only.add(ref);
+    refs.add(ref);
+  }
+  const add = (ref: string) => {
+    refs.add(ref);
+    only.delete(ref);
+  };
   // With no script on record the one the app resolves to is asked as its own, and with another on record nothing else
   // names it. A fork never ran where its app is served unless its ledger says so.
-  if (route !== null && !scope.forkedFrom && app.servingRef) refs.add(app.servingRef);
-  for (const copy of copies) if (landedByLedger(copies, copy.scriptRef)) refs.add(copy.scriptRef);
+  if (route !== null && !scope.forkedFrom && app.servingRef) add(app.servingRef);
+  for (const copy of copies) if (landedByLedger(copies, copy.scriptRef)) add(copy.scriptRef);
   refs.delete(route ?? resolved ?? '');
   for (const copy of copies) if (isLiveCopyState(copy.state) || wipedByLedger(copies, copy.scriptRef)) refs.delete(copy.scriptRef);
-  for (const ref of refs) {
-    const script = await resolveRef?.(ref, { tenantId: scope.tenantId, id: scope.id });
-    if (!script) throw new OtherScriptSilent(ref, 502, 'cannot be reached');
-    scripts.set(ref, inTime(ref, script, deadlineMs));
-  }
-  return scripts;
+  return { refs, own: only };
 }
 
 /**
@@ -181,7 +200,7 @@ export async function ownScriptsSince(admin: HostAdmin, actor: PlatformActorId, 
 /** Admin log rows read at a time. */
 const ROUTES_PAGE = 200;
 /** The rows that say a scope was made, and that the version or the script it ran on changed. */
-const ROUTE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope', 'bindScopeVersion', 'setScopeServingRef'];
+export const ROUTE_ACTIONS: AdminAction[] = ['provisionScope', 'importScope', 'bindScopeVersion', 'setScopeServingRef'];
 
 /**
  * The own script of each version `scope` may have run in by a bind, as the admin log says: of each it was bound to while

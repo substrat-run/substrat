@@ -35,6 +35,15 @@ const ANSWERED_BY_THE_OBJECT_FORM: Readonly<Record<string, readonly [host: strin
 };
 
 /**
+ * The control plane's staff door for a second copy left in a scope's old object, on a script whose `SCOPE` is the
+ * supervisor: the same, through the binding kept for this door alone.
+ */
+const ANSWERED_BY_AN_OLD_OBJECT: typeof ANSWERED_BY_THE_OBJECT_FORM = {
+  '/internal/left-copy': ['leftCopyLocal', 'leftCopyRead'],
+  '/internal/left-copy/empty': ['emptyLeftCopyLocal', 'emptyLeftCopy'],
+};
+
+/**
  * The routes that read one object of the whole deployment, which is no scope: with the host method each calls, the
  * name of that object and the method it is asked. The control plane's signed call names one tenant and one scope, and
  * a supervisor holds it against the pair it has pinned. This object has neither, so no hold can stand for the read.
@@ -69,7 +78,7 @@ function internalRoutes(supplied = false): string[] {
 describe('the control plane routes the supervisor holds', () => {
   const routes = internalRoutes(true);
   const held = new Set(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS));
-  const named = new Set([...Object.keys(ANSWERED_BY_THE_APP), ...Object.keys(ANSWERED_BY_THE_OBJECT_FORM), ...Object.keys(ANSWERED_FOR_THE_DEPLOYMENT)]);
+  const named = new Set([...Object.keys(ANSWERED_BY_THE_APP), ...Object.keys(ANSWERED_BY_THE_OBJECT_FORM), ...Object.keys(ANSWERED_BY_AN_OLD_OBJECT), ...Object.keys(ANSWERED_FOR_THE_DEPLOYMENT)]);
 
   it('holds or names every route, and counts the rest', () => {
     const rest = routes.filter((r) => !held.has(r) && !named.has(r));
@@ -102,10 +111,21 @@ describe('the control plane routes the supervisor holds', () => {
     }
   });
 
+  /** A method's body: from its signature to the first line that closes it at the same indent. */
+  const bodyOf = (text: string, indent: string, name: string) =>
+    text.match(new RegExp(`\\n${indent}(?:async )?${name}\\([^\\n]*\\{\\n([\\s\\S]*?)\\n${indent}\\}`))?.[1] ?? '';
+
+  it('reaches only an old object from a route it names as answered there', () => {
+    for (const [route, [host, scope]] of Object.entries(ANSWERED_BY_AN_OLD_OBJECT)) {
+      const block = (source as string).split(/\n  app\.(?=get|post)/).find((b) => /^(?:get|post)\('/.test(b) && b.includes(`'${route}',`)) ?? '';
+      expect([...block.matchAll(/\bhost\.(\w+)\(/g)].map((m) => m[1]), route).toEqual([host]);
+      const asked = [...bodyOf(hostSource as string, '  ', host).matchAll(/this\.(\w+)\([^)]*\)(?:\.(\w+)\()?/g)].map((m) => m[2] ?? m[1]);
+      expect(asked, host).toEqual(host === 'emptyLeftCopyLocal' ? [scope, 'leftCopyLocal'] : [scope]);
+      expect(bodyOf(scopeSource as string, '    ', scope).trim().split('\n')[0], scope).toBe(`this.assertObjectForm('${scope}');`);
+    }
+  });
+
   it('reaches only the object form from a route it names as answered there', () => {
-    /** A method's body: from its signature to the first line that closes it at the same indent. */
-    const bodyOf = (text: string, indent: string, name: string) =>
-      text.match(new RegExp(`\\n${indent}async ${name}\\([^\\n]*\\{\\n([\\s\\S]*?)\\n${indent}\\}`))?.[1] ?? '';
     for (const [route, [host, scope]] of Object.entries(ANSWERED_BY_THE_OBJECT_FORM)) {
       const block = (source as string).split(/\n  app\.(?=get|post)/).find((b) => b.startsWith(`post('${route}'`)) ?? '';
       expect(block, route).toContain(`facetMoveHost(c.env, '${host}')`);

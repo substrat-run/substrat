@@ -36,6 +36,8 @@ const ROUTES: readonly [string, string, unknown][] = [
   ['POST', '/internal/facet-rollback', { tenantId: T, scopeId: S }],
   ['POST', '/internal/facet-rollback/request', { scopeId: S }],
   ['POST', '/internal/facet-rollback/withdraw', { scopeId: S }],
+  ['GET', '/internal/left-copy', undefined],
+  ['POST', '/internal/left-copy/empty', { scopeId: S }],
   ['POST', '/internal/members/invite', {}],
   ['POST', '/internal/import-events', {}],
   ['POST', '/internal/connector-grants', { tenantId: T, scopeId: S }],
