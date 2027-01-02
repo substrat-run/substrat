@@ -3154,7 +3154,7 @@ export const tenantExport = z.object({
    * or a dispute needs, so break-glass keeps it reachable — and audited.
    */
   adminLog: z.array(adminLogEntry).nullable(),
-  /** Each scope's database, as the same `scopeDump` a fork or a pull produces. */
+  /** Each scope's database, as the same `scopeDump` a fork or a pull produces, and after it each plugin's inside it (`inside`). */
   data: z.array(scopeDump),
 });
 export type TenantExport = z.infer<typeof tenantExport>;

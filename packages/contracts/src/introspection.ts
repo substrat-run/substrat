@@ -569,6 +569,9 @@ export const scopeStoreDump = z.object({
 });
 export type ScopeStoreDump = z.infer<typeof scopeStoreDump>;
 
+/** D-84: what was copied is the data of a plugin inside the scope `home`, at that version of the plugin, and the dump's `scopeId` is the plugin's own. */
+export const pluginDataOf = z.object({ home: z.string().min(1), plugin: z.string().min(1), version: z.string().min(1) });
+
 export const scopeDump = z.object({
   tenantId: z.string().min(1),
   scopeId: z.string().min(1),
@@ -582,6 +585,8 @@ export const scopeDump = z.object({
   stores: z.array(scopeStoreDump).default([]),
   /** The text indexes this dump leaves out, unreadable (absent when none, and from an older host). */
   unreadableIndexes: z.array(unreadableIndex).optional(),
+  /** Of a plugin, and then no app's own data: nothing loads it into an app's scope. */
+  inside: pluginDataOf.optional(),
 });
 /** A dump a caller reads back. `stores` is always present; the schema fills `[]`. */
 export type ScopeDump = z.output<typeof scopeDump>;
@@ -700,8 +705,7 @@ export const scopeBackup = z.object({
    * before the field, which therefore never counts as one.
    */
   erasureEpoch: z.number().int().nonnegative().optional(),
-  /** D-84: this copy is of a plugin inside the scope `home`, at that version of the plugin, and `scopeId` is the plugin's own. */
-  inside: z.object({ home: z.string().min(1), plugin: z.string().min(1), version: z.string().min(1) }).optional(),
+  inside: pluginDataOf.optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 

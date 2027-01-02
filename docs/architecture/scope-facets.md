@@ -2130,7 +2130,9 @@ call: the scope's object checks the export, the load and the deletion itself, an
   it the erasure stays owed and the access request fails, and neither answers that the plugin holds nothing. To finish such an erasure, upload the
   app with the plugin again, or delete the plugin's data. What a plugin erases of its own rows is what its model declares (`erasable`, `erasure`),
   as for any app. One that declares nothing has its events redacted and its rows left, and the receipt names its module (`remaining.undeclared`, and in words).
-- **A tenant's export does not reach it yet, so it refuses** instead of passing it over.
+- **A tenant's export and a scope's hold the data of each plugin inside**, taken out or not, as a dump of its own beside the scope's: in `data` of a tenant's, in `plugins` of a
+  scope's. `inside` says which plugin, in which scope and at which version. It is masked as the scope's rows are, and counts towards the one size a file may have. An
+  export is refused where the plugin cannot be read or a copy is being loaded into it. Such a dump is not loaded into an app's scope.
 - **A copy of a plugin's data** (`plugin-copies.ts`) is one whole export, sealed with the home scope's keys, since a person's
   erasure is the home scope's. It is filed under the home scope, apart from that scope's own copies, and says which plugin it is of, inside which
   scope and at which version. Where that and its place differ, it is not read. It ends after 30 days (`PLUGIN_COPY_TTL_MS`). Until then a row the plugin
@@ -2147,8 +2149,8 @@ call: the scope's object checks the export, the load and the deletion itself, an
   and promote right after. A script that does not carry the plugin cannot copy its data: bring back the version the data has first.
 - **Install nothing before the control plane you would step back to has this code.**
 
-Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,
-its export and the snapshot before a promote have none of the plugin's data, and the answer of a promote does not list the copies it took of a plugin. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
+Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope
+and the snapshot before a promote have none of the plugin's data, and the answer of a promote does not list the copies it took of a plugin. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
 an erasure, a reap or a move.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request

@@ -1,5 +1,6 @@
 import { deletePlugin, installPlugin, removePlugin } from '../src/plugin-install.js';
 import { copyPlugin, laterPluginVersion, PLUGIN_COPY_TTL_MS } from '../src/plugin-copies.js';
+import { weighExport } from '../src/held-export.js';
 import { createR2BackupStore } from '../src/r2-backups.js';
 import type { ScopeBackupStore } from '../src/backups.js';
 import { fakeBucket } from './fake-r2-bucket.js';
@@ -646,6 +647,52 @@ describe('an app\'s serving script and the plugin it holds', () => {
       const { review } = (await (await plane(NEXT).request(`/verticals/acme%2Fboard/versions/${runs.id}/migrations?base=${runs.id}`, { headers: json })).json()) as any;
       expect(await release(undefined, { acknowledge: { withoutCopy: true, review } })).toMatchObject({ status: 200, uploads: 1 });
       expect(await version()).toBe('1.1.0');
+    });
+
+    it("is in a team's export and in its scope's, masked as the app's own rows are, and no such file lacks it in silence", async () => {
+      const people = (name: string) => [{ name, ddl: `CREATE TABLE ${name} (email TEXT)`, columns: ['email'], rows: [['anna@example.com']] }];
+      let reads = true;
+      Object.assign(app, {
+        exportScope: async () => people('boards'),
+        exportScopeStamped: async () => ({ tables: people('boards') }),
+        exportPlugin: async () => {
+          if (!reads) throw new ControlPlaneError(503, 'the script carries no pad@1');
+          return { version: '1.1.0', tables: people('pads') };
+        },
+      });
+      const of = async (path: string) => {
+        const res = await plane(BOARD, { resolveVertical: async () => app, resolveVerticalRef: async () => app }).request(`/tenants/${t}/${path}`, { headers: json });
+        return { status: res.status, body: (await res.json()) as any };
+      };
+      const [held] = await host.admin.scopePlugins(staff, t, home);
+      const inside = { home, plugin: 'pad@1', version: '1.1.0' };
+      const email = (dump: any, table: string) => dump.tables.find((x: { name: string }) => x.name === table).rows[0][0];
+
+      const team = await of('export');
+      expect(team.status, JSON.stringify(team.body).slice(0, 400)).toBe(200);
+      const at = team.body.data.findIndex((d: { scopeId: string }) => d.scopeId === home);
+      const [own, plugin] = team.body.data.slice(at, at + 2);
+      expect([own.inside, plugin.inside, plugin.scopeId]).toEqual([undefined, inside, held!.scopeId]);
+      expect(email(plugin, 'pads')).toBe(email(own, 'boards'));
+      expect(email(plugin, 'pads')).not.toBe('anna@example.com');
+
+      // Taken out, it still holds the data.
+      await call('plugins/remove', { plugin: 'pad@1' });
+      const full = await of(`scopes/${home}/export?full=true`);
+      expect([full.status, full.body.plugins.map((p: any) => [p.inside, email(p, 'pads')])]).toEqual([200, [[inside, 'anna@example.com']]]);
+      const loaded = await call('restore', full.body.plugins[0]);
+      expect([loaded.status, loaded.body.detail]).toEqual([422, expect.stringMatching(/the data of the plugin 'pad@1', not of an app/)]);
+
+      reads = false;
+      for (const path of ['export', `scopes/${home}/export`]) expect((await of(path)).status, path).toBe(503);
+      reads = true;
+      const [removed] = await host.admin.scopePlugins(staff, t, home);
+      await host.admin.recordScopePlugin(staff, t, home, 'pad@1', removed!, { ...removed!, state: 'loading', copy: 'x' });
+      expect((await of('export')).body.detail, 'it may hold a person who was erased').toMatch(/is being loaded/);
+      await host.admin.recordScopePlugin(staff, t, home, 'pad@1', { ...removed!, state: 'loading', copy: 'x' }, removed!);
+
+      expect(() => weighExport({ bytes: 0, max: 15 }, people('pads'), 'x')).toThrow(/too large/);
+      expect(() => weighExport({ bytes: 0, max: 16 }, people('pads'), 'x')).not.toThrow();
     });
 
     it('has no copy of an app pinned to a jurisdiction', async () => {

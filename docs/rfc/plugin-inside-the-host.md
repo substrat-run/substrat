@@ -172,7 +172,7 @@ The column "What exists" is what was there when this was written.
 | **Restore the plugin** | Its own copy is loaded into its own scope. Everybody erased since the copy is erased in it again before the plugin opens, and until then no install opens it. | The restore door, tried in PR 1's suite. **Known fault:** a load drops the host's binding, so the host is refused until the next pass over scopes writes it again. PR 8 writes it in the same call. A copy is loaded only into a scope of the same plugin, which PR 8 checks. |
 | **Restore the host** | The plugin is **not** rewound. Notes may then name an item the host no longer has. | D-84 says so. A copy of a host carries no child (read). |
 | **Erase a person** | The erasure in the host goes on to each of its plugin scopes, under the same person's id. One that cannot be reached is owed and tried again, as now. If a plugin never answers, staff delete its scope, which pays the debt. | The redact door exists. The step from host to plugin child is **new**: today the search for an app's plugins passes over scopes of the same app, and this child is one (read). |
-| **Export** | The plugin's scope has an export of its own. The host's export says that a plugin scope exists and is not in it. | The export door (read). |
+| **Export** | The host's export holds the plugin's data as a dump of its own, which says which plugin it is of. | The export door (read). |
 | **Delete the host** | Refused while it has a plugin's data, by a person or by a deadline. Staff delete that data first. | New. |
 
 **Erasing a person must be built before the first install that is not a test.** It is the one row where doing

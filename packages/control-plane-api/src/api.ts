@@ -413,7 +413,7 @@ import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallReque
 import { configKeysRefusal, issuerOnlyConfigKeyOf } from './issuer-config.js';
 import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
-import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
+import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport, weighExport, type ExportBudget } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
 import { isRouteMiss, AUDITED_CALL_DEADLINE_MS, COPY_MAX_BYTES, CopyNeverStill, CopyNotCarried, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type PluginAt, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
@@ -17966,6 +17966,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   });
 
+  /**
+   * D-84: the data of each plugin inside `scope`, taken out or not, as further dumps of the same file. One that cannot be
+   * read refuses the file, which never lacks a plugin in silence.
+   */
+  const pluginDumpsOf = async (
+    c: ReqCtx,
+    scope: Scope,
+    vertical: VerticalClient | undefined,
+    budget: ExportBudget,
+    view: (tables: ScopeDumpTable[]) => ScopeDumpTable[] | Promise<ScopeDumpTable[]>,
+  ): Promise<ScopeDump[]> => {
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    if (!vertical) {
+      await assertNoPluginInside(admin, actor, [scope], 'no deployment of the app was reached, so the file would lack it');
+      return [];
+    }
+    // Until the load ended, it may hold a person who was erased.
+    const loading = (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state === 'loading');
+    if (loading) throw substratError('conflict', `a copy of '${loading.plugin}' is being loaded into scope ${scope.id}: finish that first, or delete the data`);
+    const dumps: ScopeDump[] = [];
+    for (const at of await pluginsHolding({ admin, actor }, scope, vertical)) {
+      const { version, tables } = await vertical.exportPlugin(at);
+      weighExport(budget, tables, `the data of '${at.plugin}' in scope ${scope.id}`);
+      refuseSealedExport(tables, at.scopeId);
+      dumps.push({
+        tenantId: scope.tenantId, scopeId: at.scopeId, capturedAt: new Date().toISOString(), stores: [],
+        tables: await view(tables), inside: { home: scope.id, plugin: at.plugin, version },
+      });
+    }
+    return dumps;
+  };
+
   // The governed pull (preview-and-snapshots.md §6/§8) — the ONE route that
   // deliberately hands scope BYTES to the caller, which is why every §6 layer sits
   // on it: staff-only (not in BUILDER_ROUTES), K-3 cross-checked, K-24 audited (the
@@ -17997,14 +18029,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // one canonical path either way.
       const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
       const vertical = await verticalForScope(c, scope);
-      const read = vertical ? await readScopeForExport(vertical, scopeId, exportBudget(), { retry: retryTransient }) : dump.tables;
+      const budget = exportBudget();
+      const read = vertical ? await readScopeForExport(vertical, scopeId, budget, { retry: retryTransient }) : dump.tables;
       refuseSealedExport(read, scopeId);
       const tables = viewedDumpTables(read, full);
       if (full) {
         // Store tables are opaque. The platform reads them from the store script (#2207); a
         // store it cannot name or reach refuses the pull rather than omitting it.
         const stores = (await exportPlatformStores(c, scope)) ?? dump.stores;
-        return c.json(jsonDump({ ...dump, tables, stores, masked: false }));
+        const plugins = await pluginDumpsOf(c, scope, vertical, budget, (own) => viewedDumpTables(own, full));
+        return c.json({ ...jsonDump({ ...dump, tables, stores, masked: false }), ...(plugins.length > 0 ? { plugins: plugins.map((p) => jsonDump(p)) } : {}) });
       }
       // One pseudonymizer for the whole response (#1034): the same customer has to read
       // the same in their own row, in every event payload that quoted them, and in the
@@ -18013,7 +18047,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const mask = await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
       // A masked pull cannot see inside a scope store, so it ships none rather than
       // the raw tables beside pseudonymized scope rows.
-      return c.json(jsonDump({ ...dump, tables: await maskDump(tables, mask), stores: [], masked: true }));
+      const plugins = await pluginDumpsOf(c, scope, vertical, budget, (own) => maskDump(viewedDumpTables(own, full), mask));
+      return c.json({ ...jsonDump({ ...dump, tables: await maskDump(tables, mask), stores: [], masked: true }), ...(plugins.length > 0 ? { plugins: plugins.map((p) => jsonDump(p)) } : {}) });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -18066,7 +18101,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `global scopes individually, or wait for a per-jurisdiction path.`,
       );
     }
-    await assertNoPluginInside(c.var.admin, actor, scopes, 'a tenant export does not read it yet, so the file would lack it; nothing was read');
 
     const full = c.req.query('full') === 'true';
     try {
@@ -18117,6 +18151,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // plane, and a store that cannot be named refuses the export rather than leave it out.
           stores: mask ? [] : ((await exportPlatformStores(c, scope)) ?? dump.stores),
         });
+        data.push(...(await pluginDumpsOf(c, scope, vertical, budget, async (own) => (mask ? maskDump(viewedDumpTables(own, full), mask) : viewedDumpTables(own, full)))));
       }
 
       // The admin log is FULL-only (#36): it records what STAFF did, so it is not the
@@ -18269,6 +18304,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const raw: unknown = await c.req.json();
     const dump = scopeDump.parse(raw);
+    if (dump.inside) return refuseStatus(c, 422, `restore refused: this is the data of the plugin '${dump.inside.plugin}', not of an app. A plugin's own copies are loaded with plugins/load`);
     // #1869: where the uploaded file says it came from, when the caller had to set the dump's
     // own `scopeId` to something else. A hint for the grant re-point ONLY: the dump's
     // `tenantId`/`scopeId` below still choose the keys that open its sealed payloads.

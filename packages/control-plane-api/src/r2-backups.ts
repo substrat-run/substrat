@@ -140,7 +140,6 @@ function expiryKey(expiresAt: string, tenantId: string, scopeId: string, capture
 const backupManifest = scopeDump.omit({ tables: true }).extend({
   format: z.literal('paged'),
   erasureEpoch: z.number().int().nonnegative().optional(),
-  inside: scopeBackup.shape.inside,
   stageId: z.string().min(1),
   entries: z.number().int().positive(),
   tables: z.number().int().nonnegative(),
