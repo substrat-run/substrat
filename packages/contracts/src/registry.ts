@@ -738,6 +738,13 @@ export const promotionAcknowledgement = z.object({
    */
   copySkipped: z.array(z.string().min(1).max(64)).min(1).max(1000).optional(),
   /**
+   * D-84: the release brings another version of the plugin inside the app, and no copy of the plugin's data could be
+   * taken in these installs, each with the reason to go on: the new version opens that data uncopied. Read only for an
+   * install whose copy was tried in this promote and failed. A confined caller sending it is refused. Recorded with the
+   * promote's other acknowledgements.
+   */
+  pluginNoCopy: z.array(z.object({ scopeId: z.string().min(1).max(64), reason: z.string().trim().min(1).max(500) }).strict()).min(1).max(100).optional(),
+  /**
    * K-79 (amended 2026-12-26): release a version that changes the database onto installs that get no
    * safety copy at all (a listed app's, an earlier major's, a platform-owned app's past the copy cap),
    * acknowledged in the counts its refusal named (`pre_promote_no_copy`): this many installs in this

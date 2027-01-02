@@ -152,6 +152,69 @@ describe('r2 scope-backup store (#493)', () => {
  * (a truncated object must still parse up to its last newline), the self-describing key,
  * and the refusal to claim a write that never happened.
  */
+describe("a copy of a plugin's data, filed under the scope it is inside (D-84)", () => {
+  const NOW = () => new Date('2026-08-08T00:00:00.000Z');
+  const home = { tenantId: 'ten1', scopeId: 'sc1' };
+  const ended = '2026-08-07T00:00:00.000Z';
+  const later = '2026-09-07T00:00:00.000Z';
+  const day = (d: string) => `2026-07-${d}T00:00:00.000Z`;
+  const keep = async (store: ScopeBackupStore, capturedAt: string, plugin: string, expiresAt?: string) => {
+    const { tables, ...header } = dumpAt(capturedAt, 'ten1', 'plugin-scope');
+    const writer = store.begin({ vertical: 'todo', header, inside: { home: 'sc1', plugin, version: '1.0.0' }, readBack: true, ...(expiresAt ? { expiresAt } : {}) });
+    await writer.put('s', 0, { kind: 'page', tables });
+    return writer.commit({ stageId: 's', entries: 1, tables: 1, storeEntries: [] });
+  };
+
+  it("is listed and read only when asked for that plugin, and counts as the home's", async () => {
+    const { bucket } = fakeBucket(1);
+    const store = createR2BackupStore(bucket, { now: NOW });
+    const taken = await keep(store, day('01'), '@acme/notes@0', later);
+    expect(taken).toMatchObject({ scopeId: 'plugin-scope', inside: { home: 'sc1', plugin: '@acme/notes@0', version: '1.0.0' }, expiresAt: later });
+    expect(await store.list({ ...home, inside: '@acme/notes@0' })).toEqual([taken]);
+    expect(await store.get({ ...home, inside: '@acme/notes@0', capturedAt: day('01') })).toMatchObject({ header: { scopeId: 'plugin-scope' }, inside: taken.inside });
+    for (const other of [{}, { inside: 'notes@1' }]) {
+      expect(await store.list({ ...home, ...other })).toEqual([]);
+      expect(await store.get({ ...home, ...other, capturedAt: day('01') })).toBeNull();
+    }
+    expect(await store.holds(home)).toBe(true);
+  });
+
+  it('is not read where it says it is of another plugin, or of none', async () => {
+    const { bucket, objects } = fakeBucket();
+    const store = createR2BackupStore(bucket, { now: NOW });
+    await keep(store, day('01'), 'notes@0');
+    await putDump(store, null, dumpAt(day('01')));
+    const [own, plugins] = [`scopes/ten1/sc1/${day('01')}.json`, `scopes/ten1/sc1/inside/notes%400/${day('01')}.json`];
+    const [asOwn, asPlugins] = await Promise.all([own, plugins].map(async (key) => (await bucket.get(key))!.text()));
+    await bucket.put(own, asPlugins!);
+    await bucket.put(plugins, asOwn!);
+    expect(objects.size).toBe(4);
+    await expect(store.get({ ...home, capturedAt: day('01') })).rejects.toThrow("says it is of 'notes@0' inside sc1");
+    await expect(store.get({ ...home, inside: 'notes@0', capturedAt: day('01') })).rejects.toThrow('says it is of no plugin');
+  });
+
+  it("goes at its own end, by age, and with the home's, each whole and no other", async () => {
+    const { bucket, objects } = fakeBucket(1);
+    const store = createR2BackupStore(bucket, { now: NOW });
+    const left = async () => (await store.list({ ...home, inside: 'notes@0' })).map((b) => b.capturedAt);
+    await keep(store, day('01'), 'notes@0', ended);
+    await keep(store, day('02'), 'notes@0', later);
+    expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(1);
+    expect(await left()).toEqual([day('02')]);
+
+    await keep(store, day('30'), 'notes@0');
+    expect(await pruneScopeBackups(bucket, { olderThanDays: 30, now: NOW }), 'its manifest and its entry').toBe(2);
+    expect(await left()).toEqual([day('30')]);
+
+    await store.endAll({ ...home, expiresAt: ended });
+    // One taken after the home's deletion was taken back is not among them.
+    await keep(store, day('31'), 'notes@0');
+    await pruneEndedScopeBackups(bucket, { now: NOW });
+    expect(await left()).toEqual([day('31')]);
+    expect([...objects.keys()].filter((k) => k.startsWith('scopes/'))).toHaveLength(2);
+  });
+});
+
 describe('r2 access-log sink (K-24)', () => {
   // Hand-built ULIDs: 26 chars of Crockford base32 (no I/L/O/U), ordered by their tail
   // so the batch below is chronological the way a real drain's read would be.

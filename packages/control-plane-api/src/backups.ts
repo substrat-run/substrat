@@ -92,6 +92,8 @@ export interface StoredScopeBackup {
   entries: number;
   entry(index: number): Promise<ScopeBackupScopeEntry>;
   storeEntries: ScopeBackupStoreEntries[];
+  /** Which plugin the copy is of, where it is one's (`ScopeBackup.inside`). */
+  inside?: ScopeBackup['inside'];
   /** Page `seq` of a store's chain, as `storeEntries` names it. */
   storePage(store: Pick<ScopeBackupStoreEntries, 'stageId'>, seq: number): Promise<ScopeDumpPageTable[]>;
 }
@@ -155,8 +157,10 @@ export interface ScopeBackupStore {
    * `erasureEpoch`: the scope's erasure epoch, read before the copy's first page and kept in its manifest.
    * `readBack` (#4698): the copy is one a retirement relies on, so its `commit` reads every entry and the manifest back
    * and refuses one that does not match what was written. An ordinary backup does not, and makes no read.
+   * `inside` (D-84): a copy of a plugin inside the scope `inside.home`. It is filed under that scope, apart from its own
+   * copies: `list` and `get` answer it only when asked for the plugin, and what ends or counts the scope's copies reaches it too.
    */
-  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string; erasureEpoch?: number; readBack?: boolean }): ScopeBackupWriter;
+  begin(input: { inside?: NonNullable<ScopeBackup['inside']>; vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string; erasureEpoch?: number; readBack?: boolean }): ScopeBackupWriter;
   /**
    * Read one held copy back as `begin({ readBack: true })` does at its commit: every entry against the digest stored with
    * it. Rejects with `CopyUnverified` (or `CopyReadBackOverBudget`) when it does not match, and for a copy with no digests.
@@ -164,14 +168,14 @@ export interface ScopeBackupStore {
    */
   verify?(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<void>;
   /** Every backup held for one scope whose end has not passed, newest first. */
-  list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
+  list(input: { tenantId: string; scopeId: string; /** The copies of this plugin inside the scope, in place of its own. */ inside?: string }): Promise<ScopeBackup[]>;
   /**
    * Whether anything is stored for the scope: a copy that has ended and one that never finished
    * included, until its bytes are deleted. Not what a reader may use, which is `list`.
    */
   holds(input: { tenantId: string; scopeId: string }): Promise<boolean>;
   /** One backup, by its capture time. Null when no such copy is held, or its end has passed. */
-  get(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<StoredScopeBackup | null>;
+  get(input: { tenantId: string; scopeId: string; capturedAt: string; inside?: string }): Promise<StoredScopeBackup | null>;
   /**
    * Give every copy held for one scope an end (K-84): the scope is being deleted, and no copy of it is
    * kept for good. It reaches a copy that never finished too. A copy whose own end is sooner keeps it,

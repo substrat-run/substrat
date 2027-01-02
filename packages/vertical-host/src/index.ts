@@ -1628,7 +1628,15 @@ const pluginProvisionBody = pluginOfHomeBody
     existing: z.literal(true).optional(),
   })
   .strict();
-const pluginRestoreBody = pluginScopeRef.extend({ tenantId: tenantIdOf, tables: dumpTables }).strict();
+const pluginRestoreBody = pluginOfHomeBody
+  .extend({
+    tables: dumpTables,
+    /** The scope of the plugin's the copy was taken of. */
+    sourceScopeId: scopeIdOf.optional(),
+    /** The marker the removal before it answered: the load is refused if the store was loaded or written since. */
+    expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable() }).strict().optional(),
+  })
+  .strict();
 
 const configureBody = z.object({
   tenantId: tenantIdOf,
@@ -4538,9 +4546,12 @@ export function mountPlatformSurface<Env extends object>(
     return c.json(await pluginView(await signedHostFor(c), plugin).pluginStateLocal(scopeId));
   });
 
-  app.get('/internal/plugins/export', async (c) => {
-    const { scopeId, plugin } = pluginScopeRef.parse(c.req.query());
-    return c.json(jsonTables(await pluginView(await signedHostFor(c), plugin).exportScopeLocal(scopeId)));
+  app.post('/internal/plugins/export', async (c) => {
+    const at = pluginOfHomeBody.parse(await c.req.json());
+    const view = pluginView(await signedHostFor(c), at.plugin);
+    await refuseAnothersPlugin(view, at);
+    const { version } = pluginHere(at.plugin);
+    return c.json({ version, tables: jsonTables(await view.exportScopeLocal(at.scopeId)) });
   });
 
   // The plugin's own copy, loaded back. The load drops the binding to the home scope, which is the directory's to
@@ -4548,12 +4559,17 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/plugins/restore', async (c) => {
     const body = pluginRestoreBody.parse(await c.req.json());
     const view = pluginView(await signedHostFor(c), body.plugin);
-    const { tables } = await view.restoreScopeLocal(body.scopeId, body.tables, { tenantId: body.tenantId, roles: pluginHere(body.plugin).roles });
+    await refuseAnothersPlugin(view, body);
+    const { tables } = await view.restoreScopeLocal(body.scopeId, body.tables, {
+      tenantId: body.tenantId, roles: pluginHere(body.plugin).roles, ...(body.sourceScopeId ? { sourceScopeId: body.sourceScopeId, exact: true } : {}),
+      ...(body.expect ? { expect: body.expect } : {}),
+    });
     return c.json({ tables });
   });
 
   // Out of the app: the home's record first, so no new call starts, then the binding. The data stays. A plugin
   // this script no longer carries has no code to take its binding away with, and answers nobody either way.
+  // `marker`: the store as it is shut, for a load after it (`expect`).
   app.post('/internal/plugins/remove', async (c) => {
     const { tenantId, scopeId, home, plugin } = pluginOfHomeBody.parse(await c.req.json());
     const view = pluginView(await signedHostFor(c), plugin);
@@ -4565,7 +4581,8 @@ export function mountPlatformSurface<Env extends object>(
     const state = await view.pluginStateLocal(scopeId);
     const unbound = state.carried === 'yes' && !state.deleted;
     if (unbound) await view.applyContractBindingsLocal(tenantId, scopeId, []);
-    return c.json({ removed: held, unbound });
+    const marker = unbound ? await view.loadMarkerLocal?.(scopeId) : undefined;
+    return c.json({ removed: held, unbound, ...(marker ? { marker: { loadStamp: marker.loadStamp, revision: marker.revision } } : {}) });
   });
 
   // What the plugin's scope holds of one person, erased or read. It runs the plugin's code, which its own modules'

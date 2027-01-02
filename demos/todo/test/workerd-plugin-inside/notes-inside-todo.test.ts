@@ -109,9 +109,18 @@ describe('Notes inside Todo', () => {
     expect((await platform('restore', { ...at, tables: todo })).status).toBe(200);
     expect(await texts()).toEqual(['first']);
 
-    const copy = (await platform(`plugins/export?scopeId=${notes}&plugin=${PLUGIN}`)).body;
+    const copy = (await platform('plugins/export', ref)).body;
+    expect(copy.version, 'the version of Notes whose data it is').toMatch(/^0\.\d+\.\d+$/);
     await write('second');
-    expect((await platform('plugins/restore', { tenantId: ref.tenantId, scopeId: notes, plugin: PLUGIN, tables: copy })).status).toBe(200);
+    // A load is held to the store as the removal before it left it, so one that lands after another's is refused.
+    const { marker } = (await platform('plugins/remove', ref)).body;
+    const load = () => platform('plugins/restore', { ...ref, tables: copy.tables, expect: marker });
+    expect((await load()).status).toBe(200);
+    expect((await install({ existing: true })).status).toBe(201);
+    await write('after');
+    expect((await load()).status, 'late').toBe(412);
+    expect(await texts()).toEqual(['after', 'first']);
+    expect((await platform('plugins/restore', { ...ref, tables: copy.tables })).status).toBe(200);
     expect(await texts(), 'shut until it is bound again').toBe(403);
     expect((await install({ existing: true })).status).toBe(201);
     expect(await texts()).toEqual(['first']);
@@ -122,7 +131,7 @@ describe('Notes inside Todo', () => {
     await write('kept');
     const record = (await (e.AUTH.get(e.AUTH.idFromName(at.tenantId)) as unknown as Directory).getScopeConfig(at.scopeId))[pluginSetting(PLUGIN)]!;
     expect((await platform('plugins/delete-scope', ref)).status).toBe(409);
-    expect((await platform('plugins/remove', ref)).body).toEqual({ removed: true, unbound: true });
+    expect((await platform('plugins/remove', ref)).body).toEqual({ removed: true, unbound: true, marker: { loadStamp: null, revision: expect.any(String) } });
     // The contract is no longer answered here, so the call goes the way to another app, which needs more than this session.
     expect(await texts()).toBe(401);
     // And the plugin's own scope refuses its old home, whatever that home's settings say.
@@ -143,10 +152,10 @@ describe('Notes inside Todo', () => {
     await write('kept');
     // Notes keys no event to a person, so its one event is made to name one, through the plugin's own copy.
     const who = ulid();
-    const copy = (await platform(`plugins/export?scopeId=${notes}&plugin=${PLUGIN}`)).body as { name: string; columns: string[]; rows: unknown[][] }[];
+    const copy = (await platform('plugins/export', ref)).body.tables as { name: string; columns: string[]; rows: unknown[][] }[];
     const outbox = copy.find((table) => table.name === '_substrat_outbox')!;
     for (const [column, value] of [['subject_id', who], ['pii_class', 'pseudonymous']] as const) outbox.rows[0]![outbox.columns.indexOf(column)] = value;
-    expect((await platform('plugins/restore', { tenantId: ref.tenantId, scopeId: notes, plugin: PLUGIN, tables: copy })).status).toBe(200);
+    expect((await platform('plugins/restore', { ...ref, tables: copy })).status).toBe(200);
     await install({ existing: true });
     const read = async () => (await platform('plugins/read-subject', { ...ref, subjectId: who })).body;
     const erase = (over: object = {}) => platform('plugins/redact-subject', { ...ref, subjectId: who, ...over });

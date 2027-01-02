@@ -160,7 +160,7 @@ works is a named constant beside the test that proves it.
 
 The plugin's scope has the host's home scope as its parent, and its own object says so from its birth. The directory keeps one
 nullable column on the home scope's row: a list of the plugins inside, each with its major, its scope's id and its state
-(`installing`, `installed`, `removed`). An amendment to D-84 says so, and is the owner's to ratify.
+(`installing`, `installed`, `removed`, and `loading` while a copy of its data is loaded back). An amendment to D-84 says so, and is the owner's to ratify.
 
 The column "What exists" is what was there when this was written.
 
@@ -168,11 +168,11 @@ The column "What exists" is what was there when this was written.
 |---|---|---|
 | **Install** | Made as a child. The plugin's roles are defined in it, never the host's. Nobody is seated, and it has no owner. The contract binding from the host is written in the same call. | The child provision exists (read). That it takes the plugin's roles and no owner is new. |
 | **Update** | §2. | The serve-in-place door (read). |
-| **Remove** | The plugin is shut and its data stays. Staff delete the data later, by name. Until the platform can take a copy of it, they say in writing that there is none. The host's own data is not touched. | The archive, export and reap doors take a scope id (read). That they work for a child alone is assumed. |
-| **Restore the plugin** | Its own copy is loaded into its own scope. | The restore door, tried in PR 1's suite. **Known fault:** a load drops the host's binding, so the host is refused until the next pass over scopes writes it again. PR 8 writes it in the same call. A copy is loaded only into a scope of the same plugin, which PR 8 checks. |
+| **Remove** | The plugin is shut and its data stays. Staff delete the data later, by name. A copy is taken first. Where none can be taken, nothing is deleted unless they say so in writing. The host's own data is not touched. | The archive, export and reap doors take a scope id (read). That they work for a child alone is assumed. |
+| **Restore the plugin** | Its own copy is loaded into its own scope. Everybody erased since the copy is erased in it again before the plugin opens, and until then no install opens it. | The restore door, tried in PR 1's suite. **Known fault:** a load drops the host's binding, so the host is refused until the next pass over scopes writes it again. PR 8 writes it in the same call. A copy is loaded only into a scope of the same plugin, which PR 8 checks. |
 | **Restore the host** | The plugin is **not** rewound. Notes may then name an item the host no longer has. | D-84 says so. A copy of a host carries no child (read). |
 | **Erase a person** | The erasure in the host goes on to each of its plugin scopes, under the same person's id. One that cannot be reached is owed and tried again, as now. If a plugin never answers, staff delete its scope, which pays the debt. | The redact door exists. The step from host to plugin child is **new**: today the search for an app's plugins passes over scopes of the same app, and this child is one (read). |
-| **Export** | The plugin's scope has an export of its own. The host's export says that a plugin scope exists and is not in it. | The export door (read). |
+| **Export** | The host's export holds the plugin's data as a dump of its own, which says which plugin it is of. | The export door (read). |
 | **Delete the host** | Refused while it has a plugin's data, by a person or by a deadline. Staff delete that data first. | New. |
 
 **Erasing a person must be built before the first install that is not a test.** It is the one row where doing
@@ -261,7 +261,7 @@ The order is what gives a plugin in TEST soonest. The biggest risk is tried firs
 | 4 | **The control plane adds an admitted plugin to a host's upload.** At all four calls, with the digest taken again, the size limit, the class kept in every later upload, the plugin's release kept, and the way to serve the host without it. Behind a setting that names the pairs, off everywhere. Same owner only. | medium | 2, 3 |
 | 5 | **[CHECKPOINT] Install.** The directory column, the plugin's scope made with its roles and the binding, a staff door. Every platform request from a plugin's scope is refused. So is every door without a route for one (restore, rewind, snapshot, copy, move), with a test that walks the doors. A migration for a person to read. | large | 4 |
 | 6 | **The door finds the child.** `peerAs` by contract goes to the child, with roles for this call, and parses the answer. | medium | 2, 5 |
-| 7 | **First light in TEST.** Todo and Notes pushed, the pair named in TEST's setting, a throwaway tenant, a page with the steps. The first step measures the limit on processor time, before the pair is named. | small | 6, and the facets trial in TEST |
+| 7 | **First light in TEST.** Todo and Notes pushed, the pair named in TEST's setting, a throwaway tenant, a page with the steps. The first step measures the limit on processor time, on a pair made for it (§9). | small | 6, and the facets trial in TEST |
 | 8 | **Remove and restore.** A staff door for remove, and a restore into a plugin's scope that writes the binding again and compares the plugin. | medium | 5 |
 | 9 | **Erasing a person reaches the plugin.** Notes declares what happens to its notes. Also what an export of the host says about its plugin. | medium | 5 |
 
@@ -319,7 +319,7 @@ list of pairs is a setting, as the other trials have, and it goes away with the 
 
 1. A plugin's facet on the edge. All of this is local workerd.
 2. A limit on processor time, and what a plugin that computes does to its host and to other scopes. Local
-   workerd does not hold the limit. **It must be measured on the edge before any plugin is switched on**, in TEST's trial first.
+   workerd does not hold the limit. **It must be measured on the edge before any plugin is switched on**, in TEST's trial first: on a pair of throwaway apps made for it, since no script has the plugin's class before a pair is named.
 3. A host script that holds a plugin's text: what it adds to the script's size and its start.
 4. A plugin that means harm (§1), and each of the limits in §4.
 5. An older host that meets a plugin's scope. The design says it is refused. PR 2 and PR 4 must show it.

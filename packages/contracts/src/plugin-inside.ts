@@ -170,8 +170,20 @@ export type PluginInstalled = z.infer<typeof pluginInstalled>;
  * A plugin, as the directory records it on the scope it is installed into: what was installed, and how far it came.
  * `installing` is written before the app is asked, so an install that stops between is known, and is finished by the same
  * install or by a removal. `removed` stays for as long as the plugin's data is there to delete or to install again.
+ * `loading`: a copy of its data (`copy`, when it was taken) is being loaded back. It may hold a person erased since, so
+ * only the load opens it again, once it erased them: no install and no removal does, and its data may be deleted.
+ * `version`: the plugin's version the data was last opened at. Another one may migrate it, so an upload that brings one
+ * asks for a copy first. Absent is not known, which counts as another.
+ * `run`: the one call that may be installing it or loading the copy now, and until when. Until then no other call changes it.
+ * `noCopy`: why no copy could be taken of data that staff delete all the same.
  */
-export const scopePlugin = pluginInstalled.extend({ state: z.enum(['installing', 'installed', 'removed']) });
+export const scopePlugin = pluginInstalled.extend({
+  state: z.enum(['installing', 'installed', 'removed', 'loading']),
+  copy: z.string().min(1).optional(),
+  version: z.string().min(1).optional(),
+  run: z.object({ id: z.string().min(1), until: z.string().min(1) }).optional(),
+  noCopy: z.string().min(1).optional(),
+});
 export type ScopePlugin = z.infer<typeof scopePlugin>;
 /** All of them: one entry a plugin. */
 export const scopePlugins = z.array(scopePlugin);

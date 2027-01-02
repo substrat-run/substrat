@@ -35,6 +35,12 @@ const cellSize = (cell: unknown): number => {
 };
 const rowSize = (row: readonly unknown[]): number => row.reduce<number>((n, cell) => n + cellSize(cell), 0);
 
+/** Count tables read whole into the file, or refuse what would take it past its size. `what` names them. */
+export function weighExport(budget: ExportBudget, tables: readonly ScopeDumpTable[], what: string): void {
+  budget.bytes += tables.reduce((n, t) => n + t.rows.reduce((m, row) => m + rowSize(row), 0), 0);
+  if (budget.bytes > budget.max) throw new ControlPlaneError(413, `with ${what} the export is too large for one file, which holds ${budget.max / 1024 ** 2} MiB of data`);
+}
+
 /** `source` without the verbs that open a capture. */
 const quietly = (source: TransferEnds['source']): TransferEnds['source'] => ({
   exportScope: (...args) => source.exportScope(...args),

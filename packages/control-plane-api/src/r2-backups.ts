@@ -18,6 +18,7 @@ import {
   directoryDump,
   jsonTables,
   mergeDumpPages,
+  scopeBackup,
   scopeDump,
   scopeDumpChange,
   scopeDumpPageTable,
@@ -105,6 +106,14 @@ function backupKey(tenantId: string, scopeId: string, capturedAt: string): strin
 function entryKey(tenantId: string, scopeId: string, capturedAt: string, stageId: string, seq: number): string {
   return `scopes/${tenantId}/${scopeId}/${capturedAt}/${stageId}/${seq}.json`;
 }
+
+/**
+ * Where a plugin's copies are filed (D-84): `scopes/<tenantId>/<home>/inside/<plugin>/<capturedAt>…`, so one level under the
+ * copies of the scope it is inside. Passed where the keys take a scope: a listing of the home's copies does not see
+ * it, and what ends, counts or ages everything under the home does.
+ */
+const INSIDE = 'inside';
+const filedUnder = (scopeId: string, plugin: string | undefined): string => (plugin === undefined ? scopeId : `${scopeId}/${INSIDE}/${encodeURIComponent(plugin)}`);
 
 function scopePrefix(tenantId: string, scopeId: string): string {
   return `scopes/${tenantId}/${scopeId}/`;
@@ -216,8 +225,9 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       await readBackEntries(tenantId, scopeId, capturedAt, [{ stageId: m.stageId, entries: m.entries }, ...m.storeEntries]);
     },
 
-    begin({ vertical, header, written: before = {}, expiresAt, erasureEpoch, readBack: checked = false }) {
-      const { tenantId, scopeId, capturedAt } = header;
+    begin({ vertical, header, written: before = {}, expiresAt, erasureEpoch, readBack: checked = false, inside }) {
+      const { tenantId, capturedAt } = header;
+      const scopeId = inside ? filedUnder(inside.home, inside.plugin) : header.scopeId;
       // K-79: the end is filed before the first entry, so no part of a copy that has one can outlive
       // it, a copy cut off half-way included. A marker that cannot be written fails the entry.
       let filed: Promise<unknown> | undefined;
@@ -300,10 +310,10 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
           }
           // Before the manifest, so a copy that does not read back is never listed.
           if (checked && !verified) await readBackEntries(tenantId, scopeId, capturedAt, [{ stageId, entries }, ...storeEntries]);
-          const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries, ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) });
+          const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries, ...(erasureEpoch !== undefined ? { erasureEpoch } : {}), ...(inside ? { inside } : {}) });
           size += byteLength(body);
           const leftOut = (header.unreadableIndexes ?? []).map((u) => u.name).slice(0, 10);
-          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}), ...(leftOut.length ? { unreadableIndexes: leftOut } : {}), ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) };
+          const backup: ScopeBackup = { tenantId, scopeId: header.scopeId, ...(inside ? { inside } : {}), vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}), ...(leftOut.length ? { unreadableIndexes: leftOut } : {}), ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) };
           await fileEnd();
           await r2.put(backupKey(tenantId, scopeId, capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
@@ -311,7 +321,8 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
             // manifest. `size` too: the manifest is the smallest part of the copy.
             customMetadata: {
               tenantId,
-              scopeId,
+              scopeId: header.scopeId,
+              ...(inside ? { inside: JSON.stringify(inside) } : {}),
               capturedAt,
               tables: String(tables),
               size: String(size),
@@ -333,8 +344,8 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       };
     },
 
-    async list({ tenantId, scopeId }) {
-      const prefix = scopePrefix(tenantId, scopeId);
+    async list({ tenantId, scopeId, inside }) {
+      const prefix = scopePrefix(tenantId, filedUnder(scopeId, inside));
       const out: ScopeBackup[] = [];
       let cursor: string | undefined;
       do {
@@ -351,9 +362,11 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
           // The key is the fallback address: an object written before the metadata
           // existed (or by a manual upload) still lists rather than vanishing.
           const capturedAt = meta.capturedAt ?? o.key.slice(prefix.length).replace(/\.json$/, '');
+          const of = inside === undefined ? undefined : scopeBackup.shape.inside.parse(JSON.parse(meta.inside ?? 'null') ?? undefined);
           out.push({
             tenantId,
-            scopeId,
+            scopeId: of ? meta.scopeId! : scopeId,
+            ...(of ? { inside: of } : {}),
             vertical: meta.vertical ?? null,
             capturedAt,
             size: meta.size ? Number(meta.size) : o.size,
@@ -375,7 +388,8 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       return (await r2.list({ prefix: scopePrefix(tenantId, scopeId) })).objects.length > 0;
     },
 
-    async get({ tenantId, scopeId, capturedAt }) {
+    async get({ tenantId, scopeId: home, capturedAt, inside }) {
+      const scopeId = filedUnder(home, inside);
       const obj = await r2.get(backupKey(tenantId, scopeId, capturedAt));
       if (!obj || hasEnded(obj.customMetadata)) return null;
       // Parsed through the contract on the way out: a corrupted or hand-edited object
@@ -383,6 +397,7 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       // so a damaged one is refused as a manifest rather than as a whole dump.
       const raw: unknown = JSON.parse(await obj.text());
       if ((raw as { format?: unknown } | null)?.format !== 'paged') {
+        if (inside !== undefined) throw new Error(`backup ${capturedAt} of scope ${scopeId} does not say which plugin it is of`);
         const { tables, ...header } = scopeDump.parse(raw);
         return {
           header,
@@ -397,7 +412,9 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
           },
         };
       }
-      const { format: _, stageId, entries, tables: __, storeEntries, erasureEpoch: ___, ...header } = backupManifest.parse(raw);
+      const { format: _, stageId, entries, tables: __, storeEntries, erasureEpoch: ___, inside: of, ...header } = backupManifest.parse(raw);
+      // Where it is filed and what it says it is are one fact, or it is not loaded: a plugin's copy is never an app's, nor another plugin's.
+      if (of?.plugin !== inside || (of && of.home !== home)) throw new Error(`backup ${capturedAt} of scope ${scopeId} says it is ${of ? `of '${of.plugin}' inside ${of.home}` : 'of no plugin'}`);
       const read = async (at: string, index: number): Promise<ScopeBackupEntry> => {
         const part = await r2.get(entryKey(tenantId, scopeId, capturedAt, at, index));
         if (!part) throw new Error(`backup ${capturedAt} of scope ${scopeId} is missing entry ${index} of ${at}`);
@@ -406,6 +423,7 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       return {
         header,
         entries,
+        ...(of ? { inside: of } : {}),
         // A store's page and a scope's share a shape, so the kind is what says which this is.
         entry: async (index): Promise<ScopeBackupScopeEntry> => {
           const entry = await read(stageId, index);
@@ -427,9 +445,11 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       // entries and no manifest did not finish, or is still being written: it ends like the others.
       const copies = new Map<string, Record<string, string> | undefined>();
       for (const { key, customMetadata } of await listAll(r2, prefix)) {
-        const [name, ...entry] = key.slice(prefix.length).split('/');
-        if (entry.length > 0) copies.set(name!, copies.get(name!));
-        else if (name!.endsWith('.json')) copies.set(name!.slice(0, -'.json'.length), customMetadata ?? {});
+        const parts = key.slice(prefix.length).split('/');
+        // A plugin's copy is addressed under the plugin (`filedUnder`), each by its own name.
+        const name = parts.splice(0, parts[0] === INSIDE ? 3 : 1).join('/');
+        if (parts.length > 0) copies.set(name, copies.get(name));
+        else if (name.endsWith('.json')) copies.set(name.slice(0, -'.json'.length), customMetadata ?? {});
       }
       for (const [capturedAt, meta] of copies) {
         const own = meta?.expiresAt && Date.parse(meta.expiresAt) <= Date.parse(expiresAt) ? meta.expiresAt : undefined;
@@ -1012,14 +1032,17 @@ export async function pruneEndedScopeBackups(bucket: unknown, options: { now?: (
   walk: do {
     const page = await r2.list({ prefix: EXPIRY_PREFIX, ...(cursor ? { cursor } : {}) });
     for (const { key } of page.objects) {
-      const [expiresAt, tenantId, scopeId, capturedAt, ...rest] = key.slice(EXPIRY_PREFIX.length).split('/');
+      const [expiresAt, tenantId, scopeId, ...of] = key.slice(EXPIRY_PREFIX.length).split('/');
       const at = Date.parse(expiresAt ?? '');
-      if (Number.isNaN(at) || !tenantId || !scopeId || !capturedAt || rest.length > 0) {
+      const capturedAt = of.at(-1);
+      // A plugin's copy is two levels further down (`filedUnder`).
+      const known = of.length === 1 || (of.length === 3 && of[0] === INSIDE && of[1]);
+      if (Number.isNaN(at) || !tenantId || !scopeId || !capturedAt || !known) {
         console.error('scope-backup-expiry: not a marker, kept', key);
         continue;
       }
       if (at > now || ended.length >= limit) break walk;
-      ended.push({ marker: key, manifest: backupKey(tenantId, scopeId, capturedAt) });
+      ended.push({ marker: key, manifest: backupKey(tenantId, [scopeId, ...of.slice(0, -1)].join('/'), capturedAt) });
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);

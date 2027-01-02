@@ -2084,7 +2084,8 @@ call: the scope's object checks the export, the load and the deletion itself, an
   app uses as the person, and then writes the plugin into the home scope's settings. It may be repeated, and an
   update, a load or a new script of the app's needs it again. Nobody is seated in the scope: its owner is its own id,
   which no login has.
-- **`export` and `restore`** copy the plugin's scope alone, and a copy of the home scope holds none of it. A load drops the
+- **`export` and `restore`** copy the plugin's scope alone, and a copy of the home scope holds none of it. Both are refused,
+  like `remove`, for another home or tenant than the plugin's own object holds. An export names the version of the plugin. A load drops the
   binding, so every call is refused until the scope is provisioned again. Loading the home scope back leaves the plugin's
   data as it is.
 - **`remove`** takes it out of the home's settings first and then unbinds it. The data stays. **`delete-scope`** is refused
@@ -2101,10 +2102,11 @@ call: the scope's object checks the export, the load and the deletion itself, an
 - **`POST …/plugins`** names that plugin and version again, and is refused for any other. The app's script must carry that very
   version. One that was taken out comes back with the data it had.
 - **`POST …/plugins/remove`** shuts it and keeps its data. **`POST …/plugins/delete-data`** deletes the data of one taken out,
-  for good. The platform keeps no copy of a plugin's data yet, so the caller names the plugin and its scope, and writes both again
-  as `withoutCopy` (`notes@0 <scope id>`); anything else is refused.
+  for good, and names both the plugin and its scope. A copy is taken first, and without one nothing is deleted. Where none can be taken
+  (below), a person may write both again as `withoutCopy` (`notes@0 <scope id>`), and then the data goes with no copy. One is tried all the same, and the answer and the admin log say that there is none and why.
+- **`GET …/plugins/copies?plugin=`** lists the copies, and **`POST …/plugins/load`** loads one back (below).
 - **The record is one column of the row of the scope it is installed into**, `scopes.plugins`: a list, each `installing`,
-  `installed` or `removed`. Today that scope is an app's home scope, and a child scope is refused. One plugin runs there at a time;
+  `installed`, `removed`, or `loading` while a copy is loaded back. Today that scope is an app's home scope, and a child scope is refused. One plugin runs there at a time;
   the list is what a second one would need. A plugin's scope has no row of its own, so no sweep, drain, listing or bill meets it, and
   every route answers its id as one that never was. What walks the host's scope must therefore ask for the record, and says so where it
   cannot reach the plugin. Text there that does not read refuses whatever asked; it never counts as no plugin.
@@ -2113,7 +2115,8 @@ call: the scope's object checks the export, the load and the deletion itself, an
 - **The record is written before the app is asked, both ways**: `installing` on the way in, which a reconcile neither opens nor
   closes, and `removed` on the way out, which one closes again. The entry is cleared only once the plugin's own object says that it
   holds nothing. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
-  refused. The contracts and the app's operation in the record are those of the install, and they hold until an install again
+  refused. An install names itself in the record and until when, as a load does (below), and an install, a removal and a deletion are refused before that: a first provision that
+  landed after a deletion would leave an open plugin with no record. The contracts and the app's operation in the record are those of the install, and they hold until an install again
   renews them, whatever a later release of either app says.
 - **Every provision and reconcile of the app carries the record**, and the app puts each plugin back as it says: after an
   update, a load of the home scope's copy, or a new script. A plugin that cannot be put back is logged and stays shut. It never
@@ -2128,12 +2131,33 @@ call: the scope's object checks the export, the load and the deletion itself, an
   it the erasure stays owed and the access request fails, and neither answers that the plugin holds nothing. To finish such an erasure, upload the
   app with the plugin again, or delete the plugin's data. What a plugin erases of its own rows is what its model declares (`erasable`, `erasure`),
   as for any app. One that declares nothing has its events redacted and its rows left, and the receipt names its module (`remaining.undeclared`, and in words).
-- **A tenant's export does not reach it yet, so it refuses** instead of passing it over.
+- **A tenant's export and a scope's hold the data of each plugin inside**, taken out or not, as a dump of its own beside the scope's: in `data` of a tenant's, in `plugins` of a
+  scope's. `inside` says which plugin, in which scope and at which version. It is masked as the scope's rows are, and counts towards the one size a file may have. An
+  export is refused where the plugin cannot be read or a copy is being loaded into it. Such a dump is not loaded into an app's scope.
+- **A copy of a plugin's data** (`plugin-copies.ts`) is one whole export, sealed with the home scope's keys, since a person's
+  erasure is the home scope's. It is filed under the home scope, apart from that scope's own copies, and says which plugin it is of, inside which
+  scope and at which version. Where that and its place differ, it is not read. It ends after 30 days (`PLUGIN_COPY_TTL_MS`). Until then a row the plugin
+  declares no erasure for can be read in it, also of a person erased meanwhile: an erasure does not reach a copy, and its receipt does not name one. So
+  what a copy holds of them stays until it ends, at most those 30 days, and they are erased again in what a load brings back before the plugin opens. None can be taken of an app pinned to a jurisdiction, since the store is global, of data over
+  32 MiB, or while the script does not carry the plugin.
+- **A load brings nobody back.** It is refused while the plugin is installed, and for a copy taken at a later version than the script carries. What the plugin
+  holds is copied first. Then the record says `loading` and which copy, the plugin is shut, the copy lands, everybody ever erased at the home scope is erased in it
+  again, and only then is it open. An erasure under way asks the plugin again. A load that stopped leaves the plugin shut: the same call, with that copy or
+  another, finishes it, or staff delete the data. An install and a removal are refused, and a reconcile keeps it shut.
+- **One load at a time.** The record names the run and until when (`PLUGIN_LOAD_MS`), and another load and a deletion of the data are refused before that.
+  A load starts no call it could not see end in its time, and gives the rest back once it has an answer. The removal right before it says what the plugin's store holds,
+  and the store takes the copy only while that is still so (`expect`): one that lands after another load's is refused there.
+- **A new version of a plugin may change its data, so the data is copied before one comes.** The record says at which version the data was last
+  opened. Where an upload would open it at another, or that is not known, also the data of a plugin taken out, only a promote may: it copies each such scope before the channel
+  moves, within the time its own copies have, and refuses with nothing changed when one cannot be copied. A person may go on without (`acknowledge.withoutCopy`) for the
+  installs of the app's own team. For any other install staff alone may, where the copy was tried and failed: they name it and the reason (`acknowledge.pluginNoCopy`), which
+  the admin log keeps with the promote. The new version then opens that data with no copy of it. An older version is never put over the data of a newer one: that upload is refused, and says which
+  version to name. Any other upload of the app (a store attached, a re-wrap) is refused until that promote. So name a new version in the setting
+  and promote right after. A script that does not carry the plugin cannot copy its data: bring back the version the data has first.
 - **Install nothing before the control plane you would step back to has this code.**
 
-Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,
-its export and the snapshot before a promote have none of the plugin's data, though a promote may bring a plugin's version that migrates
-it. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
+Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope
+and the snapshot before a promote have none of the plugin's data, and the answer of a promote does not list the copies it took of a plugin. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
 an erasure, a reap or a move.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
