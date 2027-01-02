@@ -21831,10 +21831,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /** Whether a throw is this guard's refusal, or one of its counterparts' (`objectFormRefusal`), wherever it was thrown from. */
   const isFacetClassRefusal = (e: unknown): e is SubstratError => e instanceof SubstratError && FACET_FORM_REASONS.includes(e.extensions['reason']);
 
+  const objectFormDeps = (admin: HostAdmin, actor: PlatformActorId) => ({ ...endFormDeps(admin, actor), fetchModules: options.fetchVerticalModules });
+
   /**
    * Track B, the other way round, asked once the guard below has passed: a version that runs every scope in a facet,
    * onto a script that still holds some in the object form, or one that serves delivery brokers in their facet alone
-   * (the platform's host does) while a broker there is an object. `environment`: whose script it is, when not the app's own.
+   * (the platform's host does) while a broker there is an object. An environment's serve asks the two apart, the brokers under its hold.
    */
   const objectFormRefusal = async (
     admin: HostAdmin,
@@ -21842,10 +21844,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     script: { ref: string; versionId: string; doClasses: readonly string[] },
     versionId: string,
-    environment?: string,
   ): Promise<SubstratError | null> => {
-    const deps = { ...endFormDeps(admin, actor), fetchModules: options.fetchVerticalModules };
-    return (await objectScopesLeftOn(deps, slug, script, versionId)) ?? objectBrokersLeftOn(deps, slug, script, versionId, environment);
+    const deps = objectFormDeps(admin, actor);
+    return (await objectScopesLeftOn(deps, slug, script, versionId)) ?? objectBrokersLeftOn(deps, slug, script, versionId);
   };
 
   /**
@@ -22693,10 +22694,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // their move onto a fresh script): refused before anything is deleted, uploaded or moved while one
     // stands in a facet and this version has no supervisor class. Under the environment's serve lease,
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
-    // And nothing in the object form on the environment's own script, when this version runs every scope in a facet (`objectFormRefusal`).
+    // And no scope in the object form on the environment's own script, when this version runs every scope in a facet. Its brokers are asked under the hold below.
     const host = base ? await hostOnTurnedScript(admin, actor, slug, ref, versionId, base.versionId === versionId) : null;
     const held = hostLacksClass(manifest.entry, base?.doClasses) ?? hostNotTaken(host)
-      ?? (await scopesFacetRefusal(admin, actor, [scope, ...following], classesOnScript(manifest.doClasses, host))) ?? (base ? await objectFormRefusal(admin, actor, slug, { ...base, ref }, versionId, name) : null);
+      ?? (await scopesFacetRefusal(admin, actor, [scope, ...following], classesOnScript(manifest.doClasses, host))) ?? (base ? await objectScopesLeftOn(objectFormDeps(admin, actor), slug, { ...base, ref }, versionId) : null);
     if (held) throw held;
     // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved. What it leaves
     // is read here too, since the serve below records the script it leaves as an earlier major's, without its classes.
@@ -22762,6 +22763,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // it, so a delete whose record failed is found again, deleted again (a 404) and forgotten by the next serve.
     // #3466: held from here to the end of the serve, so one refused for its broker deletes nothing either.
     if (brokerFacetDecision.supply) await deps.holds.take([ref], `the serve of '${name}'`);
+    // Asked once the hold is taken: staff may put a broker back into its object until then.
+    const brokersLeft = base ? await objectBrokersLeftOn(objectFormDeps(admin, actor), slug, { ...base, ref }, versionId, name) : null;
+    if (brokersLeft) throw brokersLeft;
     const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     if (host) await keepWayBack(admin, actor, slug, ref, base?.versionId);

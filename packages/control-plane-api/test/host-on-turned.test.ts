@@ -19,6 +19,7 @@ import { scriptClassesHeld } from '../src/uncarried-state.js';
 import { heldManifest } from './held-manifest.js';
 import { storeMarks } from './helpers/store-marks.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { brokerScriptHoldKey } from '../src/broker-script-hold.js';
 
 const marked = storeMarks();
 
@@ -331,6 +332,20 @@ describe('the platform\'s host on a script turned to the end form', () => {
     });
     await refused(serve(), FACET_SCOPES_NEED_CLASS_REASON, '1 install of this app lives in a facet');
     await ok(change(w.slug, ref, 'supervised'));
+    // Staff put the broker back into its object just before the serve holds the script: the serve sees that.
+    const hold = host.admin.holdStoreDriver.bind(host.admin);
+    const before = uploads.length;
+    const putBack = vi.spyOn(host.admin, 'holdStoreDriver').mockImplementation(async (who, asked) => {
+      if (asked.driver === brokerScriptHoldKey(ref)) broker = { form: 'object', moving: null };
+      return hold(who, asked);
+    });
+    try {
+      await refused(serve(), OBJECT_BROKERS_LEFT_REASON, '1 delivery broker of this app is still in the object form');
+      expect([uploads.length, (await formOf(ref))?.wayBack]).toEqual([before, undefined]);
+    } finally {
+      putBack.mockRestore();
+    }
+    broker = { form: 'facet', moving: null };
     await ok(serve());
     expect([scopeClass(ref), (await formOf(ref))?.wayBack, await formOf(w.ref)]).toEqual([['SCOPE=SupervisedScopeDO'], w.both.id, null]);
     await withBuild('good', { state: 'revoked', revoked: { on: '2026-12-01', reason: 'a test' } }, () => ok(serve()));
