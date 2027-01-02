@@ -2304,7 +2304,6 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     payload.tenant.slug = served;
     const resolved: Array<string | null> = [];
     const pass = () => provisionTenantHandler({
-      askEarlierMajors,
       ...deps(),
       resolveVerticalForScope: async (scope: { servingRef?: string | null }) => (resolved.push(scope.servingRef ?? null), fakeVertical),
     })(ctx, intent('provision-tenant', { payload }));
@@ -2588,7 +2587,6 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
       if (nth === 2) await host.admin.bindScopeVersion(staff, tenantId.parse(p.tenant.id), scopeId.parse(p.instance.scopeId), versionId);
     });
     const outcome = await provisionTenantHandler({
-      askEarlierMajors,
       ...deps(),
       host: markingHost,
       resolveVerticalForScope: async (rec: { id: string; verticalVersionId?: string | null }) => {
