@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scopePlugins } from '@substrat-run/contracts';
-import { pluginMoveRefusal, ulid } from '../src/index.js';
+import { pluginMoveRefusal, pluginReapRefusal, ulid } from '../src/index.js';
 
 describe('a scope that holds a plugin (D-84)', () => {
   const column = JSON.stringify(scopePlugins.parse([
@@ -19,5 +19,10 @@ describe('a scope that holds a plugin (D-84)', () => {
   ] as const)('moves to %s', (_to, from, to, copied, refused) => {
     expect(pluginMoveRefusal('s', column, from, to, copied) !== undefined).toBe(refused);
     expect(pluginMoveRefusal('s', null, from, to, copied)).toBeUndefined();
+  });
+
+  it.each(['', '{}', 'not json', '[{"plugin":"notes@0"}]'])('is never taken for one that holds none when its record does not read: %j', (text) => {
+    expect(() => pluginReapRefusal('s', text)).toThrow(/does not read/);
+    expect(() => pluginMoveRefusal('s', text, own, { versionId: 'v2' }, false)).toThrow(/does not read/);
   });
 });

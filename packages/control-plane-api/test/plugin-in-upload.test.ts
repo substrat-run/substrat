@@ -355,6 +355,7 @@ describe('an app\'s serving script and the plugin it holds', () => {
     };
     const recorded = async () => (await host.admin.scopePlugins(staff, t, home)).map((p) => [p.plugin, p.state]);
     const PAD_ONE = { plugin: 'pad@1', version: '1.0.0' };
+    const gone = (at: string) => ({ plugin: 'pad@1', scopeId: at, withoutCopy: `pad@1 ${at}` });
 
     let runs: VerticalVersion;
     beforeAll(async () => {
@@ -377,12 +378,13 @@ describe('an app\'s serving script and the plugin it holds', () => {
       down = true;
       expect((await call('plugins', PAD_ONE)).status).toBeGreaterThanOrEqual(500);
       down = false;
-      const first = await host.admin.scopePlugins(staff, t, home);
+      expect(await recorded(), 'known before the app was asked').toEqual([['pad@1', 'installing']]);
+      const first = (await host.admin.scopePlugins(staff, t, home)).map((p) => ({ ...p, state: 'installed' }));
       expect(first).toEqual([{ plugin: 'pad@1', scopeId: expect.any(String), app: 'acme/board', contracts: [PAD], resolve: 'board/who', state: 'installed' }]);
       expect(await call('plugins', PAD_ONE)).toEqual({ status: 201, body: first[0] });
       expect(asked).toEqual([['install', { version: '1.0.0' }]]);
 
-      expect((await call('plugins/delete-data', { plugin: 'pad@1', withoutCopy: true })).status, 'it still runs').toBe(409);
+      expect((await call('plugins/delete-data', gone(first[0]!.scopeId))).status, 'it still runs').toBe(409);
       expect((await call('plugins/remove', { plugin: 'pad@1' })).body).toEqual({ ...first[0], state: 'removed' });
       // Back in, with the scope and the data it had.
       expect((await call('plugins', PAD_ONE)).body).toEqual(first[0]);
@@ -405,10 +407,48 @@ describe('an app\'s serving script and the plugin it holds', () => {
       await host.admin.unarchiveScope(staff, t, home);
     });
 
+    it('is never passed over in silence by what does not reach its data yet, nor met half way', async () => {
+      // Another scope of the tenant's, which a teardown must not take on its way to the refusal.
+      const other = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: 'acme/board', kind: 'preview', forkedFrom: home, forkedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() } as never);
+      const inside = { status: 409, body: expect.objectContaining({ reason: 'plugin_inside' }) };
+      const who = ulid();
+      expect(await call(`subjects/${who}/access`, { reference: 'case 1', requesterVerified: true })).toEqual(inside);
+      const erasure = await call(`subjects/${who}/shred`, {});
+      expect([erasure.status, JSON.stringify(erasure.body)]).toEqual([202, expect.stringMatching(/holds a plugin's data, which an erasure does not reach yet/)]);
+      const tenant = async (path: string, init: RequestInit) => {
+        const res = await plane(BOARD).request(`/tenants/${t}/${path}`, { headers: json, ...init });
+        return { status: res.status, body: await res.json() };
+      };
+      expect(await tenant('export', {})).toEqual(inside);
+      expect((await tenant('delete', { method: 'POST', body: '{}' })).status).toBe(200);
+      expect(await tenant('reap', { method: 'POST', body: '{}' })).toEqual(inside);
+      expect((await host.admin.getScopeRecord(staff, t, other))!.status).not.toBe('reaped');
+      expect((await tenant('status', { method: 'PATCH', body: JSON.stringify({ status: 'active' }) })).status).toBe(200);
+    });
+
+    it('has a scope no other door knows', async () => {
+      const [{ scopeId: inside }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
+      const api = plane(BOARD, { resolveVertical: async () => app, resolveVerticalRef: async () => app });
+      const paths = [...new Set(api.routes.filter((r) => r.method === 'GET' && r.path.startsWith('/tenants/:tenantId/scopes/:scopeId')).map((r) => r.path))];
+      expect(paths.length).toBeGreaterThan(40);
+      const [rest, never] = [ulid(), ulid()];
+      const ask = async (path: string, scope: string) => {
+        const res = await api.request(path.replace(':tenantId', t).replace(':scopeId', scope).replace(/:[A-Za-z]+/g, rest), { headers: json });
+        return [path, res.status, (await res.text()).replaceAll(scope, '<scope>')];
+      };
+      // Each answers it as an id nothing ever had.
+      for (const path of paths) expect(await ask(path, inside)).toEqual(await ask(path, never));
+    });
+
     it('leaves the scope free once its data is deleted, and is not put into an app that reads another shape', async () => {
       await call('plugins/remove', { plugin: 'pad@1' });
-      expect((await call('plugins/delete-data', { plugin: 'pad@1' })).status, 'a person says there is no copy').toBe(400);
-      expect((await call('plugins/delete-data', { plugin: 'pad@1', withoutCopy: true })).body).toEqual({ deleted: 'pad@1' });
+      const [{ scopeId: held }] = (await host.admin.scopePlugins(staff, t, home)) as [{ scopeId: string }];
+      for (const short of [{ plugin: 'pad@1', scopeId: held, withoutCopy: 'pad@1' }, { plugin: 'pad@1', withoutCopy: `pad@1 ${held}` }]) {
+        expect((await call('plugins/delete-data', short)).status, 'no copy is kept, so both are named twice').toBe(400);
+      }
+      expect((await call('plugins/delete-data', gone(ulid()))).status).toBe(404);
+      expect((await call('plugins/delete-data', gone(held))).body).toEqual({ deleted: 'pad@1' });
       expect([await recorded(), asked.slice(-2).map(([what]) => what)]).toEqual([[], ['remove', 'delete']]);
 
       const reads = await board('1.1.0', { ...ROW, properties: { id: { type: 'number' } } });

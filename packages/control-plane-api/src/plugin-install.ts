@@ -5,8 +5,9 @@
  * script carries is the setting's (`PLUGINS_INSIDE`); what the two speak with is their own releases': the contracts the
  * app uses and the plugin offers, held to each other, and the app's operation that says who a login is.
  *
- * The directory's record is written before the app is asked on the way in and after it on the way out, so a step that
- * fails leaves a record of what the app may hold, and the same call again finishes it.
+ * The directory's record is written before the app is asked on the way in (`installing`) and after it on the way out, and is
+ * cleared only once the plugin's own object says its data is gone. So a step that fails leaves a record of what the app
+ * may hold, and the same call again finishes it.
  */
 import {
   appContractsOfManifestJson,
@@ -71,8 +72,8 @@ export function pluginOnOffer(
     if (input.boundElsewhere.includes(contract)) problems.push(`${contract} is answered by another install for this app today: unbind that first, since its data would be out of sight`);
   }
   if (resolve === null) problems.push('the version of the app that runs here does not say who a login is (`identity.person`)');
-  const other = held.find((p) => p.plugin !== name && p.state === 'installed');
-  if (other) problems.push(`'${other.plugin}' runs here: remove it first, and its data stays`);
+  const other = held.find((p) => p.plugin !== name && p.state !== 'removed');
+  if (other) problems.push(`'${other.plugin}' is ${other.state} here: remove it first, and its data stays`);
   return { plugin: name, app: pair.app, version: pair.version, roles: facts.roles, hostRoles: facts.hostRoles, contracts, resolve, problems };
 }
 
@@ -94,10 +95,13 @@ export async function installPlugin(at: At, offer: PluginOnOffer): Promise<Scope
     plugin: offer.plugin, scopeId: before?.scopeId ?? scopeIdSchema.parse(ulid()), app: at.scope.vertical, contracts: offer.contracts, resolve: offer.resolve,
   });
   const after: ScopePlugin = { ...installed, state: 'installed' };
-  if (JSON.stringify(before) !== JSON.stringify(after)) await write(at, offer.plugin, before, after);
+  const first: ScopePlugin = { ...installed, state: 'installing' };
+  const again = JSON.stringify(before) === JSON.stringify(after);
+  if (!again && JSON.stringify(before) !== JSON.stringify(first)) await write(at, offer.plugin, before, first);
   const address = addressOf(at.scope, after);
   const born = (await at.app.pluginState(address)).plugin !== null;
   await at.app.provisionPlugin(address, installed, { version: offer.version, ...(born ? { existing: true as const } : {}) });
+  if (!again) await write(at, offer.plugin, first, after);
   return after;
 }
 
@@ -113,13 +117,19 @@ export async function removePlugin(at: At, plugin: string): Promise<ScopePlugin>
   return after;
 }
 
-/** Its data, gone for good, and the record of it. */
-export async function deletePlugin(at: At, plugin: string): Promise<void> {
+/** What a caller writes out to delete a plugin's data with no copy of it: which plugin, and which scope of its. */
+export const withoutCopyOf = (plugin: string, scopeId: string) => `${plugin} ${scopeId}`;
+
+/** Its data, gone for good, and then the record of it. */
+export async function deletePlugin(at: At, plugin: string, scopeId: string): Promise<void> {
   const held = await entryOf(at, plugin);
-  if (!held) throw substratError('not_found', `this scope has no plugin '${plugin}'`);
-  if (held.state !== 'removed') throw substratError('conflict', `'${plugin}' runs in this scope: remove it first`);
+  if (!held || held.scopeId !== scopeId) throw substratError('not_found', `this scope has no plugin '${plugin}' with its data in ${scopeId}`);
+  if (held.state !== 'removed') throw substratError('conflict', `'${plugin}' is ${held.state} in this scope: remove it first`);
   const address = addressOf(at.scope, held);
   const there = await at.app.pluginState(address);
-  if (there.plugin !== null && !there.deleted) await at.app.deletePluginScope(address);
+  if (there.plugin !== null && !there.deleted) {
+    await at.app.deletePluginScope(address);
+    if (!(await at.app.pluginState(address)).deleted) throw substratError('unavailable', `the app did not say that the data of '${plugin}' is gone, so the record of it stays: retry`);
+  }
   await write(at, plugin, held, null);
 }

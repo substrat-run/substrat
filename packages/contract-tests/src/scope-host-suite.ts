@@ -7929,6 +7929,11 @@ export function scopeHostContractSuite(
       // Two staff at once: the second wrote from what it read before the first.
       await expect(host.admin.recordScopePlugin(staff, t1, s, 'notes@0', null, removed)).rejects.toMatchObject({ code: 'conflict' });
       await expect(host.admin.recordScopePlugin(staff, t2, s, 'notes@0', null, installed)).rejects.toMatchObject({ code: 'not_found' });
+      // A scope made from this one points at no plugin's data, and takes none.
+      const fork = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: fork, kind: 'preview', forkedFrom: s, forkedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+      expect(await host.admin.scopePlugins(staff, t1, fork)).toEqual([]);
+      await expect(host.admin.recordScopePlugin(staff, t1, fork, 'notes@0', null, installed)).rejects.toMatchObject({ code: 'conflict' });
 
       // A removed plugin's data is still in the script, so it holds the scope as an installed one does.
       await host.admin.recordScopePlugin(staff, t1, s, 'notes@0', installed, removed);

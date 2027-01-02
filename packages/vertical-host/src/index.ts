@@ -4500,14 +4500,15 @@ export function mountPlatformSurface<Env extends object>(
   /**
    * The plugins the directory records on a home scope, put back as it says with every provision and reconcile of it:
    * a restore brings the home's own record back as it was then, and a new version of a plugin brings its roles. One
-   * that is out stays out. What a plugin refuses is logged and is no failure of its app's.
+   * that is out stays out, and one whose install has not finished is left to that install. What a plugin refuses is logged and is
+   * no failure of its app's.
    */
   const reseatPlugins = async (env: Env, home: { tenantId: TenantId; scopeId: ScopeId }, plugins: readonly ScopePlugin[] | undefined): Promise<void> => {
     for (const { state, ...held } of plugins ?? []) {
       try {
         if (state === 'installed') {
           await seatPlugin(env, deps.hostFor(env), { ...held, tenantId: home.tenantId, home: home.scopeId, existing: true });
-        } else if (pluginsInstalledIn(await pluginSettings().read(env, home)).some((p) => p.plugin === held.plugin)) {
+        } else if (state === 'removed' && pluginsInstalledIn(await pluginSettings().read(env, home)).some((p) => p.plugin === held.plugin)) {
           await pluginSettings().write(env, home, pluginSetting(held.plugin), '');
         }
       } catch (e) {

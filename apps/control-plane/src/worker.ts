@@ -200,6 +200,9 @@ import {
   type StoredMailMode,
   OUTBOX_RETENTION_DAYS,
   owedForTheMarkAlone,
+  assertNoPluginInside,
+  PLUGIN_DATA_FIRST,
+  PLUGIN_INSIDE_REASON,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -6773,6 +6776,13 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
             .catch((err) => console.error('retention: the record for a scope with an erasure owed could not be written', { tenantId: t, scopeId: s, err }));
           return { at: nowMs + 24 * 3_600_000, held: 'erasure-owed' };
         }
+        if (errorCodeOf(e) === 'conflict' && (e as { extensions?: { reason?: unknown } }).extensions?.reason === PLUGIN_INSIDE_REASON) {
+          // D-84: it waits for staff, who are told once a day, as of an erasure that is owed.
+          await admin
+            .recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: 'plugin-inside', tenantId: t, scopeId: s, code: 'conflict', message: e instanceof Error ? e.message : String(e) })
+            .catch((err) => console.error('retention: the record for a scope with a plugin inside could not be written', { tenantId: t, scopeId: s, err }));
+          return { at: nowMs + 24 * 3_600_000, held: 'plugin-inside' };
+        }
         if (!(e instanceof RetentionNeedsCopy)) throw e;
         // Staff see it as one failure class, and it is asked again tomorrow, held there against the pass handing it
         // over again: no copy is taken here, so a scope waiting for one costs a listing and one record a day.
@@ -6970,6 +6980,11 @@ export async function reapRetainedScope(
   // Before anything of the family is touched: no automatic removal while an erasure is owed at it. A tenant's teardown
   // is a person's deletion, and settles what it owes when its scopes are gone.
   if (!opts.whileTenantDeleting && !opts.owedChecked) await refuseWhileErasureOwed(host.admin, tenantId, scopeId);
+  // D-84: before a child of it goes. Staff delete the plugin's data, and the next pass goes on.
+  if (!opts.copiesChecked) {
+    const going = await host.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (going) await assertNoPluginInside(host.admin, actor, [going], PLUGIN_DATA_FIRST);
+  }
   // #2995 (K-64): a child does not outlive its parent, and the directory refuses a parent's reap while
   // a child of it is not reaped. Archiving the parent archived its children, so each is past the same
   // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and

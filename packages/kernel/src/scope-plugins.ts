@@ -4,10 +4,41 @@
  * and it lives in its host's script, so the host's scope is neither reaped nor moved to another script while it
  * holds one. Both directories judge that here, in the write itself.
  */
-import { scopePlugins, substratError, type ScopePlugin } from '@substrat-run/contracts';
+import { scopePlugins, substratError, type PlatformActorId, type Scope, type ScopePlugin } from '@substrat-run/contracts';
+import type { HostAdmin } from './scope-host.js';
 
-/** What the column holds. Null on every scope that never had a plugin. */
-export const scopePluginsOf = (column: string | null | undefined): ScopePlugin[] => (column ? scopePlugins.parse(JSON.parse(column)) : []);
+/**
+ * What the column holds. Null on every scope that never had a plugin. Text that does not read refuses whatever
+ * asked: it is the only thing that names the plugin's data, so it never counts as no plugin.
+ */
+export function scopePluginsOf(column: string | null | undefined): ScopePlugin[] {
+  if (column === null || column === undefined) return [];
+  try {
+    return scopePlugins.parse(JSON.parse(column));
+  } catch {
+    throw substratError('conflict', 'what the directory records of the plugins in this scope does not read, so nothing is done with the scope until staff look at it', { reason: PLUGIN_INSIDE_REASON });
+  }
+}
+
+/** What ends a refusal to take the scope away. */
+export const PLUGIN_DATA_FIRST = 'remove the plugin and delete its data first; nothing was done';
+
+/** On every refusal that says a scope holds a plugin's data. */
+export const PLUGIN_INSIDE_REASON = 'plugin_inside';
+
+/**
+ * Refuses before the first of `scopes` is touched, where one of them holds a plugin's data: an act over several, or
+ * over one and its copies, would otherwise stop half way, or go through and say nothing of the plugin.
+ */
+export async function assertNoPluginInside(
+  admin: Pick<HostAdmin, 'scopePlugins'>, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status'>[], instead: string,
+): Promise<void> {
+  for (const scope of scopes) {
+    if (scope.status === 'reaped') continue;
+    const held = await admin.scopePlugins(actor, scope.tenantId, scope.id);
+    if (held.length > 0) throw substratError('conflict', `scope ${scope.id} holds the data of the plugin ${named(held)}: ${instead}`, { reason: PLUGIN_INSIDE_REASON });
+  }
+}
 
 /** What a scope's row says of whether it may take a plugin, beside the ones it has. */
 export interface PluginHolderRow {
@@ -41,7 +72,7 @@ const named = (held: readonly ScopePlugin[]) => held.map((p) => `'${p.plugin}'`)
 /** Why a scope is not reaped: its plugins' data lives in the same script, and nothing would know of it afterwards. */
 export function pluginReapRefusal(scopeId: string, column: string | null | undefined): string | undefined {
   const held = scopePluginsOf(column);
-  return held.length === 0 ? undefined : `scope ${scopeId} holds the data of the plugin ${named(held)}: remove the plugin and delete its data first`;
+  return held.length === 0 ? undefined : `scope ${scopeId} holds the data of the plugin ${named(held)}: ${PLUGIN_DATA_FIRST}`;
 }
 
 /** A scope's route: its version, and the serving script in front of it where it has one. */

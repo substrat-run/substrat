@@ -167,10 +167,11 @@ export const pluginInstalled = z.strictObject({
 export type PluginInstalled = z.infer<typeof pluginInstalled>;
 
 /**
- * A plugin of one home scope, as the directory records it: what was installed, and whether it still runs. `removed`
- * keeps the record for as long as the plugin's data is there to delete or to install again.
+ * A plugin, as the directory records it on the scope it is installed into: what was installed, and how far it came.
+ * `installing` is written before the app is asked, so an install that stops between is known, and is finished by the same
+ * install or by a removal. `removed` stays for as long as the plugin's data is there to delete or to install again.
  */
-export const scopePlugin = pluginInstalled.extend({ state: z.enum(['installed', 'removed']) });
+export const scopePlugin = pluginInstalled.extend({ state: z.enum(['installing', 'installed', 'removed']) });
 export type ScopePlugin = z.infer<typeof scopePlugin>;
 /** All of them: one entry a plugin. */
 export const scopePlugins = z.array(scopePlugin);

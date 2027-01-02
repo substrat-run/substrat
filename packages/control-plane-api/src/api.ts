@@ -399,6 +399,9 @@ import {
   peerBindingName,
   samePeerVertical,
   type KeptCopy,
+  assertNoPluginInside,
+  PLUGIN_DATA_FIRST,
+  PLUGIN_INSIDE_REASON,
 } from '@substrat-run/kernel';
 import { DEV_ACTOR_HEADER, TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
@@ -780,7 +783,7 @@ import {
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
 import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
-import { deletePlugin, installPlugin, pluginOnOffer, removePlugin, type PluginOnOffer } from './plugin-install.js';
+import { deletePlugin, installPlugin, pluginOnOffer, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -2154,7 +2157,9 @@ const OWED_REASONS: Readonly<Record<number, string>> = {
 const owedReasonOf = (err: unknown, status: number): string =>
   err instanceof EraseMarkOwed ? `${ERASE_MARK_OWED_REASON} ${err.scripts.join(', ')}` : `${status}: ${err instanceof z.ZodError
     ? 'an answer the platform could not read, from a copy or a store'
-    : err instanceof RunningVersionNotOnRecord ? err.message : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
+    : err instanceof RunningVersionNotOnRecord ? err.message
+    : err instanceof SubstratError && err.extensions['reason'] === PLUGIN_INSIDE_REASON ? "the app holds a plugin's data, which an erasure does not reach yet"
+    : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
 
 /** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
 const owedRung = (attempts: number): number => Date.parse(nextOwedErasureAt('2000-01-01T00:00:00.000Z', attempts)) - Date.parse('2000-01-01T00:00:00.000Z');
@@ -5374,6 +5379,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     try {
       // #2995: every child before any parent, whose reap is refused while a child of it is not reaped.
       const scopes = childrenFirst(await c.var.admin.listScopes(actor, { tenantId }));
+      await assertNoPluginInside(c.var.admin, actor, scopes, PLUGIN_DATA_FIRST);
       // Before anything of any scope goes: a kept copy is someone's decision to keep it, and the reap would wipe it.
       for (const scope of scopes) {
         if (scope.status !== 'reaped') await refuseKeptCopies(c, tenantId, scope, undefined, 'tenant');
@@ -13450,10 +13456,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { plugin } = await readJsonBody(c, z.object({ plugin: z.string().min(1) }).strict());
     return c.json(await atPlugin(c, await pluginScopeOf(c), (at) => removePlugin(at, plugin)));
   });
-  // `withoutCopy`: the platform keeps no copy of a plugin's data yet, so a person says that they know.
+  // The platform keeps no copy of a plugin's data yet, so a person names the plugin and its scope twice: `withoutCopy` is both, as `withoutCopyOf` writes them.
   app.post('/tenants/:tenantId/scopes/:scopeId/plugins/delete-data', async (c) => {
-    const { plugin } = await readJsonBody(c, z.object({ plugin: z.string().min(1), withoutCopy: z.literal(true) }).strict());
-    await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin));
+    const { plugin, scopeId, withoutCopy } = await readJsonBody(c, z.object({ plugin: z.string().min(1), scopeId: scopeIdSchema, withoutCopy: z.string() }).strict());
+    if (withoutCopy !== withoutCopyOf(plugin, scopeId)) {
+      throw substratError('validation_failed', `no copy of this data is kept: write '${withoutCopyOf(plugin, scopeId)}' as \`withoutCopy\` to delete it for good. Nothing was deleted`);
+    }
+    await atPlugin(c, await pluginScopeOf(c), (at) => deletePlugin(at, plugin, scopeId));
     return c.json({ deleted: plugin });
   });
 
@@ -15054,6 +15063,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const tenantId = scope.tenantId;
     const scopeId = scope.id;
     let actors: string[] | undefined = given ? [...given] : undefined;
+    // D-84: the plugin's data is out of this erasure's reach yet, so it is owed rather than called complete.
+    await assertNoPluginInside(c.var.admin, c.get('actor'), [scope], 'an erasure does not reach it yet, so this one is not complete; nothing was erased');
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     // They are held as owed only once every check that may refuse has passed (below).
@@ -16487,6 +16498,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (scope.status === 'reaped') {
       return refuse(c, 'conflict', `scope ${scopeId} is reaped — its storage is gone and cannot be read`);
     }
+    await assertNoPluginInside(c.var.admin, actor, [scope], 'a subject access request does not reach it yet, so the answer would not be complete; nothing was read');
     try {
       // A scope store may hold the subject, and no driver can answer `substrat.access` yet (P3). An
       // incomplete answer that does not say it is incomplete is the failure worth avoiding, so the
@@ -17265,10 +17277,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     }
     // D-84: before a copy is taken or a name released. The claim ahead of the wipe judges it again.
-    const plugins = await c.var.admin.scopePlugins(actor, tenantId, scopeId);
-    if (plugins.length > 0) {
-      return refuse(c, 'conflict', `scope ${scopeId} holds the data of ${plugins.map((p) => `the plugin '${p.plugin}'`).join(', ')}: remove it and delete its data first — nothing was done`, { reason: 'plugin_inside' });
-    }
+    await assertNoPluginInside(c.var.admin, actor, family, PLUGIN_DATA_FIRST);
     // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
     // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
     const workspaces = new Map<string, ReapedWorkspace>();
@@ -17559,6 +17568,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `global scopes individually, or wait for a per-jurisdiction path.`,
       );
     }
+    await assertNoPluginInside(c.var.admin, actor, scopes, 'a tenant export does not read it yet, so the file would lack it; nothing was read');
 
     const full = c.req.query('full') === 'true';
     try {
@@ -21105,7 +21115,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Another major is another plugin to the scopes the one before has: they would be shut by this upload.
     if (script.ran) {
       for (const scope of await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] })) {
-        const runs = isPrimaryScope(scope) ? (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state === 'installed' && p.plugin !== plugin.name) : undefined;
+        const runs = isPrimaryScope(scope) ? (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state !== 'removed' && p.plugin !== plugin.name) : undefined;
         if (runs) throw pluginNotCarried(slug, pair, `scope ${scope.id} runs '${runs.plugin}', which that version would shut: remove it there first, and its data stays`);
       }
     }

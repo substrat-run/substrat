@@ -1481,6 +1481,26 @@ describe('K-69 tenant due work', () => {
    * BUDGET: the rows one daily run writes for an app held back by an owed erasure, per table, counted with the SQL
    * cursor's `rowsWritten` (index entries included) in the directory.
    */
+  it('an app past its retention that holds a plugin is left whole, and is asked again a day later (D-84)', async () => {
+    const { h, t, s } = await provision(false);
+    await h.admin.recordScopePlugin(actor, t, s, 'notes@0', null, {
+      plugin: 'notes@0', scopeId: scopeId.parse(ulid()), app: 'todo', contracts: ['@notes/notepad@1'], resolve: 'todo/people/resolve', state: 'removed',
+    });
+    await h.admin.archiveScope(actor, t, s);
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_i, state) => {
+      state.storage.sql.exec('UPDATE scopes SET archived_at = ? WHERE scope_id = ?', new Date(Date.now() - 3 * 86_400_000).toISOString(), s);
+    });
+    await fire(t, [{ kind: 'retention', unit: s, dueAt: Date.now() - 1 }], { SCOPE_RETENTION_DAYS: '1' });
+    expect((await h.admin.listOpsFailures(actor, {})).filter((f) => f.scopeId === s)).toEqual([expect.objectContaining({ operation: 'scope.retention-reap', stage: 'plugin-inside', message: expect.stringMatching(/'notes@0'/) })]);
+    // Refused before the claim, so the scope is whole.
+    expect(await h.admin.getScopeRecord(actor, t, s)).toMatchObject({ status: 'archived' });
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const row = await state.storage.get<{ nextAt: number; heldReason?: string }>(`row:retention:${s}`);
+      expect([row!.nextAt > Date.now() + 23 * 3_600_000, row!.heldReason]).toEqual([true, 'plugin-inside']);
+      await state.storage.deleteAlarm();
+    });
+  });
+
   it('an app past its retention with an erasure owed is asked again a day later, one record a run, whatever the pass hands over', async () => {
     const { h, t, s } = await provision(false);
     await h.admin.archiveScope(actor, t, s);

@@ -2054,16 +2054,32 @@ call: the scope's object checks the export, the load and the deletion itself, an
 - **`POST …/plugins`** names that plugin and version again, and is refused for any other. The app's script must carry that very
   version. One that was taken out comes back with the data it had.
 - **`POST …/plugins/remove`** shuts it and keeps its data. **`POST …/plugins/delete-data`** deletes the data of one taken out,
-  for good. The platform keeps no copy of a plugin's data yet, so the caller says `withoutCopy`.
-- **The record is one column of the home scope's own row**, `scopes.plugins`: a list of the plugins, each `installed` or `removed`.
-  A plugin's scope has no row of its own, so no sweep, drain, listing or bill meets it. The record is written before the app is asked on the
-  way in and after it on the way out: a step that fails leaves a record of what the app may hold, and the same call finishes it.
+  for good. The platform keeps no copy of a plugin's data yet, so the caller names the plugin and its scope, and writes both again
+  as `withoutCopy` (`notes@0 <scope id>`); anything else is refused.
+- **The record is one column of the row of the scope it is installed into**, `scopes.plugins`: a list, each `installing`,
+  `installed` or `removed`. Today that scope is an app's home scope, and a child scope is refused. One plugin runs there at a time;
+  the list is what a second one would need. A plugin's scope has no row of its own, so no sweep, drain, listing or bill meets it, and
+  every route answers its id as one that never was. What walks the host's scope must therefore ask for the record, and says so where it
+  cannot reach the plugin. Text there that does not read refuses whatever asked; it never counts as no plugin.
+- **`installing` is written before the app is asked**, and the entry is cleared only once the plugin's own object says its data is
+  gone. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
+  refused. The contracts and the app's operation in the record are those of the install, and they hold until an install again
+  renews them, whatever a later release of either app says.
 - **Every provision and reconcile of the app carries the record**, and the app puts each plugin back as it says: after an
   update, a load of the home scope's copy, or a new script. A plugin that cannot be put back is logged and stays shut. It never
-  fails the app.
-- **While a home scope has a plugin's data, taken out or not, it stays where it is.** It is not moved to another script, since
-  the plugin's object would stay behind, and it is not deleted, nor is its tenant, until staff deleted the data
-  (`plugin_inside`). The directory itself refuses both, at the step before anything is wiped or copied.
+  fails the app. A fork, a preview or any other new scope has no record, so no two scopes name one plugin's data.
+- **While a scope has a plugin's data, taken out or not, it stays where it is.** It is not moved to another script, since
+  the plugin's object would stay behind, and neither it nor its tenant is deleted, by a person or by a deadline, until staff deleted the
+  data (`plugin_inside`). That is judged before the first scope, child or copy is touched, and again in the directory's own
+  write. A deadline that meets it tells staff once a day and asks again. A scope that changes form (§6) keeps its script, so it may.
+- **What does not reach a plugin's data yet refuses** instead of passing it over: a person's erasure, which stays owed, a
+  subject access request and a tenant's export.
+- **Install nothing before the control plane you would step back to has this code.** An older one does not know the column: it would
+  reap or move the scope and leave the plugin's data with nothing that names it.
+
+Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A copy or an export of the host's
+scope has none of the plugin's data. A directory restored to an earlier time may lack a later install, which the app's own settings still
+name: compare them after such a restore.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
 anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the
@@ -2077,8 +2093,7 @@ The answer is
 another app's data: the door hands it on only as the contract declares it, a row or a page of rows, by the output the
 plugin's facts carry for each member.
 
-Not done: a person's erasure does not reach the
-plugin's scope, and where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
+Not done: where signed peer calls are on (`SUBSTRAT_SUPERVISOR_SIGNED_PEER`) a supervised home scope refuses the
 door's question (`askPersonForPlugin`), which no router signed, so the plugin is shut there: give no app with that setting a plugin. The home's record of a plugin
 (`substrat:plugin:…`) is refused from every caller, staff included, at each door that takes settings for an instance: `/configure`, an
 install's `config` and a managed tenant's (`configKeysRefusal`).
