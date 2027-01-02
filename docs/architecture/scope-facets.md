@@ -2062,6 +2062,8 @@ call: the scope's object checks the export, the load and the deletion itself, an
   the list is what a second one would need. A plugin's scope has no row of its own, so no sweep, drain, listing or bill meets it, and
   every route answers its id as one that never was. What walks the host's scope must therefore ask for the record, and says so where it
   cannot reach the plugin. Text there that does not read refuses whatever asked; it never counts as no plugin.
+- **A contract is answered from one place.** An install refuses a contract another install answers, and while a plugin inside answers
+  one, no install is bound for it (409): the plugin is taken out first.
 - **The record is written before the app is asked, both ways**: `installing` on the way in, which a reconcile neither opens nor
   closes, and `removed` on the way out, which one closes again. The entry is cleared only once the plugin's own object says that it
   holds nothing. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
@@ -2076,13 +2078,12 @@ call: the scope's object checks the export, the load and the deletion itself, an
   write. A deadline that meets it tells staff once a day and asks again. A scope that changes form (§6) keeps its script, so it may.
 - **What does not reach a plugin's data yet refuses** instead of passing it over: a person's erasure, which stays owed, a
   subject access request and a tenant's export.
-- **Install nothing before the control plane you would step back to has this code.** An older one does not know the column: it would
-  reap or move the scope and leave the plugin's data with nothing that names it.
+- **Install nothing before the control plane you would step back to has this code.**
 
 Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,
 its export and the snapshot before a promote have none of the plugin's data, though a promote may bring a plugin's version that migrates
-it. A directory restored to an earlier time may lack a later install, and then an erasure would answer complete and a reap or a move would
-go through. The app's own settings still name the plugin: compare them after such a restore, before any of the three.
+it. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
+an erasure, a reap or a move.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
 anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the
