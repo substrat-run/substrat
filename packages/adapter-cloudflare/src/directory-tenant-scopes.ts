@@ -773,10 +773,6 @@ const kernelSqlOf = (sql: SqlStorage): SwitchSql => ({
   },
 });
 
-/**
- * A reaper's claim on a scope (#3314): only with no copy move pending (`copiesPending`, the directory's
- * ledger, read in the same step), and with `expiredBy` only while the expiry is set and due.
- */
 /** D-84: a scope that holds a plugin's data is not claimed: whoever claims wipes next. Read in the claim's own turn. */
 export function pluginClaimRefusalIn(sql: SqlStorage, tenantId: string, scopeId: string): `plugin:${string}` | undefined {
   const row = sql.exec('SELECT plugins FROM scopes WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL', tenantId, scopeId).toArray()[0] as { plugins: string | null } | undefined;
@@ -784,6 +780,10 @@ export function pluginClaimRefusalIn(sql: SqlStorage, tenantId: string, scopeId:
   return why === undefined ? undefined : `plugin:${why}`;
 }
 
+/**
+ * A reaper's claim on a scope (#3314): only with no copy move pending (`copiesPending`, the directory's
+ * ledger, read in the same step), and with `expiredBy` only while the expiry is set and due.
+ */
 export function claimScopeReapIn(store: ScopeStore, tenantId: string, scopeId: string, expiredBy: string | undefined, copiesPending: boolean): ReapClaim {
   const plugin = pluginClaimRefusalIn(store.sql, tenantId, scopeId);
   if (plugin) return plugin;

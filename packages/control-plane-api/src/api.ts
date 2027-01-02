@@ -13430,14 +13430,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.get('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
     const scope = await pluginScopeOf(c);
     const held = await c.var.admin.scopePlugins(c.get('actor'), scope.tenantId, scope.id);
-    const vertical = held.length > 0 ? await verticalForScope(c, scope) : undefined;
+    // The record is answered whatever else cannot be read: staff need it most when something is wrong with the rest.
+    const told = (e: unknown) => ({ error: messageOfThrow(e) });
+    const vertical = held.length > 0 ? await verticalForScope(c, scope).catch(() => undefined) : undefined;
     const plugins = await Promise.all(held.map(async (p) => ({
       ...p,
       there: vertical
-        ? await vertical.pluginState({ tenantId: scope.tenantId, home: scope.id, plugin: p.plugin, scopeId: p.scopeId }).catch((e: unknown) => ({ error: messageOfThrow(e) }))
+        ? await vertical.pluginState({ tenantId: scope.tenantId, home: scope.id, plugin: p.plugin, scopeId: p.scopeId }).catch(told)
         : null,
     })));
-    return c.json({ plugins, offer: await pluginOfferFor(c, scope, held) });
+    return c.json({ plugins, offer: await pluginOfferFor(c, scope, held).catch(told) });
   });
   app.post('/tenants/:tenantId/scopes/:scopeId/plugins', async (c) => {
     const body = await readJsonBody(c, z.object({ plugin: z.string().min(1), version: z.string().min(1) }).strict());

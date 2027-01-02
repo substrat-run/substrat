@@ -1,3 +1,4 @@
+import { deletePlugin, installPlugin, removePlugin } from '../src/plugin-install.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -439,6 +440,59 @@ describe('an app\'s serving script and the plugin it holds', () => {
       };
       // Each answers it as an id nothing ever had.
       for (const path of paths) expect(await ask(path, inside)).toEqual(await ask(path, never));
+    });
+
+    it('is listed when what it would be cannot be read', async () => {
+      const { status, body } = await call('plugins', undefined, 'acme/board=acme/pad@9.9.9');
+      expect([status, body.plugins.map((p: { plugin: string }) => p.plugin), body.offer]).toEqual([200, ['pad@1'], { error: expect.stringMatching(/9\.9\.9/) }]);
+    });
+
+    it.each([
+      // what was there, what stops half way, the record then, and what the removal after it asks the app
+      ['an install', null, 'install', 'installing', ['remove']],
+      ['an install the app never heard of', null, 'unborn', 'installing', []],
+      ['an install over one taken out', 'removed', 'install', 'installing', ['remove']],
+      // Recorded first: a reconcile would otherwise open again what the record still calls installed.
+      ['a removal', 'installed', 'remove', 'removed', ['remove']],
+    ] as const)('has a record from which %s that stopped is finished or undone', async (_what, was, stops, then, next) => {
+      const scope = { ...(await host.admin.getScopeRecord(staff, t, home))!, id: scopeId.parse(ulid()) };
+      await host.provisionScope(staff, { tenantId: t, scopeId: scope.id, vertical: 'acme/board' } as never);
+      const offer = { ...PAD_ONE, app: 'acme/pad', roles: [], hostRoles: {}, contracts: [PAD], resolve: 'board/who', problems: [] };
+      const [inside, calls] = [{ born: false, deleted: false }, [] as string[]];
+      let failing: string | null = null;
+      const step = (name: string, done: () => void) => async () => {
+        if (name === 'install' && failing !== 'unborn') inside.born = true;
+        if (failing === name || (failing === 'unborn' && name === 'install')) throw new Error('the app stopped');
+        calls.push(name);
+        done();
+      };
+      const at = {
+        admin: host.admin, actor: staff, scope,
+        app: {
+          pluginState: async () => ({ plugin: inside.born ? 'pad@1' : null, deleted: inside.deleted }),
+          provisionPlugin: step('install', () => {}),
+          removePlugin: step('remove', () => {}),
+          deletePluginScope: step('delete', () => { inside.deleted = true; }),
+        } as never,
+      };
+      if (was) await installPlugin(at, offer);
+      if (was === 'removed') await removePlugin(at, 'pad@1');
+      const before = (await host.admin.scopePlugins(staff, t, scope.id))[0];
+
+      failing = stops;
+      await expect(stops === 'remove' ? removePlugin(at, 'pad@1') : installPlugin(at, offer)).rejects.toThrow('the app stopped');
+      const [held] = await host.admin.scopePlugins(staff, t, scope.id);
+      expect([held!.state, held!.scopeId]).toEqual([then, before?.scopeId ?? held!.scopeId]);
+      // Whatever its state, it holds the scope.
+      await expect(host.admin.recordScopeScriptCopy(staff, t, scope.id, 'another-script', ulid(), { role: 'destination' })).rejects.toThrow(/'pad@1'/);
+      await expect(host.admin.beginScopeScriptReap(staff, t, scope.id)).rejects.toThrow(/'pad@1'/);
+
+      failing = null;
+      calls.length = 0;
+      await removePlugin(at, 'pad@1');
+      expect(calls).toEqual(next);
+      await deletePlugin(at, 'pad@1', held!.scopeId);
+      expect(await host.admin.scopePlugins(staff, t, scope.id)).toEqual([]);
     });
 
     it('leaves the scope free once its data is deleted, and is not put into an app that reads another shape', async () => {

@@ -5,9 +5,10 @@
  * script carries is the setting's (`PLUGINS_INSIDE`); what the two speak with is their own releases': the contracts the
  * app uses and the plugin offers, held to each other, and the app's operation that says who a login is.
  *
- * The directory's record is written before the app is asked on the way in (`installing`) and after it on the way out, and is
- * cleared only once the plugin's own object says its data is gone. So a step that fails leaves a record of what the app
- * may hold, and the same call again finishes it.
+ * The directory's record is written before the app is asked, both ways: `installing` on the way in, and `removed` on the way
+ * out, since the next reconcile would open again what the record still calls installed. It is cleared only once the
+ * plugin's own object says that it holds nothing. So a step that fails leaves a record of what the app may hold, and the
+ * same call again finishes it.
  */
 import {
   appContractsOfManifestJson,
@@ -109,11 +110,11 @@ export async function installPlugin(at: At, offer: PluginOnOffer): Promise<Scope
 export async function removePlugin(at: At, plugin: string): Promise<ScopePlugin> {
   const held = await entryOf(at, plugin);
   if (!held) throw substratError('not_found', `this scope has no plugin '${plugin}'`);
+  const after: ScopePlugin = { ...held, state: 'removed' };
+  if (held.state !== 'removed') await write(at, plugin, held, after);
   const address = addressOf(at.scope, held);
   // One whose install never reached the app has nothing to shut there.
   if ((await at.app.pluginState(address)).plugin !== null) await at.app.removePlugin(address);
-  const after: ScopePlugin = { ...held, state: 'removed' };
-  if (held.state !== 'removed') await write(at, plugin, held, after);
   return after;
 }
 

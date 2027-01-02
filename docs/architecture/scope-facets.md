@@ -2023,7 +2023,8 @@ scope and its host run one kernel. The app's release and its digest do not chang
   not keep the class, and is refused. The class's name is the platform's: a push that declares it is refused.
 - **This is one way per script.** From the first upload with a plugin the script has the class for good, and a control plane from
   before this code does not export it, so it can no longer upload that app. Name no pair in an environment before the
-  control plane you would step back to has this code.
+  control plane you would step back to has this code. An older one does not read where a plugin is installed either, and would delete
+  or move the scope that holds it.
 - **Not taken in:** a new major of a listed app is refused while the app is named, and for good once its script has held a plugin,
   since it would be served from another script and leave the plugin's data behind. An upload that only repairs a script, and a
   release into an earlier major, bring no plugin the script did not have. An environment and a version's own script get none.
@@ -2061,8 +2062,9 @@ call: the scope's object checks the export, the load and the deletion itself, an
   the list is what a second one would need. A plugin's scope has no row of its own, so no sweep, drain, listing or bill meets it, and
   every route answers its id as one that never was. What walks the host's scope must therefore ask for the record, and says so where it
   cannot reach the plugin. Text there that does not read refuses whatever asked; it never counts as no plugin.
-- **`installing` is written before the app is asked**, and the entry is cleared only once the plugin's own object says its data is
-  gone. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
+- **The record is written before the app is asked, both ways**: `installing` on the way in, which a reconcile neither opens nor
+  closes, and `removed` on the way out, which one closes again. The entry is cleared only once the plugin's own object says that it
+  holds nothing. A step that fails leaves a record of what the app may hold, and the same call finishes it. Two staff at once: the second is
   refused. The contracts and the app's operation in the record are those of the install, and they hold until an install again
   renews them, whatever a later release of either app says.
 - **Every provision and reconcile of the app carries the record**, and the app puts each plugin back as it says: after an
@@ -2077,9 +2079,10 @@ call: the scope's object checks the export, the load and the deletion itself, an
 - **Install nothing before the control plane you would step back to has this code.** An older one does not know the column: it would
   reap or move the scope and leave the plugin's data with nothing that names it.
 
-Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A copy or an export of the host's
-scope has none of the plugin's data. A directory restored to an earlier time may lack a later install, which the app's own settings still
-name: compare them after such a restore.
+Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,
+its export and the snapshot before a promote have none of the plugin's data, though a promote may bring a plugin's version that migrates
+it. A directory restored to an earlier time may lack a later install, and then an erasure would answer complete and a reap or a move would
+go through. The app's own settings still name the plugin: compare them after such a restore, before any of the three.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request
 anyway. A contract a plugin inside answers stays in the script: no token is exchanged. The door asks its own scope who the

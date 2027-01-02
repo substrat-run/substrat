@@ -149,7 +149,11 @@ describe('Notes inside Todo', () => {
     expect(await texts()).toEqual(['kept']);
     expect((await reconcile()).status).toBe(200);
     expect(await texts(), 'a platform that sends no plugins changes none').toEqual(['kept']);
+    // An install that has not finished is its own to finish: neither shut here nor, below, opened.
+    expect((await reconcile([{ ...recorded, state: 'installing' }])).status).toBe(200);
+    expect(await texts()).toEqual(['kept']);
     expect((await reconcile([{ ...recorded, state: 'removed' }])).status).toBe(200);
+    expect((await reconcile([{ ...recorded, state: 'installing' }])).status).toBe(200);
     expect((await settings.getScopeConfig(at.scopeId))[pluginSetting(PLUGIN)]).toBe('');
 
     // One its script cannot open is the plugin's trouble: the app's own reconcile is done.
