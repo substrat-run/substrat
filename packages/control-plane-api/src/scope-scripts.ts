@@ -54,7 +54,7 @@ export class OtherScriptSilent extends ControlPlaneError {
 
 /** What is asked of such a script, with where each call takes its deadline. `signInRecords` has one of its own. */
 const TIMED: Readonly<Record<string, number | undefined>> = {
-  listScopeTables: 1, readScopeTable: 2, readTombstoneTable: 2, redactSubject: 2, deleteScope: 1, signInRecords: undefined,
+  listScopeTables: 1, readScopeTable: 2, readTombstoneTable: 2, queryScope: 2, redactSubject: 2, deleteScope: 1, signInRecords: undefined,
 };
 
 /**
@@ -247,10 +247,12 @@ export function goneFrom({ listScripts }: Pick<ScopeScriptDeps, 'listScripts'>, 
 }
 
 /**
- * How many of an app's other scripts one run asks for its reaps: each is up to four calls, and a Worker invocation may
- * make 10,000 for everything it does. A reap keeps no place for a next one to go on from.
+ * How many of an app's other scripts one run asks for its reaps: each is up to seven calls where it
+ * holds a store and sign-in records, more where a script holds nothing but over 100 of the platform's own request rows
+ * (up to 16). At seven that is 7,000 before the directory's, and a Worker invocation may make 10,000 for everything it
+ * does. A reap keeps no place for a next one to go on from.
  */
-export const REAP_SCRIPTS_PER_RUN = 2_000;
+export const REAP_SCRIPTS_PER_RUN = 1_000;
 
 /** A scope has more scripts to ask than are left of a run. */
 export class TooManyScripts extends ControlPlaneError {
@@ -274,12 +276,13 @@ export class ReapRun {
   }
 }
 
-type Asked = Pick<VerticalClient, 'listScopeTables' | 'readScopeTable' | 'readTombstoneTable'>;
+type Asked = Pick<VerticalClient, 'listScopeTables' | 'readScopeTable' | 'readTombstoneTable' | 'queryScope'>;
 
 /** `script`, asked only once for a store it says it does not hold: a reap looks before its copy and again before its wipe. */
 export function askedOnceFor(said: Map<string, unknown>, ref: string | undefined, script: VerticalClient): Asked {
   return {
     readScopeTable: (...args) => script.readScopeTable(...args),
+    queryScope: (...args) => script.queryScope(...args),
     readTombstoneTable: (...args) => script.readTombstoneTable(...args),
     listScopeTables: async (scopeId) => {
       const key = `${scopeId} ${ref}`;
@@ -336,7 +339,7 @@ export async function carriedAwayIn(script: Pick<Asked, 'readTombstoneTable'>, s
  * `gone` holds nothing. A failure to answer is thrown and names its script (`scriptOf`).
  */
 export async function otherScriptHoldingRows(
-  scripts: Iterable<readonly [string, Pick<Asked, 'listScopeTables' | 'readScopeTable'>]>, scopeId: ScopeId,
+  scripts: Iterable<readonly [string, Pick<Asked, 'listScopeTables' | 'readScopeTable' | 'queryScope'>]>, scopeId: ScopeId,
   gone: (ref: string, e: unknown) => Promise<boolean>, retry: Retry = once,
 ): Promise<string | undefined> {
   const holding: string[] = [];
