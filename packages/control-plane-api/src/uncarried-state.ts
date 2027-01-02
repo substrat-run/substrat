@@ -2,12 +2,12 @@ import {
   PLATFORM_BROKER_CLASS, PLATFORM_PASS_BOX_CLASS, PLATFORM_SWEEPER_CLASS, SUPERVISED_SCOPE_CLASS,
   z, type PlatformActorId, type Scope, type SignInStoreChange,
 } from '@substrat-run/contracts';
-import type { HostAdmin, MoveUnheld } from '@substrat-run/kernel';
+import { CHILD_WAYS, type HostAdmin, type MoveUnheld, type ScopeFamily } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { followingChildrenOf } from './child-scopes.js';
+import { followingChildrenOf, namedChildren, pairOfScope } from './child-scopes.js';
 import { PLATFORM_IDENTITY_CLASS } from './platform-entry.generated.js';
 import { runningVersionsOf } from './platform-entry.js';
-import { SCOPE_STORAGE_BINDING } from './scope-copy-cleanup.js';
+import { SCOPE_STORAGE_BINDING, routeOfScope } from './scope-copy-cleanup.js';
 
 /**
  * What a move between scripts carries is the scope's own store and its rows in the app's sign-in store
@@ -271,21 +271,32 @@ export const leftBehindNote = (refusal: InstallNotMovable): string =>
   `${refusal.why}. Only the scope's own store was moved, so people may have to sign in or be invited again`;
 
 /**
- * {@link InstallNotMovable} where moving `scope` alone onto the script `to` would part it from its parent or
- * from a child (K-64: a parent and its children run on one script), or undefined. A move between majors and an
- * environment's serve take the children along and do not ask this. One already on `to` is not parted from it.
+ * The family of a scope that moves alone onto the script `to` (K-64: a parent and its children run on one script), as
+ * the move names it in the write that changes the route. Throws {@link InstallNotMovable} where the move would part the
+ * scope from its parent or from a child. One that is on `to` already is not parted from it. A move between majors, an
+ * environment's serve and a version's bind take the children along and do not ask this.
  */
-export async function familyRefusal(
-  admin: Pick<HostAdmin, 'listScopes' | 'getScopeRecord'>,
+export async function familyAlreadyOn(
+  admin: Pick<HostAdmin, 'listScopes' | 'getScopeRecord' | 'getVersion'>,
   actor: PlatformActorId,
-  scope: Pick<Scope, 'id' | 'tenantId' | 'parentScopeId'>,
+  scope: Pick<Scope, 'id' | 'tenantId' | 'parentScopeId' | 'servingRef' | 'verticalVersionId'>,
   to: string,
-): Promise<InstallNotMovable | undefined> {
+): Promise<ScopeFamily> {
+  const own = pairOfScope(scope);
   if (scope.parentScopeId) {
     const parent = await admin.getScopeRecord(actor, scope.tenantId, scope.parentScopeId);
-    if (parent?.servingRef !== to) return new InstallNotMovable(scope.id, `its parent ${scope.parentScopeId} is not on that script, and this move does not take it along`);
+    if (!parent || (await routeOfScope({ admin, actor }, parent)) !== to) {
+      throw new InstallNotMovable(scope.id, `its parent ${scope.parentScopeId} is not on that script, and this move does not take it along`);
+    }
+    return { own, parent: pairOfScope(parent) };
   }
-  const left = (await followingChildrenOf(admin, actor, scope.tenantId, scope.id)).filter((child) => child.servingRef !== to);
-  if (left.length === 0) return undefined;
-  return new InstallNotMovable(scope.id, `this move does not take its child scopes along (${left.length}, the first ${left[0]!.id})`);
+  const children = await followingChildrenOf(admin, actor, scope.tenantId, scope.id);
+  const left: Scope[] = [];
+  for (const child of children) if ((await routeOfScope({ admin, actor }, child)) !== to) left.push(child);
+  if (left.length > 0) {
+    throw new InstallNotMovable(scope.id, `this move does not take its child scopes along (${left.length}, the first ${left[0]!.id})`);
+  }
+  const unfinished = children.find((child) => child.status === 'provisioning');
+  if (unfinished) throw new InstallNotMovable(scope.id, `its child ${unfinished.id} is still being set up. ${CHILD_WAYS}`);
+  return { own, children: namedChildren(children) };
 }

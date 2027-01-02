@@ -761,6 +761,13 @@ import {
   activationAppRefusal,
   activationRaceRefusal,
   type ExpectedServing,
+  childApartRefusal,
+  samePair,
+  scopeMovedOf,
+  type FamilyAnswer,
+  type NamedFamily,
+  type ScopeFamily,
+  type ScopePair,
   type ReviewedVersion,
   bindExportBreaksOf,
   bindExportBreakRefusal,
@@ -1272,15 +1279,16 @@ export interface ControlPlaneStub {
     from: string[],
     to: ScopeStatus,
     action: string,
+    family?: ScopeFamily,
   ): Promise<
-    | { ok: true; status: string; vertical: string | null }
+    | { ok: true; status: string; vertical: string | null; family?: FamilyAnswer }
     | { ok: false; code: ErrorCode | null; message: string }
   >;
   /** An activation that records the scope's version in the same unit; null when the scope or what its app serves moved. */
   activateScopeOn(
     tenantId: string, scopeId: string, versionId: string, vertical: string,
-    expected: { versionId: string | null; servingRef: string | null; serving?: ExpectedServing }, audit: AdminEntry,
-  ): Promise<{ ok: true; status: string; vertical: string | null } | { ok: false; code: ErrorCode | null; message: string } | null>;
+    expected: { versionId: string | null; servingRef: string | null; serving?: ExpectedServing }, audit: AdminEntry, family?: NamedFamily,
+  ): Promise<{ ok: true; status: string; vertical: string | null; family?: FamilyAnswer } | { ok: false; code: ErrorCode | null; message: string } | null>;
   /** #2995: archive a scope and its children in one unit; a refused parent archives none. */
   archiveScopeFamilyOrRefusal(
     tenantId: string,
@@ -1473,9 +1481,9 @@ export interface ControlPlaneStub {
   /** Set once in the DO's unit, which fills the row's `before` and `after`. */
   markVersionBundlePruned(verticalSlug: string, id: string, audit: AdminEntry): Promise<string | null>;
   clearVersionBundlePruned(verticalSlug: string, id: string, markedAt: string, audit: AdminEntry): Promise<boolean>;
-  bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
+  bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement, family?: NamedFamily): Promise<FamilyAnswer>;
   /** #3638: the same bind, called through `reply`, so a named environment's checkpoint refusal arrives typed. */
-  bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
+  bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement, family?: NamedFamily): Promise<FamilyAnswer>;
   servesNow(expected: ExpectedServing): Promise<boolean>;
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   bumpScopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
@@ -1532,7 +1540,7 @@ export interface ControlPlaneStub {
   storeDriverGoodRollout(driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
   wireWalkPasses(limit: number): Promise<WireWalkPassRecord[]>;
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
-  setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
+  setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry, family?: NamedFamily): Promise<FamilyAnswer>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean | string>;
   /** K-67: false for a scope the tenant does not hold, or one reaped. */
   recordScopeSignIn(tenantId: string, scopeId: string, signIn: { issuer: string; clientId: string } | null, audit: AdminEntry, hold?: string, versionId?: string): Promise<boolean>;
@@ -10687,6 +10695,18 @@ export class CloudflareScopeHost implements ScopeHost {
       });
     // The (version, scope) pair a bind and its impact read both start from, and the refusals
     // that come before any export-break question, in the order the bind makes them (#1756).
+    /** The script a scope with this pair runs on (K-64), or null where none is on record. */
+    const scriptOf = async (pair: ScopePair): Promise<string | null> =>
+      pair.servingRef ?? (pair.verticalVersionId ? (await this.cp.readVersion(pair.verticalVersionId))?.deployment_ref ?? null : null);
+    const pairOfRow = (row: { serving_ref?: string | null; vertical_version_id?: string | null }): ScopePair =>
+      ({ servingRef: row.serving_ref ?? null, verticalVersionId: row.vertical_version_id ?? null });
+    /** What the store compares in its write: the scope and its family as named, and whether the script changes at all. */
+    const namedFamily = async (scope: ScopeRow, set: Partial<ScopePair>, family: ScopeFamily | undefined): Promise<NamedFamily> => {
+      const own = family?.own ?? pairOfRow(scope);
+      const to = { ...own, ...set };
+      return { ...family, own, sameScript: samePair(own, to) || (await scriptOf(own)) === (await scriptOf(to)) };
+    };
+
     const bindTarget = async (tenantId: string, scopeId: string, versionId: string) => {
       const v = await this.cp.readVersion(versionId);
       if (!v) throw substratError('not_found', `unknown version ${versionId}`);
@@ -12554,12 +12574,21 @@ export class CloudflareScopeHost implements ScopeHost {
               expiresAt: prePromoteSnapshotExpiresAt(Date.now()),
             });
           }
-          await this.cp.bindScopeVersion(s.scope_id, versionId, verticalSlug,
+          // K-64: an install with no script before and after moves nowhere. One that leaves a script takes its children
+          // along in this same pass, so they are named as the pass has left them so far.
+          const parent = s.parent_scope_id ? owned.find((o) => o.scope_id === s.parent_scope_id) ?? await this.cp.getScopeRecord(s.tenant_id, s.parent_scope_id) : undefined;
+          const moved = await this.directory('bindScopeVersionJudged', s.scope_id, versionId, verticalSlug,
             undefined, undefined, undefined, undefined, undefined,
             this.adminEntry(actor, 'bindScopeVersion',
               { tenantId: s.tenant_id as TenantId, scopeId: s.scope_id as ScopeId },
               prev ? { versionId: prev.id, version: prev.version } : null,
-              { versionId, vertical: verticalSlug, version: incoming.version, via: 'promoteVersion' }));
+              { versionId, vertical: verticalSlug, version: incoming.version, via: 'promoteVersion' }), undefined,
+            await namedFamily(s, { verticalVersionId: versionId }, {
+              ...(parent ? { parent: pairOfRow(parent) } : {}),
+              children: owned.filter((o) => o.parent_scope_id === s.scope_id).map((o) => ({ id: o.scope_id, status: o.status, ...pairOfRow(o) })),
+            }));
+          if (!moved) throw substratError('precondition_failed', `scope ${s.scope_id} moved while the version was being promoted. Promote it again`);
+          s.vertical_version_id = versionId;
         }
       },
       listChannels: async (actor, verticalSlug: string, page) => {
@@ -12668,8 +12697,10 @@ export class CloudflareScopeHost implements ScopeHost {
             ...moveUnheldOf(opts?.confirmMove),
           });
         // #3638: through `reply`, so an environment's checkpoint refusal arrives with its code and reason.
-        if (!await this.directory('bindScopeVersionJudged', scopeId, versionId, v.vertical_slug, opts?.expectedVersionId,
-          opts?.expectedErasureEpoch, opts?.confirmMove, servingRef, opts?.expectedServing, audit, envAck)) {
+        const answer = await this.directory('bindScopeVersionJudged', scopeId, versionId, v.vertical_slug, opts?.expectedVersionId,
+          opts?.expectedErasureEpoch, opts?.confirmMove, servingRef, opts?.expectedServing, audit, envAck,
+          await namedFamily(scope, { verticalVersionId: versionId, ...(servingRef === undefined ? {} : { servingRef }) }, opts?.family));
+        if (!answer) {
           // The erasure and copy-move conditions keep their own refusal: only a moved binding or a
           // moved serving version is the race a rebind's review answers.
           const now = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -12678,6 +12709,7 @@ export class CloudflareScopeHost implements ScopeHost {
           throw raced ? lost() : substratError('precondition_failed', 'scope binding changed; reload the scope and retry');
         }
         if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
+        return scopeMovedOf(answer);
       },
       recordScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, opts) => {
         const result = await this.cp.recordScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, opts?.role ?? null, opts?.loadStamp ?? null,
@@ -12947,13 +12979,14 @@ export class CloudflareScopeHost implements ScopeHost {
           const breaks = await this.bindBreaks(actor, mapScope(scope), bound, servingRef);
           if (breaks.length > 0) throw substratError('precondition_failed', bindExportBreakRefusal(breaks));
         }
-        if (!await this.cp.setScopeServingRef(scopeId, servingRef, opts?.expectedErasureEpoch, opts?.confirmMove,
+        const answer = await this.directory('setScopeServingRef', scopeId, servingRef, opts?.expectedErasureEpoch, opts?.confirmMove,
           this.adminEntry(actor, 'setScopeServingRef', { tenantId, scopeId },
             { servingRef: scope.serving_ref ?? null },
-            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }))) {
-          throw substratError('precondition_failed', 'scope erasure or reap changed; reload and retry');
-        }
+            { servingRef, ...(ack.exportBreak ? { acknowledged: ack } : {}), ...moveUnheldOf(opts?.confirmMove) }),
+          await namedFamily(scope, { servingRef }, opts?.family));
+        if (!answer) throw substratError('precondition_failed', 'scope erasure, reap or binding changed; reload and retry');
         if (opts?.confirmMove) await this.deliverLifecycles(actor, { tenantId, scopeId, moved: true });
+        return scopeMovedOf(answer);
       },
       recordKeptCopyResolution: async (actor, tenantId, scopeId, r) => {
         const scope = await this.cp.getScopeRecord(tenantId, scopeId);
@@ -13982,22 +14015,47 @@ export class CloudflareScopeHost implements ScopeHost {
         // Every OTHER state still refuses: reviving a suspended scope through here
         // would route around unsuspend and its audit entry.
         const current = await this.cp.getScopeRecord(tenantId, scopeId);
-        if (current?.status === 'active') return;
+        if (current?.status === 'active') return { family: 'judged' };
         const on = opts?.version;
-        if (!on) return transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active');
-        const { v, scope } = await bindTarget(tenantId, scopeId, on.versionId);
+        const target = on && await bindTarget(tenantId, scopeId, on.versionId);
+        const row = target?.scope ?? current;
+        const own = row && pairOfRow(row);
+        // K-64: a child comes up on its parent's script, where the parent is what its maker read before seating it.
+        let family: ScopeFamily | undefined = own && { own };
+        if (own && row.parent_scope_id && row.status === 'provisioning') {
+          const held = await this.cp.getScopeRecord(tenantId, row.parent_scope_id);
+          const parent = opts?.parent ?? (held && pairOfRow(held));
+          if (parent && (await scriptOf(parent)) !== (await scriptOf({ ...own, ...(on ? { verticalVersionId: on.versionId } : {}) }))) {
+            throw childApartRefusal(scopeId, row.parent_scope_id);
+          }
+          family = { own, ...(parent ? { parent } : {}) };
+        }
+        let answer: unknown;
+        if (!on || !target || !own) {
+          await transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active', undefined, async () => {
+            const outcome = await this.cp.transitionScopeOrRefusal(tenantId, scopeId, ['provisioning'], 'active', 'activateScope', family);
+            if (!outcome.ok && outcome.code === 'precondition_failed') throw activationRaceRefusal(scopeId);
+            if (outcome.ok) answer = outcome.family;
+            return outcome;
+          });
+          return scopeMovedOf(answer);
+        }
+        const { v, scope } = target;
         const vertical = v.vertical_slug;
         if (scope.vertical !== vertical) throw substratError('conflict', activationAppRefusal(scopeId, on.versionId));
         const serving = on.expectedServing && { vertical, ...on.expectedServing };
         const audit = this.adminEntry(actor, 'bindScopeVersion', { tenantId, scopeId }, null, {
           versionId: on.versionId, vertical, version: v.version, expectedVersionId: on.expectedVersionId, ...(serving ? { expectedServing: serving } : {}),
         });
+        const named = await namedFamily(scope, { verticalVersionId: on.versionId }, family);
         await transitionScope(actor, 'activateScope', tenantId, scopeId, ['provisioning'], 'active', undefined, async () => {
           const outcome = await this.directory('activateScopeOn', tenantId, scopeId, on.versionId, vertical,
-            { versionId: on.expectedVersionId, servingRef: on.servingRef, ...(serving ? { serving } : {}) }, audit);
+            { versionId: on.expectedVersionId, servingRef: on.servingRef, ...(serving ? { serving } : {}) }, audit, named);
           if (!outcome) throw activationRaceRefusal(scopeId);
+          if (outcome.ok) answer = outcome.family;
           return outcome;
         });
+        return scopeMovedOf(answer);
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),

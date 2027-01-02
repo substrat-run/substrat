@@ -61,6 +61,11 @@ export interface MoveUnheld {
   /** The deployment the scope went to: its load stamp was read right before the route changed. */
   targetNotHeld?: true;
   /**
+   * No answer said that the scope's parent and children were looked at in the step that changed the route (K-64): that
+   * step ran in a store from before the rule, or its answer was lost. The move stands.
+   */
+  familyNotJudged?: true;
+  /**
    * Durable Object classes the script it left was given by an earlier version, and the version the scope ran no
    * longer declares: what they hold stays on that script. `classes` is null where no record says which there are.
    * `vertical` is the app they are of, whose publisher the names are for.
@@ -69,6 +74,7 @@ export interface MoveUnheld {
 }
 export const moveUnheldOf = (moved: MoveUnheld | undefined): MoveUnheld => ({
   ...(moved?.sourceNotSealed ? { sourceNotSealed: true } : {}), ...(moved?.targetNotHeld ? { targetNotHeld: true } : {}),
+  ...(moved?.familyNotJudged ? { familyNotJudged: true } : {}),
   ...(moved?.classesLeft ? { classesLeft: moved.classesLeft } : {}),
 });
 

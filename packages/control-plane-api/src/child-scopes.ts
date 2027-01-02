@@ -10,7 +10,7 @@
  * the same reap again finishes it.
  */
 import type { PlatformActorId, Scope, ScopeId, ScopeStatus, TenantId } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import type { FamilyChild, HostAdmin, ScopePair } from '@substrat-run/kernel';
 
 /** Every status but `reaped`: the children a parent's reap must reap first. */
 const UNREAPED: ScopeStatus[] = ['provisioning', 'active', 'suspended', 'archived'];
@@ -44,6 +44,14 @@ export function followingChildrenOf(
 ): Promise<Scope[]> {
   return childrenOf(admin, actor, tenantId, scopeId, FOLLOWING);
 }
+
+/** What names the script a scope runs on, as it was read. */
+export const pairOfScope = (scope: Pick<Scope, 'servingRef' | 'verticalVersionId'>): ScopePair =>
+  ({ servingRef: scope.servingRef ?? null, verticalVersionId: scope.verticalVersionId ?? null });
+
+/** A scope's children as a move of it names them (`ScopeFamily`). */
+export const namedChildren = (children: readonly Scope[]): FamilyChild[] =>
+  children.map((child) => ({ id: child.id, status: child.status, ...pairOfScope(child) }));
 
 async function childrenOf(
   admin: Pick<HostAdmin, 'listScopes'>,
