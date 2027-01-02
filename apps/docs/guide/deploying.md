@@ -501,6 +501,10 @@ Only a class the running version no longer declares can be named there. A name t
 refused, and so is the rebind when the platform has no record of the script's classes. What a class left behind
 holds stays only as long as that script does.
 
+For now an install is moved one way at a time: a move back onto a script it has already run on is refused with
+**409**, and it goes on running where it is. Write to us if you need to go back. A promote or a rollback that stays
+on one script is not such a move.
+
 A preview's version bind carries the database alone, and so does a push onto
 an existing preview, whose answer names what stayed. `adopt-serving` and `scope rebind` also refuse a scope whose
 parent or child scopes would stay behind. A promote still goes through, and lists the installs it left

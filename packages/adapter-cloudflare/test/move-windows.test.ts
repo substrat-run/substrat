@@ -10,7 +10,7 @@ import { moveWorld, type MoveWorld, type Node } from './move-window-fixture.js';
 
 let w: MoveWorld;
 beforeAll(async () => { w = await moveWorld(); });
-afterEach(() => { delete w.steps.before; delete w.steps.after; w.older.clear(); });
+afterEach(() => { delete w.steps.before; delete w.steps.after; w.older.clear(); w.moves.together = false; });
 afterAll(() => w.close());
 
 /** Runs `act` once, when the source (script A) of the move under way has answered the step that reads it last. */
@@ -212,6 +212,7 @@ describe('a move that ends before its route changed leaves the app writable', ()
 });
 
 it('leaves nothing in a script that two moves loaded and neither reached, once both have died', async () => {
+  w.moves.together = true;
   const a = await w.publish(['A', 'B'], 'B');
   const n = await w.install(a, 'own script');
   for (let i = 0; i < 2; i++) {
@@ -234,6 +235,7 @@ it('leaves nothing in a script that two moves loaded and neither reached, once b
 describe('an app bound to one version by two requests at once answers with its notes', () => {
   /** Runs the second request, which fails, whole at `when` of the first; `then` is what the first one meets once its bind has landed. */
   const twoBinds = async (when: 'before the first holds its copy' | 'once the source is sealed', then?: () => Promise<void>) => {
+    w.moves.together = true;
     const a = await w.publish(['A', 'B'], 'B');
     const n = await w.install(a, 'own script');
     const to = a.versions[1]!;

@@ -201,8 +201,15 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
   const kicks: { secret: string | null; body: WakeKick }[] = [];
   let answer: WakeAnswer = { platformRequests: 'scope', events: 'scope' };
   let refuseBrokerAsk = false;
-  /** Something to do while a scope's kick is out, as a commit that arrives meanwhile does. */
-  let duringKick: (() => Promise<void>) | null = null;
+  let duringKick: ((from: ScopeId) => Promise<void>) | null = null;
+  /** Do `act` once while a kick of `s` itself is out, as a commit that arrives meanwhile does. Another scope's kick leaves it waiting, as in `kicksOf`. */
+  const whileKicking = (s: ScopeId, act: () => Promise<unknown>) => {
+    duringKick = async (from) => {
+      if (from !== s) return;
+      duringKick = null;
+      await act();
+    };
+  };
   /** One scope's own kicks: on a slow machine an earlier test's scope may wake by its real alarm meanwhile. */
   const kicksOf = (s: ScopeId) => kicks.map((k) => k.body).filter((b) => b.scopeId === s);
   const realFetch = globalThis.fetch;
@@ -239,7 +246,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body)) as WakeKick;
       kicks.push({ secret: headers.get(PLATFORM_SECRET_HEADER), body });
-      if (duringKick) await duringKick();
+      if (duringKick) await duringKick(scopeId.parse(body.scopeId));
       if (refuseBrokerAsk && body.broker) throw new Error('connection refused');
       return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: answer });
     });
@@ -264,8 +271,9 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(armed.alarm).toBeLessThanOrEqual(armed.wake!.due.intents!);
 
     await fireWake(s, ['intents']);
-    expect(kicks).toHaveLength(1);
-    expect(kicks[0]).toEqual({ secret: 'wake-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true } });
+    expect(kicks.filter((k) => k.body.scopeId === s)).toEqual([
+      { secret: 'wake-test-secret', body: { tenantId: t, scopeId: s, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true } },
+    ]);
     // The intent is still pending (nobody drained it): looked at again on the back-off.
     const after = await wakeOf(s);
     expect(after.wake!.retries).toEqual({ intents: 1 });
@@ -282,7 +290,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     });
     if ((await wakeOf(s)).wake) await fireWake(s);
     expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
-    expect(kicks).toHaveLength(0);
+    expect(kicksOf(s)).toEqual([]);
     // A read commits nothing a platform drain wants: still nothing armed.
     await stub.invoke('platform/read-requests');
     expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
@@ -421,16 +429,182 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     await provision(s);
     const stub = await host.getScope(owner, t, s);
     await stub.invoke('test/emit-event', { subject: ulid() });
-    duringKick = async () => {
-      duringKick = null;
-      await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
-    };
+    whileKicking(s, async () => (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() }));
     await fireWake(s, ['events']);
+    expect(duringKick).toBeNull();
     // The answer gave the events to the pass, which holds them off the wake for an hour: no look at +5 min,
     // and so no second kick on every busy cycle.
     const after = await wakeOf(s);
     expect(after.wake!.due.events).toBeUndefined();
     expect(kicksOf(s)).toHaveLength(1);
+  });
+
+  it.each(['intents', 'events'] as const)("K-69: %s committed while the alarm's kick for the other kind is out get a look of their own", async (made) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    // A stub of its own each time: one opened here cannot be called from the alarm's own fetch.
+    const leave = async (kind: 'intents' | 'events') => {
+      const stub = await host.getScope(owner, t, s);
+      return kind === 'intents' ? stub.invoke('platform/request', { kind: 'test.wake', payload: {} }) : stub.invoke('test/emit-event', { subject: ulid() });
+    };
+    await leave('intents');
+    await leave('events');
+    // Both looks are due, and a drain from elsewhere took one kind already: the kick asks for the other alone.
+    await runInDurableObject(stubOf(s), (_i, state) => {
+      if (made === 'intents') state.storage.sql.exec(`UPDATE _substrat_platform_requests SET status = 'done'`);
+      else state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+    });
+    let committed = false;
+    whileKicking(s, async () => {
+      await leave(made);
+      committed = true;
+    });
+    const before = Date.now();
+    await fireWake(s);
+    expect(committed).toBe(true);
+    expect(kicksOf(s)).toEqual([expect.objectContaining({ platformRequests: made === 'events', events: made === 'intents' })]);
+    const { wake, alarm } = await wakeOf(s);
+    const delay = made === 'intents' ? SCOPE_WAKE_INTENTS_DELAY_MS : SCOPE_WAKE_EVENTS_DELAY_MS;
+    expect(wake!.due[made]).toBeGreaterThanOrEqual(before + delay);
+    expect(wake!.due[made]).toBeLessThanOrEqual(Date.now() + delay);
+    expect(alarm).toBe(wakeDueAt(wake));
+  });
+
+  it.each(['intents', 'events'] as const)('K-69: %s whose commit outlived its look across a restart get one from the next alarm', async (lost) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    await stub.invoke('test/emit-event', { subject: ulid() });
+    const other = lost === 'intents' ? 'events' : 'intents';
+    // What a restart between the commit and its look leaves: the work is there and the record does not know of it.
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      const w = state.storage.kv.get<ScopeWakeState>(SCOPE_WAKE_KEY)!;
+      state.storage.kv.put(SCOPE_WAKE_KEY, { ...w, due: { [other]: w.due[other] } });
+      await state.storage.sync();
+    });
+    await runInDurableObject(stubOf(s), (_i, state) => state.abort('restart')).catch(() => undefined);
+    const before = Date.now();
+    await fireWake(s);
+    expect(kicksOf(s)).toEqual([expect.objectContaining({ platformRequests: other === 'intents', events: other === 'events' })]);
+    const { wake, alarm } = await wakeOf(s);
+    const delay = lost === 'intents' ? SCOPE_WAKE_INTENTS_DELAY_MS : SCOPE_WAKE_EVENTS_DELAY_MS;
+    expect(wake!.due[lost]).toBeGreaterThanOrEqual(before + delay);
+    expect(wake!.due[lost]).toBeLessThanOrEqual(Date.now() + delay);
+    expect(alarm).toBe(wakeDueAt(wake));
+  });
+
+  it('K-69: shipped events a redrain reopens set the lake look, and a redrain that reopens none sets nothing', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
+    // Shipped and looked at: the scope is idle, with nothing armed.
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+      await state.storage.delete(SCOPE_WAKE_KEY);
+      await state.storage.deleteAlarm();
+    });
+    expect(await host.redrainEventsLocal(s, '2000-01-01T00:00:00.000Z')).toBe(0);
+    expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
+    const before = Date.now();
+    expect(await host.redrainEventsLocal(s, new Date(before + 60_000).toISOString())).toBeGreaterThan(0);
+    const { wake, alarm } = await wakeOf(s);
+    expect(wake?.due.events).toBeGreaterThanOrEqual(before + SCOPE_WAKE_EVENTS_DELAY_MS);
+    expect(alarm).toBe(wake!.due.events);
+  });
+
+  /** Every intent settled and every event shipped, as a drain from elsewhere leaves them. */
+  const drained = (s: ScopeId) =>
+    runInDurableObject(stubOf(s), (_i, state) => {
+      state.storage.sql.exec(`UPDATE _substrat_platform_requests SET status = 'done'`);
+      state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+    });
+  /**
+   * A scope that asked for its work and has no look left, and a dump of it from while the work waited. Its
+   * events have shipped; its intent still waits, for the pass: one that had run would stay run in a restore.
+   */
+  const askedAndIdle = async (kind: 'intents' | 'events') => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await drained(s);
+    const stub = await host.getScope(owner, t, s);
+    if (kind === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    else await stub.invoke('test/emit-event', { subject: ulid() });
+    const dump = await host.exportScopeLocal(s);
+    if (kind === 'intents') answer = { platformRequests: 'pass', events: 'pass' };
+    await fireWake(s);
+    expect(kicksOf(s)).toHaveLength(1);
+    if (kind === 'events') {
+      await drained(s);
+      await fireWake(s);
+    }
+    expect(wakeDueAt((await wakeOf(s)).wake)).toBeNull();
+    return { s, dump };
+  };
+
+  it.each(['intents', 'events'] as const)('K-69: %s a restore in place brings back get a look, though the scope asked for them before', async (kind) => {
+    const { s, dump } = await askedAndIdle(kind);
+    const before = Date.now();
+    await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
+    const { wake, alarm } = await wakeOf(s);
+    expect(wake?.due[kind]).toBeGreaterThanOrEqual(before + (kind === 'intents' ? SCOPE_WAKE_INTENTS_DELAY_MS : SCOPE_WAKE_EVENTS_DELAY_MS));
+    expect(alarm).toBe(wakeDueAt(wake));
+  });
+
+  it('an intent that ran before a restore in place stays run, and gets no look: the dump staged, as a hosted restore stages it', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await drained(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    const dump = await host.exportScopeLocal(s);
+    await drained(s);
+    await fireWake(s);
+    const stage = ulid();
+    await host.stageScopePageLocal(s, stage, 0, dump);
+    await host.restoreStagedScopeLocal(s, stage, { tenantId: t, sourceScopeId: s });
+    expect(await host.listPlatformRequests(t, s)).toEqual([]);
+    expect((await wakeOf(s)).wake?.due.intents).toBeUndefined();
+  });
+
+  it("K-69: an intent brought back by a restore that lands while the scope's drain call is out gets a look soon, not the call's back-off", async () => {
+    const { s, dump } = await askedAndIdle('intents');
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    let restored = false;
+    whileKicking(s, async () => {
+      await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s });
+      restored = true;
+    });
+    answer = { platformRequests: 'pass', events: 'pass' };
+    await fireWake(s, ['intents']);
+    expect(restored).toBe(true);
+    expect((await wakeOf(s)).wake?.due.intents).toBeLessThanOrEqual(Date.now() + SCOPE_WAKE_INTENTS_DELAY_MS);
+  });
+
+  it('K-69: a carry onto this script sets no look before the platform serves the scope here, and then sets it, for an intent this store holds as run too', async () => {
+    const { s, dump } = await askedAndIdle('intents');
+    // What the store holds is from before the scope was carried away, so it keeps no outcome.
+    await drained(s);
+    await host.restoreScopeLocal(s, dump, { tenantId: t, sourceScopeId: s, loadStamp: ulid() });
+    expect(await host.listPlatformRequests(t, s)).toHaveLength(1);
+    expect(wakeDueAt((await wakeOf(s)).wake)).toBeNull();
+    expect(await host.noteServedLocal(t, s)).toMatchObject({ noted: true });
+    expect((await wakeOf(s)).wake?.due.intents).toEqual(expect.any(Number));
+  });
+
+  it.each(['the alarm', 'the commit'] as const)('K-69: a commit noted beside an alarm with nothing to ask keeps its look, %s first', async (first) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    await runInDurableObject(stubOf(s), async (instance, state) => {
+      const scope = instance as unknown as { noteScopeWake(t: string, s: string): Promise<void>; runScopeWake(): Promise<void> };
+      // The events look is due and its events are gone, and the intent is one no look was stored for.
+      state.storage.sql.exec('UPDATE _substrat_outbox SET drained_at = ?', new Date().toISOString());
+      await state.storage.put(SCOPE_WAKE_KEY, { tenantId: t, scopeId: s, due: { events: Date.now() - 1 }, retries: {} } satisfies ScopeWakeState);
+      const both = [() => scope.runScopeWake(), () => scope.noteScopeWake(t, s)];
+      await Promise.all((first === 'the alarm' ? both : both.reverse()).map((run) => run()));
+    });
+    expect(kicksOf(s)).toEqual([]);
+    expect((await wakeOf(s)).wake?.due).toEqual({ intents: expect.any(Number) });
   });
 
   it.each(['wakeWork'] as const)('K-69: a wake that throws before it stores its next look (%s) arms a recovery for the look it held', async (method) => {
@@ -463,18 +637,24 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     });
     const writes: string[] = [];
     await runInDurableObject(stubOf(s), async (instance, state) => {
-      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
-      for (const name of ['put', 'delete', 'setAlarm', 'deleteAlarm']) {
-        const real = storage[name]!.bind(storage);
-        storage[name] = (...a: unknown[]) => {
-          writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
-          return real(...a);
-        };
+      type Methods = Record<string, (...a: unknown[]) => unknown>;
+      const counted = [
+        [state.storage as unknown as Methods, ['put', 'delete', 'setAlarm', 'deleteAlarm']],
+        [state.storage.kv as unknown as Methods, ['put', 'delete']],
+      ] as const;
+      for (const [on, names] of counted) {
+        for (const name of names) {
+          const real = on[name]!.bind(on);
+          on[name] = (...a: unknown[]) => {
+            writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
+            return real(...a);
+          };
+        }
       }
       try {
         await (instance as unknown as { alarm(): Promise<void> }).alarm();
       } finally {
-        for (const name of ['put', 'delete', 'setAlarm', 'deleteAlarm']) delete storage[name];
+        for (const [on, names] of counted) for (const name of names) delete on[name];
       }
     });
     // MEASURED on origin/main before the change, and the same after: one put of the wake key; the alarm was
@@ -566,7 +746,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     await stub.invoke('test/emit-event', { subject: ulid() });
     await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
     await fireWake(s);
-    expect(kicks.map((k) => k.body)).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true }]);
+    expect(kicksOf(s)).toEqual([{ tenantId: t, scopeId: s, platformRequests: true, events: true, source: 'scope', brokerEnvironments: true }]);
     const after = await wakeOf(s);
     expect(after.wake!.due).toEqual({});
     expect(after.wake!.eventsHeldUntil).toBeGreaterThan(Date.now());

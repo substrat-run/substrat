@@ -140,6 +140,7 @@ export { derivedMod, DERIVED_MODULE_ID } from './derived-module.js';
 export { derivedHandlersContractSuite } from './derived-suite.js';
 export { updatedStampsContractSuite } from './stamps-suite.js';
 export { subjectErasureContractSuite, type RawScopeQuery } from './subject-erasure-suite.js';
+export { restoredIntentsContractSuite } from './restored-intents-suite.js';
 export { restoreErasureContractSuite, type RestoreErasureProbes } from './restore-erasure-suite.js';
 export { subjectAccessContractSuite } from './subject-access-suite.js';
 export { erasureMod, erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
@@ -259,6 +260,7 @@ export {
   contractTestBareOps,
   contractTestInitialModules,
   contractTestModules,
+  mailWaitMod,
   liveMod,
   liveModManifest,
   permMod,

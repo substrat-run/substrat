@@ -6,7 +6,7 @@ and its delivery broker runs as a facet too (`substrat.entry.broker: "supervised
 person can push it to TEST under an owned slug and watch the ordinary broker lifecycle on a deployed
 script, with no external account and no customer.
 
-It is the environment-effects fixture's app (one entity, three operations, two worker-only routes),
+It is the environment-effects fixture's app (one entity, three operations, one worker-only route),
 renamed and declared supervised. It installs from npm and is **not** a workspace member, so no
 workspace gate reads it. The worker entry `src/worker.generated.ts` is rendered by `substrat entry`.
 

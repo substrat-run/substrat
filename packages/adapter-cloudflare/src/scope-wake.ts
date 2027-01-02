@@ -21,6 +21,8 @@ import { SCOPE_PROMPT_BOUND_MS, boundedCall, type ScopePrompt } from './scope-pr
  * A phase the pass owns gets the commit's kick and no retries:
  * an intent's attempt ceiling is counted in drains and calibrated to the pass's cadence, and two
  * drivers would spend it twice as fast. A control plane that predates the answer is read as `pass`.
+ * A scope that is suspended or archived, or whose tenant is suspended, is answered `pass` too: nothing runs its
+ * intents until it is back, and its drain object at the control plane then does.
  *
  * This module is the decision, with no I/O of its own: the scope object hands it what it found
  * (`WakeWork`) and how to reach the control plane (`kick`), and stores what it returns.
@@ -315,6 +317,9 @@ export async function runWake(
  * meantime (`fresh`). Writing `next` as it stands would drop it, and the wake it asked for with it.
  * So a phase whose due time in `fresh` differs from the one the alarm read was set meanwhile, and is
  * kept: the earlier of it and `next`'s. A newer intent mark is kept too.
+ *
+ * A commit that found the look the alarm was running for stored nothing, so nothing of it shows here:
+ * the object judges what it holds once more where a commit was noted meanwhile (`wakeAfterCommit` over this result).
  */
 export function keepRegisteredMeanwhile(
   read: ScopeWakeState,

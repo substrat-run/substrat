@@ -238,20 +238,17 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     expect(await record(w)).toEqual({ status: 'archived', servingRef: w.serving, versionId: newest });
   });
 
-  // A move is refused when the store it writes to has changed since it was read, whatever brought it there.
-  it.each(['adopt-serving', 'unarchive'] as const)('%s: refused when a second move lands first, and what was written after that one stands', async (action) => {
+  it.each(['adopt-serving', 'unarchive'] as const)('%s: a second move while the first is open is refused, and the first lands', async (action) => {
     const w = await held(`late-${action}`, 'archived');
-    const LATER: ScopeDumpTable[] = [{ ...ROWS[0]!, rows: [['a'], ['written later']] }];
-    let first: Response | undefined;
-    landing = async (sid) => {
+    let second: Response | undefined;
+    landing = async () => {
       landing = undefined;
-      first = await post(required, w, action);
-      write(w.serving, sid, LATER);
+      second = await post(required, w, action);
     };
-    const late = await post(required, w, action);
-    expect(first?.status, await first?.clone().text()).toBe(200);
-    expect(late.status, await late.clone().text()).toBe(412);
-    expect(storeOf(w.serving).get(w.s)).toEqual(LATER);
+    const first = await post(required, w, action);
+    expect([second?.status, await second?.clone().text()]).toEqual([409, expect.stringContaining('already being moved')]);
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(storeOf(w.serving).get(w.s)).toEqual(ROWS);
     expect(await record(w)).toEqual({ status: action === 'unarchive' ? 'active' : 'archived', servingRef: w.serving, versionId: w.to });
   });
 });

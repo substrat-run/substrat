@@ -14,6 +14,8 @@ import {
   COPY_CLAIM_SQL,
   COPY_MOVE_CONFIRM_SQL,
   COPY_MOVE_RENEW_SQL,
+  COPY_OPEN_MOVES_SQL,
+  otherMoveUntil,
   COPY_SETTLE_GUARD_SQL,
   COPY_STRAND_INSERT_SQL,
   COPY_SIGN_IN_RECORDS_INSERT_SQL,
@@ -51,7 +53,8 @@ const ofScope = (tenantId: string, scopeId: string): RowsOf => ({ table: SCOPE_C
 const ofTenant = (tenantId: string, scopeId: string | undefined): RowsOf =>
   scopeId === undefined ? { table: SCOPE_COPIES, where: 'tenant_id = ?', params: [tenantId] } : ofScope(tenantId, scopeId);
 
-export type CopyRecorded = 'written' | 'recorded' | 'reaping' | 'missing';
+/** `moving:<when>`: another move of the scope may still land until then, so nothing was recorded. */
+export type CopyRecorded = 'written' | 'recorded' | 'reaping' | 'missing' | `moving:${string}`;
 
 /** One entry of a move as its caller names it. */
 export interface CopyKey {
@@ -63,7 +66,14 @@ export interface CopyKey {
 /** Open a move's entry, unless the scope's reap is claimed. `recorded`: this move's entry was there already. */
 export function recordScopeCopyIn(
   store: CopyStore, tenantId: string, key: CopyKey, role: ScopeCopyRole | null, loadStamp: string | null, dueAt: number,
+  /** The caller's own moves, for one recorded only while no other is open (`unlessMoving`). */
+  own?: readonly string[] | null,
 ): CopyRecorded {
+  if (own) {
+    const open = store.sql.exec(COPY_OPEN_MOVES_SQL, tenantId, key.scopeId, new Date().toISOString()).toArray() as { move_id: string; lease_until: string }[];
+    const until = otherMoveUntil(open, [...own, key.moveId]);
+    if (until !== null) return `moving:${until}`;
+  }
   const written = touchedBy(store, [ofScope(tenantId, key.scopeId)], () =>
     store.sql.exec(
       `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
@@ -229,7 +239,7 @@ export function listScopeCopiesIn(sql: SqlStorage, filter: CopyListFilter): Scop
 
 /** One unit of the fourteenth family, as the directory hands it to a cut-over tenant's object. */
 export type CopyOp =
-  | { kind: 'record'; key: CopyKey; role: ScopeCopyRole | null; loadStamp: string | null; dueAt: number }
+  | { kind: 'record'; key: CopyKey; role: ScopeCopyRole | null; loadStamp: string | null; dueAt: number; own?: readonly string[] | null }
   | { kind: 'backfill'; scopeId: string; scriptRef: string; audit: CopyAdminEntry }
   | { kind: 'renew'; scopeId: string; moveId: string; leaseUntil: string; now: string }
   | { kind: 'claim'; now: string; leaseUntil: string; owner: string; limit: number; scopeId: string | null }
@@ -242,7 +252,7 @@ export type CopyOpResult = { copy: CopyRecorded | ScopeCopyBackfillResult | bool
 export function runCopyOp(store: CopyStore, tenantId: string, op: CopyOp): CopyOpResult {
   switch (op.kind) {
     case 'record':
-      return { copy: recordScopeCopyIn(store, tenantId, op.key, op.role, op.loadStamp, op.dueAt) };
+      return { copy: recordScopeCopyIn(store, tenantId, op.key, op.role, op.loadStamp, op.dueAt, op.own) };
     case 'backfill':
       return { copy: backfillScopeCopyIn(store, tenantId, op.scopeId, op.scriptRef, op.audit) };
     case 'renew':

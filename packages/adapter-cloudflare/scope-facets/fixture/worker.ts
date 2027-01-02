@@ -300,7 +300,7 @@ const PlatformBase = defineScopeSupervisorDO({
   }),
   app: PLATFORM_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'walk', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
+  forward: ['reach', 'walk', 'misuse', 'wakeNow', 'wakeWithout', 'wakeDue', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
 });
 export class PlatformScopeDO extends PlatformBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {

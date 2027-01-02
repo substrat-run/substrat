@@ -262,7 +262,9 @@ export async function releaseLiveCopy(
     await admin.recordKeptCopyResolution(actor, tenantId, scopeId, {
       action: 'release', script, liveScript: null, keptAt: kept.keptAt, revisionBefore: revision, revisionAfter: revision,
     });
-    for (const copy of owed) await admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
+    for (const copy of owed) {
+      await admin.settleScopeScriptCopy(actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done', { loadStamp: copy.loadStamp, revision: copy.revision });
+    }
   } catch (err) {
     console.error('kept copy: released as the live store, but not all of it was recorded', { scopeId, err });
   }
@@ -475,7 +477,8 @@ async function retryEligibleCopy(
   } catch (e) {
     // A script that is gone took its storage with it. Its entry would fail for good, and an owed erasure with it.
     if (!saysNotFound(e) || !(await erasureMayWaitFor(input, scope, copy.scriptRef)) || !(await noLongerThere(input, copy.scriptRef, e))) throw e;
-    await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId, 'done');
+    await input.admin.settleScopeScriptCopy(input.actor, copy.tenantId, copy.scopeId, copy.scriptRef, copy.moveId,
+      'done', { loadStamp: copy.loadStamp, revision: copy.revision });
     return 'done';
   }
   // The app's sign-in store has no seal, so a request that comes by an earlier route may still change it. It stays, to be
