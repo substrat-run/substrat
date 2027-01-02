@@ -3,10 +3,10 @@
  * scope runs on, where their login, seat and invite would otherwise still let them in, and every other one a live
  * copy-ledger entry names, which holds what it had when the scope left it.
  */
-import type { PlatformActorId, Scope } from '@substrat-run/contracts';
+import { peopleOfManifestJson, type PlatformActorId, type Scope } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { isNamelessSnapshot } from './scope-copy-cleanup.js';
+import { isNamelessSnapshot, versionOnScript } from './scope-copy-cleanup.js';
 import { LOGINS_TABLE, NAMING_TABLES, onlyErasuresBetween, scriptKeepsNoSignInStore } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -114,11 +114,14 @@ async function markIn(
 /**
  * A copy's sign-ins are kept in a store of its own, so who was erased in it, and in the scopes it came from, is marked
  * there too, before its data is loaded. Throws where the script does not take the marks, and nothing is loaded then.
- * A store from before erasure marks can take none, as at an erasure.
+ * A store from before erasure marks can take none. The copy goes ahead there only where the version is known to take its
+ * people from no other app and none of them owns the scope the copy came from, whose seat a copy opens anew.
  */
 export async function markErasedBeforeLoad(
   { admin, actor }: Pick<SignInMarks, 'admin' | 'actor'>, scope: Pick<Scope, 'tenantId' | 'id' | 'vertical'>,
   dest: Partial<Pick<VerticalClient, 'signInRecords' | 'scriptRef'>>, erased: readonly string[],
+  /** `ownerAbove`: who owns the scope the copy came from, null for nobody, undefined where that cannot be told. */
+  { versionId, ownerAbove }: { versionId?: string; ownerAbove?: () => Promise<string | null | undefined> } = {},
 ): Promise<void> {
   if (erased.length === 0 || typeof dest.signInRecords !== 'function') return;
   const { tenantId, id: scopeId } = scope;
@@ -126,7 +129,15 @@ export async function markErasedBeforeLoad(
     await dest.signInRecords('append', tenantId, scopeId, { erased: [...erased] });
   } catch (e) {
     if (!(e instanceof SignInRecordsRefused) || e.why === 'failed') throw e;
-    if (e.why === 'missing-table' || (dest.scriptRef && await scriptKeepsNoSignInStore(admin, actor, scope, dest.scriptRef))) return;
+    if (e.why === 'missing-table') {
+      const { vertical } = scope;
+      const on = versionId ?? (vertical && dest.scriptRef ? await versionOnScript(admin, actor, tenantId, vertical, dest.scriptRef) : undefined);
+      const manifest = vertical && on ? await admin.versionManifest(actor, vertical, on) : null;
+      if (manifest && !peopleOfManifestJson(manifest)) {
+        const owner = await ownerAbove?.();
+        if (owner !== undefined && (owner === null || !erased.includes(owner))) return;
+      }
+    } else if (dest.scriptRef && await scriptKeepsNoSignInStore(admin, actor, scope, dest.scriptRef)) return;
     if (await isNamelessSnapshot(admin, actor, tenantId, scopeId)) return;
     throw new ControlPlaneError(409, `nothing was copied into scope ${scopeId}: that version cannot take the record of who was erased. Use a version pushed since`);
   }

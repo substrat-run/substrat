@@ -8583,6 +8583,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return erased;
   };
 
+  /** Who owns the scope a copy came from, or the one that came from, as the app there says: null for nobody, undefined where one cannot say. */
+  const ownerAbove = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, origin: ScopeId | null | undefined): Promise<string | null | undefined> => {
+    const ladder = deploymentLadder({ get: () => actor, var: { admin } } as unknown as ReqCtx);
+    const seen = new Set<ScopeId>();
+    for (let at = origin; at && !seen.has(at);) {
+      seen.add(at);
+      const scope = await admin.getScopeRecord(actor, tenantId, at);
+      const app = scope && (await scopeDeployment(ladder, actor, scope))?.client;
+      const seat = await app?.ownerSeat(tenantId, at).catch(() => undefined);
+      if (!scope || !seat) return undefined;
+      if (seat.owner) return seat.owner;
+      at = scope.forkedFrom ?? null;
+    }
+    return null;
+  };
+
   /**
    * One ops-failure entry when a load's erasures did not finish: the scope then refuses every call until
    * a later try finishes them, which an operator must know without reading the receipt. Ids and a status
@@ -8735,7 +8751,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // An install's own records come with its move, marks included. A copy brings none.
     if (rec && markCopy) {
       const erased = [...new Set([...owed, ...(await erasedAbove(admin, actor, tenantId, rec.forkedFrom))])];
-      await retryTransient(() => markErasedBeforeLoad({ admin, actor }, rec, dest, erased));
+      await retryTransient(() => markErasedBeforeLoad({ admin, actor }, rec, dest, erased, { ownerAbove: () => ownerAbove(admin, actor, tenantId, rec.forkedFrom) }));
     }
     await oweEpochBeforeLoad(admin, actor, tenantId, scopeId, owed, !(source.epochMoves ?? !source.exact));
     const loaded = await retryTransient(async () => {
@@ -27064,7 +27080,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             const owed = await owedErasuresFor(c.var.admin, actor, tenantId, preview.id, forkedFrom);
             const erased = [...new Set([...owed, ...(await erasedAbove(c.var.admin, actor, tenantId, parent?.forkedFrom))])];
             load = async () => {
-              await retryTransient(() => markErasedBeforeLoad({ admin: c.var.admin, actor }, preview, loadInto, erased));
+              await retryTransient(() => markErasedBeforeLoad({ admin: c.var.admin, actor }, preview, loadInto, erased,
+                { versionId: opts.versionId, ownerAbove: () => ownerAbove(c.var.admin, actor, tenantId, forkedFrom) }));
               await oweEpochBeforeLoad(c.var.admin, actor, tenantId, preview.id, owed, true);
               return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId, epochMoves: false }, loadInto, preview.id, owed, await loadInto.restoreScope(tenantId, preview.id, done.dump, {
                 sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
@@ -27463,7 +27480,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       restore = async (fenced, dump) => {
         const owed = await owedErasuresFor(c.var.admin, actor, tenantId, previewId, source.id);
         const erased = [...new Set([...owed, ...(await erasedAbove(c.var.admin, actor, tenantId, source.forkedFrom))])];
-        await retryTransient(() => markErasedBeforeLoad({ admin: c.var.admin, actor }, { tenantId, id: previewId, vertical: slug }, target, erased));
+        await retryTransient(() => markErasedBeforeLoad({ admin: c.var.admin, actor }, { tenantId, id: previewId, vertical: slug }, target, erased,
+          { versionId: opts.versionId, ownerAbove: () => ownerAbove(c.var.admin, actor, tenantId, source.id) }));
         await oweEpochBeforeLoad(c.var.admin, actor, tenantId, previewId, owed, true);
         return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId, epochMoves: false }, target, previewId, owed, await target.restoreScope(tenantId, previewId, dump ?? [], {
           sourceScopeId: source.id, exact: true, ...markCopyOfRow(), ...fenced, ...(owed.length > 0 ? { owedErasures: owed } : {}),

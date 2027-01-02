@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,8 @@ describe("the people erased from a scope are marked in a copy's sign-in store", 
   /** Whom each load found marked there, and whether a copy is read in pages, which takes a job. */
   const markedAtLoad: unknown[][] = [];
   let paged = false;
+  /** Who the app says owns a scope. */
+  let ownerSeat: () => Promise<{ owner: string | null }> = async () => ({ owner: null });
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
@@ -60,16 +62,21 @@ describe("the people erased from a scope are marked in a copy's sign-in store", 
       },
       redactSubject: async () => ({ events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } }),
       deleteScope: async () => undefined,
+      ownerSeat: async () => ({ state: 'claimed', firstSignIn: null, claimLink: null, ...(await ownerSeat()) }),
     } as unknown as VerticalClient;
   };
-  const marked = (ref: string, sid: string) => signIn.run(ref, t, 'SELECT principal FROM person_erased WHERE scope_id = ?', sid).map((r) => r['principal']);
+  /** Whether a script's store has the table of marks. */
+  const takesMarks = (ref: string) => signIn.run(ref, t, "SELECT 1 FROM sqlite_master WHERE name = 'person_erased'").length > 0;
+  const marked = (ref: string, sid: string) => (takesMarks(ref) ? signIn.run(ref, t, 'SELECT principal FROM person_erased WHERE scope_id = ?', sid) : []).map((r) => r['principal']);
   const erase = async (sid: ScopeId, who = dataSubjectId.parse(ulid())) => {
     const res = await app.request(`/tenants/${t}/scopes/${sid}/subjects/${who}/shred`, { method: 'POST', headers });
     expect(res.status, await res.clone().text()).toBe(200);
     return who;
   };
+  const askPreview = (versionId: string, tag: string) =>
+    app.request('/verticals/notes/previews', { method: 'POST', headers, body: JSON.stringify({ tag, versionId, tenantId: t, sourceScopeId: prod }) });
   const preview = async (versionId: string, tag: string) => {
-    const res = await app.request('/verticals/notes/previews', { method: 'POST', headers, body: JSON.stringify({ tag, versionId, tenantId: t, sourceScopeId: prod }) });
+    const res = await askPreview(versionId, tag);
     expect(res.status, await res.clone().text()).toBeLessThan(300);
     return ((await res.json()) as { scopeId: ScopeId }).scopeId;
   };
@@ -79,12 +86,12 @@ describe("the people erased from a scope are marked in a copy's sign-in store", 
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(5)) });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
     await host.admin.registerVertical(staff, { slug: 'notes', name: 'notes', source: 'cli', ownerTenant: t });
-    for (const n of [1, 2]) {
+    for (const n of [1, 2, 3]) {
       const id = ulid();
       versions.push(id);
       await host.admin.publishVersion(staff, {
         id, verticalSlug: 'notes', version: `1.${n}.0`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `notes-${id.toLowerCase()}`,
-        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', digests: { manifest: 'm', permission: 'p', migration: 'g' }, bindings: [SCOPE_STORE_BINDING, SIGN_IN_BINDING] }),
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', digests: { manifest: 'm', permission: 'p', migration: 'g' }, bindings: [SCOPE_STORE_BINDING, SIGN_IN_BINDING], ...(n === 3 ? { dependencies: [{ app: 'todo', people: {} }] } : {}) }),
       });
       await host.admin.admitVersion(staff, id);
     }
@@ -158,6 +165,30 @@ describe("the people erased from a scope are marked in a copy's sign-in store", 
     expect((await ask()).status).toBeLessThan(300);
   });
 
+  describe('where the version has no table for them', () => {
+    const [OWNER, other] = [ulid(), ulid()].map((id) => dataSubjectId.parse(id));
+    afterEach(() => { ownerSeat = async () => ({ owner: null }); });
+    it.each<[string, number, string, () => Promise<{ owner: string | null }>, number]>([
+      ['goes ahead where nobody erased is the owner', 1, other!, async () => ({ owner: OWNER! }), 201],
+      ['goes ahead where nobody is', 1, other!, async () => ({ owner: null }), 201],
+      ['is refused for the owner', 1, OWNER!, async () => ({ owner: OWNER! }), 409],
+      ['is refused where the app cannot say who owns it', 1, other!, async () => { throw new Error('away'); }, 409],
+      ['is refused for anybody where the version takes its people from another app', 3, other!, async () => ({ owner: null }), 409],
+    ])('%s', async (what, n, who, seat, status) => {
+      ownerSeat = seat;
+      const ref = `notes-${versions[n - 1]!.toLowerCase()}`;
+      await erase(prod, who as never);
+      signIn.run(ref, t, 'ALTER TABLE person_erased RENAME TO put_away');
+      const loads = markedAtLoad.length;
+      try {
+        const res = await askPreview(versions[n - 1]!, `no-${what.length}-${n}`);
+        expect([res.status, markedAtLoad.length - loads]).toEqual([status, status === 201 ? 1 : 0]);
+      } finally {
+        signIn.run(ref, t, 'ALTER TABLE put_away RENAME TO person_erased');
+      }
+    });
+  });
+
   it('and a script the scope left, which holds nothing of anybody, is not marked', async () => {
     const scope = (await host.admin.getScopeRecord(staff, t, prod))!;
     const stores = new Map(['left', 'runs-on'].map((ref) => [ref, deployment(ref)]));
@@ -172,5 +203,23 @@ describe("the people erased from a scope are marked in a copy's sign-in store", 
     signIn.run('kept', t, 'DELETE FROM identity');
     const settingsOnly = await deployment('kept').signInRecords('read', t, prod, {});
     expect([onlyInKeptCopy(kept!, live!), onlyInKeptCopy(settingsOnly, live!)]).toEqual([true, true]);
+  });
+
+  it('with who was erased two copies up alone, where that erasure is still owed', async () => {
+    const ref = `notes-${versions[0]!.toLowerCase()}`;
+    const copyOf = async (from: ScopeId) => {
+      const copy = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: copy, vertical: 'notes', slug: `c-${copy.toLowerCase()}`, forkedFrom: from, forkedAt: new Date().toISOString() });
+      await host.admin.bindScopeVersion(staff, t, copy, versions[0]!);
+      await host.admin.activateScope(staff, t, copy);
+      return copy;
+    };
+    const between = await copyOf(prod);
+    const fork = await copyOf(between);
+    const who = dataSubjectId.parse(ulid());
+    await host.admin.holdOwedErasure!(staff, t, prod, who, null);
+    const res = await app.request(`/tenants/${t}/scopes/${fork}/restore`, { method: 'POST', headers, body: JSON.stringify({ tenantId: t, scopeId: fork, capturedAt: new Date().toISOString(), tables: dump }) });
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    expect(['notes-serving', ref].map((at) => [marked(at, between), marked(at, fork)]).flat().filter((m) => m.length > 0)).toEqual([expect.arrayContaining([who])]);
   });
 });
