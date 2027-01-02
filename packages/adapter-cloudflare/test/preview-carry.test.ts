@@ -2959,9 +2959,12 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const [parent, child] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
       const on = { servingRef: null, verticalVersionId: version.v1 };
       await typed.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'bg-kids') });
+      // Both served per version, whatever the app is served from by now.
+      await dir.admin.setScopeServingRef(staff, t, parent, null);
       await dir.admin.bindScopeVersion(staff, t, parent, version.v1);
       await dir.admin.activateScope(staff, t, parent);
       await typed.provisionScope(staff, { tenantId: t, scopeId: child, vertical: slug, scopeType: 'record', parentScopeId: parent });
+      await dir.admin.setScopeServingRef(staff, t, child, null, { family: { parent: on } });
       await dir.admin.bindScopeVersion(staff, t, child, version.v1, { family: { parent: on } });
       await dir.admin.activateScope(staff, t, child, { parent: on });
       const data = many(30, 'kids');
