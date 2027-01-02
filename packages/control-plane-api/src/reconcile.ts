@@ -230,8 +230,8 @@ export async function switchCarryFor(
     ...(peers.tenantHeldPeers.length ? { tenantHeldPeers: peers.tenantHeldPeers } : {}),
     ...(Object.keys(switchFences).length ? { switchFences } : {}),
     contractBindings,
-    // One whose copy is being loaded back is shut, which is all the app is to know of it.
-    ...(plugins.length ? { plugins: plugins.map(({ copy: _, ...p }) => (p.state === 'loading' ? { ...p, state: 'removed' as const } : p)) } : {}),
+    // One whose copy is being loaded back is shut, which is all the app is to know of it, and its version is the script's own to say.
+    ...(plugins.length ? { plugins: plugins.map(({ copy: _, version: __, ...p }) => (p.state === 'loading' ? { ...p, state: 'removed' as const } : p)) } : {}),
   };
 }
 

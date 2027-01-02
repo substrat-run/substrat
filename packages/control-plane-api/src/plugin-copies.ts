@@ -54,6 +54,18 @@ export async function copyPlugin({ actor, scope, app }: At, address: PluginAt, {
   }
 }
 
+/**
+ * {@link copyPlugin} of what a promote is about to open at another version: nothing where its object holds nothing, and
+ * nothing of a load that has not finished, whose data is a copy's already.
+ */
+export async function copyBeforeVersion(at: At, plugin: string, copies: PluginCopies): Promise<ScopeBackup | undefined> {
+  const held = await entryOf(at, plugin);
+  if (!held || held.state === 'loading') return undefined;
+  const address = addressOf(at.scope, held);
+  const there = await at.app.pluginState(address);
+  return there.plugin !== null && !there.deleted ? copyPlugin(at, address, copies) : undefined;
+}
+
 /** Whether a plugin's version `a` may have migrated data that `b` does not know: later, or not to be told apart. */
 export function laterPluginVersion(a: string, b: string): boolean {
   if (a === b) return false;
@@ -120,7 +132,7 @@ export async function loadPlugin(at: At, offer: PluginOnOffer, capturedAt: strin
   await app.provisionPlugin(address, installed, { version: offer.version, existing: true });
   // Whose erasure ended between that read and the opening.
   await erase();
-  const loaded: ScopePlugin = { ...installed, state: 'installed' };
+  const loaded: ScopePlugin = { ...installed, state: 'installed', version: offer.version };
   await write(at, offer.plugin, loading, loaded);
   return { loaded, ...(before ? { before } : {}) };
 }

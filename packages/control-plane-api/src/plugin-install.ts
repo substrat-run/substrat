@@ -87,9 +87,9 @@ export interface At {
   readonly scope: Scope;
   readonly app: App;
 }
-export const entryOf = async ({ admin, actor, scope }: At, plugin: string): Promise<ScopePlugin | null> => (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.plugin === plugin) ?? null;
+export const entryOf = async ({ admin, actor, scope }: Pick<At, 'admin' | 'actor' | 'scope'>, plugin: string): Promise<ScopePlugin | null> => (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.plugin === plugin) ?? null;
 export const addressOf = (scope: Scope, held: Pick<ScopePlugin, 'plugin' | 'scopeId'>): PluginAt => ({ tenantId: scope.tenantId, home: scope.id, plugin: held.plugin, scopeId: held.scopeId });
-export const write = ({ admin, actor, scope }: At, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null) => admin.recordScopePlugin(actor, scope.tenantId, scope.id, plugin, before, after);
+export const write = ({ admin, actor, scope }: Pick<At, 'admin' | 'actor' | 'scope'>, plugin: string, before: ScopePlugin | null, after: ScopePlugin | null) => admin.recordScopePlugin(actor, scope.tenantId, scope.id, plugin, before, after);
 /** What an install of `offer` with its data in `inside` records. */
 export const installedOf = (scope: Scope, offer: PluginOnOffer, inside: ScopeId): PluginInstalled =>
   pluginInstalled.parse({ plugin: offer.plugin, scopeId: inside, app: scope.vertical, contracts: offer.contracts, resolve: offer.resolve });
@@ -104,8 +104,9 @@ export async function installPlugin(at: At, offer: PluginOnOffer): Promise<Scope
   const before = await entryOf(at, offer.plugin);
   refuseWhileLoading(before);
   const installed = installedOf(at.scope, offer, before?.scopeId ?? scopeIdSchema.parse(ulid()));
-  const after: ScopePlugin = { ...installed, state: 'installed' };
-  const first: ScopePlugin = { ...installed, state: 'installing' };
+  const after: ScopePlugin = { ...installed, state: 'installed', version: offer.version };
+  // Until the app opened the data at this version, it is at the one before.
+  const first: ScopePlugin = { ...installed, state: 'installing', ...(before?.version ? { version: before.version } : {}) };
   const again = JSON.stringify(before) === JSON.stringify(after);
   if (!again && JSON.stringify(before) !== JSON.stringify(first)) await write(at, offer.plugin, before, first);
   const address = addressOf(at.scope, after);
@@ -150,6 +151,12 @@ export async function deletePlugin(at: At, plugin: string, scopeId: string, copy
   }
   await write(at, plugin, held, null);
   return taken;
+}
+
+/** Once the app's script carries `version` of the plugin, the data it holds here is that version's. One being loaded is not open yet. */
+export async function recordPluginVersion(at: Pick<At, 'admin' | 'actor' | 'scope'>, plugin: string, version: string): Promise<void> {
+  const held = await entryOf(at, plugin);
+  if (held && held.state !== 'loading' && held.version !== version) await write(at, plugin, held, { ...held, version });
 }
 
 /**

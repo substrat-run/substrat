@@ -2140,11 +2140,15 @@ call: the scope's object checks the export, the load and the deletion itself, an
   holds is copied first. Then the record says `loading` and which copy, the plugin is shut, the copy lands, everybody ever erased at the home scope is erased in it
   again, and only then is it open. An erasure under way asks the plugin again. A load that stopped leaves the plugin shut: the same call, with that copy or
   another, finishes it, or staff delete the data. An install and a removal are refused, and a reconcile keeps it shut.
+- **A new version of a plugin may change its data, so the data is copied before one comes.** The record says at which version the data was last
+  opened. Where an upload would open it at another, or that is not known, also the data of a plugin taken out, only a promote may: it copies each such scope before the channel
+  moves, within the time its own copies have, and refuses with nothing changed when one cannot be copied. A person may go on without (`acknowledge.withoutCopy`) for the
+  installs of the app's own team. Any other upload of the app (a store attached, a re-wrap) is refused until that promote. So name a new version in the setting
+  and promote right after. A script that does not carry the plugin cannot copy its data: bring back the version the data has first.
 - **Install nothing before the control plane you would step back to has this code.**
 
 Open: the storage of a plugin's scope is in no reading of an app's use, so it is not shown and not billed. A backup of the host's scope,
-its export and the snapshot before a promote have none of the plugin's data, though a promote may bring a plugin's version that migrates
-it, and no copy is taken by itself before that. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
+its export and the snapshot before a promote have none of the plugin's data, and the answer of a promote does not list the copies it took of a plugin. After a directory is restored to an earlier time, compare the record with the app's own settings, which still name the plugin, before
 an erasure, a reap or a move.
 
 **How the app calls it.** `door.peerAs` with a contract looks at the home scope's settings, which it reads for every request

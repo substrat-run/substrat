@@ -172,8 +172,14 @@ export type PluginInstalled = z.infer<typeof pluginInstalled>;
  * install or by a removal. `removed` stays for as long as the plugin's data is there to delete or to install again.
  * `loading`: a copy of its data (`copy`, when it was taken) is being loaded back. It may hold a person erased since, so
  * only the load opens it again, once it erased them: no install and no removal does, and its data may be deleted.
+ * `version`: the plugin's version the data was last opened at. Another one may migrate it, so an upload that brings one
+ * asks for a copy first. Absent is not known, which counts as another.
  */
-export const scopePlugin = pluginInstalled.extend({ state: z.enum(['installing', 'installed', 'removed', 'loading']), copy: z.string().min(1).optional() });
+export const scopePlugin = pluginInstalled.extend({
+  state: z.enum(['installing', 'installed', 'removed', 'loading']),
+  copy: z.string().min(1).optional(),
+  version: z.string().min(1).optional(),
+});
 export type ScopePlugin = z.infer<typeof scopePlugin>;
 /** All of them: one entry a plugin. */
 export const scopePlugins = z.array(scopePlugin);

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   PLATFORM_PLUGIN_FACET_MODULE, PLATFORM_PLUGIN_FACTS_MODULE, PLATFORM_PLUGIN_SCOPE_CLASS, PLATFORM_PLUGIN_TEXT_MODULE,
-  PLUGIN_FACET_MAX_BYTES, PLUGIN_FACET_PROTOCOL, PLUGIN_SCOPE_BINDING, platformActorId, scopeId, tenantId, type VerticalVersion,
+  PLUGIN_FACET_MAX_BYTES, PLUGIN_FACET_PROTOCOL, PLUGIN_SCOPE_BINDING, PRE_PROMOTE_COPY_REASON, platformActorId, scopeId, tenantId, type VerticalVersion,
 } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { ulid } from '@substrat-run/kernel';
@@ -283,11 +283,13 @@ describe('an app\'s serving script and the plugin it holds', () => {
       expect(res.status, await res.clone().text()).toBe(201);
       expect(deployVertical).toHaveBeenCalledOnce();
     };
-    const rewrap = async (setting: string) => {
+    const rewrapped = async (setting: string) => {
       await host.admin.recordWireAuth!(staff, { ...wire, verticalSlug: 'acme/desk', deploymentRef: uploaded().ref, versionId: v.id, recordedAt: new Date().toISOString() });
       deployVertical.mockClear();
-      const res = await plane(setting, { versionRewrap: 'on', wireUpload: await keys() }).request('/verticals/acme%2Fdesk/rewrap', { method: 'POST', headers: json, body: '{"apply":true}' });
-      expect(await res.json()).toMatchObject({ scripts: expect.arrayContaining([expect.objectContaining({ action: 'rewrapped' })]) });
+      return (await plane(setting, { versionRewrap: 'on', wireUpload: await keys() }).request('/verticals/acme%2Fdesk/rewrap', { method: 'POST', headers: json, body: '{"apply":true}' })).json();
+    };
+    const rewrap = async (setting: string) => {
+      expect(await rewrapped(setting)).toMatchObject({ scripts: expect.arrayContaining([expect.objectContaining({ action: 'rewrapped' })]) });
       expect(deployVertical).toHaveBeenCalledOnce();
     };
     for (const again of [attach, rewrap]) {
@@ -299,6 +301,14 @@ describe('an app\'s serving script and the plugin it holds', () => {
       await again(DESK);
       expect(uploaded()).toMatchObject({ classes: ['ScopeDO', PLATFORM_PLUGIN_SCOPE_CLASS], plugin: 'FACET ONE' });
     }
+
+    // Nor does it change the version under data: that is a promote's, which copies it first.
+    const [scope] = await host.admin.listScopes(staff, { vertical: 'acme/desk' });
+    const held = { plugin: 'notes@1', scopeId: scopeId.parse(ulid()), app: 'acme/desk', contracts: ['@acme/notes@1'], resolve: 'desk/who', state: 'removed' as const, version: '0.9.0' };
+    await host.admin.activateScope(staff, t, scope!.id);
+    await host.admin.recordScopePlugin(staff, t, scope!.id, 'notes@1', null, held);
+    expect(await rewrapped(DESK)).toMatchObject({ scripts: expect.arrayContaining([expect.objectContaining({ action: 'failed', reason: expect.stringMatching(/was last used at 0\.9\.0: only a promote changes that/) })]) });
+    expect(deployVertical).not.toHaveBeenCalled();
   });
 
   it('is refused when the plugin\'s stored bytes are not the ones it was pushed with', async () => {
@@ -384,8 +394,8 @@ describe('an app\'s serving script and the plugin it holds', () => {
       expect((await call('plugins', PAD_ONE)).status).toBeGreaterThanOrEqual(500);
       down = false;
       expect(await recorded(), 'known before the app was asked').toEqual([['pad@1', 'installing']]);
-      const first = (await host.admin.scopePlugins(staff, t, home)).map((p) => ({ ...p, state: 'installed' }));
-      expect(first).toEqual([{ plugin: 'pad@1', scopeId: expect.any(String), app: 'acme/board', contracts: [PAD], resolve: 'board/who', state: 'installed' }]);
+      const first = (await host.admin.scopePlugins(staff, t, home)).map((p) => ({ ...p, state: 'installed', version: '1.0.0' }));
+      expect(first).toEqual([{ plugin: 'pad@1', scopeId: expect.any(String), app: 'acme/board', contracts: [PAD], resolve: 'board/who', state: 'installed', version: '1.0.0' }]);
       expect(await call('plugins', PAD_ONE)).toEqual({ status: 201, body: first[0] });
       expect(asked).toEqual([['install', { version: '1.0.0' }]]);
 
@@ -600,6 +610,42 @@ describe('an app\'s serving script and the plugin it holds', () => {
       expect((await at('plugins/delete-data', { plugin: 'pad@1', scopeId: given })).body).toEqual({ deleted: 'pad@1', copy: null });
       expect([did(from), await recorded()]).toEqual([['remove', 'delete'], []]);
       expect((await at('plugins', PAD_ONE)).status).toBe(201);
+    });
+
+    it('has its data copied before a promote brings another version of it, and only then', async () => {
+      await pad('1.1.0');
+      const NEXT = 'acme/board=acme/pad@1.1.0';
+      const { bucket, objects } = fakeBucket();
+      const store = createR2BackupStore(bucket);
+      let uploadedAtCopy: number | undefined;
+      const data = [{ name: 'pads', ddl: 'CREATE TABLE pads (text TEXT)', columns: ['text'], rows: [['kept']] }];
+      Object.assign(app, { exportPlugin: async () => ((uploadedAtCopy = deployVertical.mock.calls.length), { version: '1.0.0', tables: data }) });
+      const release = async (scopeBackups?: ScopeBackupStore, more: object = {}, over: object = {}) => {
+        deployVertical.mockClear();
+        const res = await plane(NEXT, { resolveVertical: async () => app, resolveVerticalRef: async () => app, ...(scopeBackups ? { scopeBackups } : {}), ...over })
+          .request('/verticals/acme%2Fboard/channels/prod/promote', { method: 'POST', headers: json, body: JSON.stringify({ versionId: runs.id, ...more }) });
+        return { status: res.status, body: (await res.json()) as any, uploads: deployVertical.mock.calls.length };
+      };
+      const version = async () => (await host.admin.scopePlugins(staff, t, home))[0]!.version;
+
+      expect(await release()).toMatchObject({ status: 412, uploads: 0, body: { reason: PRE_PROMOTE_COPY_REASON, scopeId: home, detail: expect.stringMatching(/brings 'pad@1' at 1\.1\.0.*could not be copied \(this control plane has no place for a copy\)/) } });
+      expect(await release(store, {}, { platformCopyBudget: { ms: 0, pages: 1 } })).toMatchObject({ status: 412, uploads: 0, body: { detail: expect.stringMatching(/did not fit/) } });
+      expect([await version(), objects.size]).toEqual(['1.0.0', 0]);
+
+      expect(await release(store)).toMatchObject({ status: 200, uploads: 1 });
+      expect([await version(), uploadedAtCopy, uploaded().plugin]).toEqual(['1.1.0', 0, 'PAD']);
+      const copies = await store.list({ tenantId: t, scopeId: home, inside: 'pad@1' });
+      expect(copies.map((b) => b.inside!.version)).toEqual(['1.0.0']);
+      expect(await store.list({ tenantId: t, scopeId: home }), "none of the app's own").toEqual([]);
+
+      // The same version again opens nothing anew, so it needs no store either.
+      expect(await release()).toMatchObject({ status: 200, uploads: 1 });
+      // Back to the one before, without a copy: a person's word.
+      const [held] = await host.admin.scopePlugins(staff, t, home);
+      await host.admin.recordScopePlugin(staff, t, home, 'pad@1', held!, { ...held!, version: '1.0.0' });
+      const { review } = (await (await plane(NEXT).request(`/verticals/acme%2Fboard/versions/${runs.id}/migrations?base=${runs.id}`, { headers: json })).json()) as any;
+      expect(await release(undefined, { acknowledge: { withoutCopy: true, review } })).toMatchObject({ status: 200, uploads: 1 });
+      expect(await version()).toBe('1.1.0');
     });
 
     it('has no copy of an app pinned to a jurisdiction', async () => {

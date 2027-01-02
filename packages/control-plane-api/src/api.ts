@@ -799,9 +799,9 @@ import {
   reservedModuleName,
 } from './platform-entry.js';
 import { readFacetUsage } from './facet-usage.js';
-import { copyPlugin, loadPlugin, PLUGIN_NO_COPY_REASON, type PluginCopies } from './plugin-copies.js';
+import { copyBeforeVersion, copyPlugin, loadPlugin, PLUGIN_NO_COPY_REASON, type PluginCopies } from './plugin-copies.js';
 import { PLUGIN_NOT_CARRIED_REASON, PLUGINS_INSIDE_SETTING, holdsPlugins, pluginForUpload, pluginNotCarried, type PluginInUpload, type PluginPairs, type PluginReleaseDeps } from './plugin-in-upload.js';
-import { deletePlugin, installPlugin, pluginOnOffer, pluginsHolding, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
+import { deletePlugin, installPlugin, pluginOnOffer, pluginsHolding, recordPluginVersion, removePlugin, withoutCopyOf, type PluginOnOffer } from './plugin-install.js';
 import { BROKER_FACETS_SETTING, facetsRunBy, SCOPE_FACETS_SETTING, selectsApp, type Facets } from './scope-facets-setting.js';
 import {
   extractedMigrationsDigest,
@@ -21618,7 +21618,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     actor: PlatformActorId,
     slug: string,
     bundle: Pick<VerticalBundle, 'entry' | 'modules' | 'bindings'>,
-    script: { /** It runs the class already. */ ran: boolean; newMajor: boolean; /** This upload may give it its first plugin. */ first: boolean },
+    script: { /** It runs the class already. */ ran: boolean; newMajor: boolean; /** This upload may give it its first plugin. */ first: boolean;
+      /** The scopes whose data a promote copied, or went on without a copy of: only there may the plugin's version change. */
+      copied?: ReadonlySet<string>;
+      /** Told of each scope whose data this upload opens at another version, in place of a refusal: a promote asks first, and copies them. */
+      changes?: (scope: Scope) => void },
   ): Promise<PluginInUpload | undefined> => {
     const pair = options.pluginPairs?.get(slug);
     // A new major is a script of its own, and an install that moves to it would leave its plugin's data behind.
@@ -21633,8 +21637,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Another major is another plugin to the scopes the one before has: they would be shut by this upload.
     if (script.ran) {
       for (const scope of await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended', 'archived'] })) {
-        const runs = isPrimaryScope(scope) ? (await admin.scopePlugins(actor, scope.tenantId, scope.id)).find((p) => p.state !== 'removed' && p.plugin !== plugin.name) : undefined;
+        const held = isPrimaryScope(scope) ? await admin.scopePlugins(actor, scope.tenantId, scope.id) : [];
+        const runs = held.find((p) => p.state !== 'removed' && p.plugin !== plugin.name);
         if (runs) throw pluginNotCarried(slug, pair, `scope ${scope.id} runs '${runs.plugin}', which that version would shut: remove it there first, and its data stays`);
+        // Another version may migrate the data, a removed plugin's too, and nothing takes that back.
+        const other = held.find((p) => p.plugin === plugin.name && p.state !== 'loading' && p.version !== plugin.facts.version);
+        if (!other) continue;
+        if (script.changes) script.changes(scope);
+        else if (!script.copied?.has(scope.id)) {
+          throw pluginNotCarried(slug, pair, `its data in scope ${scope.id} was last used at ${other.version ?? 'a version that is not known'}: only a promote changes that, since it copies the data first, so promote '${slug}'`);
+        }
       }
     }
     return plugin;
@@ -22044,6 +22056,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
        * its hold here, and every promote asks here whether an auth server of the app was taken back meanwhile (K-87).
        */
       beforeUpload?: () => Promise<void>;
+      /** D-84: `pluginToCarry`'s `copied`. Only a promote has any. */
+      pluginCopied?: ReadonlySet<string>;
     } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
@@ -22144,6 +22158,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const ranPlugins = (prior ?? serving)?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
     const plugin = await pluginToCarry(admin, actor, slug, { entry: manifest.entry, modules, bindings: manifest.bindings }, {
       ran: ranPlugins, newMajor: newMajor !== null, first: !opts.whileServed && !opts.ownLegacyValues && !target,
+      ...(opts.pluginCopied ? { copied: opts.pluginCopied } : {}),
     });
     // Taking the pair out of the setting is a person's own act; this is not.
     if (ranPlugins && !plugin && options.pluginPairs?.has(slug)) {
@@ -23447,6 +23462,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // #3612: the bytes the serve will read back are judged now, before a copy is taken or the channel moves; the
     // serve judges them again right before its upload. One that is not admitted is the host's to refuse, below.
+    /** D-84: the plugin the upload brings, and the scopes whose data it opens at another version of it. */
+    let plugin: PluginInUpload | undefined;
+    const pluginMoves: Scope[] = [];
     if (channel === 'prod' && incoming?.admission === 'admitted') {
       const unread = await judgeArchivedBytes(c, slug, incoming, 'promote', async (bundle, declared) => {
         const [admin, actor] = [c.var.admin, c.get('actor')];
@@ -23458,7 +23476,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const serving = script ?? (into ? null : await admin.verticalServing(actor, slug));
         const ran = serving?.doClasses.includes(PLATFORM_PLUGIN_SCOPE_CLASS) ?? false;
         if (ran || options.pluginPairs?.has(slug)) {
-          await pluginToCarry(admin, actor, slug, bundle, { ran, newMajor: script === null && serving !== null, first: !into });
+          plugin = await pluginToCarry(admin, actor, slug, bundle, { ran, newMajor: script === null && serving !== null, first: !into, changes: (scope) => void pluginMoves.push(scope) });
         }
       });
       if (unread) return unread;
@@ -23518,7 +23536,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { copy: migrated, uncopied, budgeted, otherTeams = new Set<string>(), held } = await installsPromoteMigrates(c, slug, versionId, earlierMajor);
     /** What the answer says of the suspended and archived installs, in every shape of it. */
     const heldAnswer = held ? { heldInstalls: held } : {};
-    if (migrated.length > 0 || uncopied.length > 0) {
+    if (migrated.length > 0 || uncopied.length > 0 || pluginMoves.length > 0) {
       const refused = await askHost(true);
       if (refused) return refused;
     }
@@ -23648,14 +23666,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     };
     const uncopiedUnacknowledged = noCopyRefusal();
     if (uncopiedUnacknowledged) return uncopiedUnacknowledged;
+    const now = options.platformCopyClock ?? Date.now;
+    const limit = options.platformCopyBudget ?? PLATFORM_COPY_BUDGET;
+    const deadline = now() + limit.ms;
+    let pages = 0;
+    // D-84: the plugin's data, before a version of it that may migrate it. A copy is tried whatever was acknowledged, and a
+    // person goes on without one for the app's own team alone.
+    const pluginCopied = new Set<string>();
+    const owner = pluginMoves.length > 0 ? await ownerOf(c.var.admin, c.get('actor'), slug) : undefined;
+    for (const scope of pluginMoves) {
+      const why = now() >= deadline || pages >= limit.pages
+        ? "the copies did not fit in what one release's request has for them"
+        : await atPlugin(c, scope, (at) => copyBeforeVersion(at, plugin!.name, pluginCopiesFor(c, at.scope))).then(() => void (pages += 1), messageOfThrow);
+      if (why) {
+        recordFailure({ actor: c.get('actor'), operation: 'promote.serve', stage: 'pre-promote-plugin-copy', tenantId: scope.tenantId, scopeId: scope.id, vertical: slug, version: versionId, status: 412, message: why });
+        const own = scope.tenantId === owner;
+        if (!own || !acknowledge?.withoutCopy) {
+          return refuse(
+            c,
+            'precondition_failed',
+            `nothing was changed: this release brings '${plugin!.name}' at ${plugin!.facts.version}, which may change its data, and that data in ${own ? `install ${scope.id}` : 'an install in another team'} ` +
+              `could not be copied${own ? ` (${why})` : ''}. Try again, or set ${PLUGINS_INSIDE_SETTING} back to the version before${own ? ', or release it without a copy' : ''}`,
+            { reason: PRE_PROMOTE_COPY_REASON, ...(own ? { scopeId: scope.id } : {}) },
+          );
+        }
+      }
+      pluginCopied.add(scope.id);
+    }
     if (!acknowledge?.withoutCopy) {
       // A platform-owned app's copies share one time budget. Spent part way, the installs not yet copied
       // join those with no copy: refused with nothing moved unless a person acknowledged those counts,
       // and otherwise released without them. Copies already taken keep their ordinary end date.
-      const now = options.platformCopyClock ?? Date.now;
-      const limit = options.platformCopyBudget ?? PLATFORM_COPY_BUDGET;
-      const deadline = now() + limit.ms;
-      let pages = 0;
       const budget: CopyBudget | undefined = budgeted || otherTeams.size > 0
         ? {
           spent: () => now() >= deadline || pages >= limit.pages,
@@ -23772,7 +23813,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const noCopyCounted = noCopyTaken ?? { installs: 0, teams: 0 };
     const noted = givenNoCopy ? { ...withoutNoCopy, noCopy: { installs: givenNoCopy.installs, teams: givenNoCopy.teams, counted: noCopyCounted } } : withoutNoCopy;
     const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...noted, copySkipped: skippedIds } : noted;
-    if (safetyCopies.length > 0) judged = await judgePublish();
+    if (safetyCopies.length > 0 || pluginCopied.size > 0) judged = await judgePublish();
     const refusedByHost = await askHost(false, recorded);
     if (refusedByHost) return refusedByHost;
     // The in-place serve (#286), prod only, AFTER every promote gate has passed —
@@ -23803,7 +23844,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (earlierMajor !== undefined) {
           await withEarlierMajorHeld(c.var.admin, c.get('actor'), slug, versionId, earlierMajor, (renew) =>
             serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, {
-              earlierMajor, promoting: true, beforeUpload: async () => { await renew?.(); await noRewindOpened(); },
+              earlierMajor, promoting: true, pluginCopied, beforeUpload: async () => { await renew?.(); await noRewindOpened(); },
             }));
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
@@ -23822,8 +23863,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             ...machineClientsAnswer(majorMachineClients, confinedTenant(c.get('principal'))),
           });
         }
-        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, beforeUpload: noRewindOpened, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
+        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, pluginCopied, beforeUpload: noRewindOpened, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
         served = true;
+        for (const scope of pluginMoves) {
+          // Not recorded, the next upload of the app takes one copy more.
+          await recordPluginVersion({ admin: c.var.admin, actor: c.get('actor'), scope }, plugin!.name, plugin!.facts.version).catch((e: unknown) =>
+            console.warn('plugin-version: not recorded', { vertical: slug, scopeId: scope.id, error: messageOfThrow(e) }));
+        }
         // Adopt any still-legacy owned scope onto the serving script and advance the version of every
         // owned scope on it — the rebind the host cascade delegated to us for a
         // dispatch-backed vertical (#321), in the correct order (serve → adopt → rebind),
