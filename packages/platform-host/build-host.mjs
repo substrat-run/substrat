@@ -5,7 +5,9 @@
  * publishes is built by the same call `tools/platform-host-builds.mts` digests, from the same tree.
  *
  * Deterministic on purpose: no timestamp, no absolute path, no environment read. Two builds of one tree
- * with one lockfile give one digest, which is the whole of what the platform trusts. The first line names
+ * with one lockfile give one digest on any machine, which is the whole of what the platform trusts (vertical-host's
+ * `scripts/pack-renderer.mjs` is why the docs renderer inside does not break that). A version from before that script may build
+ * other bytes here than npm serves: its row is the digest npm serves, and stays trusted. The first line names
  * the package's version, so each release's bytes are its own even when no code on the host's path changed:
  * one digest is one version, and revoking it withdraws exactly that release.
  */
