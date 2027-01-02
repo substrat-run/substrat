@@ -134,8 +134,11 @@ export interface PeopleDeps {
   store: PeopleStore;
   /** Map the master's role keys onto this vertical's own. A key it does not name maps to nothing. */
   roles(masterRoles: readonly string[]): readonly string[];
-  /** Bind the login to the principal in this scope's identity directory. Safe to repeat. */
-  bind(sub: string, principal: PrincipalId): Promise<void>;
+  /**
+   * Bind the login to the principal in this scope's identity directory. Safe to repeat. `false` where the directory
+   * refused it, because the person is erased in the scope: the admission then ends with nothing written.
+   */
+  bind(sub: string, principal: PrincipalId): Promise<void | boolean>;
   /** Assign and unassign this vertical's roles for the principal in this scope. Safe to repeat. */
   seat(principal: PrincipalId, change: { add: string[]; remove: string[] }): Promise<void>;
   /**
@@ -171,7 +174,7 @@ const answerOf = (copy: LoginCopy): PersonAnswer => {
  * next request asks again and repeats steps that are safe to repeat.
  *
  * A person the master erased here (K-63) is refused and nothing is written for them. That is
- * checked before the writes and again after them: an erasure that lands while this admission is
+ * checked before the writes, by the bind itself, and again after them: an erasure that lands while this admission is
  * writing is followed by the admission taking back what it wrote, roles included, so no erased
  * person's login, binding or seat outlives either order.
  */
@@ -204,7 +207,9 @@ export async function admitPerson(deps: PeopleDeps, scopeId: string, login: Pers
     const seated = await deps.store.seated(scopeId, principal);
     const add = wanted.filter((role) => !seated.includes(role));
     const remove = seated.filter((role) => !wanted.includes(role));
-    if (status === 'active') await deps.bind(login.sub, principal);
+    // The first write of an admission. Refused, the person was erased since the check above, and no role, profile or copy
+    // is written for them, so there is nothing to take back.
+    if (status === 'active' && (await deps.bind(login.sub, principal)) === false) return { admitted: false, reason: 'unknown' };
     if (add.length > 0 || remove.length > 0) {
       await deps.seat(principal, { add, remove });
       await deps.store.saveSeated(scopeId, principal, wanted);
@@ -425,6 +430,7 @@ const refuseErased = (name: string, when: string): string => `CREATE TRIGGER IF 
  * No login is bound to a person erased in the scope, whatever writes the row, new or changed: an app's own statement, or
  * one that says `OR IGNORE` or `OR REPLACE`. Run after {@link PEOPLE_DDL} and the owner seat's, whose tables it names, so it is in
  * neither: a directory without `person_erased` runs the seat's alone. It judges each write; erasing removes the rows from before.
+ * A change of `sub` alone is not judged, so a row from before the mark could be given another login: nothing here does that.
  */
 export const ERASED_LOGIN_DDL = [
   refuseErased('identity_person_erased', 'INSERT'),

@@ -1715,7 +1715,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
               // Someone erased here is given no login again, so no role either.
               if (await directory.personErased(b.scopeId, principal)) return;
               if (persona.role) await assignScopeRole.call(host, b.scopeId, principal, persona.role, 'person');
-              await directory.bindPersona(b.scopeId, persona.sub, principal);
+              // Erased since that look: the role goes again. Without a login nobody acts by it meanwhile.
+              const bound = await directory.bindPersona(b.scopeId, persona.sub, principal);
+              if (bound === false && persona.role) await host.revokeScopeRole?.call(host, b.scopeId, principal, persona.role);
             },
             grantShape: ({ principal, entity, permissions }) => grantEntityShapeLocal.call(host, b.scopeId, principal, entity, permissions),
             invoke: async (persona, principal, operation, input) =>

@@ -356,6 +356,23 @@ describe('an erased person is not written back', () => {
     expect(unbound).toEqual([BJORN, BJORN]);
   });
 
+  it('an admission whose bind the directory refuses ends there: no role, profile or copy is written, and nobody gets in', async () => {
+    const store = { ...w.deps.store };
+    // The process stops right after the bind: anything the admission does then fails.
+    const stopped = async () => Promise.reject(new Error('stopped'));
+    const deps: PeopleDeps = {
+      ...w.deps, store, profile: async () => ({ profile: { name: 'Bjorn' } }),
+      bind: async (_sub, principal) => {
+        await w.deps.store.markErased(SCOPE, principal);
+        Object.assign(store, { seated: stopped, saveSeated: stopped, saveProfile: stopped, saveLogin: stopped, isErased: stopped });
+        return false;
+      },
+    };
+    expect(await admitPerson(deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
+    expect([w.rows(), w.state.seats]).toEqual([{ logins: [], seats: [] }, []]);
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
+  });
+
   it('a person erased here is refused at their next sign-in, and nothing is written for them', async () => {
     await erasePerson(eraseDeps(), SCOPE, BJORN as never);
     expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });

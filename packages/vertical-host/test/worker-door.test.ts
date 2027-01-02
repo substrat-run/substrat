@@ -467,13 +467,14 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     const erased = new Set<string>();
     const host = {
       assignScopeRole: vi.fn(async (_s: string, principal: string) => void roles.add(principal)),
+      revokeScopeRole: vi.fn(async (_s: string, principal: string, _role: string) => roles.delete(principal)),
       grantEntityShapeLocal: vi.fn(async () => undefined),
       hasScopeRoleLocal: vi.fn(async (_t: string, _s: string, principal: string) => roles.has(principal)),
       getScope: vi.fn(),
     };
     const directory = {
       boundPrincipal: vi.fn(async (_s: string, sub: string) => links.get(sub) ?? null),
-      bindPersona: vi.fn(async (_s: string, sub: string, principal: string) => void links.set(sub, principal)),
+      bindPersona: vi.fn(async (_s: string, sub: string, principal: string) => (links.set(sub, principal), true)),
       personErased: vi.fn(async (_s: string, principal: string) => erased.has(principal)),
     };
     const built = workerDoor<object>({
@@ -483,7 +484,7 @@ describe('workerDoor — a seeded preview (#3108)', () => {
       envSpec: [],
       world,
     });
-    return { built, host, links, erased, push: () => links.clear() };
+    return { built, host, directory, links, erased, push: () => links.clear() };
   };
 
   it('offers the home cast, links it as the same principal after a push, and builds only where it is not seated', async () => {
@@ -513,8 +514,14 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     expect(d.host.assignScopeRole).not.toHaveBeenCalled();
     expect(d.links.size).toBe(0);
     d.erased.clear();
+    // Erased between the look and the login: the role it was just given goes again.
+    d.directory.bindPersona.mockResolvedValueOnce(false);
+    await hook.seat({}, { ...node, build: false });
+    expect(d.host.revokeScopeRole.mock.calls).toEqual([[node.scopeId, anna, 'admin']]);
+    expect(d.links.size).toBe(0);
     await hook.seat({}, { ...node, build: false });
     expect(d.links.get('dev|anna')).toBe(anna);
+    expect(d.host.revokeScopeRole).toHaveBeenCalledTimes(1);
   });
 
   // A build is not idempotent and the people are seated before it, so a build that did not finish

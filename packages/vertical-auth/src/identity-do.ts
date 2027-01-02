@@ -354,11 +354,14 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   }
 
   /**
-   * Bind a seeded preview's persona, or a person the master let in, to the principal it was seated as (#3108). Someone erased
-   * in the scope is left unbound (`personErased` says so), so an admission racing the erasure goes on to take its writes back.
+   * Bind a seeded preview's persona, or a person the master let in, to the principal it was seated as (#3108). False, with
+   * nothing bound, for someone erased in the scope.
    */
-  async bindPersona(scopeId: string, sub: string, principal: string): Promise<void> {
-    unlessErased(() => bindPersonaRow(this.registrySql, scopeId, sub, principal), undefined);
+  async bindPersona(scopeId: string, sub: string, principal: string): Promise<boolean> {
+    return unlessErased(() => {
+      bindPersonaRow(this.registrySql, scopeId, sub, principal);
+      return true;
+    }, false);
   }
 
   /**
@@ -640,7 +643,7 @@ export type IdentityStub = {
   resolvePrincipal(scopeId: string, sub: string): Promise<string | null>;
   claimOwnerByAddress(scopeId: string, sub: string, verifiedEmail: string | null): Promise<string | null>;
   boundPrincipal(scopeId: string, sub: string): Promise<string | null>;
-  bindPersona(scopeId: string, sub: string, principal: string): Promise<void>;
+  bindPersona(scopeId: string, sub: string, principal: string): Promise<boolean>;
   bindNewcomer(scopeId: string, sub: string, principal: string): Promise<string>;
   takeSignUp(scopeId: string, limit: number): Promise<boolean>;
   ownerClaimTarget(scopeId: string): Promise<string | null>;

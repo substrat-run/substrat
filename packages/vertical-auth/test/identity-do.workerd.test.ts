@@ -91,7 +91,7 @@ const source = `
           ],
           claimInviteByCapability: [invite, (s) => d.claimInviteByCapability(s, 'sub', 'cap', 'P')],
           admitInvite: [invite, (s) => d.admitInvite(s, 'sub', 'cap', 'P')],
-          bindPersona: [() => undefined, async (s) => { await d.bindPersona(s, 'sub', 'P'); return d.boundPrincipal(s, 'sub'); }],
+          bindPersona: [() => undefined, async (s) => ((await d.bindPersona(s, 'sub', 'P')) ? d.boundPrincipal(s, 'sub') : null)],
         };
         const bound = {};
         for (const [way, [prepare, bind]] of Object.entries(ways)) {
