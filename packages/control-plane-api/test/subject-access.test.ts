@@ -257,6 +257,50 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(html.match(/<strong>review<\/strong> \(file-name\)/g)).toHaveLength(2);
   });
 
+  it('names the modules that do not say which of their records are a person\'s, each once, and says so where no page named tables', async () => {
+    const { package: pkg, receipt } = await assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
+      reference: 'DSAR-9', salt: 'salt',
+      pages: [page({ undeclared: ['@app/<todo>'], nextCursor: 'e:x' }), page({ undeclared: ['@app/<todo>'] })],
+    });
+    expect([receipt.undeclared, pkg.unreached.undeclared]).toEqual([['@app/<todo>'], ['@app/<todo>']]);
+    expect(renderSubjectAccessHtml(pkg)).toContain('everything in @app/&lt;todo&gt;, which does not say');
+    // No page said which tables it leaves undeclared: that is said, never taken for none.
+    expect(receipt).not.toHaveProperty('undeclaredTables');
+    expect(renderSubjectAccessHtml(pkg)).toContain('could not be named');
+  });
+
+  it('names the tables nothing declares and what a module keeps, on the receipt, in the package and on the page', async () => {
+    const kept = { module: '@app/todo', entityType: 'bill', table: 'bills', reason: 'The law asks for <it>.', read: false };
+    // Also among the records read: it is in the copy, and only an erasure leaves it.
+    const inCopy = { module: '@app/todo', entityType: 'shift', table: 'shifts', reason: 'Pay is worked out from it.', read: true };
+    const of = async (pages: Parameters<typeof page>[0][]) => assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
+      reference: 'DSAR-9', salt: 'salt', pages: pages.map((p) => page(p)),
+    });
+    const said = { undeclaredTables: [{ module: '@app/todo', tables: ['rows'], more: 2 }], kept: [kept, inCopy] };
+    const whole = await of([{ ...said, nextCursor: 'e:x' }, said]);
+    for (const at of [whole.receipt, whole.package.unreached]) {
+      expect(at).toMatchObject(said);
+      expect(at).not.toHaveProperty('undeclaredTablesPartly');
+    }
+    const html = renderSubjectAccessHtml(whole.package);
+    expect(html).toContain('rows and 2 more in @app/todo, which does not say whether they hold people');
+    expect(html).toContain('also after an erasure: The law asks for &lt;it&gt;.');
+    expect(html).toContain('Some of what this copy holds of shift in @app/todo stays after an erasure: Pay is worked out from it.');
+    expect(html).not.toMatch(/shift in @app\/todo, which is not in this copy/);
+    expect(html).not.toContain('could not be named');
+    // Two versions: one read the entity and one could not, and each has its own reason.
+    for (const order of [[true, false], [false, true]]) {
+      const mixed = await of(order.map((read) => ({ kept: [{ ...inCopy, read, reason: `As version ${read} says.` }] })));
+      expect(mixed.receipt.kept?.map((e) => [e.read, e.reason]).sort()).toEqual([[true, 'As version false says.'], [true, 'As version true says.']]);
+      expect(renderSubjectAccessHtml(mixed.package)).not.toContain('which is not in this copy');
+    }
+    const partly = await of([said, {}]);
+    expect(partly.receipt).toMatchObject({ ...said, undeclaredTablesPartly: true });
+    expect(renderSubjectAccessHtml(partly.package)).toContain('could not be named');
+  });
+
   it("carries the subject's runs with their end event masked as an event is, counted, and on the page", async () => {
     const run = {
       via: 'subject', id: 'run-1', module: '@app/billing', job: 'send-invoices', instance: 'monthly', status: 'done', startedAt: at, endedAt: at,

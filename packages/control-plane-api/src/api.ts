@@ -474,7 +474,8 @@ import { holdingOpen, removedInstallReasonOf, unreachedStoresOf, unreachedStores
 import { holdsNoPeopleWarning, unaskedStorageOf } from './unasked-storage.js';
 import { DataNotWhereServed, endMove, InstallLeft, leaseLapsed, leaveMovedSource, MOVE_SEAL_TIMES, judgeMoveTarget, keepsShut, refuseAwaited, refuseOntoEarlierLoad, outlastBind, sealMove, TargetHoldsData, unsealMove, type MoveCopy, type MoveSealTimes } from './scope-move-seal.js';
 import { anotherMoveGoesTo, assertNoUnreachableScopeCopies, claimScopeScriptReap, CLASS_MOVE_MARK_PREFIX, drainScopeScriptCopies, erasureMayWaitFor, listAllScopeScriptCopies, landedByLedger, listingOnce, noLongerThere, openServedStore, reapSignInRecords, recordStrandedStorage, redactingLeftCopy, releaseLiveCopy, releaseReconciledCopy, retryScopeScriptCopies, settleRecordsGoneWithScript, signInRecordsOwedAt, strandedOnly, strandScopeScriptCopies, tellOfSilentSource, whileRoutedTo } from './scope-copy-cleanup.js';
-import { erasureCountsOf } from './erasure-counts.js';
+import { erasureCountsOf, erasuresCountedSince, storageOnRecordOf } from './erasure-counts.js';
+import { directoryLakeWindowStart } from '@substrat-run/kernel';
 import { InstallNotMovable, bindsSignInStore, classesLeftBy, declaredStorageOf, classesLeftNotes, classesNotNamedRefusal, familyRefusal, leftBehindNote, signInStoreChange, stateToMove, uncarriedStateRefusal } from './uncarried-state.js';
 import { cannotHoldStill, dropPeopleLeft, holdsStillOrRefused, markPeopleLeft, onlyInKeptCopy, openSignInMove, recordsWentWith, signInRecordsIn, signInRecordsToMove, type SignInMove } from './sign-in-move.js';
 import { SignInRecordsRefused, type SignInRecords } from './sign-in-records.js';
@@ -15736,7 +15737,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const readBack = async (
     c: ReqCtx,
-    filter: Pick<AuditLogFilter, 'tenantId' | 'scopeId' | 'action'>,
+    filter: Pick<AuditLogFilter, 'tenantId' | 'scopeId' | 'action' | 'vertical'>,
     until: { since?: string; found?: (row: AdminLogEntry) => boolean } = {},
   ): Promise<{ rows: AdminLogEntry[]; complete: boolean }> => {
     const rows: AdminLogEntry[] = [];
@@ -16908,7 +16909,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   // How many erasures of people were asked and how many are still owed, per team and app, naming nobody: what staff
   // read instead of the record, whose rows carry each person's id. `complete` is false where either read stopped at
-  // its cap, and the counts are then at least these. Staff-only by being absent from BUILDER_ROUTES.
+  // its cap, and the counts are then at least these. `since` is from when they count: an older erasure may have left the
+  // log. Staff-only by being absent from BUILDER_ROUTES.
   app.get('/subject-erasures/counts', async (c) => {
     const admin = c.var.admin;
     if (!admin.dueOwedErasures) throw new ControlPlaneError(501, 'this host keeps no record of owed erasures');
@@ -16919,7 +16921,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const tenants = new Set([...receipts.rows.map((r) => r.tenantId), ...owed.map((o) => o.tenantId)]);
     const scopes: Scope[] = [];
     for (const t of tenants) if (t) scopes.push(...(await admin.listScopes(c.get('actor'), { tenantId: t as TenantId })));
-    return c.json({ counts: erasureCountsOf(receipts.rows, owed.slice(0, cap), scopes), complete: receipts.complete && owed.length <= cap });
+    const [first] = await admin.auditLog(c.get('actor'), { order: 'asc', limit: 1 });
+    const windowDays = options.directoryLakeWindows?.admin_log;
+    const windowStart = windowDays === undefined ? undefined : directoryLakeWindowStart('admin_log', Date.now(), windowDays);
+    return c.json({
+      counts: erasureCountsOf(receipts.rows, owed.slice(0, cap), scopes), complete: receipts.complete && owed.length <= cap,
+      since: erasuresCountedSince(receipts, first?.at, windowStart),
+    });
   });
 
   // #37: everything a tenant is owed in erasures, at its scopes and at its masters' dependents, oldest
@@ -20685,6 +20693,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const slug = await resolveVerticalId(c, c.req.param('slug'));
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     return c.json({ storage: declaredStorageOf(json) });
+  });
+
+  // How many of the app's versions in use, now or before, have no record of the storage they declared. Counts alone. Staff-only.
+  app.get('/verticals/:slug/storage-on-record', async (c) => {
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const vertical = (await c.var.admin.listVerticals(c.get('actor'))).find((app) => app.slug === slug);
+    if (!vertical) return refuse(c, 'not_found', `unknown app: ${slug}`);
+    return c.json(await storageOnRecordOf(c.var.admin, c.get('actor'), vertical, await readBack(c, { vertical: slug, action: 'promoteVersion' }), statusPage * statusPages));
   });
 
   // The SQL migrations one version adds on top of another (#1677): what the promote dialog

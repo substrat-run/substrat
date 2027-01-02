@@ -1,5 +1,7 @@
-import type { AdminLogEntry, Scope } from '@substrat-run/contracts';
-import type { DueOwedErasure } from '@substrat-run/kernel';
+import type { AdminLogEntry, PlatformActorId, Scope, Vertical } from '@substrat-run/contracts';
+import type { DueOwedErasure, HostAdmin } from '@substrat-run/kernel';
+import { sixAtOnce } from './other-scripts.js';
+import { declaredStorageOf } from './uncarried-state.js';
 
 /** One team's app: how many people's erasures landed in its scopes, and how many are still owed there. */
 export interface ErasureCount {
@@ -9,6 +11,16 @@ export interface ErasureCount {
   /** Erasures with a receipt and nothing owed at that scope now. Not the status' `done`, which asks more. */
   readonly landed: number;
   readonly owed: number;
+}
+
+/**
+ * From when the counts hold: the later of the admin log's oldest row and the start of the window its prune keeps, since
+ * a row older than the window may be gone while another beside it stays. A read that stopped at its cap reaches only to
+ * the oldest receipt it read. Null for an empty log.
+ */
+export function erasuresCountedSince(read: { rows: readonly Pick<AdminLogEntry, 'at'>[]; complete: boolean }, oldest: string | undefined, windowStart: string | undefined): string | null {
+  const reached = read.complete ? oldest : read.rows.at(-1)?.at;
+  return [reached, windowStart].filter((at): at is string => at !== undefined).sort().at(-1) ?? null;
 }
 
 const keyOf = (...parts: readonly string[]) => JSON.stringify(parts);
@@ -40,4 +52,37 @@ export function erasureCountsOf(
     counts.set(key, count);
   }
   return [...counts.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, count]) => count);
+}
+
+/** How many of an app's versions in use, now or before, have no record of the storage they declared. */
+export interface StorageOnRecord {
+  readonly versions: number;
+  readonly notOnRecord: number;
+  /** False when a read stopped at its cap: there may be more of both. */
+  readonly complete: boolean;
+}
+
+/**
+ * {@link StorageOnRecord} of one app, over every version a channel has named, an install is bound to or a release into an
+ * earlier major served. Each version's manifest is read, newest first, at most `most` of them.
+ */
+export async function storageOnRecordOf(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  app: Pick<Vertical, 'slug' | 'servingVersionId' | 'earlierMajors'>,
+  promotes: { readonly rows: readonly AdminLogEntry[]; readonly complete: boolean },
+  most: number,
+): Promise<StorageOnRecord> {
+  const used = new Set<string>();
+  const add = (...ids: unknown[]) => { for (const id of ids) if (typeof id === 'string') used.add(id); };
+  add(app.servingVersionId, ...(app.earlierMajors ?? []).map((major) => major.versionId));
+  for (const scope of await admin.listScopes(actor, { vertical: app.slug })) add(scope.verticalVersionId);
+  for (const move of await admin.listStoredChannelHistory(actor, app.slug)) add(move.versionId, move.fromVersionId);
+  for (const row of promotes.rows) add((row.after as { versionId?: unknown } | null)?.versionId);
+  const ids = [...used].sort().reverse().slice(0, most);
+  let notOnRecord = 0;
+  await sixAtOnce(ids, async (id) => {
+    if (declaredStorageOf(await admin.versionManifest(actor, app.slug, id)).kind !== 'storage') notOnRecord += 1;
+  });
+  return { versions: ids.length, notOnRecord, complete: promotes.complete && ids.length === used.size };
 }

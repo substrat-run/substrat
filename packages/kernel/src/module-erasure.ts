@@ -44,6 +44,7 @@ import {
   substratError,
   subjectErasureDeclaration,
   UNDECLARED_TABLES_NAMED,
+  type KeptEntity,
   type ModuleDeclarations,
   type UndeclaredTables,
   tokenizeSql,
@@ -116,7 +117,7 @@ export interface ModuleErasureCounts {
 export const declarationsOf = (plans: readonly ModuleErasurePlan[]): ModuleDeclarations => ({
   undeclared: undeclaredOf(plans),
   undeclaredTables: undeclaredTablesOf(plans),
-  kept: plans.flatMap((p) => (p.declaration.keepsPeople ?? []).map((e) => ({ ...e, module: p.moduleId }))),
+  kept: keptOf(plans),
 });
 
 /** Kept per migrations array: each scope's object registers the same modules again when it starts, and large SQL is slow to read. */
@@ -212,6 +213,10 @@ export const undeclaredOf = (plans: readonly ModuleErasurePlan[]): string[] =>
 
 const saysNothing = ({ declaration: d, hook }: ModuleErasurePlan): boolean =>
   d.entities.length + (d.holdsNoPeople?.length ?? 0) + (d.keepsPeople?.length ?? 0) === 0 && !hook;
+
+/** What each module says it keeps of a person, with its reason. */
+export const keptOf = (plans: readonly ModuleErasurePlan[]): KeptEntity[] =>
+  plans.flatMap((p) => (p.declaration.keepsPeople ?? []).map((e) => ({ ...e, module: p.moduleId })));
 
 /**
  * The tables each module has and says nothing of, for a module that says something. A table is accounted for when an
