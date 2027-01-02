@@ -103,7 +103,7 @@ const movedAt = (moveId: string): number => {
  * on its version's own, as its requests find it (`scopeDeployment`). `unplaced` are the app's scopes that
  * neither says, which may be anywhere.
  */
-async function standingsOn({ admin, actor }: EndFormDeps, slug: string, ref: string): Promise<{ asked: Standing[]; unplaced: ScopeId[] }> {
+export async function standingsOn({ admin, actor }: Pick<EndFormDeps, 'admin' | 'actor'>, slug: string, ref: string): Promise<{ asked: Standing[]; unplaced: ScopeId[] }> {
   const held = await admin.scriptHolds(actor, { refs: [ref], vertical: slug, limit: END_FORM_ROWS_MAX });
   const asked = new Map<ScopeId, Standing>();
   // A kept sign-in record is no scope's store.

@@ -261,7 +261,8 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    a kept copy included. It says how many there are and names the way forward, `"new-supervised"` below. A promote, a
    release into an earlier major and an environment's serve ask, and the first two ask again right
    before the upload. Not asked are a new major's fresh script, a script whose own version already runs every
-   scope in a facet, and one turned to the end form (§7). An install that moves to such a script is
+   scope in a facet, and one turned to the end form (§7). A scope the directory places on no script, and a
+   script whose scopes cannot all be listed, refuse it as unread. An install that moves to such a script is
    loaded there as a new scope, in a facet.
 3. Two classes in one app, the supervisor beside the object form, need a record per scope of which
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
@@ -1913,6 +1914,16 @@ call (a revoked build's calls are refused, an unknown build is no mark), takes o
 asks the directory whose scope it is, whether it is active and whether it is the install. Injection follows that
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
+
+**Not while a broker is an object.** The host registers the supervised broker alone, which refuses an object holding
+a broker's rows. So where a promote, a release into an earlier major or an environment's serve would put a
+version on the host onto a script that runs the platform's broker, the control plane first asks the broker of
+each team with a scope on that script which form it has, and refuses while one is an object, is being moved or
+does not say (409, `object_brokers_left`, no override, `object-brokers-left.ts`), with how many and nothing
+written. Not asked where the script's own version is on the host, or ships the broker's facet without the
+object form beside it (§8). A broker tells its form through the read staff make before they move one
+(`/internal/broker/move`), so until a script has that read every such version is refused there. A broker of a team
+whose every scope of the app is reaped is not asked for: nothing is left to deliver to.
 
 **An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
 so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the

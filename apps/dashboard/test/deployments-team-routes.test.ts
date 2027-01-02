@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sourceBuildService } from '@substrat-run/control-plane-api';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, facetScopesWithoutClassRefusal, objectScopesLeftRefusal, PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, OBJECT_BROKERS_LEFT_REASON, OBJECT_SCOPES_LEFT_REASON, facetScopesWithoutClassRefusal, objectBrokersLeftRefusal, objectScopesLeftRefusal, PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { channelHistoryRow, dashboardRoutes, deployFailureRow } from '../src/routes.js';
@@ -529,7 +529,8 @@ describe('deployments: reads and the two writes', () => {
 
   it.each([
     ['a rollback refused while installs live in facets', FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal({ inFacets: 2, unread: 0 })!],
-    ['a promote refused while installs are in the object form', OBJECT_SCOPES_LEFT_REASON, objectScopesLeftRefusal({ installs: 2, copies: 0 })!],
+    ['a promote refused while installs are in the object form', OBJECT_SCOPES_LEFT_REASON, objectScopesLeftRefusal({ installs: 2, copies: 0, unread: 0 })!],
+    ['a promote refused while a delivery broker is in the object form', OBJECT_BROKERS_LEFT_REASON, objectBrokersLeftRefusal({ left: 1, unread: 0 })!],
   ])('%s answers 409 with the plane\'s sentence and its reason (Track B)', async (_name, reason, said) => {
     const { a } = await teams();
     planeAnswers = (method, path) =>

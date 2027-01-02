@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { previewScopeSlug, ulid, type HostAdmin } from '@substrat-run/kernel';
 import {
-  FACET_SCOPES_NEED_CLASS_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, scopeId,
+  FACET_SCOPES_NEED_CLASS_REASON, OBJECT_BROKERS_LEFT_REASON, OBJECT_SCOPES_LEFT_REASON, PLATFORM_BROKER_CLASS, PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_DATA_VERSION, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_DOOR_KEY, PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId, scopeId,
   SUPERVISED_SCOPE_CLASS, tenantId, type ScopeId,
 } from '@substrat-run/contracts';
-import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalBundle, type VerticalClient } from '../src/index.js';
+import { objectBrokersLeftOn } from '../src/object-brokers-left.js';
 import { objectScopesLeftOn } from '../src/object-scopes-left.js';
 import { heldManifest } from './held-manifest.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
@@ -20,9 +23,11 @@ import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
  * install down. Here through the real push, promote and environment serve routes over the pure host: each door
  * that would put one over scopes in the object form refuses it with how many there are, and nothing is written.
  */
-type Form = 'object' | 'both' | 'alone';
+/** `broker`: facets alone, its broker still the platform's object. `host`: the same on the platform's host. */
+type Form = 'object' | 'both' | 'alone' | 'broker' | 'host';
 const OK = 'export default { fetch() { return new Response("ok") } }';
 const WITH_FACET = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; ${OK}`;
+const WITH_BROKER = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; ${WITH_FACET}`;
 const SCOPE = { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' };
 const SUPERVISED = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: SUPERVISED_SCOPE_CLASS };
 
@@ -39,6 +44,8 @@ describe('a version that runs every scope in a facet is refused while scopes are
   const unreadable = new Set<string>();
   const inFacet = new Set<string>();
   const asked: string[] = [];
+  const brokerAsked: unknown[][] = [];
+  let broker: unknown = { form: 'object', moving: null };
   const deployment = {
     databaseSize: async () => 1024,
     loadMarker: async () => 'unfenced',
@@ -47,6 +54,10 @@ describe('a version that runs every scope in a facet is refused while scopes are
     facetMoveState: async (s: string) => {
       asked.push(s);
       return { class: inFacet.has(s) ? 'supervised' : 'object', registration: null, keptCopy: null };
+    },
+    brokerMove: async (...args: unknown[]) => {
+      brokerAsked.push(args);
+      return { answer: broker };
     },
   } as unknown as VerticalClient;
 
@@ -68,6 +79,8 @@ describe('a version that runs every scope in a facet is refused while scopes are
       resolveVerticalRef: async () => deployment,
       resolveVerticalVersion: async () => deployment,
       scopeFacetApps: 'all',
+      routesFacets: true,
+      platformHost: true,
       platformBaseDomains: ['global.substrat.run'],
     });
     await host.admin.createTenant(staff, { id: t, slug: 'left', name: 'left' });
@@ -81,11 +94,17 @@ describe('a version that runs every scope in a facet is refused while scopes are
     const bindings = form === 'both' ? [SCOPE, SUPERVISED] : [SCOPE];
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
-      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: bindings.map((b) => b.class_name), bindings,
+      version, entry: form === 'host' ? PLATFORM_HOST_MODULE : 'worker.js', compatibilityDate: '2025-01-01', doClasses: bindings.map((b) => b.class_name), bindings,
       digests: { manifest: 'm', permission: 'p1', migration: 'g1' }, registry: { permissions: [], roles: [], entityGrants: [] },
     })));
     fd.set('tenant', 'left');
-    fd.set('worker.js', new Blob([form === 'object' ? OK : WITH_FACET], { type: 'application/javascript+module' }), 'worker.js');
+    const main = form === 'host' ? PLATFORM_HOST_MODULE : 'worker.js';
+    const text = form === 'object' ? OK : form === 'host' || form === 'broker' ? WITH_BROKER : WITH_FACET;
+    fd.set(main, new Blob([text], { type: 'application/javascript+module' }), main);
+    if (form === 'host') {
+      fd.set(PLATFORM_HOST_DATA_MODULE, new Blob([JSON.stringify({ v: PLATFORM_HOST_DATA_VERSION })], { type: 'text/plain' }), PLATFORM_HOST_DATA_MODULE);
+      fd.set(PLATFORM_ROUTES_FACET_MODULE, new Blob(['export default {}'], { type: 'text/plain' }), PLATFORM_ROUTES_FACET_MODULE);
+    }
     if (form !== 'object') fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
     const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
@@ -248,6 +267,22 @@ describe('a version that runs every scope in a facet is refused while scopes are
     await refusedWith(res, '1 install of this app is still in the object form');
     expect(uploads.length).toBe(before);
   });
+
+  it('refuses a version on the platform\'s host while a delivery broker of the app is an object, and serves it once it is not', async () => {
+    const w = await world('host', 'broker', 2);
+    expect((await host.admin.verticalServing(staff, w.slug))?.doClasses).toContain(PLATFORM_BROKER_CLASS);
+    const next = await push(w.name, '0.2.0', 'host');
+    const before = uploads.length;
+    brokerAsked.length = 0;
+    const said = await refusedWith(await promote(w.slug, next.id), '1 delivery broker of this app is still in the object form', OBJECT_BROKERS_LEFT_REASON);
+    expect(said).toContain('push a version without substrat.entry.platformHost');
+    // One team, one broker, however many installs.
+    expect(brokerAsked).toEqual([[t, { do: 'state' }, undefined]]);
+    expect([uploads.length, await prodOf(w.slug)]).toEqual([before, w.now.id]);
+    broker = { form: 'facet', moving: null };
+    const went = await promote(w.slug, next.id);
+    expect(went.status, await went.clone().text()).toBe(200);
+  });
 });
 
 describe('what the refusal reads', () => {
@@ -263,24 +298,95 @@ describe('what the refusal reads', () => {
     })),
     ...over,
   }) as unknown as HostAdmin & { scriptHolds: ReturnType<typeof vi.fn> };
+  const clientFor = async () => undefined;
+  const scopesLeft = (reads: HostAdmin, versionId = 'alone') => objectScopesLeftOn({ admin: reads, actor }, 'desk', script, versionId);
 
   it('lists nothing for a version with the object form', async () => {
     const reads = admin();
-    expect(await objectScopesLeftOn({ admin: reads, actor }, 'desk', script, 'plain')).toBeNull();
+    expect(await scopesLeft(reads, 'plain')).toBeNull();
     expect(reads.scriptHolds).not.toHaveBeenCalled();
   });
 
   it('counts a scope once, and neither a reaped one nor a wiped copy', async () => {
-    expect((await objectScopesLeftOn({ admin: admin(), actor }, 'desk', script, 'alone'))?.message).toContain('object form: 1 install of this app is still');
+    expect((await scopesLeft(admin()))?.message).toContain('object form: 1 install of this app is still');
   });
 
   it('refuses when the script\'s scopes cannot be listed whole', async () => {
     const full = admin({ scriptHolds: async () => { throw new Error('1000 or more'); } });
-    expect((await objectScopesLeftOn({ admin: full, actor }, 'desk', script, 'alone'))?.message).toContain('how many installs of this app are still in the object form could not be read');
+    expect((await scopesLeft(full))?.message).toContain('how many installs of this app are still in the object form could not be read');
   });
 
   it.each([['supervised', null], ['turning', 409]] as const)('leaves a script turned to the end form to its own judgement, once the turn is done (%s)', async (state, status) => {
     const turned = admin({ scriptScopeForm: async () => ({ state }) });
-    expect((await objectScopesLeftOn({ admin: turned, actor }, 'desk', script, 'alone')) === null ? null : 409).toBe(status);
+    expect((await scopesLeft(turned)) === null ? null : 409).toBe(status);
+  });
+
+  it('counts a scope the directory places on no script as one it could not read', async () => {
+    const adrift = admin({
+      scriptHolds: async () => ({ scopes: [{ id: 'd', tenantId: 't1', servingRef: null, status: 'provisioning', vertical: 'desk' }], copies: [], environmentRefs: [] }),
+      getScopeRecord: async () => ({ vertical: 'desk' }),
+    });
+    expect((await scopesLeft(adrift))?.message).toContain('where 1 install of this app keeps its data could not be read');
+  });
+
+  describe('of delivery brokers', () => {
+    const classes = ['ScopeDO', PLATFORM_BROKER_CLASS];
+    const manifests: Record<string, object> = {
+      now: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: false },
+      both: { entry: 'worker.js', doClasses: [...classes, SUPERVISED_SCOPE_CLASS], platformScopeFacet: true, platformBrokerFacet: true },
+      supervised: { entry: 'worker.js', doClasses: classes, platformScopeFacet: true, platformBrokerFacet: true },
+      host: { entry: PLATFORM_HOST_MODULE, doClasses: classes, platformScopeFacet: true, platformBrokerFacet: true },
+    };
+    const on = (tenantId: string, id: string) => ({ id, tenantId, servingRef: 'desk', status: 'active', vertical: 'desk' });
+    const reads = (over: object = {}) => admin({
+      versionManifest: async (_a: unknown, _s: string, id: string) => JSON.stringify(manifests[id]),
+      scriptHolds: async () => ({ scopes: [on('t1', 'a'), on('t1', 'b'), on('t2', 'c'), on('t3', 'd')], copies: [], environmentRefs: [] }),
+      ...over,
+    });
+    const judge = async (answers: Record<string, unknown>, from = 'now', to = 'host', over: { admin?: HostAdmin; doClasses?: string[] } = {}) => {
+      const asked: unknown[][] = [];
+      const brokerMove = async (team: string, ...rest: unknown[]) => {
+        asked.push([team, ...rest]);
+        if (answers[team] instanceof Error) throw answers[team];
+        return answers[team] === null ? null : { answer: answers[team] };
+      };
+      const refusal = await objectBrokersLeftOn(
+        { admin: over.admin ?? reads(), actor, clientFor: async () => ({ brokerMove }) as unknown as VerticalClient },
+        'desk', { ref: 'desk', versionId: from, doClasses: over.doClasses ?? classes }, to, 'staging',
+      );
+      return { said: refusal?.message ?? null, asked };
+    };
+    const facet = { form: 'facet', moving: null };
+
+    it('asks each team\'s broker once, in the environment whose script it is, and passes where each is in its facet or there is none', async () => {
+      expect(await judge({ t1: facet, t2: facet, t3: null })).toEqual({
+        said: null, asked: ['t1', 't2', 't3'].map((team) => [team, { do: 'state' }, 'staging']),
+      });
+    });
+
+    it('counts one on its way between the forms as left, and one that does not answer or read as unread', async () => {
+      const { said } = await judge({ t1: { form: 'facet', moving: { to: 'object' } }, t2: new ControlPlaneError(501, 'one form only'), t3: { form: 'other' } });
+      expect(said).toContain('1 delivery broker of this app is still in the object form, or being moved, and the form of 2 delivery brokers could not be read');
+    });
+
+    it('refuses where the client has no such read, and where the teams cannot be listed', async () => {
+      const without = await objectBrokersLeftOn({ admin: reads(), actor, clientFor }, 'desk', { ...script, doClasses: classes }, 'host');
+      expect(without?.message).toContain('the form of 3 delivery brokers could not be read');
+      const full = reads({ scriptHolds: async () => { throw new Error('1000 or more'); } });
+      expect((await judge({}, 'now', 'host', { admin: full })).said).toContain('which delivery brokers this app has could not be read');
+    });
+
+    it.each([
+      ['a version that is not on the host', 'now', 'supervised', classes],
+      ['a script that never ran the platform\'s broker', 'now', 'host', ['ScopeDO']],
+      ['a script already on the host', 'host', 'host', classes],
+      ['a script whose version serves every broker in its facet', 'supervised', 'host', classes],
+    ])('asks nothing for %s', async (_name, from, to, doClasses) => {
+      expect(await judge({}, from, to, { doClasses })).toEqual({ said: null, asked: [] });
+    });
+
+    it('asks where the script\'s version keeps both forms: it ships the broker\'s facet and still serves objects', async () => {
+      expect((await judge({ t1: { form: 'object', moving: null }, t2: facet, t3: facet }, 'both')).said).toContain('1 delivery broker of this app is still');
+    });
   });
 });
