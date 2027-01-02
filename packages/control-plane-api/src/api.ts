@@ -8583,7 +8583,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return erased;
   };
 
-  /** Who owns the scope a copy came from, or the one that came from, as the app there says: null for nobody, undefined where one cannot say. */
+  /** Who owns the scope a copy came from, or the one that came from, as the app there says: null for nobody, undefined where one cannot say. Throws where it gave no answer. */
   const ownerAbove = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, origin: ScopeId | null | undefined): Promise<string | null | undefined> => {
     const ladder = deploymentLadder({ get: () => actor, var: { admin } } as unknown as ReqCtx);
     const seen = new Set<ScopeId>();
@@ -8591,7 +8591,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       seen.add(at);
       const scope = await admin.getScopeRecord(actor, tenantId, at);
       const app = scope && (await scopeDeployment(ladder, actor, scope))?.client;
-      const seat = await app?.ownerSeat(tenantId, at).catch(() => undefined);
+      const seat = await app?.ownerSeat(tenantId, at).catch((e: unknown) => {
+        if (!(e instanceof ControlPlaneError)) return undefined;
+        // An app that keeps no owner seat names nobody. One that gave no answer is asked again by the caller.
+        if (e.status === 501) return { owner: null };
+        if (e.status === 0 || e.status >= 500) throw e;
+        return undefined;
+      });
       if (!scope || !seat) return undefined;
       if (seat.owner) return seat.owner;
       at = scope.forkedFrom ?? null;
